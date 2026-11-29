@@ -4798,6 +4798,57 @@ def teacher_review_videos(db: Session = Depends(get_db), current_user=Depends(ge
         # and the creative brief (both are otherwise only attached in the detailed serializer).
         d = _pc.task_out(db, t, timeline=True)
         out.append(d)
+    # ---- PROJECT / One-Shot / Rapid CHAPTERS whose EDITED video is awaiting THIS teacher's
+    # review — surfaced on the SAME dashboard banner as normal tasks, so the teacher no longer
+    # has to dig into the project section. Each click opens that exact chapter's review modal.
+    try:
+        from models import VideoTaskChapter as _VC
+        _proj = db.query(_VT).filter(
+            _or(_VT.teacher_id == tp.id,
+                _VT.collab_teacher_ids.like("%" + str(tp.id) + "%")),
+            _VT.kind.in_(["project", "one_shot", "rapid_revision"]),
+            _VT.cancelled == False).all()
+        _ptitle, _pids = {}, []
+        for pt in _proj:
+            try:
+                if pt.teacher_id != tp.id and _cai and tp.id not in _cai(pt):
+                    continue
+            except Exception:
+                if pt.teacher_id != tp.id:
+                    continue
+            _pids.append(pt.id)
+            _ptitle[pt.id] = (getattr(pt, "title", "") or getattr(pt, "subject", "") or "Project")
+        if _pids:
+            _staff = {}
+            try:
+                from models import ProductionStaffProfile as _SP
+                _chs = db.query(_VC).filter(_VC.task_id.in_(_pids)).all()
+                _eids = [c.editor_id for c in _chs if getattr(c, "editor_id", None)]
+                if _eids:
+                    for s in db.query(_SP).filter(_SP.id.in_(list(set(_eids)))).all():
+                        _staff[s.id] = (s.user.name if s.user else "") or ""
+            except Exception:
+                _chs = db.query(_VC).filter(_VC.task_id.in_(_pids)).all()
+            for c in _chs:
+                if (getattr(c, "edit_state", "") or "") != "edited":
+                    continue
+                if (getattr(c, "edit_review_status", "") or "") not in ("", "pending"):
+                    continue
+                if not (getattr(c, "edited_link", "") or ""):
+                    continue
+                out.append({
+                    "is_chapter": True,
+                    "id": c.task_id,
+                    "chapter_id": c.id,
+                    "task_id": c.task_id,
+                    "title": c.title or "Chapter",
+                    "project_title": _ptitle.get(c.task_id, "Project"),
+                    "editor_name": _staff.get(getattr(c, "editor_id", None), ""),
+                    "edited_link": (getattr(c, "edited_link", "") or ""),
+                    "teacher_review_status": (getattr(c, "edit_review_status", "") or ""),
+                })
+    except Exception:
+        pass
     # pending (not yet approved) first, then most recent
     out.sort(key=lambda d: ((d.get("teacher_review_status") == "approved"), -(d.get("id") or 0)))
     return {"videos": out}

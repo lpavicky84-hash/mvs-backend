@@ -254,11 +254,40 @@ CHAPTER_TRANSITIONS = {
 }
 
 
+def _chapter_thumb_satisfied(c):
+    """A chapter's thumbnail obligation is MET: either a thumbnail isn't part of its pipeline,
+    or a FINAL thumbnail exists AND it is genuinely finalised (PM-approved / credited / uploaded
+    directly). Mirrors production_routes._chap_thumb_required + _chapter_thumb_ready so the read
+    side and the publish gate agree. Used to self-heal a chapter stuck on 'Waiting for Thumbnail'
+    after its thumbnail was already approved."""
+    final = bool((getattr(c, "thumbnail_link", "") or "").strip())
+    required = bool(getattr(c, "graphics_id", None) or final
+                    or (getattr(c, "thumb_refs", "") or "").strip()
+                    or (getattr(c, "thumb_instructions", "") or "").strip()
+                    or (getattr(c, "thumb_candidates", "") or "").strip())
+    if not required:
+        return True
+    if not final:
+        return False
+    gfx = (getattr(c, "gfx_state", "") or "")
+    return bool(gfx in ("done", "approved") or getattr(c, "thumb_direct", False)
+                or (getattr(c, "thumb_credited_by", "") or "") or getattr(c, "thumb_approved_at", None))
+
+
 def _chapter_lifecycle(c):
     """THE read function: canonical lifecycle for a chapter. Stored value wins; else
     derive conservatively from legacy fields (never move forward on ambiguous data)."""
     lc = (getattr(c, "lifecycle", "") or "").strip()
     if lc in CHAPTER_STATES:
+        # SELF-HEAL: a chapter HELD at 'qc_pending' with QC approved must advance to
+        # ready_for_youtube the instant its thumbnail obligation is satisfied (or there is no
+        # thumbnail in its pipeline). Without this, a thumbnail that was approved but missed the
+        # publish-gate recompute (older rows, partial writes, out-of-order approvals) leaves the
+        # card stuck on "Waiting for Thumbnail" forever. Reading corrects it for every portal.
+        if lc == "qc_pending" and (getattr(c, "qc_status", "") or "") == "approved" \
+                and not (getattr(c, "youtube_url", "") or "").strip() \
+                and _chapter_thumb_satisfied(c):
+            return "ready_for_youtube"
         return lc
     link = (getattr(c, "link", "") or "").strip()
     rs = (getattr(c, "review_status", "") or "").strip()

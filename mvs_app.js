@@ -4015,11 +4015,15 @@ async function loadTReviewBanner(){
   const first=pend[0];
   const many=pend.length>1;
   const main=many?`${pend.length} edited videos are ready for your review`:`Please check your edited video`;
-  const sub=many?`Watch, then Approve or request changes`:`“${esc(first.title||('Task #'+first.id))}”${first.editor_name?` · submitted by ${esc(first.editor_name)}`:''}`;
-  wrap.innerHTML=`<div class="trev-banner" onclick="tGotoReview(${first.id})">
+  // Banner click routes to the RIGHT place: a normal task -> My Tasks (review filter); a project
+  // CHAPTER -> straight to that chapter's review modal (no digging into the project section).
+  const _goFn=first.is_chapter?`tGotoChapterReview(${first.task_id},${first.chapter_id})`:`tGotoReview(${first.id})`;
+  const _ttl=first.is_chapter?`${esc(first.title||'Chapter')}${first.project_title?` · ${esc(first.project_title)}`:''}`:`“${esc(first.title||('Task #'+first.id))}”`;
+  const sub=many?`Watch, then Approve or request changes`:`${_ttl}${first.editor_name?` · submitted by ${esc(first.editor_name)}`:''}`;
+  wrap.innerHTML=`<div class="trev-banner" onclick="${_goFn}">
     <div class="tb-ic">${ic('video')}</div>
     <div class="tb-body"><div class="tb-k">Edited video ready</div><div class="tb-main">${main}</div><div class="tb-sub">${sub}</div></div>
-    <button class="tb-cta" onclick="event.stopPropagation();tGotoReview(${first.id})">${ic('play')} Review now →</button>
+    <button class="tb-cta" onclick="event.stopPropagation();${_goFn}">${ic('play')} Review now →</button>
   </div>`;
 }
 // ---- Per-teacher targets editor (individual): auto (timetable) ya manual ----
@@ -6908,9 +6912,8 @@ async function _htmlToPdfBlob(html){
   } finally { try{ f.remove(); }catch(e){} }
 }
 // blob ko phone me save: pehle native share-sheet (iOS "Save to Files"), warna <a download>.
-// DIRECT download — koi share-sheet NAHI. App wrapper (median/gonative/webtoapp...) is blob
-// <a download> ko pakad ke file ko SEEDHA phone ki storage me save karta hai + upar download
-// notification dikhata hai (bilkul portal "Save as PDF" jaisa). Hindi wahi browser-quality.
+function _isIOSDev(){ try{ var ua=navigator.userAgent||''; return /iP(hone|ad|od)/.test(ua) || (navigator.platform==='MacIntel' && (navigator.maxTouchPoints||0)>1); }catch(e){ return false; } }
+// Android/wrapper: blob ko <a download> se SEEDHA phone storage me (system Downloads + notification).
 function _savePdfBlobApp(blob, fname){
   fname=fname||'MVS.pdf';
   try{
@@ -6923,10 +6926,87 @@ function _savePdfBlobApp(blob, fname){
   }catch(e){ try{ _dlSaveBlob(blob, fname); }catch(_){ } }
   return Promise.resolve(true);
 }
+// ===== Premium DOWNLOAD overlay — progress + "kaha gaya" clarity (khaaskar iOS) =====
+function _dlOvCss(){
+  if(document.getElementById('dlov-css')) return;
+  var s=document.createElement('style'); s.id='dlov-css';
+  s.textContent=[
+    '.dlov{position:fixed;inset:0;z-index:99999;display:flex;align-items:flex-end;justify-content:center;background:rgba(15,20,25,.55);opacity:0;transition:opacity .22s;padding:0 0 env(safe-area-inset-bottom)}',
+    '.dlov.show{opacity:1}',
+    '.dlov-card{background:var(--card,#fff);width:100%;max-width:460px;border-radius:22px 22px 0 0;padding:22px 20px 26px;box-shadow:0 -14px 44px rgba(0,0,0,.3);transform:translateY(24px);transition:transform .26s;position:relative}',
+    '.dlov.show .dlov-card{transform:none}',
+    '.dlov-ic{width:58px;height:58px;border-radius:16px;margin:2px auto 12px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#e6ad4e,#c98f2c);color:#fff}',
+    '.dlov-ic svg{width:28px;height:28px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}',
+    '.dlov-ic.ok{background:linear-gradient(135deg,#16a34a,#12813c)}.dlov-ic.err{background:linear-gradient(135deg,#dc2626,#b01c1c)}',
+    '.dlov-t{text-align:center;font-weight:800;font-size:1.06rem;color:var(--text,#2b2410)}',
+    '.dlov-fn{text-align:center;font-size:.78rem;color:var(--text-muted,#8a7a4e);margin-top:3px;word-break:break-all}',
+    '.dlov-bar{height:9px;border-radius:999px;background:rgba(0,0,0,.08);margin:16px 2px 7px;overflow:hidden}',
+    '.dlov-bar i{display:block;height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#e6ad4e,#c98f2c);transition:width .3s}',
+    '.dlov-ic.ok~.dlov-bar i,.dlov-card .dlov-bar i.ok{background:linear-gradient(90deg,#16a34a,#12813c)}',
+    '.dlov-pct{text-align:center;font-size:.76rem;font-weight:700;color:var(--text-muted,#8a7a4e)}',
+    '.dlov-acts{display:flex;gap:10px;margin-top:16px}',
+    '.dlov-b{flex:1;padding:13px;border-radius:13px;font-weight:800;font-size:.9rem;border:1px solid var(--border,#e7dcc2);background:var(--card,#fff);color:var(--text,#2b2410);cursor:pointer;font-family:inherit;display:inline-flex;align-items:center;justify-content:center;gap:6px}',
+    '.dlov-b.primary{background:linear-gradient(135deg,#e6ad4e,#c98f2c);color:#fff;border:none}',
+    '.dlov-x{position:absolute;top:14px;right:14px;width:30px;height:30px;border-radius:50%;border:none;background:rgba(0,0,0,.06);color:var(--text-muted,#8a7a4e);font-size:17px;cursor:pointer;line-height:1}',
+    '.dlov-note{text-align:center;font-size:.72rem;color:var(--text-muted,#8a7a4e);margin-top:11px;line-height:1.4}',
+    'body.dark .dlov-bar{background:rgba(255,255,255,.1)}body.dark .dlov-x{background:rgba(255,255,255,.1)}'
+  ].join('');
+  document.head.appendChild(s);
+}
+function _dlOvShow(fname){
+  _dlOvCss();
+  var old=document.getElementById('dlov'); if(old){ try{old.remove();}catch(e){} }
+  var ov=document.createElement('div'); ov.id='dlov'; ov.className='dlov';
+  ov.innerHTML='<div class="dlov-card">'
+    +'<button class="dlov-x" onclick="_dlOvClose()">×</button>'
+    +'<div class="dlov-ic" id="dlov-ic"><svg viewBox="0 0 24 24"><path d="M12 3v13M7 11l5 5 5-5M5 21h14"/></svg></div>'
+    +'<div class="dlov-t" id="dlov-t">Preparing your PDF…</div>'
+    +'<div class="dlov-fn">'+esc(fname||'DPP.pdf')+'</div>'
+    +'<div class="dlov-bar"><i id="dlov-fill"></i></div>'
+    +'<div class="dlov-pct" id="dlov-pct">0%</div>'
+    +'<div class="dlov-acts" id="dlov-acts" style="display:none"></div>'
+    +'<div class="dlov-note" id="dlov-note" style="display:none"></div>'
+    +'</div>';
+  document.body.appendChild(ov);
+  requestAnimationFrame(function(){ ov.classList.add('show'); });
+  return {
+    pct:function(p,t){ p=Math.max(0,Math.min(100,p)); var fi=document.getElementById('dlov-fill'); if(fi) fi.style.width=p+'%'; var pc=document.getElementById('dlov-pct'); if(pc) pc.textContent=Math.round(p)+'%'; if(t){ var tt=document.getElementById('dlov-t'); if(tt) tt.textContent=t; } },
+    done:function(title,actsHtml,note){ this.pct(100); var t=document.getElementById('dlov-t'); if(t) t.textContent=title||'Download complete ✓'; var ic=document.getElementById('dlov-ic'); if(ic) ic.classList.add('ok'); var fi=document.getElementById('dlov-fill'); if(fi) fi.classList.add('ok'); var a=document.getElementById('dlov-acts'); if(a&&actsHtml){ a.style.display='flex'; a.innerHTML=actsHtml; } var n=document.getElementById('dlov-note'); if(n&&note){ n.style.display='block'; n.textContent=note; } },
+    fail:function(msg){ var t=document.getElementById('dlov-t'); if(t) t.textContent=msg||'Download nahi ho paya'; var ic=document.getElementById('dlov-ic'); if(ic) ic.classList.add('err'); var a=document.getElementById('dlov-acts'); if(a){ a.style.display='flex'; a.innerHTML='<button class="dlov-b primary" onclick="_dlOvClose()">Theek hai</button>'; } }
+  };
+}
+function _dlOvClose(){ var ov=document.getElementById('dlov'); if(ov){ ov.classList.remove('show'); setTimeout(function(){ try{ov.remove();}catch(e){} },260); } }
+function _dlOpenLast(){ var p=window._sLastPdf; if(!p) return; try{ pdfViewerModal(p.url,p.name,p.name); }catch(e){ try{ window.open(p.url,'_blank'); }catch(_){ } } }
+function _dlShareLast(){ var p=window._sLastPdf; if(!p||!p.blob) return;
+  try{ var f=new File([p.blob],p.name,{type:'application/pdf'}); if(navigator.share&&navigator.canShare&&navigator.canShare({files:[f]})){ navigator.share({files:[f],title:(p.name||'').replace(/\.pdf$/i,'')}).catch(function(){}); return; } }catch(e){}
+  try{ _savePdfBlobApp(p.blob,p.name); }catch(e){}
+}
+function _dlGotoDownloads(){ _dlOvClose(); try{ openDownloads(); }catch(e){} }
+// Generate PDF -> overlay progress -> platform ke hisab se save/open.
 async function _appPdfFlow(html, fname){
-  var blob=await _htmlToPdfBlob(html);
-  if(!blob || !blob.size) throw new Error('empty pdf');
-  await _savePdfBlobApp(blob, fname);
+  var ov=_dlOvShow(fname);
+  try{
+    ov.pct(12,'Preparing your PDF…');
+    await _ensureH2C();
+    ov.pct(42,'Rendering pages…');
+    var blob=await _htmlToPdfBlob(html);
+    if(!blob || !blob.size) throw new Error('empty pdf');
+    ov.pct(88,'Saving…');
+    try{ if(window._sLastPdf&&window._sLastPdf.url) URL.revokeObjectURL(window._sLastPdf.url); }catch(e){}
+    window._sLastPdf={ url:URL.createObjectURL(blob), name:fname, blob:blob };
+    if(_isIOSDev()){
+      // iOS: system download/notification possible nahi -> yahin se Open / Save karo (Hindi sahi).
+      ov.done('PDF taiyaar ✓',
+        '<button class="dlov-b primary" onclick="_dlOpenLast()">Open PDF</button><button class="dlov-b" onclick="_dlShareLast()">Save / Share</button>',
+        'Open karke PDF dekho, ya Save/Share se "Files" me save karo. Downloads section me bhi record rahega.');
+    }else{
+      // Android/wrapper: seedha phone storage me download + upar notification.
+      _savePdfBlobApp(blob, fname);
+      ov.done('Download complete ✓',
+        '<button class="dlov-b" onclick="_dlOpenLast()">Open</button><button class="dlov-b primary" onclick="_dlOvClose()">Done</button>',
+        'Phone ke Downloads / notification me mil jayegi.');
+    }
+  }catch(e){ _dlOvClose(); throw e; }
 }
 async function sDppBrowserPdf(pid,kind,med){
   try{
@@ -6972,14 +7052,12 @@ async function sDppBrowserPdf(pid,kind,med){
     }).join('');
     var _fn=(kind==='s'?'DPP-solutions':'DPP-questions')+(med?('-'+med):'')+'.pdf';
     if(typeof _isWebView==='function' && _isWebView()){
-      // APP: browser-quality (Hindi sahi) PDF ko SEEDHA phone ki storage me download karo — koi
-      // share-sheet / preview nahi. Upar download notification aayega (portal "Save as PDF" jaisa).
-      toast('PDF download ho rahi hai…');
+      // APP: browser-quality (Hindi sahi) PDF — overlay progress + platform-aware save.
+      // _appPdfFlow khud overlay dikhata hai (koi toast nahi). Fail hua to overlay band karke
+      // chupchaap browser-print par fall back (Hindi wahi, print-quality).
       try{
         await _appPdfFlow(buildPdfDoc(ex,body,withSol,false,blang,logo,{view:true,tag:'Daily Practice Paper',typeChip:'DPP'}), _fn);
-        try{ toast('PDF download ho gayi — phone ke Downloads me mil jayegi.'); }catch(e){}
       }catch(_e){
-        // html2canvas/jspdf load ya gen fail (e.g. network) -> browser-print par fall back
         _pdfTarget().write(buildPdfDoc(ex,body,withSol,false,blang,logo,{tag:'Daily Practice Paper',typeChip:'DPP'}));
       }
       try{ _dppTrack(pid,'download'); }catch(e){}
@@ -16317,6 +16395,22 @@ function tGotoReview(id){
   try{ if(typeof navTo==='function') navTo('teacher-app','vtasks'); }catch(e){}
   setTimeout(function(){ try{ if(document.getElementById('t-vtasks-content') && !document.querySelector('.vt-grid')) loadTVTasks(); }catch(e){} }, 120);
 }
+// Dashboard -> open the EXACT project chapter's review modal (parity with tGotoReview for tasks).
+// Navigates to My Tasks, waits for the project data to load, then opens that chapter's review.
+function tGotoChapterReview(tid,cid){
+  try{ _tvtView='tasks'; }catch(e){}
+  window._tvtStat='';
+  try{ if(typeof navTo==='function') navTo('teacher-app','vtasks'); }catch(e){}
+  var _tries=0;
+  (function _open(){
+    _tries++;
+    var t=(window._tvtMap||{})[tid];
+    var has=t&&(t.chapters||[]).some(function(x){return x.id===cid;});
+    if(has){ try{ tvtReviewEdit(tid,cid); }catch(e){} return; }
+    try{ if(document.getElementById('t-vtasks-content') && !document.querySelector('.vt-grid')) loadTVTasks(); }catch(e){}
+    if(_tries<=40) setTimeout(_open,180);
+  })();
+}
 // ===== VIDEO REVIEW — styles (one-time inject) =====
 function _reviewEnsureCss(){
   if(document.getElementById('mvs-review-css')) return;
@@ -17551,11 +17645,11 @@ function _vtSpecialT(sp){
         ?`Rapid revision video for every chapter — paste each chapter's link`
         :`One-shot video for every chapter — paste each chapter's link`);
     const head=`<div class="vt-os-h" style="background:linear-gradient(135deg,${_vtPjCol(t.id)[0]},${_vtPjCol(t.id)[1]})" onclick="this.parentElement.classList.toggle('open')">
-      <div><h4><span class="vt-os-kind ${t.kind}">${_vtKindLbl(t)}</span>${esc(t.subject||t.title)}</h4>
+      <div><h4><span class="vt-os-kind ${t.kind}">${_vtKindLbl(t)}</span>${esc(t.title||t.subject)}</h4>
       <div class="os-sub">${subTxt} · ${t.kind==='project'?'Final deadline':'Deadline'}: <b>${esc(t.deadline_nice||'—')}</b>${t.total?'': ' · items will auto-fill shortly'}</div>
       ${_vtOsWeek(t)}</div>
       <button class="vt-os-hbtn" onclick="vtStatusOpen(${t.id},'t',event)">${ic('history')} History</button>
-      <button class="vt-os-hbtn" onclick="event.stopPropagation();tvtProjectChat(${t.id},'${esc(t.subject||t.title||'').replace(/['\"]/g,'')}')">${ic('send')} Chat</button>
+      <button class="vt-os-hbtn" onclick="event.stopPropagation();tvtProjectChat(${t.id},'${esc(t.title||t.subject||'').replace(/['\"]/g,'')}')">${ic('send')} Chat</button>
       ${_vtOsProg(t)}</div>`;
     const body=t.total?`<div class="pj-chcards">${t.chapters.map((c,ci)=>_pjTeachCard(t,c,ci)).join('')}</div>`
       :`<div style="font-size:.78rem;color:var(--text-muted);padding:8px 4px">This subject's chapters are not in the syllabus manager / timetable yet — the list will appear here automatically once they are uploaded.</div>`;
@@ -18248,7 +18342,7 @@ function _avtSpecBody(){
   // master cascade: Project dropdown bhi teacher/class/subject se narrow ho
   const _projOpts=[].concat(..._pKinds.map(k=>((((sp||{})[k]||{}).tasks)||[])
     .filter(t=>(!_avtSpecTeacher||t.teacher===_avtSpecTeacher)&&(!_avtSpecCls||String(t.cls)===String(_avtSpecCls))&&(!_avtSpecSub||t.subject===_avtSpecSub))
-    .map(t=>({id:String(t.id),lbl:`${_avtSpecTab?'':KLBL[k]+' — '}${t.subject||t.title}${t.teacher?' ('+t.teacher+')':''}`}))));
+    .map(t=>({id:String(t.id),lbl:`${_avtSpecTab?'':KLBL[k]+' — '}${t.title||t.subject}${t.teacher?' ('+t.teacher+')':''}`}))));
   if(_avtSpecProj&&!_projOpts.some(o=>o.id===_avtSpecProj)) _avtSpecProj='';
   const inScope=k=>{ let ts=(((sp||{})[k]||{}).tasks)||[]; if(_avtSpecProj) ts=ts.filter(x=>String(x.id)===_avtSpecProj); if(_avtSpecSub) ts=ts.filter(x=>x.subject===_avtSpecSub); if(_avtSpecCls) ts=ts.filter(x=>x.cls===_avtSpecCls); if(_avtSpecTeacher) ts=ts.filter(x=>x.teacher===_avtSpecTeacher); return ts; };
   const groups=_avtSpecTab?[[_avtSpecTab,KLBL[_avtSpecTab],inScope(_avtSpecTab)]]:_knds.map(([k,l])=>[k,l,inScope(k)]);
@@ -18294,14 +18388,14 @@ function _avtSpecCard(t){
     : ('<div class="pj-chcards">'+(t.chapters||[]).map(function(c,ci){ return _pjAdminCard(t,c,ci); }).join('')+'</div>');
   return `<div class="vt-os" id="avt-os-${t.id}" data-pnew="${t.is_new?1:0}" style="border-color:${_vtPjCol(t.id)[1]}55">
     <div class="vt-os-h" style="background:linear-gradient(135deg,${_vtPjCol(t.id)[0]},${_vtPjCol(t.id)[1]})" onclick="avtSpecOpen(${t.id})">
-      <div><h4><span class="vt-os-kind ${t.kind}">${_vtKindLbl(t)}</span>${esc(t.subject||t.title)} ${t.is_new?`<span class="vt-new" id="avt-new-${t.id}">NEW</span>`:''}</h4>
+      <div><h4><span class="vt-os-kind ${t.kind}">${_vtKindLbl(t)}</span>${esc(t.title||t.subject)} ${t.is_new?`<span class="vt-new" id="avt-new-${t.id}">NEW</span>`:''}</h4>
       <div class="os-sub">${esc(t.teacher)} · ${t.kind==='project'?'Final deadline':'Deadline'}: <b>${esc(t.deadline_nice||'—')}</b>${t.project_editor_name?' · Project editor: <b>'+esc(t.project_editor_name)+'</b>':''}${t.last_link_at?' · Last update: '+esc(t.last_link_at):''}</div>
       ${_vtOsWeek(t)}</div>
       <button class="vt-os-hbtn" onclick="vtStatusOpen(${t.id},'a',event)">${ic('history')} History</button>
       <button class="vt-os-hbtn" onclick="openVTEdit(${t.id},event)">${ic('edit')} Edit</button>
-      <button class="vt-os-hbtn" onclick="event.stopPropagation();avtAssignProject(${t.id},'${esc(t.subject||t.title||'').replace(/['\"]/g,'')}')">${ic('users')} Assign Editor</button>
-      <button class="vt-os-hbtn" onclick="event.stopPropagation();avtProjectChat(${t.id},'${esc(t.subject||t.title||'').replace(/['\"]/g,'')}')">${ic('send')} Chat</button>
-      <button class="vt-os-hbtn" onclick="avtDeleteProject(${t.id},'${esc(t.subject||t.title||'').replace(/'/g,'')}',event)">${ic('trash')} Delete</button>
+      <button class="vt-os-hbtn" onclick="event.stopPropagation();avtAssignProject(${t.id},'${esc(t.title||t.subject||'').replace(/['\"]/g,'')}')">${ic('users')} Assign Editor</button>
+      <button class="vt-os-hbtn" onclick="event.stopPropagation();avtProjectChat(${t.id},'${esc(t.title||t.subject||'').replace(/['\"]/g,'')}')">${ic('send')} Chat</button>
+      <button class="vt-os-hbtn" onclick="avtDeleteProject(${t.id},'${esc(t.title||t.subject||'').replace(/'/g,'')}',event)">${ic('trash')} Delete</button>
       ${_vtOsProg(t)}</div>
     <div class="vt-os-b">${rows||`<div style="font-size:.78rem;color:var(--text-muted);padding:6px 2px">Chapters are not in the syllabus manager / timetable yet — they will auto-fill once uploaded.</div>`}</div></div>`;
 }
@@ -42811,6 +42905,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(_isPM && _heldThumb){
       b.push('<button class="'+cls+'" onclick="'+stop+'prodOpenChapter(\''+portal+'\','+cid+')" title="QC approved — ab final thumbnail ka intezaar hai. Thumbnail review/approve karo, uske baad ye apne aap Ready for YouTube ho jayega." style="opacity:.85">'+ic('clock')+' Waiting for Thumbnail</button>');
     }
+    // PM/Admin: ready_for_youtube pe TENTATIVE upload date set karo (TASK system jaisa) — set karte
+    // hi ye "Weekly Upload Schedule" section me apne aap aa jaata hai. Card pe hi, drawer dhoondhne
+    // ki zaroorat nahi.
+    if(_isPM && ch.lifecycle==='ready_for_youtube' && !_ytUrl && (ch.edit_status||'')!=='uploaded'){
+      b.push('<button class="'+cls+(ch.upload_date?'':okc)+'" onclick="'+stop+'prodChapSchedule('+cid+')">'+ic('calendar')+' '+(ch.upload_date?'Edit Upload Date':'Set Upload Date')+'</button>');
+    }
     // PM/Admin: Post YouTube URL SIRF jab chapter ACTUALLY ready_for_youtube ho (qc_status approved
     // hona kaafi nahi — thumbnail gate pass hona zaroori). Isse held/qc-pending card pe kabhi nahi aata.
     if(_isPM && ch.lifecycle==='ready_for_youtube' && !_ytUrl && (ch.edit_status||'')!=='uploaded'){
@@ -43474,15 +43574,20 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       onRemove:function(){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:0,quality_note:''}).then(function(){ prodDismiss(); toast('Rating removed'); _chapAfter(); }).catch(function(e){ toast((e&&e.message)||'Failed',true); }); }});
   };
   window.prodChapSchedule=function(cid){
-    var wi=_chWi();
-    _chModal('Set Upload Date', wi.title||'Chapter',
-      '<div class="p-field"><label>Upload date &amp; time</label><input class="p-input" id="pcsch-dt" type="datetime-local"></div>'+
-      '<div class="p-field"><label>Remarks (optional)</label><input class="p-input" id="pcsch-rm" value="'+_esc1(wi.upload_remarks||'')+'"></div>',
+    // Drawer ke andar se ya seedha CARD se — dono jagah se kaam kare. Card se aaye to work-item
+    // khaali hota hai, isliye card cache (_pjChapCache) se title/date/remarks prefill kar lo.
+    var wi=_chWi()||{}; var cc=(window._pjChapCache||{})[cid]||{};
+    var ttl=wi.title||cc.title||'Chapter';
+    var curIso=((wi.upload_date_iso||cc.upload_date_iso||'')+'').slice(0,16);
+    var rem=(wi.upload_remarks||cc.upload_remarks||'');
+    _chModal('Set Upload Date', ttl,
+      '<div class="p-field"><label>Tentative upload date &amp; time</label><input class="p-input" id="pcsch-dt" type="datetime-local"'+(curIso?(' value="'+_esc1(curIso)+'"'):'')+'></div>'+
+      '<div class="p-field"><label>Remarks (optional)</label><input class="p-input" id="pcsch-rm" value="'+_esc1(rem)+'"></div>',
       '<button class="p-btn" onclick="prodDismiss()">Cancel</button><button class="p-btn p-btn-primary" onclick="prodChapScheduleDo('+cid+')">Save</button>');
   };
   window.prodChapScheduleDo=function(cid){
     var dt=((document.getElementById('pcsch-dt')||{}).value||'').trim(); if(!dt){ toast('Pick a date & time',true); return; }
-    api(P.production.api+'/chapter-upload-schedule','POST',{chapter_id:cid,upload_date:dt,upload_remarks:((document.getElementById('pcsch-rm')||{}).value||'')}).then(function(){ prodDismiss(); toast('Upload date set \u2713'); _chapAfter(); }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
+    api(P.production.api+'/chapter-upload-schedule','POST',{chapter_id:cid,upload_date:dt,upload_remarks:((document.getElementById('pcsch-rm')||{}).value||'')}).then(function(){ prodDismiss(); toast('Upload date set \u2713'); _chapAfterAny(cid); }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
   };
 
   // ===== PREMIUM chapter Assign Editor / Assign Graphics \u2014 full parity with the normal-task flow

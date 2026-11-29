@@ -4443,6 +4443,27 @@ def prod_task_chapters(tid: int, db: Session = Depends(get_db), me=Depends(get_p
     t = _task(db, tid)
     rows = (db.query(_PVChapter).filter(_PVChapter.task_id == t.id)
             .order_by(_PVChapter.sort.asc(), _PVChapter.id.asc()).all())
+    # SELF-HEAL on read: any chapter whose QC passed AND whose thumbnail obligation is already
+    # satisfied must not stay stuck at 'Waiting for Thumbnail'. Persist the publish-gate result so
+    # the DB (not just the derived view) is corrected. Writes only when something actually changes.
+    _healed = False
+    for _c in rows:
+        try:
+            if (getattr(_c, "qc_status", "") or "") == "approved" \
+                    and (getattr(_c, "lifecycle", "") or "") == "qc_pending" \
+                    and not _chapter_publish_blocked(_c):
+                _recompute_chapter_publish(db, _c, me, note="Auto-heal: thumbnail already final")
+                _healed = True
+        except Exception:
+            pass
+    if _healed:
+        try:
+            db.commit()
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
     def _rv(c):
         rs = (getattr(c, "review_status", "") or "").strip()
         if rs in ("pending", "approved", "changes"):
@@ -4475,6 +4496,9 @@ def prod_task_chapters(tid: int, db: Session = Depends(get_db), me=Depends(get_p
                           "quality_rating": (getattr(c, "quality_rating", None)),
                           "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
                           "gfx_state": (getattr(c, "gfx_state", "") or ""),
+                          "upload_date": (c.upload_date.strftime("%d %b %Y, %I:%M %p") if getattr(c, "upload_date", None) else ""),
+                          "upload_date_iso": (c.upload_date.strftime("%Y-%m-%dT%H:%M:%S") if getattr(c, "upload_date", None) else ""),
+                          "upload_remarks": (getattr(c, "upload_remarks", "") or ""),
                           "assigned": bool(c.editor_id or c.graphics_id)} for c in rows]}
 
 
