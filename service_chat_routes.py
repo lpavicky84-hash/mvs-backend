@@ -170,6 +170,19 @@ def _collect_msgs(db, tid, since=0):
     return out, max(m.id for m in msgs)
 
 
+def _bg_run(fn):
+    """fn() ko daemon thread me chalao -> HTTP response turant return ho (reply bina delay deliver).
+    Notifications/push response ke critical path me nahi rehte."""
+    import threading
+    try:
+        threading.Thread(target=fn, daemon=True).start()
+    except Exception:
+        try:
+            fn()
+        except Exception:
+            pass
+
+
 async def _post_msg(db, t, sender_role, sender_name, message, files):
     from service_chat_models import ServiceChatMsg, ServiceChatAttachment
     text = (message or "").strip() or None
@@ -277,17 +290,26 @@ async def student_service_send(sid: int, message: str = Form(""),
     if not (message or "").strip() and not files:
         raise HTTPException(status_code=400, detail="Empty message.")
     msg = await _post_msg(db, t, "student", (current_user.name or "Student"), message, files)
-    # notify admins (best-effort, non-blocking to the response path)
-    try:
-        from admin_routes import notify_section_admins
-        notify_section_admins(db, "services", "New Services Chat message",
-                              '%s sent a message about "%s".' % (current_user.name, t.service_title or "a service"),
-                              "service_chat")
-        db.commit()
-    except Exception:
-        try: db.rollback()
-        except Exception: pass
     one, _m = _collect_msgs(db, t.id, since=msg.id - 1)
+    # notify admins OFF the response path (fresh session, background) -> student ka message bhi
+    # turant deliver ho, multiple-admin notify ka delay na ho.
+    _nm = (current_user.name or "Student")
+    _svc = (t.service_title or "a service")
+    def _job():
+        from database import SessionLocal
+        from admin_routes import notify_section_admins
+        _db = SessionLocal()
+        try:
+            notify_section_admins(_db, "services", "New Services Chat message",
+                                  '%s sent a message about "%s".' % (_nm, _svc), "service_chat")
+            _db.commit()
+        except Exception:
+            try: _db.rollback()
+            except Exception: pass
+        finally:
+            try: _db.close()
+            except Exception: pass
+    _bg_run(_job)
     return {"ok": True, "message": (one[-1] if one else None), "last_id": msg.id}
 
 
@@ -416,17 +438,26 @@ async def admin_service_send(tid: int, message: str = Form(""),
     if not (message or "").strip() and not files:
         raise HTTPException(status_code=400, detail="Empty message.")
     msg = await _post_msg(db, t, "admin", (getattr(current_user, "name", "") or "MVS Support"), message, files)
-    # notify the student (phone push notify() se khud chala jaata hai)
-    try:
-        from admin_routes import notify
-        if t.student_user_id:
-            preview = (message or "").strip() or "Sent you an attachment"
-            notify(db, t.student_user_id, "MVS Support replied", preview[:160], "service_chat")
-            db.commit()
-    except Exception:
-        try: db.rollback()
-        except Exception: pass
     one, _m = _collect_msgs(db, t.id, since=msg.id - 1)
+    # Notify the student OFF the response path (apni fresh session me, background thread) -> reply
+    # turant deliver ho, push/DB-write delay admin ko mehsoos na ho.
+    _stu_uid = t.student_user_id
+    _preview = ((message or "").strip() or "Sent you an attachment")[:160]
+    if _stu_uid:
+        def _job():
+            from database import SessionLocal
+            from admin_routes import notify
+            _db = SessionLocal()
+            try:
+                notify(_db, _stu_uid, "MVS Support replied", _preview, "service_chat")
+                _db.commit()
+            except Exception:
+                try: _db.rollback()
+                except Exception: pass
+            finally:
+                try: _db.close()
+                except Exception: pass
+        _bg_run(_job)
     return {"ok": True, "message": (one[-1] if one else None), "last_id": msg.id}
 
 

@@ -52709,7 +52709,8 @@ function _scMount(ctx){
   }
   if(comp){ comp.addEventListener('dragover',function(e){e.preventDefault();comp.classList.add('drag');}); comp.addEventListener('dragleave',function(){comp.classList.remove('drag');}); comp.addEventListener('drop',function(e){e.preventDefault();comp.classList.remove('drag');var fs=((e.dataTransfer||{}).files)||[];for(var i=0;i<fs.length;i++){_scAddPend(fs[i]);}}); }
   _scPoll(true);
-  window._scTimer=setInterval(function(){ _scPoll(false); }, 2500);
+  // snappier live feel: 1.5s poll (incoming messages jaldi dikhein; bhejne wala to optimistic hai)
+  window._scTimer=setInterval(function(){ _scPoll(false); }, 1500);
 }
 function _scClose(){ if(window._scTimer){ clearInterval(window._scTimer); window._scTimer=null; } window._scCtx=null; window._scPend=[]; }
 function _scPoll(first){
@@ -52809,6 +52810,15 @@ async function _scSend(){
       var imgJobs=[]; var fresh=_scBubble(ctx,m,imgJobs);
       if(tmp){ tmp.outerHTML=fresh; } else if(el){ el.insertAdjacentHTML('beforeend',fresh); }
       imgJobs.forEach(function(x){ _scLoadImg(ctx,x[0],x[1]); });
+      // ADMIN: chat-list ka preview/unread locally fresh rakho -> back jaane par + badge turant sahi
+      try{
+        if(ctx.role==='admin' && window._scAdmChats){
+          var _tid=parseInt(String(ctx.base).split('/').pop(),10);
+          var _cc=(window._scAdmChats.filter(function(x){return x.thread_id===_tid;})[0]);
+          if(_cc){ _cc.last_text=(txt||'Attachment'); _cc.last_sender='admin'; _cc.last_at=new Date().toISOString(); _cc.unread=0; }
+          _scAdmBadgeLocal();
+        }
+      }catch(_e){}
     } else if(tmp){ var tk=tmp.querySelector('.tick'); if(tk){ tk.textContent='✓'; tk.style.opacity='1'; } }
   }catch(e){ var t2=document.getElementById(tmpId); if(t2){ var tk2=t2.querySelector('.tick'); if(tk2){ tk2.textContent='!'; tk2.style.color='#dc2626'; tk2.style.opacity='1'; } } toast((e&&e.message)||'Could not send',true); }
 }
@@ -52879,9 +52889,20 @@ function _scAdmPaint(q){
   if(q){ var si=box.querySelector('.sc-search'); if(si){ si.focus(); si.setSelectionRange(si.value.length,si.value.length); } }
 }
 function _scAdmQ(){ var el=document.getElementById('sc-adm-q'); return el?el.value:''; }
+// badge ko network ke bina, local _scAdmChats se turant recompute karo (25s poll ka wait na ho)
+function _scAdmBadgeLocal(){
+  try{
+    var n=(window._scAdmChats||[]).reduce(function(a,c){ return a+((c.unread||0)>0?(c.unread||0):0); },0);
+    var b=document.getElementById('a-svc-chat-badge');
+    if(b){ if(n){ b.textContent=(n>99?'99+':n); b.style.display=''; b.classList.add('sc-blink'); } else { b.style.display='none'; b.classList.remove('sc-blink'); } }
+  }catch(e){}
+}
 function _scAdmOpen(tid){
   var box=document.getElementById('sc-adm'); if(!box) return;
   var c=((window._scAdmChats||[]).filter(function(x){return x.thread_id===tid;})[0])||{};
+  // INSTANT: chat kholte hi use padha hua maano -> unread turant 0, badge turant update (25s poll
+  // ka intezaar nahi). Backend GET bhi khulte hi read mark kar deta hai, to ye sync rehta hai.
+  try{ if(c){ c.unread=0; c._read=1; } _scAdmBadgeLocal(); }catch(e){}
   var right='<label class="sc-tgl" title="Turn the student’s chat on or off"><input type="checkbox" id="sc-adm-tgl" '+(c.enabled!==false?'checked':'')+' onchange="_scAdmToggle('+tid+',this.checked)"> <span id="sc-adm-tgl-l">'+(c.enabled!==false?'On':'Off')+'</span></label>';
   box.innerHTML='<div id="sc-host"></div>';
   _scMount({ role:'admin', hostId:'sc-host',
