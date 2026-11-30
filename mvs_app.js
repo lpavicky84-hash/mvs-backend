@@ -14187,7 +14187,14 @@ async function _svcTrkXfer(sid, iid){
       var d=await api('/api/admin/services');
       var list=((d&&d.services)||[]).filter(function(s){ return s.id!==sid; });
       if(!list.length){ toast('No other service to move this purchase to',true); return; }
-      opts=list.map(function(s){ return '<option value="'+s.id+'">'+esc(s.title||('Service #'+s.id))+'</option>'; }).join('');
+      // SAME naam wali services (e.g. do "TMA Service") ko alag pehchaanne ke liye class tag +
+      // session/price label me dikhao, taaki admin sahi service chun sake.
+      function _svcLbl(s){
+        var cl=(s.target_class==='10')?'Class 10':(s.target_class==='12')?'Class 12':'All classes';
+        var bits=[cl]; if(s.target_session) bits.push(s.target_session); if(s.price) bits.push('₹'+s.price);
+        return (s.title||('Service #'+s.id))+'  —  '+bits.join(' · ');
+      }
+      opts=list.map(function(s){ return '<option value="'+s.id+'">'+esc(_svcLbl(s))+'</option>'; }).join('');
     }catch(e){ toast((e&&e.message)||'Could not load services',true); return; }
     showModal('Move Purchase to Correct Service',
       '<div style="font-size:.86rem;color:var(--text-muted);margin-bottom:12px">Agar student ne galti se iss service me payment daal diya tha, use sahi service par le jao. Student ka <b>"Thank you for purchasing"</b> apne aap us service par aa jayega aur yahan se hat jayega.</div>'
