@@ -18448,6 +18448,7 @@ function _avtSpecCard(t){
       <div><h4><span class="vt-os-kind ${t.kind}">${_vtKindLbl(t)}</span>${esc(t.title||t.subject)} ${t.is_new?`<span class="vt-new" id="avt-new-${t.id}">NEW</span>`:''}</h4>
       <div class="os-sub">${esc(t.teacher)} · ${t.kind==='project'?'Final deadline':'Deadline'}: <b>${esc(t.deadline_nice||'—')}</b>${t.project_editor_name?' · Project editor: <b>'+esc(t.project_editor_name)+'</b>':''}${t.last_link_at?' · Last update: '+esc(t.last_link_at):''}</div>
       ${_vtOsWeek(t)}</div>
+      <button class="vt-os-hbtn vt-os-hbtn-live" style="background:linear-gradient(135deg,#e0b23a,#c99a2e);border-color:transparent;color:#3a2f14;font-weight:800" onclick="event.stopPropagation();prodLiveProgress(${t.id},'admin')">${ic('chart')} Live Progress</button>
       <button class="vt-os-hbtn" onclick="vtStatusOpen(${t.id},'a',event)">${ic('history')} History</button>
       <button class="vt-os-hbtn" onclick="openVTEdit(${t.id},event)">${ic('edit')} Edit</button>
       <button class="vt-os-hbtn" onclick="event.stopPropagation();avtAssignProject(${t.id},'${esc(t.title||t.subject||'').replace(/['\"]/g,'')}')">${ic('users')} Assign Editor</button>
@@ -35053,6 +35054,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
 '.ptc-btn.ptc-btn-review .rev-dot{width:8px;height:8px;border-radius:50%;background:#fff;flex:none;animation:revDot 1.3s ease-in-out infinite}',
 '@keyframes revBlink{0%,100%{box-shadow:0 0 0 0 rgba(46,158,107,.55)}50%{box-shadow:0 0 0 6px rgba(46,158,107,.12)}}',
 '@keyframes revDot{0%,100%{opacity:1}50%{opacity:.35}}',
+/* NEXT-STEP guidance: jo button PM ko abhi dabana hai wahi pulse kare (bahut saare buttons me saaf dikhe) */
+'.mvs-next-blink{position:relative;z-index:1;animation:mvsNextPulse 1.25s ease-in-out infinite !important}',
+'@keyframes mvsNextPulse{0%,100%{box-shadow:0 0 0 0 rgba(201,162,39,0)}50%{box-shadow:0 0 0 5px rgba(201,162,39,.30)}}',
 '.pt-dl.pt-dl-tog{cursor:pointer;user-select:none}',
 '.pt-dl.pt-dl-tog:hover{filter:brightness(.96)}',
 '.ptc-btn.ptc-refv-blink{background:linear-gradient(135deg,#2f80c0,#2166a0) !important;color:#fff !important;border:none !important;font-weight:800;display:inline-flex;align-items:center;gap:8px;box-shadow:0 3px 10px rgba(47,128,192,.4);animation:revBlink 1.3s ease-in-out infinite}',
@@ -41739,9 +41743,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   var _LP_STAGES=[['recording','Recording'],['pm_review','PM Review'],['approved','Approved'],['editing','Editing'],['qc','QC'],['ready','Ready'],['published','Published']];
   var _LP_PILLCOL={awaiting_creator:'#8a7d5c',changes_required:'#d1443a',pm_review:'#c99a2e',approved:'#2e9e6b',editor_assigned:'#7c4fc0',editing:'#7c4fc0',editing_paused:'#c99a2e',qc_pending:'#2a7fb8',qc_changes:'#d1443a',ready_for_youtube:'#e0a52e',uploaded:'#2e9e6b',completed:'#2e9e6b'};
   var _LP_HEALTH={on_track:['On Track','#2e9e6b'],due_soon:['Due Soon','#e0a52e'],due_today:['Due Today','#e0792e'],overdue:['Overdue','#d1443a'],published:['Published','#2e9e6b'],waiting_teacher:['Waiting Teacher','#8a7d5c'],waiting_pm_review:['Waiting PM Review','#c99a2e'],waiting_editor:['Waiting Editor','#7c4fc0'],editing:['Editing','#7c4fc0'],waiting_qc:['Waiting QC','#2a7fb8'],waiting_upload:['Waiting Upload','#e0a52e']};
-  window.prodLiveProgress=function(pid){
+  window.prodLiveProgress=function(pid,portal){
     _lpCss();
-    window._lp={pid:pid,data:null,filter:{type:'all',val:''},q:''};
+    // portal-aware: PRODUCTION se 'production', ADMIN project section se 'admin' — panel ke andar
+    // chapter card/drawer isi portal context me khulein. Endpoint (get_pm_or_admin) dono ko serve karta hai.
+    window._lp={pid:pid,portal:(portal||'production'),data:null,filter:{type:'all',val:''},q:''};
     var old=document.getElementById('prod-live'); if(old) old.remove();
     var w=document.createElement('div'); w.className='lp-wrap'; w.id='prod-live';
     w.innerHTML='<div class="lp"><div class="lp-head"><div><div class="t">Loading…</div></div><button class="lp-x" onclick="_lpClose()">×</button></div><div class="lp-body"><div class="p-load">Loading live progress…</div></div></div>';
@@ -41857,7 +41863,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     api(P.production.api+'/tasks/'+pid+'/chapters').then(function(r){
       var list=(r&&r.chapters)||[]; window._pjChapCache=window._pjChapCache||{};
       list.forEach(function(c){ window._pjChapCache[c.id]=c; });
-      if(typeof window.prodOpenChapter==='function') window.prodOpenChapter('production',cid);
+      if(typeof window.prodOpenChapter==='function') window.prodOpenChapter(((window._lp||{}).portal||'production'),cid);
     }).catch(function(){ toast('Could not open chapter',true); });
   };
   window.prodProjFlt=function(k,v){ window._prodProjFlt=window._prodProjFlt||{};
@@ -42976,12 +42982,16 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // hi ye "Weekly Upload Schedule" section me apne aap aa jaata hai. Card pe hi, drawer dhoondhne
     // ki zaroorat nahi.
     if(_isPM && ch.lifecycle==='ready_for_youtube' && !_ytUrl && (ch.edit_status||'')!=='uploaded'){
-      b.push('<button class="'+cls+(ch.upload_date?'':okc)+'" onclick="'+stop+'prodChapSchedule('+cid+')">'+ic('calendar')+' '+(ch.upload_date?'Edit Upload Date':'Set Upload Date')+'</button>');
+      // NEXT STEP guidance: QC paas hote hi agar date set nahi -> "Set Upload Date" blink kare.
+      var _upNext=(!ch.upload_date?' mvs-next-blink':'');
+      b.push('<button class="'+cls+(ch.upload_date?'':okc)+_upNext+'" onclick="'+stop+'prodChapSchedule('+cid+')">'+ic('calendar')+' '+(ch.upload_date?'Edit Upload Date':'Set Upload Date')+'</button>');
     }
     // PM/Admin: Post YouTube URL SIRF jab chapter ACTUALLY ready_for_youtube ho (qc_status approved
     // hona kaafi nahi — thumbnail gate pass hona zaroori). Isse held/qc-pending card pe kabhi nahi aata.
     if(_isPM && ch.lifecycle==='ready_for_youtube' && !_ytUrl && (ch.edit_status||'')!=='uploaded'){
-      b.push('<button class="'+cls+pric+'" onclick="'+stop+'prodChapYoutube(\''+portal+'\','+taskId+','+cid+',\''+tnm+'\')">'+ic('upload')+' Post YouTube URL</button>');
+      // NEXT STEP guidance: date set ho chuki -> ab "Post YouTube URL" blink kare (upload ke baad link).
+      var _ytNext=(ch.upload_date?' mvs-next-blink':'');
+      b.push('<button class="'+cls+pric+_ytNext+'" onclick="'+stop+'prodChapYoutube(\''+portal+'\','+taskId+','+cid+',\''+tnm+'\')">'+ic('upload')+' Post YouTube URL</button>');
     }
     if(ch.youtube_url) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.youtube_url)+'\',\'_blank\',\'noopener\')">'+ic('play')+' On YouTube</button>');
     if(ch.edited_link) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.edited_link)+'\',\'_blank\',\'noopener\')">Edited</button>');
@@ -43297,8 +43307,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(A.credit_thumbnail) add('','Credit Thumbnail','prodChapCreditThumb('+cid+')');
       if(A.qc_approve) add('p-btn-ok ptc-review-blink','<span class="rev-dot"></span>Review Edit (QC)','prodChapQc(\''+portal+'\','+tid+','+cid+')');
       if(A.rate_editor) add('',(wi.ratings&&wi.ratings.pm_editor?('Rated '+wi.ratings.pm_editor+'★'):'Rate Editor'),'prodChapRate('+cid+')');
-      if(A.schedule_upload) add('','Set Upload Date','prodChapSchedule('+cid+')');
-      if(A.post_youtube) add('p-btn-primary',''+ic('upload')+' Post YouTube URL','prodChapYoutube(\''+portal+'\','+tid+','+cid+',\''+_esc1(wi.title)+'\')');
+      // NEXT STEP guidance (drawer): date set nahi -> Set Upload Date blink; date set -> Post URL blink.
+      var _wiUp=!!(wi.upload_date||wi.upload_date_iso);
+      if(A.schedule_upload) add(_wiUp?'':'mvs-next-blink','Set Upload Date','prodChapSchedule('+cid+')');
+      if(A.post_youtube) add('p-btn-primary'+(_wiUp?' mvs-next-blink':''),''+ic('upload')+' Post YouTube URL','prodChapYoutube(\''+portal+'\','+tid+','+cid+',\''+_esc1(wi.title)+'\')');
       if(A.link_existing_youtube) add('','Link Existing YouTube','prodChapLinkYT('+cid+')');
       // PM/Admin: editor deadline change + pending extension-request approve/reject (normal task jaisa)
       if((portal==='production'||portal==='admin') && wi.editor){
@@ -43416,17 +43428,54 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     document.body.appendChild(dr);
   };
   window.prodChapQcDo=function(portal,taskId,cid,action){
+    // APPROVE: turant commit NAHI — pehle rating/confirm step dikhao. Modal band kiya to kuch na ho
+    // (approve NAHI). Ye wo bug fix karta hai jahan rating se back karne par bhi video approve ho jaati thi.
+    if(action==='approve'){ prodChapQcApproveStep(portal,taskId,cid); return; }
+    // CHANGES: pehle jaisa — note zaroori, turant editor ko wapas.
     var note=((document.getElementById('pqc-note')||{}).value||'').trim();
-    if(action==='changes' && !note){ toast('Please add a short note about the changes',true); return; }
-    api(P.production.api+'/chapter-qc','POST',{chapter_id:cid,action:action,note:note}).then(function(){
+    if(!note){ toast('Please add a short note about the changes',true); return; }
+    api(P.production.api+'/chapter-qc','POST',{chapter_id:cid,action:'changes',note:note}).then(function(){
       try{ prodDismiss(); }catch(e){}
-      toast(action==='approve'?'QC approved':'Sent back to editor for changes');
+      toast('Sent back to editor for changes');
       if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
       else { try{ prodCloseChapter(); }catch(e){} _chapRefresh(portal, taskId); }
-      // QC paas hote hi editor rating ka premium prompt — normal TASK system jaisa (pmRateModal auto-pop).
-      // One-shot/project ke chapters me ab rating PM ko turant maangi jayegi, buried button nahi.
-      if(action==='approve'){ setTimeout(function(){ try{ prodChapRate(cid); }catch(e){} }, 350); }
     }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
+  };
+  // APPROVE ka STEP 2: same modal me rating (optional) + CONFIRM. Yahan tak approval commit nahi hui.
+  window.prodChapQcApproveStep=function(portal,taskId,cid){
+    var body=document.querySelector('#prod-modal .p-modal-body');
+    var foot=document.querySelector('#prod-modal .pd-foot');
+    if(!body||!foot){ return; }
+    window._pqcStars=0;
+    body.innerHTML='<div class="pqc-rate-intro">'+ic('check')+' Edit QC pass — rate the editor (optional), phir Confirm dabao.</div>'
+      +'<div class="pqc-stars" id="pqc-stars">'+[1,2,3,4,5].map(function(n){ return '<span class="pqc-star" data-n="'+n+'" onclick="_pqcSetStar('+n+')">★</span>'; }).join('')+'</div>'
+      +'<div class="p-field" style="margin-top:12px"><label>Note for the editor (optional)</label><textarea class="p-area" id="pqc-rnote" placeholder="Editor ke liye koi feedback…"></textarea></div>'
+      +'<div class="pqc-hint">Is modal ko band karoge to approval NAHI hoga. Sirf “Confirm Approval” dabane par hi video approve hogi.</div>';
+    foot.innerHTML='<div class="p-acts"><button class="p-btn" onclick="prodChapQc(\''+portal+'\','+taskId+','+cid+')">‹ Back</button>'
+      +'<button class="p-btn" onclick="prodChapQcConfirm(\''+portal+'\','+taskId+','+cid+',false)">Skip &amp; Approve</button>'
+      +'<button class="p-btn p-btn-ok" onclick="prodChapQcConfirm(\''+portal+'\','+taskId+','+cid+',true)">'+ic('check')+' Confirm Approval</button></div>';
+  };
+  window._pqcSetStar=function(n){
+    window._pqcStars=n;
+    var ss=document.querySelectorAll('#pqc-stars .pqc-star');
+    for(var i=0;i<ss.length;i++){ var k=parseInt(ss[i].getAttribute('data-n'),10); if(k<=n) ss[i].classList.add('on'); else ss[i].classList.remove('on'); }
+  };
+  // COMMIT: approval PEHLI BAAR yahan hoti hai. withRating ho to rating bhi save.
+  window.prodChapQcConfirm=function(portal,taskId,cid,withRating){
+    var stars=withRating?(window._pqcStars||0):0;
+    var rnote=((document.getElementById('pqc-rnote')||{}).value||'').trim();
+    if(withRating && !stars){ toast('Pehle star rating choose karo, ya “Skip & Approve” dabao',true); return; }
+    var sub=document.querySelector('#prod-modal .pd-foot .p-btn-ok'); if(sub){ sub.disabled=true; sub.style.opacity='.6'; }
+    api(P.production.api+'/chapter-qc','POST',{chapter_id:cid,action:'approve',note:''}).then(function(){
+      var done=function(){
+        try{ prodDismiss(); }catch(e){}
+        toast(stars?('QC approved · rated '+stars+'★'):'QC approved ✓');
+        if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
+        else { try{ prodCloseChapter(); }catch(e){} _chapRefresh(portal, taskId); }
+      };
+      if(stars){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:stars,quality_note:rnote,quality_dims:{}}).then(done).catch(function(){ done(); }); }
+      else { done(); }
+    }).catch(function(e){ if(sub){ sub.disabled=false; sub.style.opacity='1'; } toast((e&&e.message)||'Failed',true); });
   };
   // PM/Admin posts the YouTube URL for a QC-approved chapter -> uploaded/completed
   window.prodChapYoutube=function(portal,taskId,cid,title){
@@ -43459,7 +43508,13 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       +'.pqc-watch svg{width:18px;height:18px;flex:0 0 auto}'
       +'.pqc-tv{display:flex;align-items:center;gap:7px;font-size:.84rem;font-weight:700;color:#5a5340;background:rgba(42,127,184,.1);border-radius:10px;padding:9px 12px}'
       +'.pqc-tv svg{width:16px;height:16px;flex:0 0 auto}'
-      +'.pqc-tv.ok{background:rgba(46,158,107,.14);color:#1f7a44}.pqc-tv.no{background:rgba(209,68,58,.12);color:#b91c1c}';
+      +'.pqc-tv.ok{background:rgba(46,158,107,.14);color:#1f7a44}.pqc-tv.no{background:rgba(209,68,58,.12);color:#b91c1c}'
+      +'.pqc-rate-intro{display:flex;align-items:center;gap:8px;font-size:.88rem;font-weight:800;color:#1f7a44;background:rgba(46,158,107,.12);border-radius:11px;padding:11px 13px;margin-bottom:12px}'
+      +'.pqc-rate-intro svg{width:18px;height:18px;flex:0 0 auto}'
+      +'.pqc-stars{display:flex;gap:8px;justify-content:center;font-size:2.1rem;line-height:1;margin:6px 0 2px}'
+      +'.pqc-star{cursor:pointer;color:#d9d2bf;transition:transform .12s,color .12s}'
+      +'.pqc-star:hover{transform:scale(1.12)}.pqc-star.on{color:#f2b807;text-shadow:0 2px 8px rgba(242,184,7,.45)}'
+      +'.pqc-hint{font-size:.74rem;color:var(--muted,#8a7d5c);text-align:center;margin-top:12px;line-height:1.45}';
     document.head.appendChild(s);
   }
 
