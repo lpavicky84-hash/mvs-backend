@@ -1948,6 +1948,22 @@ function _ensureNotifCss(){
   document.head.appendChild(s);
 }
 async function openNotifPanel(role){
+  // STUDENT: ek hi notification section — bell/popup/"View all" sab ISI premium PAGE ko kholein
+  // (image 1 wali), purana modal panel student ke liye kabhi na khule. Mobile(_sGo) ya desktop
+  // (sPage) dono se wahi s-page-notifications. Teacher/Admin ke liye modal jyon ka tyon.
+  if(role==='student'){
+    try{
+      if(typeof window._sGo==='function') window._sGo('notifications');
+      else if(typeof sPage==='function') sPage('notifications', null);
+    }catch(e){}
+    try{ api(notifEp('student','/notifications/read-all'),'PATCH').catch(function(){}); }catch(e){}
+    try{ _lastUnread['student']=0; }catch(e){}
+    try{ var _sb=document.getElementById('s-notif-badge'); if(_sb) _sb.style.display='none'; }catch(e){}
+    try{ _setBellUnread('student',false); }catch(e){}
+    try{ var _np=document.getElementById('notif-pop'); if(_np) _np.remove(); }catch(e){}
+    try{ refreshNotifBadge('student'); }catch(e){}
+    return;
+  }
   let list;
   try{ list=await fetchNotifs(role); }catch(e){ if(e&&e.status===401){ _authFail(); return; } list=[]; }
   _ensureNotifCss();
@@ -14098,7 +14114,9 @@ function _svcTrkCss(){
     '.svc-amt-edit{background:none;border:none;color:#b8941f;cursor:pointer;padding:2px;vertical-align:middle}.svc-amt-edit svg{width:14px;height:14px}',
     '.svc-noamt-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#e0a948;vertical-align:middle;margin-left:4px}',
     '.svc-trk-chat{background:rgba(18,140,126,.12);border:1px solid rgba(18,140,126,.3);color:#0f7a6c;cursor:pointer;padding:5px 7px;border-radius:9px;vertical-align:middle}',
-    '.svc-trk-chat:hover{background:rgba(18,140,126,.22)}.svc-trk-chat svg{width:16px;height:16px;display:block}'
+    '.svc-trk-chat:hover{background:rgba(18,140,126,.22)}.svc-trk-chat svg{width:16px;height:16px;display:block}',
+    '.svc-trk-xfer{background:rgba(30,64,120,.1);border:1px solid rgba(30,64,120,.28);color:#24406b;cursor:pointer;padding:5px 7px;border-radius:9px;vertical-align:middle}',
+    '.svc-trk-xfer:hover{background:rgba(30,64,120,.2)}.svc-trk-xfer svg{width:16px;height:16px;display:block}'
   ].join('');
   document.head.appendChild(s);
 }
@@ -14120,12 +14138,14 @@ async function _svcTrkLoad(){
     function chip(k,lbl){ return '<button class="btn btn-sm '+(window._svcTrkRange===k?'btn-primary':'btn-ghost')+'" onclick="window._svcTrkRange=\''+k+'\';_svcTrkLoad()">'+lbl+'</button>'; }
     function delBtn(iid){ return '<button class="svc-trk-del" title="Delete this record" onclick="_svcTrkDelRow('+id+','+iid+')">'+ic('trash')+'</button>'; }
     function chatBtn(stuId){ return (stuId==null?'':'<button class="svc-trk-chat" title="Open chat with this student" onclick="_svcTrkOpenChat('+id+','+stuId+')">'+ic('chat')+'</button>'); }
+    // galat service me aayi purchase ko sahi service par le jaane ka button (student ka "thank you" bhi shift ho jata hai)
+    function xferBtn(iid){ return '<button class="svc-trk-xfer" title="Move this purchase to the correct service" onclick="_svcTrkXfer('+id+','+iid+')">'+ic('refresh')+'</button>'; }
     var yesRows=(d.yes_rows||[]).map(function(r){
       var paid=(r.amount && r.amount>0);
       var amtCell = paid
         ? '<span class="svc-paid-tag">'+ic('check')+' Paid ₹'+r.amount+'</span> <button class="svc-amt-edit" title="Edit amount" onclick="_svcSetAmount('+id+','+r.id+','+(r.amount||0)+')">'+ic('edit')+'</button>'
         : '<button class="svc-amt-add" onclick="_svcSetAmount('+id+','+r.id+',0)">'+ic('plus')+' Set amount</button>';
-      return '<tr class="'+(paid?'row-paid':'row-unpaid')+'"><td data-label="Name">'+esc(r.name||'—')+(paid?'':' <span class="svc-noamt-dot" title="Amount not entered yet"></span>')+'</td><td data-label="Phone">'+esc(r.phone||'—')+'</td><td data-label="Class">'+esc(r['class']||'—')+'</td><td data-label="Amount">'+amtCell+'</td><td data-label="Screenshot">'+(r.has_screenshot?('<a href="#" onclick="_svcViewShot('+id+','+r.id+');return false" style="color:#b8941f;font-weight:700">View</a>'):'—')+'</td><td data-label="Time" style="color:var(--text-muted);white-space:nowrap">'+esc(r.time||'')+'</td><td data-label="" style="text-align:center;white-space:nowrap">'+chatBtn(r.student_id)+' '+delBtn(r.id)+'</td></tr>';
+      return '<tr class="'+(paid?'row-paid':'row-unpaid')+'"><td data-label="Name">'+esc(r.name||'—')+(paid?'':' <span class="svc-noamt-dot" title="Amount not entered yet"></span>')+'</td><td data-label="Phone">'+esc(r.phone||'—')+'</td><td data-label="Class">'+esc(r['class']||'—')+'</td><td data-label="Amount">'+amtCell+'</td><td data-label="Screenshot">'+(r.has_screenshot?('<a href="#" onclick="_svcViewShot('+id+','+r.id+');return false" style="color:#b8941f;font-weight:700">View</a>'):'—')+'</td><td data-label="Time" style="color:var(--text-muted);white-space:nowrap">'+esc(r.time||'')+'</td><td data-label="" style="text-align:center;white-space:nowrap">'+chatBtn(r.student_id)+' '+xferBtn(r.id)+' '+delBtn(r.id)+'</td></tr>';
     }).join('')||'<tr><td colspan="7" style="text-align:center;color:var(--text-muted);padding:12px">No purchases in this range.</td></tr>';
     var noRows=(d.no_rows||[]).map(function(r){
       return '<tr><td data-label="Name">'+esc(r.name||'—')+'</td><td data-label="Phone">'+esc(r.phone||'—')+'</td><td data-label="Class">'+esc(r['class']||'—')+'</td><td data-label="Time" style="color:var(--text-muted);white-space:nowrap">'+esc(r.time||'')+'</td><td data-label="" style="text-align:center">'+delBtn(r.id)+'</td></tr>';
@@ -14155,6 +14175,36 @@ async function _svcTrkDelRow(sid, iid){
   if(!confirm('Delete this record? This cannot be undone.')) return;
   try{ await api('/api/admin/services/'+sid+'/interaction/'+iid,'DELETE'); toast('Record deleted.'); _svcTrkLoad(); loadAServices(); }
   catch(e){ toast((e&&e.message)||'Delete failed',true); }
+}
+// Galat service me aayi purchase ko SAHI service par le jao. Target service chuno -> move.
+// Student ka "Thank you for purchasing" apne aap sahi service par shift ho jata hai.
+async function _svcTrkXfer(sid, iid){
+  var picker=document.getElementById('xfer-target');
+  if(!picker){
+    // pehli baar: services list laakar premium picker modal kholo
+    var opts='';
+    try{
+      var d=await api('/api/admin/services');
+      var list=((d&&d.services)||[]).filter(function(s){ return s.id!==sid; });
+      if(!list.length){ toast('No other service to move this purchase to',true); return; }
+      opts=list.map(function(s){ return '<option value="'+s.id+'">'+esc(s.title||('Service #'+s.id))+'</option>'; }).join('');
+    }catch(e){ toast((e&&e.message)||'Could not load services',true); return; }
+    showModal('Move Purchase to Correct Service',
+      '<div style="font-size:.86rem;color:var(--text-muted);margin-bottom:12px">Agar student ne galti se iss service me payment daal diya tha, use sahi service par le jao. Student ka <b>"Thank you for purchasing"</b> apne aap us service par aa jayega aur yahan se hat jayega.</div>'
+      +'<div class="form-group"><label>Correct service</label><select class="form-control" id="xfer-target">'+opts+'</select></div>',
+      '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="_svcTrkXferDo('+sid+','+iid+')">'+ic('refresh')+' Move Purchase</button>');
+    return;
+  }
+}
+async function _svcTrkXferDo(sid, iid){
+  var sel=document.getElementById('xfer-target'); var tgt=sel?parseInt(sel.value,10):0;
+  if(!tgt){ toast('Pick the correct service',true); return; }
+  try{
+    var r=await api('/api/admin/services/'+sid+'/interaction/'+iid+'/transfer','POST',{target_service_id:tgt});
+    closeModal();
+    toast('Purchase moved to "'+(((r&&r.moved_to)||{}).title||'service')+'"'+((r&&r.merged)?' (merged with existing record)':'')+' ✓');
+    _svcTrkLoad(); loadAServices();
+  }catch(e){ toast((e&&e.message)||'Transfer failed',true); }
 }
 function _svcTrkOpenChat(sid, stuId){
   // Tracker se shortcut: is student ki Services Chat seedha khol do.
@@ -28941,16 +28991,26 @@ function _clsNotifCss(){
 }
 function _clsNotifCard(n,_da){
   var live=(n.notif_type==='class_live');
-  var subj=String(n.title||'').split(':').slice(1).join(':').trim()||String(n.title||'Class');
+  // subject robustly nikaalo: "LIVE now: English" / "Starting soon: English" -> "English".
+  // title me colon na ho to pura title; wo bhi na ho to message ka pehla tukda; warna "Class".
+  var t=String(n.title||'').trim();
+  var subj=t.indexOf(':')>=0?t.split(':').slice(1).join(':').trim():t;
+  if(!subj) subj=(String(n.message||'').split(/[.—\-]/)[0]||'').trim();
+  if(!subj) subj='Class';
   var ini=((subj.trim()[0])||'C').toUpperCase();
   var tag=live?'<span class="cn-tag"><i></i>LIVE NOW</span>':'<span class="cn-tag"><i></i>STARTING SOON</span>';
   var badge=live?'LIVE':'SOON';
   var av=n.image_url?('<div class="cn-av" data-nimg="'+esc(n.image_url)+'">'+esc(ini)+'</div>'):('<div class="cn-av">'+esc(ini)+'</div>');
-  return '<div class="doubt-card notif-click clsnotif '+(live?'cn-live':'cn-soon')+'" '+_da+' style="cursor:pointer" onclick="_notifItemClick(event,this)" title="Tap to open Today\'s Classes">'
-    +'<div class="cn-wrap"><div class="cn-avwrap">'+av+'<span class="cn-badge">'+badge+'</span></div>'
-    +'<div class="cn-main"><div class="cn-top">'+tag+'<small class="cn-time">'+_istFmt(n.created_at)+'</small></div>'
-    +'<div class="cn-sub">'+esc(subj)+'</div>'
-    +'<div class="cn-msg">'+_msgHtml(n.message)+'</div></div></div></div>';
+  // INLINE critical styles -> premium look kabhi na toote (CSS conflict / injection-order / stale
+  // deploy se bhi safe). White text hamesha gradient par dikhe; _clsNotifCss sirf polish deta hai.
+  var grad=live?'linear-gradient(150deg,#2b0b1c,#9c1c48 82%)':'linear-gradient(150deg,#1b2d49,#243e63 72%)';
+  var cs='background:'+grad+';color:#fff;border:none;border-left:none;border-radius:16px;overflow:hidden;box-shadow:0 14px 30px -16px rgba(0,0,0,.5);cursor:pointer;padding:0';
+  return '<div class="doubt-card notif-click clsnotif '+(live?'cn-live':'cn-soon')+'" '+_da+' style="'+cs+'" onclick="_notifItemClick(event,this)" title="Tap to open Today\'s Classes">'
+    +'<div class="cn-wrap" style="display:flex;gap:13px;align-items:center;padding:14px 15px">'
+    +'<div class="cn-avwrap" style="position:relative;flex:0 0 auto">'+av+'<span class="cn-badge">'+badge+'</span></div>'
+    +'<div class="cn-main" style="min-width:0;flex:1;color:#fff"><div class="cn-top">'+tag+'<small class="cn-time">'+_istFmt(n.created_at)+'</small></div>'
+    +'<div class="cn-sub" style="color:#fff">'+esc(subj)+'</div>'
+    +'<div class="cn-msg" style="color:rgba(255,255,255,.85)">'+_msgHtml(n.message)+'</div></div></div></div>';
 }
 async function loadNotif(path,elId){
   const el=document.getElementById(elId);

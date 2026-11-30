@@ -12726,6 +12726,91 @@ def admin_services_delete_interaction(sid: int, iid: int, db: Session = Depends(
     return {"deleted": True}
 
 
+@router.post("/services/{sid}/interaction/{iid}/transfer")
+def admin_services_transfer_interaction(sid: int, iid: int, payload: dict = Body(...),
+                                        db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Galat service me aa gayi purchase ko SAHI service par le jao. Student ki "Thank you for
+    purchasing" apne aap service_id ke hisaab se sahi service par shift ho jati hai (purani se hat
+    jati hai). Agar us student ki target service par pehle se interaction hai -> MERGE (purchase +
+    payment data target par aa jata hai, source record hata diya jata hai) taaki duplicate na bane."""
+    from models import MVSServiceInteraction as MI, MVSService, StudentProfile
+    r = db.query(MI).filter(MI.id == iid, MI.service_id == sid).first()
+    if not r:
+        raise HTTPException(404, "Record not found")
+    try:
+        tgt = int(payload.get("target_service_id") or 0)
+    except Exception:
+        tgt = 0
+    if not tgt:
+        raise HTTPException(400, "Pick the correct service to move this purchase to")
+    if tgt == sid:
+        raise HTTPException(400, "This purchase is already under that service")
+    target = db.query(MVSService).filter(MVSService.id == tgt).first()
+    if not target:
+        raise HTTPException(404, "Target service not found")
+
+    _stu_id = r.student_id
+    existing = None
+    if _stu_id:
+        existing = db.query(MI).filter(MI.service_id == tgt, MI.student_id == _stu_id,
+                                       MI.id != r.id).first()
+    if existing:
+        # MERGE: purchase/payment info source -> target (purchase jeet'ta hai), source delete.
+        if (r.response or "") and (r.response != "no" or not (existing.response or "")):
+            existing.response = r.response
+        if r.amount is not None:
+            existing.amount = r.amount
+        if r.screenshot:
+            existing.screenshot = r.screenshot
+        if r.responded_at:
+            existing.responded_at = r.responded_at
+        if r.clicked_at and not existing.clicked_at:
+            existing.clicked_at = r.clicked_at
+        existing.student_name = existing.student_name or r.student_name
+        existing.student_phone = existing.student_phone or r.student_phone
+        existing.student_class = existing.student_class or r.student_class
+        db.delete(r)
+        kept = existing
+    else:
+        r.service_id = tgt
+        kept = r
+
+    # Service chat thread (agar source par hai) ko bhi target par le jao -> history follow kare.
+    try:
+        from service_chat_models import ServiceChatThread
+        th = db.query(ServiceChatThread).filter(
+            ServiceChatThread.service_id == sid,
+            ServiceChatThread.student_id == _stu_id).first()
+        if th:
+            dup = db.query(ServiceChatThread).filter(
+                ServiceChatThread.service_id == tgt,
+                ServiceChatThread.student_id == _stu_id).first()
+            if not dup:
+                th.service_id = tgt
+                th.service_title = target.title or th.service_title
+    except Exception:
+        pass
+
+    db.commit()
+
+    # Student ko premium notification -> pata chale ki purchase sahi service par shift ho gaya.
+    try:
+        if _stu_id:
+            sp = db.query(StudentProfile).filter(StudentProfile.id == _stu_id).first()
+            if sp and getattr(sp, "user_id", None):
+                notify(db, sp.user_id,
+                       "Purchase updated: %s" % (target.title or "Service"),
+                       "Your purchase has been moved to “%s”. Aapki “Thank you for "
+                       "purchasing” ab isi service par dikhegi." % (target.title or "this service"),
+                       "service")
+                db.commit()
+    except Exception:
+        pass
+
+    return {"ok": True, "moved_to": {"id": target.id, "title": target.title or ""},
+            "merged": bool(existing)}
+
+
 @router.get("/services/{sid}/chat-thread/{student_id}")
 def admin_service_chat_thread(sid: int, student_id: int,
                               db: Session = Depends(get_db), _=Depends(get_admin)):
