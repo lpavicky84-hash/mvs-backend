@@ -4052,7 +4052,7 @@ async function loadTReviewBanner(){
 const TT_ACTS=[['classes','Classes'],['dpp','DPP'],['videos','Videos'],['shorts','Shorts'],['live','YouTube Live'],['tests','Weekly Tests']];
 let _ttCur=null;
 async function openTeacherTargets(){
-  _ensurePsCss();
+  _ensurePfModalCss();
   let teachers=[];
   try{ const b=await api('/api/admin/perf-scores'); teachers=(b.results||[]).map(r=>({id:r.teacher_id,name:r.name,photo:r.photo||'',subjects:r.subjects||[]})); }catch(e){}
   window._ttTeachers={}; teachers.forEach(t=>{ window._ttTeachers[t.id]=t; });
@@ -4087,23 +4087,40 @@ function _ttRender(){
   const chapters=a.chapters||0, classes=a.classes||0, dppMin=a.dpp_min||0, dppMax=a.dpp_max||classes||0;
   const _ti=(window._ttTeachers||{})[c.tid]||{};
   const _ini=esc((c.name||'?').slice(0,1).toUpperCase());
-  const _av=_ti.photo?`<img loading="lazy" src="${_ti.photo}" class="ttp-av-img">`:`<div class="ttp-av">${_ini}</div>`;
-  const header=`<div class="ttp-teacher">${_av}<div><div class="ttp-tname">${esc(c.name||'')}</div><div class="ttp-tsubs">${(c.subjects||[]).map(x=>`<span class="ttp-subchip">${esc(x)}</span>`).join('')||'<span class="pfb-muted">No subjects</span>'}</div></div></div>`;
+  const _avBase='width:48px;height:48px;border-radius:50%;flex-shrink:0;object-fit:cover';
+  const _av=_ti.photo?`<img loading="lazy" src="${_ti.photo}" class="ttp-av-img" style="${_avBase}">`:`<div class="ttp-av" style="${_avBase};display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#d9b64e,#b8941f);color:#241a05;font-weight:800;font-size:1.2rem">${_ini}</div>`;
+  const _chip_S='font-size:.64rem;font-weight:700;padding:2px 8px;border-radius:99px;background:rgba(255,255,255,.14);color:#f3ead2';
+  const header=`<div class="ttp-teacher" style="display:flex;align-items:center;gap:13px;padding:14px 16px;background:linear-gradient(135deg,#1f1d1a,#2a2414);border-radius:14px;margin-bottom:14px">${_av}<div style="min-width:0"><div class="ttp-tname" style="font-size:1rem;font-weight:800;color:#fff">${esc(c.name||'')}</div><div class="ttp-tsubs" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:5px">${(c.subjects||[]).map(x=>`<span class="ttp-subchip" style="${_chip_S}">${esc(x)}</span>`).join('')||'<span class="pfb-muted" style="color:#b9b095;font-size:.7rem">No subjects</span>'}</div></div></div>`;
   // source dropdown
-  const srcSel=`<div class="ttp-src"><label>Target source</label>
-    <select class="ttp-select" onchange="_ttSrc(this.value)">
+  const _ssLbl_S='display:block;font-size:.72rem;font-weight:800;color:var(--text-muted,#6b7280);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px';
+  const _sel_S='width:100%;box-sizing:border-box;padding:11px 13px;font-size:.95rem;font-weight:700;color:var(--text,#1f2430);border:1.5px solid #e2d6b6;border-radius:11px;background:var(--surface,#fff);cursor:pointer';
+  const srcSel=`<div class="ttp-src" style="margin-bottom:14px"><label style="${_ssLbl_S}">Target source</label>
+    <select class="ttp-select" style="${_sel_S}" onchange="_ttSrc(this.value)">
       <option value="auto" ${c.src==='auto'?'selected':''}>Timetable set hai — auto fetch (classes/dpp/tests)</option>
       <option value="manual" ${c.src==='manual'?'selected':''}>No timetable — I will set it manually</option>
     </select></div>`;
+  // BULLETPROOF inline styles (injected CSS par bharosa nahi) — har cell card, grid, inputs.
+  const _CELL_S='display:flex;flex-direction:column;gap:5px;background:var(--card,#fff);border:1px solid var(--border,#ece1c6);border-radius:12px;padding:11px 12px;min-width:0';
+  const _CELLA_S='display:flex;flex-direction:column;gap:5px;background:linear-gradient(135deg,#fffdf7,#f6f0df);border:1px solid #ece1c6;border-radius:12px;padding:11px 12px;min-width:0';
+  const _CLBL_S='font-size:.74rem;font-weight:800;color:var(--text,#1f2430);display:block';
+  const _CIN_S='width:100%;box-sizing:border-box;padding:8px 10px;font-size:.95rem;font-weight:700;border:1.5px solid var(--border,#e2d6b6);border-radius:9px;background:var(--surface,#fff)';
+  const _CHINT_S='font-size:.68rem;color:var(--text-muted,#6b7280)';
+  const _CBADGE_S='font-size:.56rem;font-weight:800;padding:1px 7px;border-radius:99px;background:var(--primary-50,#f3ead2);color:#6b550b';
+  const _CVAL_S='font-size:1.1rem;font-weight:800;color:var(--text,#1f2430)';
+  const _SUM_S='display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:linear-gradient(135deg,#fffdf7,#faf4e3);border:1px solid #ece1c6;border-radius:12px;padding:11px 14px;margin-bottom:16px;font-size:.84rem;color:#5c4a0a';
+  const _MODE_S='font-size:.66rem;font-weight:800;padding:3px 10px;border-radius:99px;background:var(--primary-50,#f3ead2);color:#6b550b';
+  const _GRID_S='display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:12px 14px';
+  const _NOTE_S='font-size:.74rem;color:var(--text-muted,#6b7280);background:var(--primary-50,#f3ead2);border-radius:9px;padding:9px 12px;margin-top:14px;line-height:1.5';
+  const _ACT_S='display:flex;gap:9px;flex-wrap:wrap;margin-top:14px';
   const cell=(k,label,hint,minv)=>{ const v=(base[k]!=null?base[k]:0);
-    return `<div class="ttp-cell"><label>${esc(label)}</label>
-      <input type="number" min="${minv||0}" class="input tt-in" data-k="${k}" data-min="${minv||0}" value="${v}" oninput="_ttClamp(this)">
-      ${hint?`<div class="ttp-hint">${hint}</div>`:''}</div>`; };
-  const acell=(label,val,hint)=>`<div class="ttp-cell auto"><label>${esc(label)} <span class="ttp-autobadge">AUTO</span></label>
-      <div class="ttp-autoval">${val}</div><div class="ttp-hint">${hint}</div></div>`;
+    return `<div class="ttp-cell" style="${_CELL_S}"><label style="${_CLBL_S}">${esc(label)}</label>
+      <input type="number" min="${minv||0}" class="input tt-in" style="${_CIN_S}" data-k="${k}" data-min="${minv||0}" value="${v}" oninput="_ttClamp(this)">
+      ${hint?`<div class="ttp-hint" style="${_CHINT_S}">${hint}</div>`:''}</div>`; };
+  const acell=(label,val,hint)=>`<div class="ttp-cell auto" style="${_CELLA_S}"><label style="${_CLBL_S}">${esc(label)} <span class="ttp-autobadge" style="${_CBADGE_S}">AUTO</span></label>
+      <div class="ttp-autoval" style="${_CVAL_S}">${val}</div><div class="ttp-hint" style="${_CHINT_S}">${hint}</div></div>`;
   let cells, summary, note, periodUI='';
   if(c.src==='auto'){
-    summary=`<div class="ttp-summary">${ic('calendar')||''} <span>This month (timetable): <b>${chapters}</b> chapter${chapters===1?'':'s'} across <b>${classes}</b> class${classes===1?'':'es'}</span><span class="ttp-mode">Auto</span></div>`;
+    summary=`<div class="ttp-summary" style="${_SUM_S}">${ic('calendar')||''} <span>This month (timetable): <b>${chapters}</b> chapter${chapters===1?'':'s'} across <b>${classes}</b> class${classes===1?'':'es'}</span><span class="ttp-mode" style="${_MODE_S}">Auto</span></div>`;
     cells=[acell('Classes',classes,`timetable auto`),acell('DPP',dppMin,`auto = chapters ${dppMin}`),
       cell('videos','Videos',`assigned: ${a.videos||0}`,0),cell('shorts','Shorts',`assigned: ${a.shorts||0}`,0),
       cell('live','YouTube Live',`assigned: ${a.live||0}`,0),cell('tests','Weekly Tests',`auto/weekly-2`,0)].join('');
@@ -4113,16 +4130,16 @@ function _ttRender(){
     periodUI=`<div class="ttp-period">
       <div class="ttp-seg"><button class="${c.period==='monthly'?'on':''}" onclick="_ttPeriod('monthly')">Monthly</button><button class="${c.period==='session'?'on':''}" onclick="_ttPeriod('session')">Session</button></div>
       ${c.period==='session'?`<div class="ttp-dates"><div><label>Start</label><input type="date" id="tt-ss" class="input" value="${c.ss||''}"></div><div><label>End</label><input type="date" id="tt-se" class="input" value="${c.se||''}"></div></div>`:'<div class="ttp-hint" style="margin-top:6px">Monthly = is mahine ka target.</div>'}</div>`;
-    summary=`<div class="ttp-summary">${ic('edit')||''} <span>Manual targets — for those without a timetable. ${c.period==='session'?'Measured over the session date range.':'Monthly.'}</span><span class="ttp-mode">Manual</span></div>`;
+    summary=`<div class="ttp-summary" style="${_SUM_S}">${ic('edit')||''} <span>Manual targets — for those without a timetable. ${c.period==='session'?'Measured over the session date range.':'Monthly.'}</span><span class="ttp-mode" style="${_MODE_S}">Manual</span></div>`;
     cells=[cell('classes','Classes',`total for period`,0),cell('dpp','DPP',`total`,0),
       cell('videos','Videos',``,0),cell('shorts','Shorts',``,0),
       cell('live','YouTube Live',``,0),cell('tests','Weekly Tests',``,0)].join('');
     note=`Manual mode: saare targets khud set karo. Session me start–end date ke beech ka total target.`;
   }
-  box.innerHTML=header+srcSel+periodUI+summary+`<div class="ttp-grid">${cells}</div>
-    <div class="ttp-note">${note}</div>
+  box.innerHTML=header+srcSel+periodUI+summary+`<div class="ttp-grid" style="${_GRID_S}">${cells}</div>
+    <div class="ttp-note" style="${_NOTE_S}">${note}</div>
     ${_ttProjectBlock(c)}
-    <div class="tt-actions">
+    <div class="tt-actions" style="${_ACT_S}">
       ${c.src==='auto'?`<button class="btn btn-secondary btn-sm" onclick="ttAutoFill()">${ic('calendar')||''} Auto-fill from Timetable</button>`:''}
       <button class="btn btn-primary btn-sm" onclick="saveTeacherTargets()">Save targets</button>
     </div>`;
@@ -4134,20 +4151,29 @@ function _ttProjectBlock(c){
   const stat = n>0
     ? `This month: <b>${n}</b> project${n===1?'':'s'}${pct!=null?` · avg <b>${pct}%</b>`:''}`
     : `This month: <b>no projects</b> assigned to this teacher`;
-  const stateLbl = hid
-    ? `<span class="ttpr-state off">Hidden — not counted this month</span>`
-    : `<span class="ttpr-state on">Shown — counted in performance</span>`;
-  return `<div class="ttpr ${hid?'is-hidden':''}">
-    <div class="ttpr-ic">${ic('folder')||ic('clipboard')||'📁'}</div>
-    <div class="ttpr-body">
-      <div class="ttpr-top"><div class="ttpr-title">Projects in performance</div>${stateLbl}</div>
-      <div class="ttpr-stat">${stat}</div>
-      <div class="ttpr-hint">${hid
+  // BULLETPROOF inline (injected CSS par bharosa nahi) — card, icon, toggle switch sab inline.
+  const wrapS='display:flex;align-items:flex-start;gap:13px;margin-top:16px;padding:15px 16px;border-radius:16px;border:1px solid '
+    +(hid?'#d9dde4':'#e2d6b6')+';background:'+(hid?'linear-gradient(135deg,#f6f6f8,#eef0f3)':'linear-gradient(135deg,#fffdf7,#f8f1df)')+'';
+  const icS='flex-shrink:0;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:'
+    +(hid?'linear-gradient(135deg,#aab2c0,#8a93a3);color:#fff':'linear-gradient(135deg,#e2b552,#b8941f);color:#241a05')+'';
+  const stS='font-size:.6rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;padding:2px 9px;border-radius:99px;'
+    +(hid?'background:rgba(100,116,139,.18);color:#475569':'background:rgba(16,163,74,.15);color:#15803d');
+  const swS='flex-shrink:0;position:relative;width:50px;height:28px;border-radius:99px;border:none;cursor:pointer;padding:0;margin-top:2px;background:'
+    +(hid?'#c3c9d2':'linear-gradient(135deg,#c9a227,#8a6d10)');
+  const knobS='position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.25);transition:transform .2s;'
+    +(hid?'':'transform:translateX(22px)');
+  const stateLbl = `<span class="ttpr-state ${hid?'off':'on'}" style="${stS}">${hid?'Hidden — not counted this month':'Shown — counted in performance'}</span>`;
+  return `<div class="ttpr ${hid?'is-hidden':''}" style="${wrapS}">
+    <div class="ttpr-ic" style="${icS}">${ic('folder')||ic('clipboard')||'📁'}</div>
+    <div class="ttpr-body" style="flex:1;min-width:0">
+      <div class="ttpr-top" style="display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:3px"><div class="ttpr-title" style="font-size:.95rem;font-weight:800;color:var(--text,#1f2430)">Projects in performance</div>${stateLbl}</div>
+      <div class="ttpr-stat" style="font-size:.82rem;color:var(--text,#1f2430);margin-bottom:5px">${stat}</div>
+      <div class="ttpr-hint" style="font-size:.72rem;color:var(--text-muted,#6b7280);line-height:1.45">${hid
         ? 'Projects component is month ki performance aur payout dono se nikaal diya gaya hai. Iska weight baaki components me redistribute ho jaata hai — teacher ko na reward na penalty.'
         : 'Agar is month is teacher ka project count nahi karna (assign hi nahi kiya / adhoora chhor diya), to hide kar do. Projects component performance se hat jaayega aur uska weight baaki components me chala jaayega (koi penalty nahi).'}</div>
     </div>
-    <button class="ttpr-sw ${hid?'off':'on'}" role="switch" aria-checked="${hid?'false':'true'}" aria-label="Projects shown/hidden" onclick="_ttToggleProjectHide(${hid?'false':'true'})">
-      <span class="ttpr-knob"></span></button>
+    <button class="ttpr-sw ${hid?'off':'on'}" style="${swS}" role="switch" aria-checked="${hid?'false':'true'}" aria-label="Projects shown/hidden" onclick="_ttToggleProjectHide(${hid?'false':'true'})">
+      <span class="ttpr-knob" style="${knobS}"></span></button>
   </div>`;
 }
 async function _ttToggleProjectHide(hide){
@@ -4228,7 +4254,7 @@ async function openPerfSettings(){
   let d;
   try{ d=await api('/api/admin/perf-settings'); }
   catch(e){ toast(e.message||'Could not load settings',true); return; }
-  _ensurePsCss();
+  _ensurePfModalCss();
   const cfg=d.config||{};
   // BULLETPROOF: layout ke critical styles INLINE elements par (sirf injected/cached CSS par
   // bharosa nahi) — isse label HAMESHA input ke upar stack hota hai (inline-flow tootna band),
@@ -4290,9 +4316,14 @@ async function resetPerfSettings(){
   try{ await api('/api/admin/perf-settings','POST',{reset:true}); toast('Reset to defaults.'); closeModal(); openPerfSettings(); }
   catch(e){ toast(e.message||'Reset failed',true); }
 }
-function _ensurePsCss(){
-  if(document.getElementById('ps-css')) return;
-  var st=document.createElement('style'); st.id='ps-css';
+// Perf Settings + Per-Teacher Targets modal CSS. NOTE: isko UNIQUE naam/id diya gaya hai —
+// pehle ye bhi '_ensurePsCss' tha jo aage (openPublicStat wale chart CSS) se collide ho jaata
+// tha (same function name -> baad wali declaration jeet jaati, ye wali DEAD ho jaati), isliye
+// modal ki saari CSS (.ps-grid/.ps-row/.ttp-*/.ttpr-*) kabhi load hi nahi hoti thi -> modal
+// plain text dikhta tha. Ab alag naam + alag id 'tt-css', aur हर baar refresh (stale na rahe).
+function _ensurePfModalCss(){
+  try{ var old=document.getElementById('tt-css'); if(old) old.remove(); }catch(e){}
+  var st=document.createElement('style'); st.id='tt-css';
   st.textContent=[
     '.ps-wrap{max-width:100%}',
     '.ps-intro{font-size:.82rem;line-height:1.5;color:var(--text-muted);background:var(--primary-50);border-radius:12px;padding:12px 14px;margin-bottom:16px}',
