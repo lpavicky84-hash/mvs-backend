@@ -2916,20 +2916,31 @@ function startLiveCountdown(entries){
   function render(){
  const now=new Date(); const {live,next}=pick();
  if(live){
- banner.style.display='flex'; banner.className='live-banner now'; banner.style.background='';
- // TEST slot: "Join Class" NAHI. Teacher ne test upload kar diya (timetable se linked/matched ->
- // test_id) to "Start Test" (click -> seedha us test pe). Warna "Waiting for teacher upload".
+ banner.style.display='flex';
+ // TEST slot: "Join Class" NAHI.
+ //  - Teacher ne test upload kar diya (timetable se linked/matched -> test_id) => "TEST LIVE"
+ //    (red live banner) + "Start Test" (click -> seedha us test pe).
+ //  - Abhi upload nahi hua => "TEST PENDING" (red live NAHI — thoda warm/amber look) +
+ //    "Waiting for teacher upload" (click -> premium popup). Upload hote hi next refresh pe
+ //    apne-aap "TEST LIVE" + Start Test ho jaata hai.
  const _bTest=!!(live.is_test||(live.type||'')==='test'||/test|exam/i.test(live.chapter||''));
- let _bAct;
- if(_bTest){
-   _bAct=live.test_id
-     ? `<button class="btn btn-primary btn-sm lb-join lb-starttest" onclick="sStartTestFromTT('${encodeURIComponent(live.subject||'')}',${live.test_id})">${ic('edit')||ic('play')} Start Test</button>`
-     : `<span class="lb-waitup">${ic('clock')||''} Waiting for teacher upload</span>`;
+ const _bUpl=!!live.test_id;
+ let _bAct, _bTag;
+ if(_bTest && !_bUpl){
+   banner.className='live-banner'; banner.style.background='linear-gradient(135deg,#7c4d12,#a56c18)';
+   _bTag=`<span class="lb-tag">${ic('clock')||''} Test Pending</span>`;
+   _bAct=`<button class="lb-waitup" onclick="sWaitTestPopup()">${ic('clock')||''} Waiting for teacher upload</button>`;
  } else {
-   _bAct=live.youtube_link?_ytBtn(live.youtube_link,true):`<button class="btn btn-primary btn-sm lb-join" onclick="openMVC()">${ic('play')} Join Class</button>`;
+   banner.className='live-banner now'; banner.style.background='';
+   if(_bTest){
+     _bTag=`<span class="lb-tag"><span class="live-dot"></span>Test Live</span>`;
+     _bAct=`<button class="btn btn-primary btn-sm lb-join lb-starttest" onclick="sStartTestFromTT('${encodeURIComponent(live.subject||'')}',${live.test_id})">${ic('edit')||ic('play')} Start Test</button>`;
+   } else {
+     _bTag=`<span class="lb-tag"><span class="live-dot"></span>Live Now</span>`;
+     _bAct=live.youtube_link?_ytBtn(live.youtube_link,true):`<button class="btn btn-primary btn-sm lb-join" onclick="openMVC()">${ic('play')} Join Class</button>`;
+   }
  }
- const _bTag=_bTest?'Test Live':'Live Now';
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>${_bTag}</span><h3>${esc(live.subject)}</h3><small>${esc(live.part||live.chapter||'')} ${live.time?'• '+esc(live.time):''}</small></div></div>${_bAct}`);
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div>${_bTag}<h3>${esc(live.subject)}</h3><small>${esc(live.part||live.chapter||'')} ${live.time?'• '+esc(live.time):''}</small></div></div>${_bAct}`);
  return;
  }
  if(next){
@@ -26328,12 +26339,12 @@ function _tcPaint(){
           chip=`<button class="tc-chip tc-opentest" onclick="event.stopPropagation();sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})">Start Test &rsaquo;</button>`;
         } else {
           const _fut=(selDate>todayStr)||(_tcMode==='today'&&_timeKey(c.time)>nowMin);
-          chip=_fut?'<span class="tc-chip">Upcoming</span>':'<span class="tc-chip tc-waitup" title="Teacher ne abhi tak test upload nahi kiya. Upload hote hi yahan Start Test aa jayega.">Waiting for teacher upload</span>';
+          chip=_fut?'<span class="tc-chip">Upcoming</span>':`<button class="tc-chip tc-waitup" onclick="event.stopPropagation();sWaitTestPopup()">Waiting for teacher upload</button>`;
         }
       }
       const _rowClick = (isTest&&c.test_id)
         ? `sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})`
-        : (isTest?`toast('Teacher ne abhi test upload nahi kiya — upload hote hi yahan Start Test aa jayega.')`:"sPage('timetable',null)");
+        : (isTest?`sWaitTestPopup()`:"sPage('timetable',null)");
       return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest?(c.test_id?'Start Test':'Waiting for teacher upload'):'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(c.time||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
     }).join('');
   }
@@ -26361,11 +26372,32 @@ function sStartTestFromTT(subjEnc, testId){
   }, 140);
 }
 (function(){ try{ if(document.getElementById('tc-waitup-css')) return; var s=document.createElement('style'); s.id='tc-waitup-css';
-  s.textContent='.tc-chip.tc-waitup{background:rgba(217,119,6,.12);color:#b45309;border:1px solid rgba(217,119,6,.28);font-weight:700;padding:6px 12px;border-radius:999px;font-size:.72rem;white-space:nowrap}'
-   +'.lb-waitup{display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35);font-weight:700;font-size:.86rem;padding:10px 16px;border-radius:12px;white-space:nowrap}'
+  s.textContent='.tc-chip.tc-waitup{background:rgba(217,119,6,.12);color:#b45309;border:1px solid rgba(217,119,6,.28);font-weight:700;padding:6px 12px;border-radius:999px;font-size:.72rem;white-space:nowrap;cursor:pointer}'
+   +'.tc-chip.tc-waitup:hover{background:rgba(217,119,6,.2)}'
+   +'.lb-waitup{display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.4);font-weight:700;font-size:.86rem;padding:10px 16px;border-radius:12px;white-space:nowrap;cursor:pointer;transition:background .15s}'
+   +'.lb-waitup:hover{background:rgba(255,255,255,.3)}'
    +'.lb-waitup svg{width:16px;height:16px}'
-   +'@keyframes lbStPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,255,255,.0)}50%{box-shadow:0 0 0 5px rgba(255,255,255,.22)}}.lb-starttest{animation:lbStPulse 1.3s ease-in-out infinite}';
+   +'@keyframes lbStPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,255,255,.0)}50%{box-shadow:0 0 0 5px rgba(255,255,255,.22)}}.lb-starttest{animation:lbStPulse 1.3s ease-in-out infinite}'
+   +'@keyframes wtPop{0%{opacity:0;transform:translateY(12px) scale(.96)}100%{opacity:1;transform:none}}#wait-test-ov svg{width:30px;height:30px}';
   document.head.appendChild(s); }catch(e){} })();
+// "Waiting for teacher upload" par click -> premium info popup (phone-responsive, inline styles).
+function sWaitTestPopup(){
+  try{ var old=document.getElementById('wait-test-ov'); if(old) old.remove(); }catch(e){}
+  var clk=''; try{ clk=ic('clock'); }catch(e){} if(!clk) clk='⏳';
+  var ov=document.createElement('div');
+  ov.id='wait-test-ov';
+  ov.style.cssText='position:fixed;inset:0;z-index:2147483646;background:rgba(15,20,30,.62);display:flex;align-items:center;justify-content:center;padding:20px';
+  ov.innerHTML='<div role="dialog" aria-modal="true" style="max-width:400px;width:100%;background:#fff;border-radius:20px;padding:30px 24px 24px;text-align:center;box-shadow:0 24px 60px -12px rgba(0,0,0,.45);font-family:inherit;animation:wtPop .22s ease">'
+    +'<div style="width:64px;height:64px;margin:0 auto 18px;border-radius:50%;background:linear-gradient(135deg,#fdecc9,#f4d282);display:flex;align-items:center;justify-content:center;color:#a06a17">'+clk+'</div>'
+    +'<div style="font-size:1.18rem;font-weight:800;color:#1f2430;margin-bottom:10px">Test not uploaded yet</div>'
+    +'<div style="font-size:.93rem;color:#5a6472;line-height:1.6;margin-bottom:22px">Your teacher will upload this test shortly. Please wait a little — as soon as it’s uploaded, the <b style="color:#1f2430">Start Test</b> button will appear here automatically.</div>'
+    +'<button id="wait-test-ok" style="background:linear-gradient(135deg,#c9a227,#a9851a);color:#fff;border:none;border-radius:12px;padding:13px 22px;font-weight:700;font-size:.95rem;cursor:pointer;width:100%">Got it</button>'
+    +'</div>';
+  document.body.appendChild(ov);
+  var close=function(){ try{ ov.remove(); }catch(e){} };
+  try{ document.getElementById('wait-test-ok').onclick=close; }catch(e){}
+  ov.addEventListener('click',function(e){ if(e.target===ov) close(); });
+}
 (function(){ try{ if(!document.getElementById('tc-opentest-css')){ var s=document.createElement('style'); s.id='tc-opentest-css';
   s.textContent='.tc-chip.tc-opentest{background:linear-gradient(135deg,#b8941f,#8a6f14);color:#fff;border:none;cursor:pointer;font-weight:800;padding:6px 13px;border-radius:999px;box-shadow:0 2px 8px rgba(184,148,31,.3);animation:tcOT 1.5s ease-in-out infinite}@keyframes tcOT{0%,100%{box-shadow:0 2px 8px rgba(184,148,31,.3)}50%{box-shadow:0 2px 14px rgba(184,148,31,.55)}}';
   document.head.appendChild(s); } }catch(e){} })();
