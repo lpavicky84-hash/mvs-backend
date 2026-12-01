@@ -1257,39 +1257,58 @@ async function studentLoginNext(){
       if(btn){ btn.disabled=false; btn.textContent='Login'; }
       var pp=document.getElementById('sp-pass'); if(pp){ pp.value=''; setTimeout(function(){ pp.focus(); },50); }
     } else {
-      var data2=await api('/api/auth/student-login','POST',{phone:phone,password:''});
-      _slFinishLogin(data2);
+      // SECURITY: ab sirf phone se auto-login NAHI hoga. Jis student ne abhi password set nahi
+      // kiya, usse pehle OTP se password set karna hoga (WhatsApp OTP -> identity verify), phir
+      // phone + password se login. Passwordless login band.
+      if(btn){ btn.disabled=false; btn.textContent='Continue'; }
+      toast('Security ke liye pehle apna password set karein — aapke WhatsApp par OTP bhej rahe hain.');
+      try{ studentForgotPw(true); }catch(e){ try{ studentForgotPw(); }catch(_e){} }
     }
   }catch(e){ toast((e&&e.message)||'Could not continue. Please try again.',true); if(btn){ btn.disabled=false; btn.textContent='Continue'; } }
 }
 function fetchStudent(){ return studentLoginNext(); }
-async function studentForgotPw(){
+async function studentForgotPw(firstTime){
+  window._slFirstTime=!!firstTime;   // pehli baar password set kar rahe -> premium "Set Password" wording
   var phone=(((document.getElementById('sp-phone')||{}).value)||'').replace(/\D/g,'').slice(-10);
   if(phone.length!==10){ toast('Please enter your phone number first.',true); var p=document.getElementById('sp-phone'); if(p) p.focus(); return; }
-  showModal('Reset Password','<div style="text-align:center;padding:24px"><div class="spinner"></div><div style="margin-top:10px;color:var(--text-muted)">Sending OTP to your WhatsApp\u2026</div></div>','');
+  var _ttl=window._slFirstTime?'Set Your Password':'Reset Password';
+  showModal(_ttl,'<div style="text-align:center;padding:24px"><div class="spinner"></div><div style="margin-top:10px;color:var(--text-muted)">Sending OTP to your WhatsApp\u2026</div></div>','');
   try{
     await api('/api/auth/forgot-send-otp','POST',{phone:phone});
     _otpModal(phone);
   }catch(e){ closeModal(); toast((e&&e.message)||'Could not send OTP',true); }
 }
 function _otpModal(phone){
-  showModal('Reset Password',
-    '<div class="alert alert-info" style="font-size:.84rem">A 6-digit OTP has been sent to your WhatsApp (valid 5 minutes). Enter the OTP and your new password.</div>'
+  var _first=!!window._slFirstTime;
+  showModal(_first?'Set Your Password':'Reset Password',
+    '<div class="alert alert-info" style="font-size:.84rem">'+(_first?'For your security, set a password for your account. A 6-digit OTP has been sent to your WhatsApp (valid 5 minutes). Enter the OTP and choose your password \u2014 you\u2019ll use your phone number and this password to log in from next time.':'A 6-digit OTP has been sent to your WhatsApp (valid 5 minutes). Enter the OTP and your new password.')+'</div>'
     +'<div class="form-group"><label>OTP</label><input class="form-control" id="fp-otp" inputmode="numeric" maxlength="6" placeholder="6-digit OTP" autocomplete="off"></div>'
-    +'<div class="form-group"><label>New Password</label><div style="position:relative"><input class="form-control" id="fp-newpw" type="password" placeholder="Choose a new password" style="padding-right:38px" autocomplete="new-password"><button type="button" onclick="var i=document.getElementById(\'fp-newpw\');if(i)i.type=i.type===\'password\'?\'text\':\'password\'" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;color:#9a8c66;padding:4px">'+(typeof ic==='function'?ic('eye'):'')+'</button></div></div>'
-    +'<div style="text-align:center;margin-top:2px"><a href="javascript:void(0)" onclick="studentForgotPw()" style="color:#b8941f;font-size:.82rem;text-decoration:none">Resend OTP</a></div>',
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="fp-btn" onclick="_otpVerify(\''+phone+'\')">Reset Password</button>');
+    +'<div class="form-group"><label>'+(_first?'Choose a Password':'New Password')+'</label><div style="position:relative"><input class="form-control" id="fp-newpw" type="password" placeholder="Choose a password" style="padding-right:38px" autocomplete="new-password"><button type="button" onclick="var i=document.getElementById(\'fp-newpw\');if(i)i.type=i.type===\'password\'?\'text\':\'password\'" style="position:absolute;right:8px;top:50%;transform:translateY(-50%);background:none;border:none;cursor:pointer;color:#9a8c66;padding:4px">'+(typeof ic==='function'?ic('eye'):'')+'</button></div></div>'
+    +'<div style="text-align:center;margin-top:2px"><a href="javascript:void(0)" onclick="studentForgotPw('+(_first?'true':'')+')" style="color:#b8941f;font-size:.82rem;text-decoration:none">Resend OTP</a></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="fp-btn" onclick="_otpVerify(\''+phone+'\')">'+(_first?'Set Password &amp; Continue':'Reset Password')+'</button>');
 }
 async function _otpVerify(phone){
   var otp=(((document.getElementById('fp-otp')||{}).value)||'').trim();
   var pw=(((document.getElementById('fp-newpw')||{}).value)||'').trim();
   if(otp.length<4){ toast('Enter the OTP from WhatsApp.',true); return; }
   if(pw.length<4){ toast('New password must be at least 4 characters.',true); return; }
+  var _first=!!window._slFirstTime;
   var btn=document.getElementById('fp-btn'); if(btn){ btn.disabled=true; btn.textContent='Verifying\u2026'; }
   try{
     await api('/api/auth/forgot-verify-otp','POST',{phone:phone,otp:otp,new_password:pw});
-    closeModal(); toast('Password reset! Now log in with your new password.');
-  }catch(e){ toast((e&&e.message)||'Could not reset',true); if(btn){ btn.disabled=false; btn.textContent='Reset Password'; } }
+    window._slFirstTime=false;
+    closeModal();
+    toast(_first?'Password set! Please log in with your phone number and password.':'Password reset! Now log in with your new password.');
+    // Seedha password login step par le aao (phone pre-fill + password field focus).
+    try{
+      var ph=document.getElementById('sp-phone'); if(ph) ph.value=phone;
+      window._slStep='password';
+      var pb=document.getElementById('sp-pw-block'); if(pb) pb.style.display='block';
+      var h=document.getElementById('sp-hint'); if(h) h.style.display='none';
+      var b=document.getElementById('sp-fetch-btn'); if(b){ b.textContent='Login'; b.onclick=studentLoginNext; b.disabled=false; }
+      var pp=document.getElementById('sp-pass'); if(pp){ pp.value=''; setTimeout(function(){ try{pp.focus();}catch(e){} },90); }
+    }catch(e){}
+  }catch(e){ toast((e&&e.message)||'Could not reset',true); if(btn){ btn.disabled=false; btn.textContent=(_first?'Set Password & Continue':'Reset Password'); } }
 }
 async function studentDirectLogin(){
   const uid=document.getElementById('sc-uid').value;
@@ -2927,7 +2946,9 @@ function startLiveCountdown(entries){
  const _bUpl=!!live.test_id;
  let _bAct, _bTag;
  if(_bTest && !_bUpl){
-   banner.className='live-banner'; banner.style.background='linear-gradient(135deg,#7c4d12,#a56c18)';
+   // PENDING test: white text + layout 'now' class se (warna text amber bg par invisible ho
+   // jaata tha), sirf background amber/gold override — "live" nahi, "pending" ka premium look.
+   banner.className='live-banner now'; banner.style.background='linear-gradient(135deg,#caa033,#9c7415)';
    _bTag=`<span class="lb-tag">${ic('clock')||''} Test Pending</span>`;
    _bAct=`<button class="lb-waitup" onclick="sWaitTestPopup()">${ic('clock')||''} Waiting for teacher upload</button>`;
  } else {
@@ -53864,6 +53885,13 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   '#student-app .s-chip.s-opentest{color:#fff;background:linear-gradient(135deg,#b8941f,#8a6f14);box-shadow:0 2px 8px rgba(184,148,31,.35);animation:sOT 1.5s ease-in-out infinite}'+
   '@keyframes sOT{0%,100%{box-shadow:0 2px 8px rgba(184,148,31,.35)}50%{box-shadow:0 2px 14px rgba(184,148,31,.6)}}'+
   '#student-app .s-ttc.istest{border-color:rgba(184,148,31,.4)}'+
+  /* TEST card (class ki tarah red "live" NAHI) — ready=gold, pending=amber/neutral */
+  '#student-app .s-ttc.istest.testready{background:linear-gradient(150deg,#2a2411,#6b5412 85%);border:none;color:#fff;box-shadow:0 14px 30px -14px rgba(184,148,31,.55)}'+
+  '#student-app .s-ttc.istest.testready .tm{color:#ffd872}#student-app .s-ttc.istest.testready .sb{color:#fff}#student-app .s-ttc.istest.testready .tr{color:rgba(255,255,255,.82)}'+
+  '#student-app .s-ttc.istest.testpending{background:linear-gradient(150deg,#2a2411,#8a6a16 88%);border:none;color:#fff;box-shadow:0 14px 30px -14px rgba(138,106,22,.5)}'+
+  '#student-app .s-ttc.istest.testpending .tm{color:#ffe09e}#student-app .s-ttc.istest.testpending .sb{color:#fff}#student-app .s-ttc.istest.testpending .tr{color:rgba(255,255,255,.8)}'+
+  '#student-app .s-chip.s-waitup{color:#5a3e00;background:#f4d282;display:inline-flex;align-items:center;gap:5px;font-weight:800}'+
+  '#student-app .s-chip.s-waitup i{width:6px;height:6px;border-radius:50%;background:#a06a17}'+
   /* clickable affordances */
   '#student-app .s-av{cursor:pointer}'+
   '#student-app .s-stat{cursor:pointer;transition:transform .1s}'+
@@ -54443,10 +54471,24 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       var foot=(meta||noteBtn)?('<div class="s-ttc-foot">'+meta+noteBtn+'</div>'):'';
       var stateCls=done?' done':(live?' live':(soon?' soon':(up?' up':' over')));
       var isTestC=!!(c.is_test || String(c.type||'').toLowerCase()==='test' || /test|exam|mission|mock|pyq|assessment/i.test(c.chapter||''));
-      var openTestC=(isTestC && c.test_id);
-      if(openTestC){ chip='<span class="s-chip s-opentest">Open Test ›</span>'; }
-      var _clk=openTestC?('_sOpenTestTT(\''+encodeURIComponent(rawSub||'')+'\','+c.test_id+')'):"_sGo('materials')";
-      return '<div class="s-ttc'+stateCls+(openTestC?' istest':'')+'" style="cursor:pointer" onclick="'+_clk+'">'+(done&&!openTestC?'<span class="s-ttc-check"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></span>':'')+'<div class="ttc-top"><div class="s-tph" id="'+pid+'">'+esc(ini)+'</div>'+chip+'</div><div class="tm">'+esc(c.time||'')+'</div><div class="sb">'+esc(rawSub)+'</div><div class="tr">'+trline+'</div>'+(cdHtml||liveHtml)+foot+'</div>';
+      var _clk;
+      if(isTestC){
+        // TEST: class ki tarah "LIVE/running" countdown NAHI. Upload ho chuka -> "Start Test"
+        // (click -> seedha us test pe). Warna "Waiting for upload" (click -> premium popup).
+        cdHtml=''; liveHtml='';
+        if(c.test_id){
+          chip='<span class="s-chip s-opentest">Start Test ›</span>';
+          stateCls=' istest testready';
+          _clk='_sStartTestTT(\''+encodeURIComponent(rawSub||'')+'\','+c.test_id+')';
+        } else {
+          chip='<span class="s-chip s-waitup"><i></i>Waiting for upload</span>';
+          stateCls=' istest testpending';
+          _clk=(typeof sWaitTestPopup==='function')?'sWaitTestPopup()':"_sGo('tests')";
+        }
+      } else {
+        _clk="_sGo('materials')";
+      }
+      return '<div class="s-ttc'+stateCls+'" style="cursor:pointer" onclick="'+_clk+'">'+(done&&!isTestC?'<span class="s-ttc-check"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></span>':'')+'<div class="ttc-top"><div class="s-tph" id="'+pid+'">'+esc(ini)+'</div>'+chip+'</div><div class="tm">'+esc(c.time||'')+'</div><div class="sb">'+esc(rawSub)+'</div><div class="tr">'+trline+'</div>'+(cdHtml||liveHtml)+foot+'</div>';
     }).join('');
     photos.forEach(function(p){ try{ if(typeof window._loadPhotoInto==='function') window._loadPhotoInto(p[0], '/api/student/teacher/'+p[1]+'/photo'); }catch(e){} });
   }
@@ -54591,6 +54633,14 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   window._sOpenTestTT=function(subjEnc,testId){
     try{ if(typeof _sGo==='function') _sGo('tests'); else if(typeof navTo==='function') navTo('student-app','tests'); }catch(e){}
     setTimeout(function(){ try{ if(subjEnc&&typeof sSubOpen==='function') sSubOpen(subjEnc); else if(typeof loadSTests==='function') loadSTests(); }catch(e){} },150);
+  };
+  // "Start Test" (mobile) -> Tests section + SEEDHA us test ka exam player (direct redirect).
+  window._sStartTestTT=function(subjEnc,testId){
+    try{ if(typeof _sGo==='function') _sGo('tests'); else if(typeof navTo==='function') navTo('student-app','tests'); }catch(e){}
+    setTimeout(function(){
+      try{ if(typeof openExamPlayer==='function' && testId){ openExamPlayer(testId); return; } }catch(e){}
+      try{ if(subjEnc&&typeof sSubOpen==='function') sSubOpen(subjEnc); else if(typeof loadSTests==='function') loadSTests(); }catch(e){}
+    },160);
   };
   window._sTtDots=dots; function dots(){ var s=document.getElementById('s-tt'), d=document.getElementById('s-ttdots'); if(!s||!d) return;
     var n=s.querySelectorAll('.s-ttc').length; if(n<=1){ d.innerHTML=''; return; }

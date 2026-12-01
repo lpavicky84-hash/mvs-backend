@@ -249,9 +249,19 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
         _sd = bool(_r and _r[0])
     except Exception:
         _sd = False
-    if _sd:
-        if not password or not verify_password(password, user.password):
-            raise HTTPException(status_code=401, detail="Password galat hai. Bhool gaye ho to 'Forgot Password' dabao.")
+    # SECURITY: phone-only (passwordless) login ab BAND hai. Password hamesha chahiye aur verify
+    # hoga — chahe setup_done kuch bhi ho. Jisne abhi password set nahi kiya (setup_done=False /
+    # koi usable password nahi) usse pehle 'Forgot / Set Password' se WhatsApp OTP ke zariye apna
+    # password set karna hoga (identity verify), tab tak andar nahi. Isse sirf phone number se
+    # kabhi login nahi hota.
+    if not password:
+        raise HTTPException(status_code=401,
+            detail="Password daalein. Pehli baar login kar rahe ho to 'Forgot / Set Password' se OTP ke zariye apna password set karein.")
+    if not _sd or not (user.password or "") or not verify_password(password, user.password):
+        if not _sd or not (user.password or ""):
+            raise HTTPException(status_code=403,
+                detail="Security ke liye ab sirf phone number se login band hai. Login screen par 'Forgot / Set Password' dabayein, WhatsApp OTP se apna password set karein, phir phone + password se login karein.")
+        raise HTTPException(status_code=401, detail="Password galat hai. Bhool gaye ho to 'Forgot Password' dabao.")
     token = issue_session_token(db, user, request)
     try:
         sp.active_session_token = token
