@@ -2917,7 +2917,19 @@ function startLiveCountdown(entries){
  const now=new Date(); const {live,next}=pick();
  if(live){
  banner.style.display='flex'; banner.className='live-banner now'; banner.style.background='';
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Live Now</span><h3>${esc(live.subject)}</h3><small>${esc(live.part||live.chapter||'')} ${live.time?'• '+esc(live.time):''}</small></div></div>${live.youtube_link?_ytBtn(live.youtube_link,true):`<button class="btn btn-primary btn-sm lb-join" onclick="openMVC()">${ic('play')} Join Class</button>`}`);
+ // TEST slot: "Join Class" NAHI. Teacher ne test upload kar diya (timetable se linked/matched ->
+ // test_id) to "Start Test" (click -> seedha us test pe). Warna "Waiting for teacher upload".
+ const _bTest=!!(live.is_test||(live.type||'')==='test'||/test|exam/i.test(live.chapter||''));
+ let _bAct;
+ if(_bTest){
+   _bAct=live.test_id
+     ? `<button class="btn btn-primary btn-sm lb-join lb-starttest" onclick="sStartTestFromTT('${encodeURIComponent(live.subject||'')}',${live.test_id})">${ic('edit')||ic('play')} Start Test</button>`
+     : `<span class="lb-waitup">${ic('clock')||''} Waiting for teacher upload</span>`;
+ } else {
+   _bAct=live.youtube_link?_ytBtn(live.youtube_link,true):`<button class="btn btn-primary btn-sm lb-join" onclick="openMVC()">${ic('play')} Join Class</button>`;
+ }
+ const _bTag=_bTest?'Test Live':'Live Now';
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>${_bTag}</span><h3>${esc(live.subject)}</h3><small>${esc(live.part||live.chapter||'')} ${live.time?'• '+esc(live.time):''}</small></div></div>${_bAct}`);
  return;
  }
  if(next){
@@ -26280,7 +26292,7 @@ function _tcPaint(){
   }else{
     const nowMin=new Date().getHours()*60+new Date().getMinutes();
     rows=list.map(c=>{
-      const isTest=(c.type||'')==='test'||/test|exam/i.test(c.chapter||'');
+      const isTest=!!(c.is_test||(c.type||'')==='test'||/test|exam/i.test(c.chapter||''));
       // photo sirf tab jab teacher ki asli photo ho — initials wala S circle hata diya
       const photo=c.teacher_id?`<img loading="lazy" class="tc-photo" src="" data-tid="${c.teacher_id}" alt="">`:'';
       const topic=esc(c.part||c.chapter||'');
@@ -26309,10 +26321,20 @@ function _tcPaint(){
         else if(c.has_dpp&&!c.has_notes) matBtn=`<div class="tc-mat"><button class="tc-mat-btn" onclick="event.stopPropagation();tcMatDl(${c.lecture_id},'dpp')" title="Download this class's DPP (PDF)">DPP</button></div>`;
         else matBtn=`<div class="tc-mat"><button class="tc-mat-btn" onclick="tcMatMenu(event,${c.lecture_id},${c.has_notes?1:0},${c.has_dpp?1:0})" title="Download this class's notes / DPP">Class Materials</button></div>`;
       }
-      // TEST entry + test ban chuka hai -> "Class Held On" ki jagah "Open Test" (test section me le jata hai)
-      if(isTest && c.test_id){ chip=`<button class="tc-chip tc-opentest" onclick="event.stopPropagation();sOpenTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})">Open Test &rsaquo;</button>`; }
-      const _rowClick = (isTest&&c.test_id)?`sOpenTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})`:"sPage('timetable',null)";
-      return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest&&c.test_id?'Open Test':'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(c.time||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
+      // TEST entry: Live/Join NAHI. Teacher ne upload kar diya (test_id) -> "Start Test" (click ->
+      // seedha us test pe). Warna "Waiting for teacher upload" (future slot ho to "Upcoming").
+      if(isTest){
+        if(c.test_id){
+          chip=`<button class="tc-chip tc-opentest" onclick="event.stopPropagation();sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})">Start Test &rsaquo;</button>`;
+        } else {
+          const _fut=(selDate>todayStr)||(_tcMode==='today'&&_timeKey(c.time)>nowMin);
+          chip=_fut?'<span class="tc-chip">Upcoming</span>':'<span class="tc-chip tc-waitup" title="Teacher ne abhi tak test upload nahi kiya. Upload hote hi yahan Start Test aa jayega.">Waiting for teacher upload</span>';
+        }
+      }
+      const _rowClick = (isTest&&c.test_id)
+        ? `sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})`
+        : (isTest?`toast('Teacher ne abhi test upload nahi kiya — upload hote hi yahan Start Test aa jayega.')`:"sPage('timetable',null)");
+      return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest?(c.test_id?'Start Test':'Waiting for teacher upload'):'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(c.time||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
     }).join('');
   }
   setIf(wrap,`<div class="card"><div class="card-header" style="flex-wrap:wrap;gap:8px"><h3>${title}</h3><span class="tc-date">${dStr}</span><span class="tc-count">${list.length} class${list.length===1?'':'es'}</span>${dd}</div>${calHtml}<div class="card-body">${rows}</div></div>`);
@@ -26329,6 +26351,21 @@ function sOpenTestFromTT(subjEnc, testId){
   try{ navTo('student-app','tests'); }catch(e){}
   setTimeout(function(){ try{ if(subjEnc) sSubOpen(subjEnc); else loadSTests(); }catch(e){ try{ loadSTests(); }catch(_){} } }, 130);
 }
+// "Start Test" -> Tests section me jaao aur SEEDHA us test ka exam player kholo (direct redirect).
+// Agar openExamPlayer fail ho (scheduled/old payload) to subject list par gir jao — test kabhi block na ho.
+function sStartTestFromTT(subjEnc, testId){
+  try{ navTo('student-app','tests'); }catch(e){}
+  setTimeout(function(){
+    try{ if(typeof openExamPlayer==='function' && testId){ openExamPlayer(testId); return; } }catch(e){}
+    try{ if(subjEnc) sSubOpen(subjEnc); else loadSTests(); }catch(_){ try{ loadSTests(); }catch(__){} }
+  }, 140);
+}
+(function(){ try{ if(document.getElementById('tc-waitup-css')) return; var s=document.createElement('style'); s.id='tc-waitup-css';
+  s.textContent='.tc-chip.tc-waitup{background:rgba(217,119,6,.12);color:#b45309;border:1px solid rgba(217,119,6,.28);font-weight:700;padding:6px 12px;border-radius:999px;font-size:.72rem;white-space:nowrap}'
+   +'.lb-waitup{display:inline-flex;align-items:center;gap:7px;background:rgba(255,255,255,.18);color:#fff;border:1px solid rgba(255,255,255,.35);font-weight:700;font-size:.86rem;padding:10px 16px;border-radius:12px;white-space:nowrap}'
+   +'.lb-waitup svg{width:16px;height:16px}'
+   +'@keyframes lbStPulse{0%,100%{box-shadow:0 0 0 0 rgba(255,255,255,.0)}50%{box-shadow:0 0 0 5px rgba(255,255,255,.22)}}.lb-starttest{animation:lbStPulse 1.3s ease-in-out infinite}';
+  document.head.appendChild(s); }catch(e){} })();
 (function(){ try{ if(!document.getElementById('tc-opentest-css')){ var s=document.createElement('style'); s.id='tc-opentest-css';
   s.textContent='.tc-chip.tc-opentest{background:linear-gradient(135deg,#b8941f,#8a6f14);color:#fff;border:none;cursor:pointer;font-weight:800;padding:6px 13px;border-radius:999px;box-shadow:0 2px 8px rgba(184,148,31,.3);animation:tcOT 1.5s ease-in-out infinite}@keyframes tcOT{0%,100%{box-shadow:0 2px 8px rgba(184,148,31,.3)}50%{box-shadow:0 2px 14px rgba(184,148,31,.55)}}';
   document.head.appendChild(s); } }catch(e){} })();
