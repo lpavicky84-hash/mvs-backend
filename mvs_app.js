@@ -2849,8 +2849,9 @@ async function submitTTResched(id){
 async function submitEditTopic(id){
   const part=val('et-part'); if(!part){ toast('Please enter a topic!',true); return; }
   try{
- await api('/api/teacher/timetable-entry/'+id,'PATCH',{part});
- closeModal(); toast('Topic saved.');
+ const _r=await api('/api/teacher/timetable-entry/'+id,'PATCH',{part});
+ const _n=(_r&&_r.topic_synced)||0;
+ closeModal(); toast(_n?('Topic saved — same time ki '+_n+' aur batch classes me bhi laga diya ✓'):'Topic saved.');
  _remEntries=await api('/api/teacher/my-timetable'); renderTopicReminders();
  // Dashboard "Today's Classes" bhi refresh karo -> "Topic Pending" turant hat jaaye (pehle sirf
  // reminders/timetable refresh hote the, dashboard stale reh jaata tha).
@@ -24499,9 +24500,40 @@ function adminEditTT(id){
   <div class="form-group"><label>Chapter / Event Name</label><input class="form-control" id="ae-ch" value="${esc(String(e.chapter||'').replace(/^\s*Grammar\s*:\s*/i,''))}"></div>
   <div class="form-group"><label>Topic / Part</label><input class="form-control" id="ae-part" value="${esc(e.part||'')}" placeholder="e.g. Part 1 - Introduction"></div>
   <div class="form-group"><label>Date</label><input type="date" class="form-control" id="ae-date" value="${esc(e.date||'')}"></div>
-  <div class="form-group"><label>Time</label><input class="form-control" id="ae-time" value="${esc(e.time||'')}" placeholder="e.g. 8:00 PM"></div>`,
+  <div class="form-group"><label>Time</label><input class="form-control" id="ae-time" value="${esc(e.time||'')}" placeholder="e.g. 8:00 PM"></div>
+  ${_attSisterBlock(e)}`,
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-ghost" onclick="openAdminReschedTT(${id})">${ic('calendar')} Reschedule</button><button class="btn btn-primary" onclick="submitAdminEditTT(${id})">Save Changes</button>`);
 }
+// ===== MULTI-BATCH: same class (same subject+date+time) jo doosre batches me bhi hai =====
+// Admin ek baar edit/reschedule kare -> chune gaye sister batches me bhi same change apply ho.
+function _attSameClassSisters(e){
+  if(!e) return [];
+  var sub=(e.subject||'').trim(), dt=(e.date||''), tm=(e.time||'').trim();
+  if(!sub||!dt||!tm) return [];
+  var _ae=((typeof _attEntries!=='undefined'&&_attEntries&&_attEntries.length)?_attEntries:(window._attEntries||[]));
+  return (_ae||[]).filter(function(x){
+    if(x.id===e.id) return false;
+    if((x.type||'chapter')!=='chapter') return false;
+    if(x.completed) return false;                    // jo class ho chuki use chhedo mat
+    if((x.subject||'').trim()!==sub) return false;
+    if((x.date||'')!==dt) return false;
+    if((x.time||'').trim()!==tm) return false;
+    if(e.batch_id&&x.batch_id){ if(x.batch_id===e.batch_id) return false; }
+    else if((x.batch_id||null)===(e.batch_id||null)) return false;  // same (global) batch skip
+    return true;
+  });
+}
+function _attSisterBlock(e){
+  var sibs=_attSameClassSisters(e);
+  if(!sibs.length) return '';
+  return '<div class="form-group" style="border:1.5px solid var(--primary);border-radius:12px;padding:11px 13px;background:rgba(201,162,39,.06)">'
+    +'<label style="display:flex;align-items:center;gap:8px;font-weight:800;color:var(--primary);cursor:pointer"><input type="checkbox" id="att-sync-all" checked onchange="_attSyncToggleAll(this.checked)"> '+ic('folder')+' Yahi class '+sibs.length+' aur batch'+(sibs.length>1?'es':'')+' me bhi hai (same time) — unme bhi apply karo</label>'
+    +'<div style="margin-top:9px;display:grid;gap:5px;max-height:170px;overflow:auto">'
+    +sibs.map(function(s){ return '<label style="display:flex;align-items:center;gap:8px;font-size:.86rem;cursor:pointer"><input type="checkbox" class="att-sync-cb" value="'+s.id+'" checked> <b>'+esc(s.batch||('Batch #'+(s.batch_id||'')))+'</b> <span style="color:var(--text-muted)">· '+esc(s.class_name||'')+(s.teacher_name?' · '+esc(s.teacher_name):'')+'</span></label>'; }).join('')
+    +'</div></div>';
+}
+function _attSyncToggleAll(on){ var cbs=document.querySelectorAll('.att-sync-cb'); for(var i=0;i<cbs.length;i++) cbs[i].checked=on; }
+function _attSyncIds(){ return [].slice.call(document.querySelectorAll('.att-sync-cb:checked')).map(function(c){ return parseInt(c.value,10); }).filter(Boolean); }
 // ===== v86: ADMIN DIRECT RESCHEDULE (no approval, no salary/count impact) =====
 // Teacher centre pe hai par class ka time/date badalna hai — admin seedha move kare.
 // Ye teacher ke monthly reschedule count ya payout pe KOI asar nahi daalta
@@ -24513,7 +24545,8 @@ function openAdminReschedTT(id){
    <div class="alert alert-info" style="margin-top:6px"><b>${esc(e.subject||'')}</b> · ${esc(e.class_name||'')} · ${esc(e.chapter||'')}${e.part?' · '+esc(e.part):''}<br>Current: <b>${esc(e.date||'')}</b> · <b>${esc(e.time||'')}</b>${e.resched_by?`<br><span class="muted">Last moved by: ${esc(e.resched_by)}</span>`:''}</div>
    <div class="form-group"><label>New Date</label><input type="date" class="form-control" id="ars-date" value="${esc(e.date||'')}"></div>
    <div class="form-group"><label>New Time (optional — khali chhodo to time same rahega)</label><input class="form-control" id="ars-time" placeholder="e.g. 6:30 PM"></div>
-   <div class="form-group"><label>Reason (optional)</label><input class="form-control" id="ars-reason" placeholder="e.g. Centre work — class shifted"></div>`,
+   <div class="form-group"><label>Reason (optional)</label><input class="form-control" id="ars-reason" placeholder="e.g. Centre work — class shifted"></div>
+   ${_attSisterBlock(e)}`,
   `<button class="btn btn-ghost" onclick="adminEditTT(${id})">Back</button><button class="btn btn-primary" onclick="submitAdminReschedTT(${id})">${ic('check')} Reschedule Now</button>`);
 }
 async function submitAdminReschedTT(id){
@@ -24522,9 +24555,11 @@ async function submitAdminReschedTT(id){
   const body={new_date:nd};
   const nt=(val('ars-time')||'').trim(); if(nt) body.new_time=nt;
   const rs=(val('ars-reason')||'').trim(); if(rs) body.reason=rs;
+  const _sync=_attSyncIds(); if(_sync.length) body.sync_entry_ids=_sync;
   try{
     const r=await api('/api/admin/timetable-entry/'+id+'/reschedule','POST',body);
-    closeModal(); toast(r.message||'Class rescheduled. Students notified.');
+    const _n=(r&&r.synced)||0;
+    closeModal(); toast(_n?('Class moved — '+_n+' aur batch'+(_n>1?'es':'')+' me bhi shift ho gayi ✓'):(r.message||'Class rescheduled. Students notified.'));
     _apiForget('timetable'); _attEntries=await api('/api/admin/timetable-all'); aRenderTT();
   }catch(e){ toast(e.message,true); }
 }
@@ -24539,9 +24574,11 @@ async function submitAdminEditTT(id){
   let ty=val('ae-type');
   if(ty==='grammar'){ ch='Grammar: '+ch; ty='chapter'; }
   const body={subject:sub,class_name:val('ae-cls'),chapter:ch,part:val('ae-part'),entry_date:val('ae-date'),time:val('ae-time'),type:ty};
+  const _sync=_attSyncIds(); if(_sync.length) body.sync_entry_ids=_sync;
   try{
-    await api('/api/admin/timetable-entry/'+id,'PATCH',body);
-    closeModal(); toast('Entry updated.');
+    const r=await api('/api/admin/timetable-entry/'+id,'PATCH',body);
+    const _n=(r&&r.synced)||0;
+    closeModal(); toast(_n?('Entry updated — '+_n+' aur batch'+(_n>1?'es':'')+' me bhi apply ✓'):'Entry updated.');
     _apiForget('timetable'); _attEntries=await api('/api/admin/timetable-all'); aRenderTT();
   }catch(e){ toast(e.message,true); }
 }

@@ -4147,7 +4147,37 @@ def admin_edit_tt(eid: int, payload: dict, db: Session = Depends(get_db), _=Depe
             e.entry_date = None
             e.day = _s("day") or None
     db.commit()
-    return {"message": "Entry updated", "id": e.id}
+    # MULTI-BATCH: same class doosre selected batches me bhi -> admin ek baar edit kare, chune gaye
+    # sister entries (same subject+date+time, alag batch) me bhi wahi change apply ho jaaye.
+    _synced = 0
+    _sync_ids = payload.get("sync_entry_ids") or []
+    if isinstance(_sync_ids, list) and _sync_ids:
+        for _sid in _sync_ids:
+            try:
+                se = db.query(TimetableEntry).filter(TimetableEntry.id == int(_sid)).first()
+            except Exception:
+                se = None
+            if not se or se.id == e.id:
+                continue
+            if "subject" in payload and _s("subject"):
+                se.subject = _s("subject")
+            if "class_name" in payload and _s("class_name"):
+                se.class_name = _s("class_name")
+            if "chapter" in payload and _s("chapter"):
+                se.chapter = _s("chapter")
+            if "part" in payload:
+                se.part = _s("part") or None
+            if "time" in payload:
+                se.time_text = _s("time") or None
+            if "type" in payload and _s("type") in ("chapter", "event"):
+                se.entry_type = _s("type")
+            if "entry_date" in payload:
+                se.entry_date = e.entry_date
+                se.day = e.day
+            _synced += 1
+        if _synced:
+            db.commit()
+    return {"message": "Entry updated", "id": e.id, "synced": _synced}
 
 # ===== ADMIN: DIRECT RESCHEDULE (teacher ke count/salary pe koi asar NAHI) =====
 @router.post("/timetable-entry/{eid}/reschedule")
@@ -4185,8 +4215,45 @@ def admin_reschedule_tt(eid: int, payload: dict = Body(...),
                          + (f". Reason: {(payload.get('reason') or '').strip()}" if (payload.get('reason') or '').strip() else "")
                          + ". Ye aapke reschedule count ya salary pe asar nahi daalegi."),
                 notif_type="timetable"))
+    # MULTI-BATCH: same class doosre selected batches me bhi move karo -> admin ek baar reschedule
+    # kare, chune gaye sister entries (same slot, alag batch) bhi usi nayi date/time pe shift ho jaayein.
+    # Har sister ke teacher + uske students ko bhi notification jaati hai.
+    _synced = 0
+    _sync_ids = payload.get("sync_entry_ids") or []
+    if isinstance(_sync_ids, list) and _sync_ids:
+        for _sid in _sync_ids:
+            try:
+                se = db.query(TimetableEntry).filter(TimetableEntry.id == int(_sid)).first()
+            except Exception:
+                se = None
+            if not se or se.id == e.id:
+                continue
+            _sod, _sot = se.entry_date, se.time_text
+            se.entry_date = nd
+            se.day = nd.strftime("%A")
+            if nt:
+                se.time_text = nt
+            se.resched_by = "admin"
+            stp = db.query(TeacherProfile).filter(TeacherProfile.id == se.teacher_id).first() if se.teacher_id else None
+            if stp:
+                try:
+                    _notify_class_moved(db, stp, [(se, _sod, _sot)], "Class Rescheduled — ",
+                                        "The schedule was updated by the admin.")
+                except Exception:
+                    pass
+                if stp.user_id:
+                    db.add(Notification(
+                        user_id=stp.user_id, title="Class Rescheduled by Admin",
+                        message=(f"Admin ne aapki {se.subject} ({se.class_name or ''}) class "
+                                 f"{_sod} {_sot or ''} se {nd} {se.time_text or ''} pe move ki hai. "
+                                 "Ye aapke reschedule count ya salary pe asar nahi daalegi."),
+                        notif_type="timetable"))
+            _synced += 1
+        if _synced:
+            db.commit()
     db.commit()
-    return {"ok": True, "message": "Class moved. The teacher and students have been notified. This does not affect the teacher's reschedule count or salary."}
+    return {"ok": True, "synced": _synced,
+            "message": "Class moved. The teacher and students have been notified. This does not affect the teacher's reschedule count or salary."}
 
 # ===== ADMIN: TEACHER TT-RESCHEDULE REQUESTS (timetable entries) =====
 @router.get("/tt-reschedules/pending")

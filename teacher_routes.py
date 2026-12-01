@@ -2098,6 +2098,36 @@ def _group_propagate_completion(db, primary, payload):
         return []
 
 
+def _group_propagate_topic(db, primary):
+    """Primary class ka TOPIC (part) same-time sister batches me copy karo -> teacher ek baar topic
+    dale aur same-subject same-date same-time jitni bhi classes alag batches me hain sab me aa jaaye
+    (bilkul class-notes jaisa jo ek baar upload hone par saare batches me aata hai). Sirf un sisters
+    ko jinki class abhi 'completed' nahi hui -> jo padh li gayi usko kabhi overwrite nahi karte.
+    Returns: kitni sister classes me topic laga."""
+    from models import TimetableEntry
+    if not primary or not (primary.part or "").strip():
+        return 0
+    if (getattr(primary, "entry_type", "") or "chapter") != "chapter":
+        return 0
+    try:
+        sibs = _report_group_siblings(db, primary)
+        n = 0
+        for s in sibs:
+            if s.completed or getattr(s, "mirror_of_id", None):
+                continue
+            s.part = primary.part
+            n += 1
+        if n:
+            db.commit()
+        return n
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return 0
+
+
 @router.patch("/timetable-entry/{entry_id}")
 def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     tp = get_teacher_profile(current_user, db)
@@ -2138,6 +2168,11 @@ def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), c
         else:
             e.entry_date = None
     db.commit()
+    # SAME-TIME MULTI-BATCH: topic (part) ek baar dalo -> same-subject same-time jitni classes alag
+    # batches me hain sab me apne aap aa jaaye. Teacher ko 6 baar nahi dalna padega.
+    _topic_synced = 0
+    if "part" in payload:
+        _topic_synced = _group_propagate_topic(db, e)
     _crash_propagate(db, e, ["chapter", "youtube_link"])   # Class-12 shared crash subjects
     # ---- activity log: timing change / date change / edit ----
     _new_time = e.time_text or ""
@@ -2149,7 +2184,13 @@ def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), c
     _act = "timing_change" if (_old_time != _new_time or _old_date != _new_date) else "class_edit"
     _log_activity(db, tp, _act, e.subject, e.chapter,
                   ("; ".join(_changed) or "Edited class details"))
-    return _serialize_tt(e)
+    _res = _serialize_tt(e)
+    try:
+        if _topic_synced:
+            _res["topic_synced"] = _topic_synced
+    except Exception:
+        pass
+    return _res
 
 
 def _log_activity(db, tp, action, subject="", chapter="", detail=""):
