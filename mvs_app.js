@@ -2231,9 +2231,14 @@ function _sessionKicked(){
   document.body.appendChild(ov);
   try{
     document.getElementById('sess-kick-btn').onclick=function(){
-      try{ var o=document.getElementById('sess-kick-ov'); if(o) o.remove(); }catch(e){}
-      window._sessKicked=false;
-      try{ goHome(); }catch(e){ try{ location.href='/'; }catch(_e){} }
+      // HARD reload to login (SPA goHome nahi). Reason: parallel/in-flight API calls (jo purane
+      // token ke saath pehle hi ja chuke the) click ke BAAD late resolve hote the aur dobara
+      // SESSION_SUPERSEDED de ke modal baar-baar dikha dete the. Full page unload sab in-flight
+      // requests + pollers ko maar deta hai -> modal sirf 1 baar, phir login screen. _sessKicked
+      // ko false NAHI karte (reload khud state reset karega), warna race wapas aa jaati.
+      var btn=this; try{ btn.disabled=true; btn.textContent='Opening login…'; }catch(e){}
+      var dest='/'; try{ dest=_portalPath(_portalFromPath()); }catch(e){ dest='/'; }
+      try{ location.replace(dest); }catch(e){ try{ location.href=dest; }catch(_e){ try{ location.reload(); }catch(_x){} } }
     };
   }catch(e){}
 }
@@ -4225,17 +4230,25 @@ async function openPerfSettings(){
   catch(e){ toast(e.message||'Could not load settings',true); return; }
   _ensurePsCss();
   const cfg=d.config||{};
+  // BULLETPROOF: layout ke critical styles INLINE elements par (sirf injected/cached CSS par
+  // bharosa nahi) — isse label HAMESHA input ke upar stack hota hai (inline-flow tootna band),
+  // chahe purani CSS cache me ho. Premium look bhi inline.
+  const _ROW_S='display:flex;flex-direction:column;align-items:stretch;gap:5px;min-width:0';
+  const _LBL_S='display:block;font-size:.72rem;font-weight:800;color:var(--text-muted,#6b7280);line-height:1.3;letter-spacing:.01em';
+  const _IN_S='width:100%;box-sizing:border-box;padding:9px 11px;font-size:.92rem;font-weight:700;border:1.5px solid var(--border,#e2d6b6);border-radius:10px;background:var(--surface,#fff)';
+  const _GRID_S='display:grid;grid-template-columns:repeat(auto-fill,minmax(205px,1fr));gap:12px 14px;margin-top:4px';
+  const _SEC_S='margin-bottom:16px;border:1px solid var(--border,#ece1c6);border-radius:16px;padding:16px 17px;background:var(--card,#fff)';
   const body=PS_SECTIONS.map(sec=>{
     const rows=sec.keys.map(k=>{
       const val=(sec.g==='_root')?cfg[k[0]]:((cfg[sec.g]||{})[k[0]]);
       const step=sec.step||'1';
       const oin=sec.sumWatch?' oninput="_psSum()"':'';
-      return `<div class="ps-row"><label>${esc(k[1])}</label>
-        <input type="number" step="${step}" min="0" class="input ps-in" data-g="${sec.g}" data-k="${k[0]}" value="${val==null?'':val}"${oin}></div>`;
+      return `<div class="ps-row" style="${_ROW_S}"><label style="${_LBL_S}">${esc(k[1])}</label>
+        <input type="number" step="${step}" min="0" class="input ps-in" style="${_IN_S}" data-g="${sec.g}" data-k="${k[0]}" value="${val==null?'':val}"${oin}></div>`;
     }).join('');
     const sumBadge=sec.sumWatch?`<span class="ps-sum" id="ps-sum-badge">sum: ${d.component_weight_sum||0}</span>`:'';
-    return `<div class="ps-sec"><div class="ps-sec-h"><b>${esc(sec.title)}</b>${sumBadge}</div>
-      <div class="ps-sec-note">${esc(sec.note)}</div><div class="ps-grid">${rows}</div></div>`;
+    return `<div class="ps-sec" style="${_SEC_S}"><div class="ps-sec-h" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px"><b>${esc(sec.title)}</b>${sumBadge}</div>
+      <div class="ps-sec-note">${esc(sec.note)}</div><div class="ps-grid" style="${_GRID_S}">${rows}</div></div>`;
   }).join('');
   showModal('Performance Settings',
     `<div class="ps-wrap"><div class="ps-intro">Change all scoring weights, workload units and rewards live here (this applies to ALL teachers). For an <b>individual teacher</b>’s targets, use the button below.</div>
@@ -4250,8 +4263,12 @@ function _psSum(){
   let sum=0;
   document.querySelectorAll('.ps-in[data-g="component_weights"]').forEach(i=>{ sum+=parseFloat(i.value||0)||0; });
   sum=Math.round(sum*10)/10;
-  badge.textContent='sum: '+sum;
-  badge.className='ps-sum'+(Math.abs(sum-100)>0.01?' bad':' ok');
+  const ok=Math.abs(sum-100)<=0.01;
+  badge.textContent=(ok?'✓ ':'⚠ ')+'sum: '+sum;
+  badge.className='ps-sum'+(ok?' ok':' bad');
+  // bulletproof inline (cached CSS par bharosa nahi): ok=green, bad=red pill
+  badge.style.cssText='font-size:.72rem;font-weight:900;padding:4px 12px;border-radius:99px;'
+    +(ok?'background:rgba(16,163,74,.15);color:#15803d':'background:rgba(220,38,38,.14);color:#dc2626');
 }
 async function savePerfSettings(){
   const patch={};
