@@ -11,6 +11,14 @@ import json
 import copy
 import math
 
+# Jo components leaderboard scoring me ACTUALLY use hote hain (perf_engine.COMPONENTS ke
+# same). Baaki keys (jaise purana deprecated 'task_discipline', jo Content me merge ho
+# gaya) sirf legacy saved-config me reh sakti hain — unka weight na scoring me jaata hai
+# na UI me dikhta hai. Isliye normalization aur sum SIRF in scored components par hota hai,
+# warna visible weights ka sum kabhi 100 nahi dikhta tha (e.g. 95.5) — ek purana UI bug.
+SCORED_COMPONENTS = ["teaching", "content", "targets", "student_support",
+                     "tests", "project", "consistency", "video_initiative"]
+
 # spec ki recommended default values — admin inhe portal se badal sakta hai.
 PERF_DEFAULTS = {
     # ---- Part 2: main Performance Score components (out of 100) ----
@@ -86,17 +94,26 @@ def _deep_merge(base, patch):
 def _normalize_component_weights(cfg):
     """Component weights ko 100 par proportionally scale karo (ratios same rehte hain).
     Isse leaderboard ka score hamesha 100 ke scale par rehta hai aur Settings me weight
-    sum 100% dikhta hai, chahe admin ne kitne bhi weights daale hon (jaise 105). Sirf
-    tab chalta hai jab sum > 0 aur 100 ke barabar nahi (idempotent)."""
+    sum 100% dikhta hai, chahe admin ne kitne bhi weights daale hon (jaise 105).
+
+    IMPORTANT: normalization + sum SIRF SCORED_COMPONENTS par hota hai. Legacy/deprecated
+    keys (jaise 'task_discipline') ko 0 kar diya jaata hai taaki wo na scoring ko dilute
+    karein na visible-sum ko 100 se neeche le jaayein (purana 95.5 wala UI bug). Idempotent:
+    scored sum pehle se 100 ho to kuch nahi badalta."""
     cw = cfg.get("component_weights")
     if isinstance(cw, dict):
+        # deprecated / non-scored keys ka weight scoring me count nahi hota -> 0.
+        for k in list(cw.keys()):
+            if k not in SCORED_COMPONENTS:
+                cw[k] = 0
         try:
-            s = sum(float(v or 0) for v in cw.values())
+            s = sum(float(cw.get(k) or 0) for k in SCORED_COMPONENTS if k in cw)
         except Exception:
             s = 0
         if s > 0 and abs(s - 100.0) > 0.001:
-            for k in cw:
-                cw[k] = round(float(cw[k] or 0) * 100.0 / s, 4)
+            for k in SCORED_COMPONENTS:
+                if k in cw:
+                    cw[k] = round(float(cw[k] or 0) * 100.0 / s, 4)
     return cfg
 
 
@@ -151,6 +168,10 @@ def save_perf_config(db, patch):
     cfg = get_perf_config(db)
     _deep_merge(cfg, patch or {})
     cfg = _validate(cfg)
+    # Save par bhi normalize karo (sirf read par nahi) — taaki admin ke edit ke turant baad
+    # response aur stored config dono me scored weights ka sum 100 ho (premium: koi "105 abhi,
+    # 100 reopen par" wali jumpiness nahi). Idempotent — read par dobara normalize = no-op.
+    _normalize_component_weights(cfg)
     row = db.query(AppSetting).filter(AppSetting.key == "perf_config").first()
     if not row:
         db.add(AppSetting(key="perf_config", value=json.dumps(cfg)))
@@ -161,8 +182,11 @@ def save_perf_config(db, patch):
 
 
 def component_weight_sum(cfg):
-    """Part 2: components ka sum (ideally 100). UI is number ko dikha ke warn kar sakti hai."""
+    """Part 2: SCORED components ka sum (ideally 100). UI is number ko dikha ke warn kar
+    sakti hai. Sirf scored components ginte hain — deprecated keys (weight 0) ko chhod ke —
+    taaki ye hamesha visible Settings inputs ke sum se match kare."""
     try:
-        return round(sum(float(v) for v in (cfg.get("component_weights") or {}).values()), 2)
+        cw = cfg.get("component_weights") or {}
+        return round(sum(float(cw.get(k) or 0) for k in SCORED_COMPONENTS), 2)
     except Exception:
         return 0

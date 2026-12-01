@@ -226,11 +226,15 @@ def _payload_with_portal(pj, portal):
         import urllib.parse as _up
         d = json.loads(pj)
         link = d.get("url") or ""
-        base = "/" + portal
+        # STUDENT portal sirf ROOT '/' par serve hoti hai (koi '/student' route nahi hai ->
+        # tap karne par backend '{"detail":"Not Found"}' 404 deta tha). Isliye student -> '/',
+        # baaki portals -> '/<portal>'. (deeplink_url bhi yahi rule follow karta hai.)
+        root = "/" if portal == "student" else ("/" + portal)
         if link and str(link) not in ("/", ""):
-            d["url"] = base + "?n=" + _up.quote(str(link), safe="")
+            sep = "&" if "?" in root else "?"
+            d["url"] = root + sep + "n=" + _up.quote(str(link), safe="")
         else:
-            d["url"] = base
+            d["url"] = root
         d["portal"] = portal
         return json.dumps(d, sort_keys=True)
     except Exception:

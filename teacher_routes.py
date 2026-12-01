@@ -4467,10 +4467,103 @@ def teacher_message_admin(payload: dict, db: Session = Depends(get_db), current_
     db.commit()
     return {"message": "Message sent to the admin"}
 
+# ===== MISSED-CLASS self-heal: same physical class mirror + batch-start cutoff =====
+def _batch_start_map(db):
+    """{batch_id: start_date} un batches ke liye jinki start_date set hai. Batch-scoped class jo
+    apne batch ke start_date se PEHLE ki hai = bogus (batch tab exist hi nahi karta tha) -> missed
+    me kabhi nahi dikhni chahiye (e.g. naya batch 10 Nov se start hua -> usse pehle ki 'classes')."""
+    try:
+        from models import Batch
+        out = {}
+        for b in db.query(Batch.id, Batch.start_date).all():
+            if b[1] is not None:
+                out[b[0]] = b[1]
+        return out
+    except Exception:
+        return {}
+
+
+def _entry_before_batch_start(e, bmap):
+    """True agar ye batch-scoped entry apne batch ke start_date se pehle ki hai."""
+    try:
+        bid = getattr(e, "batch_id", None)
+        if not bid or e.entry_date is None:
+            return False
+        sd = bmap.get(bid)
+        return bool(sd and e.entry_date < sd)
+    except Exception:
+        return False
+
+
+def _reconcile_missed_sisters(db, tp):
+    """Koi uncompleted class agar same subject+date+time pe KISI AUR batch me pehle se COMPLETED hai
+    -> use bhi completed (MIRROR) maan lo. Teacher ko dobara report nahi deni padti aur teaching
+    HOURS double nahi hote (mirror_of_id hours/count me nahi aata). Naye batch (same timetable) ki
+    'saari pending' classes jo purane batches me done hain, apne-aap done ho jaati hain. Idempotent."""
+    from models import TimetableEntry
+    if not hasattr(TimetableEntry, "mirror_of_id"):
+        return 0
+    try:
+        subs = tp.subjects or []
+        if not subs:
+            return 0
+        today = ist_today()
+        q = db.query(TimetableEntry).filter(
+            TimetableEntry.subject.in_(subs),
+            TimetableEntry.entry_date.isnot(None),
+            TimetableEntry.entry_date <= today,
+            TimetableEntry.entry_type == "chapter")
+        if hasattr(TimetableEntry, "archive_gen_id"):
+            q = q.filter(TimetableEntry.archive_gen_id.is_(None))
+        ents = q.all()
+        groups = {}
+        for e in ents:
+            tm = (e.time_text or "").strip()
+            if not tm:
+                continue
+            # same PHYSICAL class = same teacher + subject + date + time
+            groups.setdefault((e.teacher_id, e.subject, e.entry_date, tm), []).append(e)
+        n = 0
+        now = datetime.now()
+        for _k, grp in groups.items():
+            if len(grp) < 2:
+                continue
+            done = [x for x in grp if x.completed and not getattr(x, "mirror_of_id", None)]
+            if not done:
+                continue
+            primary = done[0]
+            for x in grp:
+                if x.id == primary.id or x.completed or getattr(x, "mirror_of_id", None):
+                    continue
+                if primary.batch_id and x.batch_id and primary.batch_id == x.batch_id:
+                    continue  # same batch -> skip (different physical class)
+                x.completed = True
+                x.completed_at = primary.completed_at or now
+                x.topic_covered = primary.topic_covered
+                x.start_time = primary.start_time
+                x.end_time = primary.end_time
+                x.homework = primary.homework
+                x.dpp_given = primary.dpp_given
+                x.remarks = primary.remarks
+                x.mirror_of_id = primary.id
+                n += 1
+        if n:
+            db.commit()
+        return n
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return 0
+
+
 # ===== TEACHER ACCOUNTABILITY: classes with status, mark-complete, compliance =====
 def _class_status(e):
     """Upcoming | Live | Completed | Missed based on date/time + completed flag."""
-    if getattr(e, "completed", False):
+    # Linked test slot = done (test timetable se connect ho gaya -> report dubara nahi maangni).
+    # Mirror slot (same physical class kisi aur batch me already done) bhi completed hi hai.
+    if getattr(e, "completed", False) or getattr(e, "linked_test_id", None) or getattr(e, "mirror_of_id", None):
         return "Completed"
     today = ist_today()
     if e.entry_date is None:
@@ -4490,14 +4583,19 @@ def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), curren
     if not subs:
         return []
     _reconcile_test_tt(db, tp)   # already-banaye tests ke liye pending test-entries catch-up Done
+    _reconcile_missed_sisters(db, tp)  # same physical class kisi aur batch me done -> yahan bhi done (mirror)
     q = db.query(TimetableEntry).filter(TimetableEntry.subject.in_(subs),
         or_(TimetableEntry.status == None, TimetableEntry.status != "pending"))
     if scope == "today":
         q = q.filter(TimetableEntry.entry_date == ist_today())
     es = q.order_by(TimetableEntry.entry_date, TimetableEntry.time_text).all()
     es = _class_filter(tp, es)   # dual-class (English 10 vs 12) merge na ho — teacher ki class hi
+    _bmap = _batch_start_map(db)
     out = []
     for e in es:
+        # batch ke start_date se pehle ki (bogus) class missed me kabhi na dikhe
+        if _entry_before_batch_start(e, _bmap):
+            continue
         d = _serialize_tt(e); d["live_status"] = _class_status(e)
         out.append(d)
     return out
@@ -4707,12 +4805,19 @@ def teacher_compliance(db: Session = Depends(get_db), current_user=Depends(get_t
     subj_count = max(1, len(subs))
     today = ist_today()
     month_start = date(today.year, today.month, 1)
+    if subs:
+        _reconcile_test_tt(db, tp)
+        _reconcile_missed_sisters(db, tp)   # same physical class mirror -> count sahi + hours double na ho
     classes = db.query(TimetableEntry).filter(TimetableEntry.subject.in_(subs),
         or_(TimetableEntry.status == None, TimetableEntry.status != "pending"),
         TimetableEntry.entry_type == "chapter").all() if subs else []
     classes = _class_filter(tp, classes)   # teacher ki class hi (dual-class merge na ho)
-    due = [c for c in classes if c.entry_date and c.entry_date <= today]
-    completed = [c for c in due if getattr(c, "completed", False)]
+    _bmap = _batch_start_map(db)
+    # batch start se pehle ki bogus classes due me nahi; mirror/linked-test = completed hi hain
+    due = [c for c in classes if c.entry_date and c.entry_date <= today
+           and not _entry_before_batch_start(c, _bmap)]
+    completed = [c for c in due if (getattr(c, "completed", False)
+                 or getattr(c, "linked_test_id", None) or getattr(c, "mirror_of_id", None))]
     mats = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(subs)).all() if subs else []
     dpp_count = sum(1 for m in mats if m.material_type == "dpp")
     notes_count = sum(1 for m in mats if m.material_type == "notes")
@@ -5895,6 +6000,17 @@ def _reconcile_test_tt(db, tp):
         tests = [e for e in ents if _tt_is_test_entry(e)]
         if not tests:
             return
+        # LINKED test = DONE: jo test slot pehle hi timetable se connect (linked_test_id set) ho chuka
+        # hai use turant completed maan lo -> "test done hai phir bhi Submit Report pending" fix.
+        _now0 = datetime.now()
+        _lk = 0
+        for e in tests:
+            if getattr(e, "linked_test_id", None):
+                e.completed = True
+                e.completed_at = e.completed_at or _now0
+                _lk += 1
+        if _lk:
+            db.commit()
         exams = db.query(Exam).filter(Exam.teacher_id == tp.id, Exam.is_active == True).all()  # noqa: E712
         if not exams:
             return

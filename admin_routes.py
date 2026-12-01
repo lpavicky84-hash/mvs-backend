@@ -4255,6 +4255,20 @@ def admin_reschedule_tt(eid: int, payload: dict = Body(...),
     return {"ok": True, "synced": _synced,
             "message": "Class moved. The teacher and students have been notified. This does not affect the teacher's reschedule count or salary."}
 
+@router.post("/missed-class/{eid}/erase")
+def admin_erase_missed_class(eid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Admin kisi galat/bogus MISSED class ko erase kar de -> wo timetable entry delete ho jaati hai
+    aur kisi ke missed list / compliance me dubara nahi dikhti. (Ye class physically hui hi nahi
+    thi, isliye students ke notes/view par asar nahi.) Teaching hours par bhi koi asar nahi."""
+    from models import TimetableEntry
+    e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).first()
+    if not e:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    db.delete(e)
+    db.commit()
+    return {"ok": True, "message": "Missed class erased — it will not appear again."}
+
+
 # ===== ADMIN: TEACHER TT-RESCHEDULE REQUESTS (timetable entries) =====
 @router.get("/tt-reschedules/pending")
 def admin_tt_reschedules_pending(db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -6862,10 +6876,14 @@ def admin_class_compliance(db: Session = Depends(get_db), _=Depends(get_admin)):
     """Per-teacher punctuality: classes that were MISSED (scheduled date passed and
     never marked done) and classes that started LATE, with a month-wise count so
     repeat offenders are obvious."""
-    from teacher_routes import _delay_of, _delay_band, _duration_of
+    from teacher_routes import _delay_of, _delay_band, _duration_of, _batch_start_map, _entry_before_batch_start
     from models import TimetableEntry, TeacherProfile
     today = ist_today()
     month_start = date(today.year, today.month, 1)
+    _bmap = _batch_start_map(db)
+    def _is_done(e):
+        return bool(getattr(e, "completed", False) or getattr(e, "linked_test_id", None)
+                    or getattr(e, "mirror_of_id", None))
 
     tmap = {}
     for tp in db.query(TeacherProfile).options(defer(TeacherProfile.photo_b64)).all():
@@ -6883,15 +6901,19 @@ def admin_class_compliance(db: Session = Depends(get_db), _=Depends(get_admin)):
         tname = t["name"] if t else ""
         p = per.setdefault(e.teacher_id, {"missed": 0, "late": 0, "late_month": 0,
                                           "ontime": 0, "done": 0, "delays": []})
-        # MISSED: the class date has passed but it was never marked done
-        if e.entry_date and e.entry_date < today and not getattr(e, "completed", False):
+        # batch ke start_date se pehle ki (bogus) class missed me kabhi na aaye
+        if _entry_before_batch_start(e, _bmap):
+            continue
+        # MISSED: the class date has passed but it was never marked done. Linked test / mirror
+        # (same physical class kisi aur batch me already done) ko DONE maana jaata hai.
+        if e.entry_date and e.entry_date < today and not _is_done(e):
             p["missed"] += 1
             missed.append({"id": e.id, "teacher_id": e.teacher_id, "teacher_name": tname,
                            "subject": e.subject, "chapter": e.chapter, "part": e.part,
                            "date": str(e.entry_date), "slot": e.time_text,
                            "days_ago": (today - e.entry_date).days})
             continue
-        if not getattr(e, "completed", False):
+        if not _is_done(e):
             continue
         p["done"] += 1
         d = _delay_of(e)
@@ -8219,12 +8241,21 @@ def teacher_perf_targets_get(tid: int, month: str = "", db: Session = Depends(ge
         raise HTTPException(404, "Teacher not found")
     u = db.query(User).filter(User.id == tp.user_id).first()
     saved = _pe.get_teacher_targets(db, tid)
+    # light project summary (is month) — taaki admin ko toggle ke paas dikhe ki is teacher
+    # ke kitne projects hain aur avg % kya hai (poora board compute kiye bina).
+    try:
+        psum = _pe.project_summary(db, tp, month)
+    except Exception:
+        psum = {"count": 0, "pct_avg": None, "projects": []}
     return {"teacher_id": tid, "name": (u.name if u else "Teacher #%d" % tid),
             "subjects": tp.subjects or [],
             "saved": saved.get("targets", {}), "mode": saved.get("mode", ""),
             "period": saved.get("period", "monthly"),
             "session_start": saved.get("session_start", ""),
             "session_end": saved.get("session_end", ""),
+            "project_hidden": bool(saved.get("project_hidden")),
+            "project_count": psum.get("count", 0),
+            "project_pct_avg": psum.get("pct_avg"),
             "auto": _pe.auto_targets_from_timetable(db, tp, month)}
 
 
@@ -8236,10 +8267,17 @@ def teacher_perf_targets_set(tid: int, payload: dict = Body(...), db: Session = 
     if not db.query(TeacherProfile).filter(TeacherProfile.id == tid).first():
         raise HTTPException(404, "Teacher not found")
     pl = payload or {}
+    # project_hidden: payload me na ho -> None (purani value preserve). True/False -> set.
+    _ph = pl.get("project_hidden", None)
+    if _ph is not None:
+        _ph = bool(_ph)
+    # targets: key hi na ho -> None (purane targets preserve, e.g. sirf hide-toggle call).
+    _tg = pl.get("targets", None)
     try:
-        r = _pe.save_teacher_targets(db, tid, pl.get("targets", {}), pl.get("mode", "manual"),
+        r = _pe.save_teacher_targets(db, tid, _tg, pl.get("mode", "manual"),
                                      pl.get("period", "monthly"),
-                                     pl.get("session_start", ""), pl.get("session_end", ""))
+                                     pl.get("session_start", ""), pl.get("session_end", ""),
+                                     project_hidden=_ph)
     except HTTPException:
         raise
     except Exception:

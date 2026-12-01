@@ -4068,7 +4068,8 @@ async function _ttLoadTeacher(tid){
     const a=d.auto||{}; const saved=d.saved||{}; const useSaved=Object.keys(saved).length>0;
     _ttCur={tid:tid, auto:a, name:d.name, subjects:(d.subjects||[]),
             src:(d.mode==='manual'?'manual':'auto'), period:(d.period||'monthly'),
-            ss:(d.session_start||'').slice(0,10), se:(d.session_end||'').slice(0,10), saved:saved};
+            ss:(d.session_start||'').slice(0,10), se:(d.session_end||'').slice(0,10), saved:saved,
+            project_hidden:!!d.project_hidden, project_count:(d.project_count||0), project_pct_avg:d.project_pct_avg};
     _ttRender();
   }catch(e){ box.innerHTML=errHtml(e); }
 }
@@ -4115,10 +4116,50 @@ function _ttRender(){
   }
   box.innerHTML=header+srcSel+periodUI+summary+`<div class="ttp-grid">${cells}</div>
     <div class="ttp-note">${note}</div>
+    ${_ttProjectBlock(c)}
     <div class="tt-actions">
       ${c.src==='auto'?`<button class="btn btn-secondary btn-sm" onclick="ttAutoFill()">${ic('calendar')||''} Auto-fill from Timetable</button>`:''}
       <button class="btn btn-primary btn-sm" onclick="saveTeacherTargets()">Save targets</button>
     </div>`;
+}
+// ---- Projects: is month ki performance me show/hide (per-teacher) ----
+function _ttProjectBlock(c){
+  const hid=!!c.project_hidden; const n=c.project_count||0;
+  const pct=(c.project_pct_avg==null?null:c.project_pct_avg);
+  const stat = n>0
+    ? `This month: <b>${n}</b> project${n===1?'':'s'}${pct!=null?` · avg <b>${pct}%</b>`:''}`
+    : `This month: <b>no projects</b> assigned to this teacher`;
+  const stateLbl = hid
+    ? `<span class="ttpr-state off">Hidden — not counted this month</span>`
+    : `<span class="ttpr-state on">Shown — counted in performance</span>`;
+  return `<div class="ttpr ${hid?'is-hidden':''}">
+    <div class="ttpr-ic">${ic('folder')||ic('clipboard')||'📁'}</div>
+    <div class="ttpr-body">
+      <div class="ttpr-top"><div class="ttpr-title">Projects in performance</div>${stateLbl}</div>
+      <div class="ttpr-stat">${stat}</div>
+      <div class="ttpr-hint">${hid
+        ? 'Projects component is month ki performance aur payout dono se nikaal diya gaya hai. Iska weight baaki components me redistribute ho jaata hai — teacher ko na reward na penalty.'
+        : 'Agar is month is teacher ka project count nahi karna (assign hi nahi kiya / adhoora chhor diya), to hide kar do. Projects component performance se hat jaayega aur uska weight baaki components me chala jaayega (koi penalty nahi).'}</div>
+    </div>
+    <button class="ttpr-sw ${hid?'off':'on'}" role="switch" aria-checked="${hid?'false':'true'}" aria-label="Projects shown/hidden" onclick="_ttToggleProjectHide(${hid?'false':'true'})">
+      <span class="ttpr-knob"></span></button>
+  </div>`;
+}
+async function _ttToggleProjectHide(hide){
+  if(!_ttCur) return;
+  const tid=_ttCur.tid; hide=!!hide;
+  const prev=_ttCur.project_hidden;
+  _ttCur.project_hidden=hide; _ttRender();      // optimistic
+  try{
+    // sirf project_hidden bhejo (targets omit -> backend purane targets preserve karta hai)
+    await api('/api/admin/teacher-perf-targets/'+tid,'POST',{project_hidden:hide});
+    toast(hide?'Projects hidden — is month performance/payout me count nahi honge.'
+              :'Projects shown — ab performance me count honge.');
+    if(typeof loadATeacherRanks==='function') loadATeacherRanks();
+  }catch(e){
+    _ttCur.project_hidden=prev; _ttRender();     // rollback on failure
+    toast((e&&e.message)||'Update failed',true);
+  }
 }
 function _ttClamp(inp){
   const mn=parseInt(inp.getAttribute('data-min')||0,10)||0;
@@ -4135,7 +4176,7 @@ async function saveTeacherTargets(){
   const targets={}; document.querySelectorAll('.tt-in').forEach(i=>{ targets[i.getAttribute('data-k')]=parseInt(i.value||0,10)||0; });
   const mode=(_ttCur.src==='manual')?'manual':'auto';
   const period=(mode==='manual')?(_ttCur.period||'monthly'):'monthly';
-  const body={targets:targets, mode:mode, period:period};
+  const body={targets:targets, mode:mode, period:period, project_hidden:!!_ttCur.project_hidden};
   if(period==='session'){ body.session_start=(val('tt-ss')||''); body.session_end=(val('tt-se')||'');
     if(!body.session_start||!body.session_end){ toast('Session ke liye start aur end date chuno',true); return; } }
   try{ await api('/api/admin/teacher-perf-targets/'+_ttCur.tid,'POST',body);
@@ -4236,16 +4277,20 @@ function _ensurePsCss(){
   if(document.getElementById('ps-css')) return;
   var st=document.createElement('style'); st.id='ps-css';
   st.textContent=[
-    '.ps-intro{font-size:.8rem;color:var(--text-muted);background:var(--primary-50);border-radius:10px;padding:11px 13px;margin-bottom:16px}',
-    '.ps-sec{margin-bottom:20px;border:1px solid var(--border,#eee);border-radius:14px;padding:15px 16px;background:var(--card,#fff)}',
-    '.ps-sec-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:3px}.ps-sec-h b{font-size:.95rem;color:var(--text)}',
-    '.ps-sec-note{font-size:.72rem;color:var(--text-muted);margin-bottom:12px}',
-    '.ps-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px 14px}',
-    '.ps-row{display:flex;flex-direction:column;gap:4px}',
-    '.ps-row label{font-size:.72rem;font-weight:700;color:var(--text-muted)}',
-    '.ps-in{padding:8px 10px;font-size:.9rem}',
-    '.ps-sum{font-size:.72rem;font-weight:800;padding:3px 10px;border-radius:99px}',
-    '.ps-sum.ok{background:rgba(16,163,74,.15);color:#15803d}.ps-sum.bad{background:rgba(220,38,38,.14);color:#dc2626}',
+    '.ps-wrap{max-width:100%}',
+    '.ps-intro{font-size:.82rem;line-height:1.5;color:var(--text-muted);background:var(--primary-50);border-radius:12px;padding:12px 14px;margin-bottom:16px}',
+    '.ps-sec{margin-bottom:16px;border:1px solid var(--border,#ece1c6);border-radius:16px;padding:16px 17px;background:var(--card,#fff);box-shadow:0 10px 30px -24px rgba(90,70,15,.5)}',
+    '.ps-sec-h{display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}.ps-sec-h b{font-size:.98rem;font-weight:800;color:var(--text)}',
+    '.ps-sec-note{font-size:.73rem;line-height:1.45;color:var(--text-muted);margin-bottom:13px}',
+    // bulletproof: har row label-upar/input-neeche (inline force karne wale global form styles ko override)
+    '.ps-grid{display:grid !important;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px 14px}',
+    '.ps-row{display:flex !important;flex-direction:column !important;align-items:stretch !important;gap:5px;min-width:0}',
+    '.ps-row label{display:block;font-size:.72rem;font-weight:800;letter-spacing:.01em;color:var(--text-muted);line-height:1.3}',
+    '.ps-in{width:100% !important;box-sizing:border-box;padding:9px 11px;font-size:.92rem;font-weight:700;color:var(--text);border:1.5px solid var(--border,#e2d6b6);border-radius:10px;background:var(--surface,#fff);font-variant-numeric:tabular-nums;transition:border-color .14s,box-shadow .14s}',
+    '.ps-in:focus{outline:none;border-color:#c9a227;box-shadow:0 0 0 3px rgba(201,162,39,.18)}',
+    '.ps-sum{font-size:.72rem;font-weight:900;padding:4px 12px;border-radius:99px;display:inline-flex;align-items:center;gap:5px;font-variant-numeric:tabular-nums}',
+    '.ps-sum.ok{background:rgba(16,163,74,.15);color:#15803d}.ps-sum.ok::before{content:"\\2713"}',
+    '.ps-sum.bad{background:rgba(220,38,38,.14);color:#dc2626}.ps-sum.bad::before{content:"\\26a0"}',
     '.tt-mode{font-size:.76rem;color:var(--text-muted);margin-bottom:12px;font-weight:600}',
     '.tt-actions{display:flex;gap:9px;flex-wrap:wrap;margin-top:14px}',
     '.ttp-summary{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;background:linear-gradient(135deg,#fffdf7,#faf4e3);border:1px solid #ece1c6;border-radius:12px;padding:11px 14px;margin-bottom:16px;font-size:.84rem;color:#5c4a0a}',
@@ -4279,7 +4324,24 @@ function _ensurePsCss(){
     '.ttp-seg button.on{background:linear-gradient(135deg,#c9a227,#8a6d10);color:#fff}',
     '.ttp-dates{display:flex;gap:12px;margin-top:10px}.ttp-dates>div{flex:1}.ttp-dates label{display:block;font-size:.7rem;font-weight:700;color:var(--text-muted);margin-bottom:4px}',
     '.vc-reward-goal{margin-top:12px}.vc-reward-goal .g-top{display:flex;justify-content:space-between;font-size:.74rem;font-weight:700;color:#7c3aed;margin-bottom:4px}',
-    '.vc-reward-goal .g-bar{height:8px;background:#efe9fb;border-radius:4px;overflow:hidden}.vc-reward-goal .g-fill{height:100%;background:linear-gradient(90deg,#a78bfa,#7c3aed);border-radius:4px}'
+    '.vc-reward-goal .g-bar{height:8px;background:#efe9fb;border-radius:4px;overflow:hidden}.vc-reward-goal .g-fill{height:100%;background:linear-gradient(90deg,#a78bfa,#7c3aed);border-radius:4px}',
+    // ---- Projects show/hide card (Per-Teacher Targets) ----
+    '.ttpr{display:flex;align-items:flex-start;gap:13px;margin-top:16px;padding:15px 16px;border-radius:16px;border:1px solid #e2d6b6;background:linear-gradient(135deg,#fffdf7,#f8f1df);transition:background .18s,border-color .18s}',
+    '.ttpr.is-hidden{background:linear-gradient(135deg,#f6f6f8,#eef0f3);border-color:#d9dde4}',
+    '.ttpr-ic{flex-shrink:0;width:38px;height:38px;border-radius:11px;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#e2b552,#b8941f);color:#241a05}',
+    '.ttpr.is-hidden .ttpr-ic{background:linear-gradient(135deg,#aab2c0,#8a93a3);color:#fff}',
+    '.ttpr-ic svg{width:20px;height:20px}',
+    '.ttpr-body{flex:1;min-width:0}',
+    '.ttpr-top{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin-bottom:3px}',
+    '.ttpr-title{font-size:.95rem;font-weight:800;color:var(--text)}',
+    '.ttpr-state{font-size:.6rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;padding:2px 9px;border-radius:99px}',
+    '.ttpr-state.on{background:rgba(16,163,74,.15);color:#15803d}.ttpr-state.off{background:rgba(100,116,139,.18);color:#475569}',
+    '.ttpr-stat{font-size:.82rem;color:var(--text);margin-bottom:5px}',
+    '.ttpr-hint{font-size:.72rem;color:var(--text-muted);line-height:1.45}',
+    '.ttpr-sw{flex-shrink:0;position:relative;width:50px;height:28px;border-radius:99px;border:none;cursor:pointer;padding:0;transition:background .2s;margin-top:2px}',
+    '.ttpr-sw.on{background:linear-gradient(135deg,#c9a227,#8a6d10)}.ttpr-sw.off{background:#c3c9d2}',
+    '.ttpr-knob{position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;box-shadow:0 2px 5px rgba(0,0,0,.25);transition:transform .2s}',
+    '.ttpr-sw.on .ttpr-knob{transform:translateX(22px)}'
   ].join('');
   document.head.appendChild(st);
 }
@@ -15825,7 +15887,7 @@ async function loadACompliance(){
       const warn=x.at_risk?`<button class="btn btn-danger btn-sm" onclick="warnTeacher(${x.teacher_id},'${esc(x.name).replace(/'/g,'')}')">${ic('bell')} Send Reminder</button>`:'';
       return `<div class="rp-row"><span class="rp-badge ${band}">${x.on_time_pct==null?'\u2014':x.on_time_pct+'% on time'}</span><div class="rp-main"><div class="rp-title">${esc(x.name)}${x.at_risk?' <span class="dp-tag pending">At risk</span>':''}</div><div class="rp-meta">${esc((x.subjects||[]).join(', '))} \u00b7 ${x.classes_done} done \u00b7 <b>${x.missed}</b> missed \u00b7 <b>${x.late_this_month}</b> late this month${x.avg_delay!=null?' \u00b7 avg +'+x.avg_delay+'m':''}</div></div>${warn}</div>`;
     }).join('');
-    const missed=(d.missed||[]).map(m=>`<div class="rp-row"><span class="rp-badge late">Missed</span><div class="rp-main"><div class="rp-title">${esc(m.subject)}${m.chapter?' \u00b7 '+esc(m.chapter):''}${m.part?' \u00b7 '+esc(m.part):''}</div><div class="rp-meta">${esc(m.teacher_name)} \u00b7 ${esc(m.date)} (${m.days_ago}d ago) \u00b7 slot ${esc(m.slot||'\u2014')}</div></div></div>`).join('');
+    const missed=(d.missed||[]).map(m=>`<div class="rp-row"><span class="rp-badge late">Missed</span><div class="rp-main"><div class="rp-title">${esc(m.subject)}${m.chapter?' \u00b7 '+esc(m.chapter):''}${m.part?' \u00b7 '+esc(m.part):''}</div><div class="rp-meta">${esc(m.teacher_name)} \u00b7 ${esc(m.date)} (${m.days_ago}d ago) \u00b7 slot ${esc(m.slot||'\u2014')}</div></div><button class="btn btn-danger btn-sm" title="Erase this missed class \u2014 galat/bogus entry ko hata do" onclick="aEraseMissed(${m.id},this)">${ic('trash')} Erase</button></div>`).join('');
     const late=(d.late||[]).map(m=>`<div class="rp-row"><span class="rp-badge ${m.band}">+${m.delay_min} min</span><div class="rp-main"><div class="rp-title">${esc(m.subject)}${m.chapter?' \u00b7 '+esc(m.chapter):''}</div><div class="rp-meta">${esc(m.teacher_name)} \u00b7 ${esc(m.date)} \u00b7 slot ${esc(m.slot||'\u2014')} \u00b7 started ${esc(m.started||'\u2014')}</div></div></div>`).join('');
     el.innerHTML=`<div class="sm-head"><h2>Class Compliance</h2><p>Missed classes and late starts, teacher-wise. Teachers with more than ${d.threshold} late starts a month are reminded automatically.</p></div>${cards}
       <div class="card"><div class="card-header"><h3>Teachers</h3></div><div class="card-body">${teachers||'<div class="ws-empty"><p>No data yet</p></div>'}</div></div>
@@ -15837,6 +15899,15 @@ async function warnTeacher(id,name){
   if(!confirm('Send the punctuality reminder to '+name+'?')) return;
   try{ const r=await api('/api/admin/warn-teacher/'+id,'POST'); toast(r.message); }
   catch(e){ toast(e.message,true); }
+}
+// Admin: kisi galat/bogus MISSED class ko erase karo -> entry delete, missed/compliance se hat jaati hai.
+async function aEraseMissed(id,btn){
+  if(!confirm('Erase this missed class?\n\nYe entry delete ho jaayegi aur missed / compliance me dubara nahi dikhegi. Teaching hours par koi asar nahi.')) return;
+  try{
+    await api('/api/admin/missed-class/'+id+'/erase','POST');
+    toast('Missed class erased ✓');
+    var row=btn&&btn.closest&&btn.closest('.rp-row'); if(row) row.remove();
+  }catch(e){ toast((e&&e.message)||'Erase failed',true); }
 }
 let _luTab='live';
 async function luTab(t){ _luTab=t;

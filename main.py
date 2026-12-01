@@ -2357,6 +2357,19 @@ def portal_entry(request: _Request):
         return _cached_portal(request) or _cached_file(request, _PORTAL_FILE, "text/html")
     return {"error": "portal file not deployed"}
 
+# Student portal sirf root '/' par serve hoti hai (approved template). Lekin purane push
+# notifications galti se '/student' URL ke saath pehle hi phones par pahunch chuke hain —
+# unhe tap karne par 404 '{"detail":"Not Found"}' aata tha. Yahan '/student' ko root par
+# redirect kar do (query/?n= deep-link preserve), taaki wo bhi sahi student app khole.
+@app.get("/student")
+def student_portal_redirect(request: _Request):
+    from fastapi.responses import RedirectResponse as _RR
+    try:
+        q = request.url.query or ""
+    except Exception:
+        q = ""
+    return _RR(url=(("/?" + q) if q else "/"), status_code=307)
+
 @app.get("/health")
 def health():
     return {"status": "ok"}

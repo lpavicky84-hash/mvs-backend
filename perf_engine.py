@@ -158,7 +158,8 @@ def score_from_metrics(m, cfg, team=None):
         "content": ("%d on-time of %d assigned" % (co, ct) + (", %d late" % cl if cl else "")) if ct > 0
                    else (("%d done, no target" % (co + cl)) if (co + cl) else "no content assigned"),
         "targets": _tgt_det(m.get("target_items", [])),
-        "project": (("%d project%s, avg %s%%" % (len(m.get("projects", [])), "" if len(m.get("projects", [])) == 1 else "s", m.get("project_pct_avg", 0))) if m.get("projects") else "no projects assigned"),
+        "project": ("hidden this month (not counted)" if m.get("_project_hidden")
+                    else (("%d project%s, avg %s%%" % (len(m.get("projects", [])), "" if len(m.get("projects", [])) == 1 else "s", m.get("project_pct_avg", 0))) if m.get("projects") else "no projects assigned")),
         "student_support": ("%d of %d doubts within %dh" % (don, dec, int(cfg.get("doubt_sla_hours", 15)))) if dec > 0 else "no doubts to resolve (full)",
         "tests": ("%d of %d tests" % (m.get("tests_done", 0), tt)) if tt else (("%d tests" % m.get("tests_done", 0)) if m.get("tests_done", 0) else "no tests"),
         "task_discipline": ("%d on-time of %d tasks" % (to, tot) + ((", %d late" % td) if td else "") + ((", %d missed" % tn) if tn else "")) if tot > 0 else "no tasks assigned",
@@ -274,6 +275,62 @@ def _workload_level(units, team, cfg):
 
 
 # ---------------------------------------------------------------- REAL DATA GATHER
+def _compute_projects(db, tp, dt0, dt1, corrected=False):
+    """Ek teacher ke is window me ACTIVE projects (one-shot/rapid-revision/project) ki list,
+    har ek ka done/total/pct. gather_metrics aur project_summary dono isi se aate hain (DRY —
+    koi logic drift nahi). Defensive: koi bhi error -> khaali list."""
+    from models import VideoTask, VideoTaskChapter
+    from sqlalchemy import or_ as _orP
+    projects = []
+    try:
+        _pc = db.query(VideoTask).filter(
+            _orP(VideoTask.teacher_id == tp.id,
+                 VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
+            VideoTask.kind.in_(["one_shot", "rapid_revision", "project"]),
+            VideoTask.created_at < dt1).all()   # month-end se pehle bana ho
+        # is month me ACTIVE ho: deadline is month-start ke baad (ya deadline nahi).
+        # Long projects (Sep deadline) August me bhi active -> August me count.
+        _pc = [p for p in _pc if (p.deadline is None or p.deadline >= dt0)]
+        try:
+            from video_tasks import _collab_all_ids as _cai2
+            _pc = [p for p in _pc if (p.teacher_id == tp.id or tp.id in _cai2(p))]
+        except Exception:
+            _pc = [p for p in _pc if p.teacher_id == tp.id]
+        for p in _pc:
+            if bool(getattr(p, "is_old", False)):
+                continue
+            chs = db.query(VideoTaskChapter).filter(VideoTaskChapter.task_id == p.id).all()
+            # TP10: corrected mode me AS-OF cutoff (period end dt1) — baad me (next month)
+            # hui submission is window ke completion me na gine. submitted_at ke bina link
+            # ko (jiska time pata nahi) jaise tha waise rakha (galat date invent nahi karte).
+            def _ch_done(c):
+                sa = getattr(c, "submitted_at", None)
+                if corrected and sa:
+                    return sa < dt1
+                return bool((c.link or "").strip()) or bool(sa)
+            if chs:
+                total = len(chs)
+                done = sum(1 for c in chs if _ch_done(c))
+            else:
+                _ps = getattr(p, "submitted_at", None)
+                total, done = 1, (1 if (_ps and (_ps < dt1 if corrected else True)) else 0)
+            pct = round(100.0 * done / total) if total else 0
+            projects.append({"name": p.title or "Project", "done": done, "total": total, "pct": pct})
+    except Exception:
+        pass
+    return projects
+
+
+def project_summary(db, tp, month=""):
+    """Ek teacher ke is month ke projects ka halka summary (Settings/Targets UI ke liye) —
+    poora board compute kiye bina. Returns {count, pct_avg, projects:[...]}. Isse admin ko
+    toggle ke paas dikh jaata hai ki is teacher ke kitne projects hain aur avg % kitna."""
+    dt0, dt1, _ = month_bounds(month)
+    projs = _compute_projects(db, tp, dt0, dt1, corrected=False)
+    pct_avg = round(sum(x["pct"] for x in projs) / len(projs), 1) if projs else None
+    return {"count": len(projs), "pct_avg": pct_avg, "projects": projs}
+
+
 def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
     """Ek teacher ke month-scoped REAL metrics. Sab defensive (missing data = 0/None).
     force_corrected: None=auto (aaj is window me ho -> corrected). True/False=force
@@ -475,45 +532,7 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
     # ---- PROJECTS (one-shot / rapid-revision / project) — completion % per project ----
     #      Har project = apne chapters ka done/total. Component = sab projects ka AVERAGE %.
     #      Project ki videos yahin ginti hain — Content/videos me nahi. Old projects skip.
-    projects = []
-    try:
-        from models import VideoTaskChapter
-        from sqlalchemy import or_ as _orP
-        _pc = db.query(VideoTask).filter(
-            _orP(VideoTask.teacher_id == tp.id,
-                 VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
-            VideoTask.kind.in_(["one_shot", "rapid_revision", "project"]),
-            VideoTask.created_at < dt1).all()   # month-end se pehle bana ho
-        # is month me ACTIVE ho: deadline is month-start ke baad (ya deadline nahi).
-        # Long projects (Sep deadline) August me bhi active -> August me count.
-        _pc = [p for p in _pc if (p.deadline is None or p.deadline >= dt0)]
-        try:
-            from video_tasks import _collab_all_ids as _cai2
-            _pc = [p for p in _pc if (p.teacher_id == tp.id or tp.id in _cai2(p))]
-        except Exception:
-            _pc = [p for p in _pc if p.teacher_id == tp.id]
-        for p in _pc:
-            if bool(getattr(p, "is_old", False)):
-                continue
-            chs = db.query(VideoTaskChapter).filter(VideoTaskChapter.task_id == p.id).all()
-            # TP10: corrected mode me AS-OF cutoff (period end dt1) — baad me (next month)
-            # hui submission is window ke completion me na gine. submitted_at ke bina link
-            # ko (jiska time pata nahi) jaise tha waise rakha (galat date invent nahi karte).
-            def _ch_done(c):
-                sa = getattr(c, "submitted_at", None)
-                if corrected and sa:
-                    return sa < dt1
-                return bool((c.link or "").strip()) or bool(sa)
-            if chs:
-                total = len(chs)
-                done = sum(1 for c in chs if _ch_done(c))
-            else:
-                _ps = getattr(p, "submitted_at", None)
-                total, done = 1, (1 if (_ps and (_ps < dt1 if corrected else True)) else 0)
-            pct = round(100.0 * done / total) if total else 0
-            projects.append({"name": p.title or "Project", "done": done, "total": total, "pct": pct})
-    except Exception:
-        pass
+    projects = _compute_projects(db, tp, dt0, dt1, corrected)
     m["projects"] = projects
     m["project_pct_avg"] = round(sum(x["pct"] for x in projects) / len(projects), 1) if projects else None
     m["projects_completed"] = sum(1 for x in projects if x["total"] and x["done"] >= x["total"])
@@ -730,7 +749,20 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
 
     # explicit per-teacher targets (agar admin ne set kiye) -> videos/shorts/live/tests override.
     # Classes & DPP HAMESHA auto (timetable) — inhe set karne ki zaroorat nahi.
-    _ttg = (get_teacher_targets(db, tp.id).get("targets", {}) or {})
+    _ttg_full = get_teacher_targets(db, tp.id) or {}
+    _ttg = (_ttg_full.get("targets", {}) or {})
+
+    # ---- Per-teacher "Projects hide" (is month ke liye) ----
+    # Admin kisi teacher ke projects ko is month ki performance se nikaal sakta hai (jab
+    # project assign hi nahi karna / count nahi karna). Tab Projects component N/A ho jaata
+    # hai -> uska weight baaki components me redistribute (teacher ko na reward na penalty),
+    # aur breakdown/pay dono me Projects dikhta hi nahi. Live month par hi lagta hai —
+    # frozen/snapshot months ka purana data byte-identical rehta hai (TP25-safe).
+    if bool(_ttg_full.get("project_hidden")):
+        m["projects"] = []
+        m["project_pct_avg"] = None
+        m["projects_completed"] = 0
+        m["_project_hidden"] = True
     def _T(k, fallback):
         v = _ttg.get(k)
         return v if (v is not None and v != "") else fallback
@@ -1426,17 +1458,33 @@ def get_teacher_targets(db, tid):
     return {}
 
 
-def save_teacher_targets(db, tid, targets, mode="manual", period="monthly", session_start="", session_end=""):
+def save_teacher_targets(db, tid, targets, mode="manual", period="monthly", session_start="", session_end="", project_hidden=None):
     from models import AppSetting
+    # targets=None -> purane saved targets preserve (jaise sirf project_hidden toggle karna ho,
+    # bina targets ko chhue). Dict (khaali bhi) -> wahi set hote hain.
+    if targets is None:
+        try:
+            targets = (get_teacher_targets(db, tid) or {}).get("targets", {}) or {}
+        except Exception:
+            targets = {}
     clean = {}
     for k, v in (targets or {}).items():
         try:
             clean[k] = max(0, int(float(v or 0)))
         except Exception:
             clean[k] = 0
+    # project_hidden: None -> purani value preserve (targets save karne par flag na badle);
+    # True/False -> explicitly set. Isse Save-targets aur hide-toggle ek doosre ko overwrite
+    # nahi karte.
+    if project_hidden is None:
+        try:
+            project_hidden = bool((get_teacher_targets(db, tid) or {}).get("project_hidden"))
+        except Exception:
+            project_hidden = False
     payload = {"mode": (mode or "manual"), "period": (period or "monthly"),
                "session_start": (session_start or ""), "session_end": (session_end or ""),
-               "targets": clean, "at": _ist(datetime.utcnow()) or ""}
+               "targets": clean, "project_hidden": bool(project_hidden),
+               "at": _ist(datetime.utcnow()) or ""}
     try:
         row = db.query(AppSetting).filter(AppSetting.key == _ttgt_key(tid)).first()
         if not row:
