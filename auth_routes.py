@@ -215,14 +215,12 @@ def student_precheck(req: dict, db: Session = Depends(get_db)):
     sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
     if not sp or not sp.user:
         return {"found": False}
-    from sqlalchemy import text as _t
-    _sd = False
-    try:
-        _r = db.execute(_t("SELECT setup_done FROM student_flags WHERE student_id=:i"), {"i": sp.id}).first()
-        _sd = bool(_r and _r[0])
-    except Exception:
-        _sd = False
-    return {"found": True, "needs_password": _sd, "name": sp.user.name}
+    # Account par password SET hai ya nahi — isi se decide: password maango
+    # (needs_password=True) ya pehli baar OTP se set karwao (False). Admin-set password
+    # bhi valid password hai. (Pehle sirf setup_done dekhte the -> admin-set password wale
+    # students ko galti se "Set Password" screen milti thi. Ab actual password presence par.)
+    has_pw = bool((sp.user.password or "").strip())
+    return {"found": True, "needs_password": has_pw, "has_password": has_pw, "name": sp.user.name}
 
 
 @router.post("/student-login", response_model=TokenResponse)
@@ -242,25 +240,17 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
     user = sp.user
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account inactive hai. Admin se contact karein.")
-    from sqlalchemy import text as _t
-    _sd = False
-    try:
-        _r = db.execute(_t("SELECT setup_done FROM student_flags WHERE student_id=:i"), {"i": sp.id}).first()
-        _sd = bool(_r and _r[0])
-    except Exception:
-        _sd = False
-    # SECURITY: phone-only (passwordless) login ab BAND hai. Password hamesha chahiye aur verify
-    # hoga — chahe setup_done kuch bhi ho. Jisne abhi password set nahi kiya (setup_done=False /
-    # koi usable password nahi) usse pehle 'Forgot / Set Password' se WhatsApp OTP ke zariye apna
-    # password set karna hoga (identity verify), tab tak andar nahi. Isse sirf phone number se
-    # kabhi login nahi hota.
+    # SECURITY: phone-only (passwordless) login BAND. Gate ab 'password SET hai ya nahi' par hai
+    # (setup_done par nahi — kyunki admin-set password wale students ka setup_done False hota tha
+    # aur unhe galti se OTP/"Set Password" mil jaata tha). Jiska password SET hai -> verify hoga.
+    # Jiska password hai hi nahi -> pehle OTP se set karna hoga, tab tak andar nahi.
+    has_pw = bool((user.password or "").strip())
+    if not has_pw:
+        raise HTTPException(status_code=403,
+            detail="Aapke account par abhi password set nahi hai. Login screen par 'Forgot / Set Password' dabayein, WhatsApp OTP se password set karein, phir phone + password se login karein.")
     if not password:
-        raise HTTPException(status_code=401,
-            detail="Password daalein. Pehli baar login kar rahe ho to 'Forgot / Set Password' se OTP ke zariye apna password set karein.")
-    if not _sd or not (user.password or "") or not verify_password(password, user.password):
-        if not _sd or not (user.password or ""):
-            raise HTTPException(status_code=403,
-                detail="Security ke liye ab sirf phone number se login band hai. Login screen par 'Forgot / Set Password' dabayein, WhatsApp OTP se apna password set karein, phir phone + password se login karein.")
+        raise HTTPException(status_code=401, detail="Password daalein.")
+    if not verify_password(password, user.password):
         raise HTTPException(status_code=401, detail="Password galat hai. Bhool gaye ho to 'Forgot Password' dabao.")
     token = issue_session_token(db, user, request)
     try:
