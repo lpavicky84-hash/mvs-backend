@@ -3967,7 +3967,7 @@ function openClassReport(id){
      </div>
      <div class="ex-grid2">
        <div><label class="ex-lbl">Actual Start Time</label><input class="form-control" id="cr-start" placeholder="e.g. 6:35 pm" value="${esc(c.start_time||c.time||'')}" oninput="crDelayHint()"></div>
-       <div><label class="ex-lbl">End Time</label><input class="form-control" id="cr-end" placeholder="e.g. 7:30 pm" value="${esc(c.end_time||'')}"></div>
+       <div><label class="ex-lbl">End Time <span style="color:#dc2626">*</span></label><input class="form-control" id="cr-end" placeholder="e.g. 7:30 pm" value="${esc(c.end_time||'')}"></div>
      </div>
      <input type="hidden" id="cr-sched" value="${sched}">
      <div id="cr-delay" class="cr-delay"></div>
@@ -4019,6 +4019,8 @@ function _calcDelay(sched,actual){
   return b-a;
 }
 async function submitClassReport(id){
+  // End Time ab MANDATORY hai (actual duration/teaching-hours isi se nikalti hai).
+  if(!val('cr-end')){ toast('End Time is required.',true); var _ce=document.getElementById('cr-end'); if(_ce) _ce.focus(); return; }
   // required uploads (v98: no verification question, no DPP here)
   if(!_lecFiles.pdf){ toast('Notes PDF is required.',true); return; }
   const c=((window._tClasses||[]).concat(typeof _ttEntries!=='undefined'?_ttEntries:[])).find(x=>x.id===id)||{};
