@@ -8144,8 +8144,11 @@ function _singleBatchId(){ var s=document.getElementById('mbf-sel'); if(!s) retu
 function _texSeenLoad(){ try{ var v=JSON.parse(localStorage.getItem('mvs_texam_seen')||'null'); return new Set((v&&Array.isArray(v.ids))?v.ids:[]); }catch(e){ return new Set(); } }
 function _texSeenSave(set){ try{ localStorage.setItem('mvs_texam_seen', JSON.stringify({ids:[...set].slice(-6000)})); }catch(e){} }
 function _texMarkSeen(ids){ if(!ids||!ids.length) return; var s=_texSeenLoad(); ids.forEach(function(x){ if(x!=null) s.add(x); }); _texSeenSave(s); }
-// unseen submissions of an exam (objective + subjective both tracked by attempt_id)
-function _texNew(e){ var s=window._texSeenSet||(window._texSeenSet=_texSeenLoad()); return (e.subs||[]).filter(function(x){ return x && !s.has(x.id); }); }
+// "New to check" = jo copy abhi tak GRADE nahi hui (x.g=false) AUR dekhi bhi nahi (seen set me
+// nahi). GRADED copy kabhi "new to check" nahi — chahe localStorage seen-set purana/alag device
+// ka ho. Isse "All evaluated" ke saath "X new to check" wala contradiction khatam (server ki
+// grading truth hi final). new-to-check hamesha pending (ungraded) ka subset rehta hai.
+function _texNew(e){ var s=window._texSeenSet||(window._texSeenSet=_texSeenLoad()); return (e.subs||[]).filter(function(x){ return x && !x.g && !s.has(x.id); }); }
 // objective test ko "dekh liya" -> uske saare submissions seen (Results kholne pe)
 function _texSeeExamObjective(e){ if(!e) return; var ids=(e.subs||[]).map(function(x){return x.id;}); if(!ids.length) return; _texMarkSeen(ids); window._texSeenSet=_texSeenLoad(); _tTestsRefreshIfOpen(); }
 // subjective: ek student ka paper view/download hote hi uska submission seen
@@ -8349,7 +8352,7 @@ async function _renderExamGroupResults(){
     const d=await api(`/api/teacher/exam-group/attempts?ids=${encodeURIComponent(G.ids)}&batch=${G.batch||0}`);
     window._examAttData=d; window._examGroupCtx=G;   // group context ON (refresh group me rahe)
     const batches=d.batches||[]; const showBatch=(batches.length>1 && !G.batch);
-    let newSnap; try{ const seen=window._texSeenSet||_texSeenLoad(); newSnap=new Set((d.attempts||[]).filter(a=>!seen.has(a.attempt_id)).map(a=>a.attempt_id)); }catch(e){ newSnap=new Set(); }
+    let newSnap; try{ const seen=window._texSeenSet||_texSeenLoad(); newSnap=new Set((d.attempts||[]).filter(a=>a.status!=='graded' && !seen.has(a.attempt_id)).map(a=>a.attempt_id)); }catch(e){ newSnap=new Set(); }
     // objective test: group Results kholte hi un copies ka NEW blink clear
     try{ if((d.exam&&d.exam.test_type)==='mcq'){ (d.attempts||[]).forEach(a=>{ const ex=(window._tExams||[]).find(x=>x.id===a.exam_id); if(ex) _texSeeExamObjective(ex); }); } }catch(e){}
     const rows=(d.attempts||[]).length?(d.attempts.map(a=>_examAttRow(a,d,newSnap,showBatch)).join('')):'<div class="empty-state"><p>No submissions yet.</p></div>';
@@ -14799,7 +14802,7 @@ async function viewExamAttempts(id){
     // SNAPSHOT which attempts are NEW (not yet seen) BEFORE we mark them seen — so the NEW
     // badge shows next to the names of students who just attempted.
     var _newSnap;
-    try{ var _seenNow=window._texSeenSet||_texSeenLoad(); _newSnap=new Set((d.attempts||[]).filter(function(a){return !_seenNow.has(a.attempt_id);}).map(function(a){return a.attempt_id;})); }catch(e){ _newSnap=new Set(); }
+    try{ var _seenNow=window._texSeenSet||_texSeenLoad(); _newSnap=new Set((d.attempts||[]).filter(function(a){return a.status!=='graded' && !_seenNow.has(a.attempt_id);}).map(function(a){return a.attempt_id;})); }catch(e){ _newSnap=new Set(); }
     // OBJECTIVE test: Results kholte hi "dekh liya" -> us test ka NEW blink hat jaata hai.
     // (SUBJECTIVE/Mission 75 me blink tab hatega jab teacher har student ka paper view/download karega.)
     try{ if((d.exam&&d.exam.test_type)==='mcq'){ var _ex=(window._tExams||[]).find(function(x){return x.id===id;}); if(_ex) _texSeeExamObjective(_ex); } }catch(e){}
