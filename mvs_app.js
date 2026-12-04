@@ -45415,6 +45415,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   window.prodThumbView=function(url){
     if(!url) return; var old=document.getElementById('prod-lightbox'); if(old) old.remove();
     var lb=document.createElement('div'); lb.id='prod-lightbox'; lb.className='p-lightbox';
+    lb.style.position='fixed'; lb.style.inset='0'; lb.style.zIndex='100000';  // hamesha modal/drawer ke upar
     lb.innerHTML='<img loading="lazy" src="'+esc(url)+'" alt="thumbnail">'+
       '<button class="p-lb-dl" style="position:fixed;bottom:22px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:7px;background:linear-gradient(135deg,#b8941f,#9a7b16);color:#fff;border:none;font-weight:800;font-size:.9rem;padding:11px 18px;border-radius:12px;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.35);z-index:5" onclick="event.stopPropagation();_dlImageUrl(\''+_esc1(url)+'\',\'thumbnail.jpg\')" title="Download thumbnail to your device">'+ic('download')+' Download</button>'+
       '<button class="p-lb-x" onclick="document.getElementById(\'prod-lightbox\').remove()">&times;</button>';
@@ -45947,7 +45948,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     t.innerHTML=(window._prodImgs||[]).map(function(src,i){ return '<div class="p-thumb"><img loading="lazy" src="'+src+'"><button class="x" onclick="prodImgDel('+i+')">&times;</button></div>'; }).join('');
   }
   window.prodImgDel=function(i){ (window._prodImgs||[]).splice(i,1); _prodRenderThumbs(); };
-  window.prodLightbox=function(src){ var b=document.createElement('div'); b.className='p-lightbox'; b.innerHTML='<img loading="lazy" src="'+src+'">'; b.onclick=function(){ b.remove(); }; document.body.appendChild(b); };
+  window.prodLightbox=function(src){ var b=document.createElement('div'); b.className='p-lightbox';
+    // Lightbox ko HAMESHA sabse upar rakho — chat/modal (.p-modal-wrap z-index:1600) ke andar se khulne
+    // par bhi image peeche na jaaye. Inline z-index CSS cascade ko beat karta hai.
+    b.style.position='fixed'; b.style.inset='0'; b.style.zIndex='100000';
+    b.innerHTML='<img loading="lazy" src="'+src+'">'; b.onclick=function(){ b.remove(); }; document.body.appendChild(b); };
   window.prodProgForm=function(id){
     var box=_actsBox(); if(!box) return;
     var btns=[10,25,40,50,75,90,100].map(function(p){ return '<button type="button" onclick="prodProgPick(this,'+p+')">'+p+'%</button>'; }).join('');
