@@ -508,6 +508,23 @@ def sales_batches(start: str = Query(""), end: str = Query(""), currency: str = 
     return {"batches": rows, "total_paid": cur["total_paid"], "range": {"start": start, "end": end}, "currency": currency}
 
 
+@router.get("/years")
+def sales_years(db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Distinct calendar years that actually have sales — powers the year dropdown.
+    Dialect-agnostic: derive the span from min/max purchase_at (one query) rather than
+    DB-specific date functions, so it works on both SQLite (tests) and Postgres (prod)."""
+    rng = db.query(func.min(SalesTransaction.purchase_at),
+                   func.max(SalesTransaction.purchase_at)).filter(
+        SalesTransaction.validation_status.in_(_COUNTED_STATUSES)).first()
+    lo, hi = (rng[0], rng[1]) if rng else (None, None)
+    years = []
+    if lo and hi:
+        years = list(range(hi.year, lo.year - 1, -1))   # newest first
+    return {"years": years,
+            "data_range": {"start": (lo.date().isoformat() if lo else None),
+                           "end": (hi.date().isoformat() if hi else None)}}
+
+
 @router.get("/transactions")
 def sales_transactions(start: str = Query(""), end: str = Query(""), q: str = Query(""),
                        batch_key: str = Query(""), status: str = Query(""), currency: str = Query(""),
