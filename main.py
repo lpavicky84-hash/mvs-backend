@@ -30,6 +30,8 @@ import service_chat_models  # MVS Services Chat tables (register before create_a
 import service_chat_routes  # MVS Services Chat (student <-> admin)
 import push_models  # Web Push subscription table (register before create_all)
 import push_routes  # Web Push subscribe/unsubscribe
+import sales_models  # Sales Intelligence tables (register before create_all)
+import sales_routes  # Sales Intelligence (Admin-only sales analytics/import)
 
 load_dotenv()
 
@@ -1128,6 +1130,7 @@ app.include_router(category_routes.router)
 app.include_router(homework_routes.router)
 app.include_router(service_chat_routes.router)
 app.include_router(push_routes.router)
+app.include_router(sales_routes.router)
 app.include_router(support_routes.router)
 try:
     import app_content_routes   # App Tutorial / Live Classes video content (additive)

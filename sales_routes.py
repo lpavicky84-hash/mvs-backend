@@ -1,0 +1,621 @@
+"""
+MVS Sales Intelligence — Admin API (inside the existing Admin portal/auth boundary).
+
+All endpoints are Admin-only (get_admin) and live under /api/admin/sales/*. One canonical
+aggregation service feeds every KPI/chart/table so numbers can never disagree. Money is
+integer paise end-to-end; responses expose both *_minor (paise) and rupees.
+"""
+import io
+import json
+from datetime import datetime, date, timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Body, Query
+from sqlalchemy import func, and_, or_
+from sqlalchemy.orm import Session
+
+from database import get_db
+from security import get_admin
+import sales_import as SI
+from sales_models import (SalesImport, SalesTransaction, SalesBatchMapping,
+                          SalesAlert, SalesAdjustment)
+
+router = APIRouter(prefix="/api/admin/sales", tags=["Sales Intelligence"])
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024   # 25 MB
+
+# "paid" rows that count toward source-reported paid amount
+_COUNTED_STATUSES = ("valid", "low_amount", "review")
+
+
+# ---------------------------------------------------------------- helpers
+def _rupees(minor):
+    try:
+        return round((minor or 0) / 100.0, 2)
+    except Exception:
+        return 0.0
+
+
+def _norm_label(s):
+    return (s or "").strip().lower()
+
+
+def _actor(admin):
+    try:
+        return (getattr(admin, "name", None) or getattr(admin, "user_id", None) or "admin")
+    except Exception:
+        return "admin"
+
+
+def _batch_name_map(db):
+    """internal_batch_id -> Batch.name (best effort)."""
+    try:
+        from models import Batch
+        return {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
+    except Exception:
+        return {}
+
+
+def _resolve_mapping(db, item_id, label):
+    """Return a CONFIRMED internal_batch_id for this source line, else None (Unmapped).
+    Prefer item-id mapping, then exact normalized-label mapping. Only confirmed mappings
+    drive the transaction's internal_batch_id (no silent auto-merge)."""
+    nlabel = _norm_label(label)
+    q = db.query(SalesBatchMapping).filter(SalesBatchMapping.active == True)  # noqa: E712
+    if item_id:
+        m = q.filter(SalesBatchMapping.source_item_id == item_id,
+                     SalesBatchMapping.mapping_status == "confirmed").first()
+        if m and m.internal_batch_id:
+            return m.internal_batch_id
+    m = q.filter(SalesBatchMapping.normalized_source_label == nlabel,
+                 SalesBatchMapping.mapping_status == "confirmed").first()
+    if m and m.internal_batch_id:
+        return m.internal_batch_id
+    return None
+
+
+def _ensure_mapping_rows(db, pairs, actor):
+    """Make sure a SalesBatchMapping row exists for each (item_id,label). Auto-suggest an
+    internal batch by item_id==Batch.code or exact normalized name, but leave it as 'auto'
+    (unconfirmed) / 'unmapped' — admin confirms. Never auto-merges into aggregates."""
+    try:
+        from models import Batch
+        batches = db.query(Batch.id, Batch.code, Batch.name).all()
+    except Exception:
+        batches = []
+    by_code = {(b.code or "").strip(): b.id for b in batches if b.code}
+    by_name = {_norm_label(b.name): b.id for b in batches}
+    for (iid, label) in pairs:
+        nlabel = _norm_label(label)
+        existing = db.query(SalesBatchMapping).filter(
+            SalesBatchMapping.normalized_source_label == nlabel,
+            or_(SalesBatchMapping.source_item_id == (iid or None),
+                SalesBatchMapping.source_item_id == None)).first()  # noqa: E711
+        if existing:
+            continue
+        guess = (by_code.get((iid or "").strip()) or by_name.get(nlabel))
+        db.add(SalesBatchMapping(
+            source_item_id=(iid or None), normalized_source_label=nlabel,
+            source_item_label=label,
+            internal_batch_id=None,                      # not applied until confirmed
+            active=True,
+            mapping_status=("auto" if guess else "unmapped"),
+            created_by=actor, updated_by=actor,
+        ))
+
+
+def _raise_alert(db, alert_type, severity, title, dedupe_key, period="",
+                 batch_id=None, txn_id=None, details=None):
+    if db.query(SalesAlert).filter(SalesAlert.dedupe_key == dedupe_key,
+                                   SalesAlert.status == "open").first():
+        return
+    db.add(SalesAlert(alert_type=alert_type, severity=severity, title=title,
+                      dedupe_key=dedupe_key, period=period, related_batch_id=batch_id,
+                      related_txn_id=txn_id,
+                      details_json=(json.dumps(details) if details else None)))
+
+
+# ---------------------------------------------------------------- import
+def _commit_import(db, raw, filename, actor, dry_run=False):
+    """Parse -> validate -> (preview or idempotent commit). Returns a result dict."""
+    if raw is None or len(raw) == 0:
+        raise HTTPException(400, "Empty file")
+    if len(raw) > MAX_UPLOAD_BYTES:
+        raise HTTPException(400, "File too large")
+    checksum = SI.sha256_hex(raw)
+    parsed = SI.parse_file(raw)
+    if parsed["missing_required"]:
+        return {"ok": False, "stage": "columns",
+                "encoding": parsed["encoding"], "delimiter": parsed["delimiter"],
+                "missing_required": parsed["missing_required"],
+                "message": "Missing required columns: " + ", ".join(parsed["missing_required"])}
+
+    rows = parsed["rows"]
+    validated = [SI.validate_row(r) for r in rows]   # [(status, note, parsed), ...]
+    summary = SI.summarize(validated)
+
+    # existing line keys already in DB (idempotency)
+    keys = [SI.line_key(p["invoice"], p["item_id"], p["item"])
+            for (_s, _n, p) in validated if p["invoice"]]
+    existing = set()
+    if keys:
+        for (k,) in db.query(SalesTransaction.source_line_key).filter(
+                SalesTransaction.source_line_key.in_(list(set(keys)))).all():
+            existing.add(k)
+
+    exact_dup_file = db.query(SalesImport).filter(
+        SalesImport.file_checksum == checksum, SalesImport.status == "committed").first()
+
+    preview = {
+        "ok": True, "stage": "preview", "checksum": checksum,
+        "encoding": parsed["encoding"], "delimiter": parsed["delimiter"],
+        "headers": parsed["headers"],
+        "already_imported_file": bool(exact_dup_file),
+        "counts": {
+            "total": summary["total_rows"],
+            "valid": summary["valid_rows"],
+            "low_amount": summary["low_amount_rows"],
+            "review": summary["review_rows"],
+            "rejected": summary["rejected_rows"],
+            "unique_invoices": summary["unique_invoices"],
+            "duplicates_already_imported": sum(1 for k in keys if k in existing),
+            "new_rows": sum(1 for k in keys if k not in existing),
+        },
+        "sum_paid_minor": summary["sum_paid_minor"],
+        "sum_paid": _rupees(summary["sum_paid_minor"]),
+        "currencies": summary["currencies"],
+        "period_start": summary["period_start"],
+        "period_end": summary["period_end"],
+        "sample_rows": [
+            {"row": p["row_number"], "invoice": p["invoice"], "item": p["item"],
+             "item_id": p["item_id"], "currency": p["currency"],
+             "paid": _rupees(p["paid_minor"]), "purchase_at": (p["purchase_at"].isoformat() if p["purchase_at"] else ""),
+             "status": st, "note": note}
+            for (st, note, p) in validated[:20]
+        ],
+        "rejected_sample": [
+            {"row": p["row_number"], "invoice": p["invoice"], "note": note}
+            for (st, note, p) in validated if st == "rejected"
+        ][:50],
+    }
+    if dry_run:
+        return preview
+
+    # ---- COMMIT (transactional) ----
+    imp = SalesImport(
+        original_filename=filename, file_checksum=checksum,
+        encoding=parsed["encoding"], delimiter=parsed["delimiter"],
+        uploaded_by=actor, currency=(summary["currencies"][0] if summary["currencies"] else ""),
+        total_rows=summary["total_rows"], status="pending",
+        period_start=SI.parse_dt(summary["period_start"]) if summary["period_start"] else None,
+        period_end=SI.parse_dt(summary["period_end"]) if summary["period_end"] else None,
+    )
+    db.add(imp); db.flush()
+
+    inserted = 0; dup = 0; rejected = 0; warned = 0; low = 0
+    seen_in_file = set()
+    distinct_pairs = {}
+    for (st, note, p) in validated:
+        if st == "rejected":
+            rejected += 1
+            continue
+        k = SI.line_key(p["invoice"], p["item_id"], p["item"])
+        if k in existing or k in seen_in_file:
+            dup += 1
+            continue
+        seen_in_file.add(k)
+        distinct_pairs[(p["item_id"], p["item"])] = True
+        ibid = _resolve_mapping(db, p["item_id"], p["item"])
+        if st == "low_amount":
+            low += 1
+        if st in ("low_amount", "review"):
+            warned += 1
+        db.add(SalesTransaction(
+            source_system="purchase_export", source_invoice_no=p["invoice"],
+            source_line_key=k, source_item_id=p["item_id"], source_item_label=p["item"],
+            internal_batch_id=ibid, currency=p["currency"],
+            paid_amount_minor=p["paid_minor"], purchase_at=p["purchase_at"],
+            start_at=p["start_at"], expires_at=p["expires_at"], refund_status=p["refund_status"],
+            buyer_name=p["name"], buyer_phone=p["phone"], buyer_email=p["email"],
+            buyer_state=p["state"], buyer_district=p["district"],
+            import_id=imp.id, source_row_number=p["row_number"],
+            validation_status=st, validation_note=note,
+        ))
+        inserted += 1
+
+    _ensure_mapping_rows(db, list(distinct_pairs.keys()), actor)
+
+    imp.imported_rows = inserted
+    imp.duplicate_rows = dup
+    imp.rejected_rows = rejected
+    imp.warning_rows = warned
+    imp.status = "committed"
+    imp.summary_json = json.dumps({
+        "sum_paid_minor": summary["sum_paid_minor"], "unique_invoices": summary["unique_invoices"],
+        "period_start": summary["period_start"], "period_end": summary["period_end"],
+        "currencies": summary["currencies"], "low_amount": low,
+    })
+
+    # alerts: low amounts + unmapped labels
+    if low:
+        _raise_alert(db, "low_amount", "warning",
+                     "%d low paid-amount row(s) need review" % low,
+                     "low_amount:import:%d" % imp.id, period="import %d" % imp.id,
+                     details={"count": low})
+    try:
+        for (iid, label) in distinct_pairs.keys():
+            if _resolve_mapping(db, iid, label) is None:
+                _raise_alert(db, "unmapped", "info",
+                             "Unmapped batch label: %s" % label,
+                             "unmapped:%s" % _norm_label(label),
+                             details={"label": label, "item_id": iid})
+    except Exception:
+        pass
+
+    db.commit()
+    return {"ok": True, "stage": "committed", "import_id": imp.id,
+            "inserted": inserted, "duplicates": dup, "rejected": rejected,
+            "warnings": warned, "checksum": checksum,
+            "message": "Imported %d new row(s). %d duplicate(s) skipped, %d rejected." % (inserted, dup, rejected)}
+
+
+@router.post("/imports/preview")
+async def sales_import_preview(file: UploadFile = File(...), db: Session = Depends(get_db), admin=Depends(get_admin)):
+    raw = await file.read()
+    return _commit_import(db, raw, file.filename or "upload", _actor(admin), dry_run=True)
+
+
+@router.post("/imports/commit")
+async def sales_import_commit(file: UploadFile = File(...), db: Session = Depends(get_db), admin=Depends(get_admin)):
+    raw = await file.read()
+    return _commit_import(db, raw, file.filename or "upload", _actor(admin), dry_run=False)
+
+
+@router.get("/imports")
+def sales_imports_list(db: Session = Depends(get_db), _=Depends(get_admin)):
+    rows = db.query(SalesImport).order_by(SalesImport.uploaded_at.desc()).limit(200).all()
+    out = []
+    for r in rows:
+        out.append({
+            "id": r.id, "filename": r.original_filename, "uploaded_by": r.uploaded_by,
+            "uploaded_at": (r.uploaded_at.strftime("%d %b %Y, %I:%M %p") if r.uploaded_at else ""),
+            "encoding": r.encoding, "delimiter": ("tab" if r.delimiter == "\t" else r.delimiter),
+            "period_start": (r.period_start.strftime("%d %b %Y") if r.period_start else ""),
+            "period_end": (r.period_end.strftime("%d %b %Y") if r.period_end else ""),
+            "total_rows": r.total_rows, "imported_rows": r.imported_rows,
+            "duplicate_rows": r.duplicate_rows, "rejected_rows": r.rejected_rows,
+            "warning_rows": r.warning_rows, "status": r.status, "checksum": (r.file_checksum or "")[:12],
+        })
+    latest = rows[0] if rows else None
+    stale_days = None
+    if latest and latest.uploaded_at:
+        stale_days = (datetime.utcnow() - latest.uploaded_at).days
+    return {"imports": out, "latest_upload": (latest.uploaded_at.strftime("%d %b %Y, %I:%M %p") if latest and latest.uploaded_at else None),
+            "stale_days": stale_days}
+
+
+# ---------------------------------------------------------------- aggregation (canonical)
+def _date_bounds(start_s, end_s):
+    """Inclusive local date range -> (start_dt, end_dt_exclusive)."""
+    try:
+        s = datetime.strptime(start_s, "%Y-%m-%d") if start_s else None
+    except Exception:
+        s = None
+    try:
+        e = datetime.strptime(end_s, "%Y-%m-%d") if end_s else None
+    except Exception:
+        e = None
+    end_excl = (e + timedelta(days=1)) if e else None
+    return s, end_excl
+
+
+def _base_q(db, start_s, end_s, currency=None):
+    q = db.query(SalesTransaction).filter(
+        SalesTransaction.validation_status.in_(_COUNTED_STATUSES))
+    s, end_excl = _date_bounds(start_s, end_s)
+    if s is not None:
+        q = q.filter(SalesTransaction.purchase_at >= s)
+    if end_excl is not None:
+        q = q.filter(SalesTransaction.purchase_at < end_excl)
+    if currency:
+        q = q.filter(SalesTransaction.currency == currency)
+    return q
+
+
+def _aggregate(db, start_s, end_s, currency=None):
+    """One source of truth: totals, daily series, by-batch, for a date range + currency."""
+    nm = _batch_name_map(db)
+    rows = _base_q(db, start_s, end_s, currency).all()
+    total_minor = 0; orders = 0; invoices = set()
+    daily = {}; by_batch = {}
+    for t in rows:
+        total_minor += (t.paid_amount_minor or 0)
+        orders += 1
+        if t.source_invoice_no:
+            invoices.add(t.source_invoice_no)
+        d = t.purchase_at.date().isoformat() if t.purchase_at else "unknown"
+        dd = daily.setdefault(d, {"date": d, "orders": 0, "minor": 0})
+        dd["orders"] += 1; dd["minor"] += (t.paid_amount_minor or 0)
+        if t.internal_batch_id:
+            key = "b:%d" % t.internal_batch_id
+            name = nm.get(t.internal_batch_id, t.source_item_label or "Batch")
+            mapped = True
+        else:
+            key = "l:%s" % _norm_label(t.source_item_label)
+            name = t.source_item_label or "Unmapped"
+            mapped = False
+        bb = by_batch.setdefault(key, {"key": key, "name": name, "orders": 0, "minor": 0, "mapped": mapped})
+        bb["orders"] += 1; bb["minor"] += (t.paid_amount_minor or 0)
+    daily_list = sorted(daily.values(), key=lambda x: x["date"])
+    for d in daily_list:
+        d["paid"] = _rupees(d["minor"])
+    batch_list = sorted(by_batch.values(), key=lambda x: x["minor"], reverse=True)
+    for b in batch_list:
+        b["paid"] = _rupees(b["minor"])
+        b["share"] = (round(b["minor"] * 100.0 / total_minor, 1) if total_minor else 0.0)
+    return {
+        "total_minor": total_minor, "total_paid": _rupees(total_minor),
+        "orders": orders, "unique_invoices": len(invoices),
+        "avg_minor": (int(total_minor / orders) if orders else 0),
+        "avg_paid": (_rupees(int(total_minor / orders)) if orders else 0.0),
+        "batches_with_sales": len(batch_list),
+        "daily": daily_list, "batches": batch_list,
+        "top_batch": (batch_list[0] if batch_list else None),
+    }
+
+
+def _prev_range(start_s, end_s):
+    """Equal-length period immediately before [start,end]."""
+    try:
+        s = datetime.strptime(start_s, "%Y-%m-%d").date()
+        e = datetime.strptime(end_s, "%Y-%m-%d").date()
+    except Exception:
+        return None, None
+    span = (e - s).days
+    pe = s - timedelta(days=1)
+    ps = pe - timedelta(days=span)
+    return ps.isoformat(), pe.isoformat()
+
+
+@router.get("/overview")
+def sales_overview(start: str = Query(""), end: str = Query(""), currency: str = Query("INR"),
+                   compare: str = Query("prev"), db: Session = Depends(get_db), _=Depends(get_admin)):
+    cur = _aggregate(db, start, end, currency or None)
+    comp = None; comp_status = "none"
+    if compare == "prev":
+        ps, pe = _prev_range(start, end)
+        if ps:
+            prev = _aggregate(db, ps, pe, currency or None)
+            has = prev["orders"] > 0
+            comp = {"range": {"start": ps, "end": pe},
+                    "total_paid": prev["total_paid"], "total_minor": prev["total_minor"],
+                    "orders": prev["orders"],
+                    "delta_minor": cur["total_minor"] - prev["total_minor"],
+                    "delta_paid": _rupees(cur["total_minor"] - prev["total_minor"]),
+                    "growth_pct": (round((cur["total_minor"] - prev["total_minor"]) * 100.0 / prev["total_minor"], 1)
+                                   if prev["total_minor"] > 0 else None)}
+            comp_status = "ok" if has else "no_baseline"
+    # insights (deterministic, explainable)
+    insights = []
+    tb = cur["top_batch"]
+    if tb:
+        insights.append({"type": "leading_batch", "severity": "info",
+                         "text": "%s generated %s from %d orders in the selected period." % (tb["name"], _fmt_inr(tb["minor"]), tb["orders"])})
+    if cur["orders"] == 0:
+        insights.append({"type": "no_data", "severity": "info", "text": "No sales records in the selected period."})
+    if comp_status == "no_baseline":
+        insights.append({"type": "no_baseline", "severity": "info",
+                         "text": "No historical baseline for the comparison period. Upload earlier data to enable comparisons."})
+    low_n = db.query(SalesTransaction).filter(SalesTransaction.validation_status.in_(("low_amount", "review"))).count()
+    if low_n:
+        insights.append({"type": "low_amount", "severity": "warning",
+                         "text": "%d low/anomalous paid-amount row(s) need review — nothing was auto-adjusted." % low_n})
+    unmapped_n = db.query(SalesBatchMapping).filter(SalesBatchMapping.mapping_status == "unmapped").count()
+    if unmapped_n:
+        insights.append({"type": "unmapped", "severity": "warning",
+                         "text": "%d source batch label(s) are unmapped — confirm them in Sales Settings." % unmapped_n})
+    return {"generated_at": datetime.utcnow().isoformat(),
+            "range": {"start": start, "end": end}, "currency": currency,
+            "kpis": {"total_paid": cur["total_paid"], "total_minor": cur["total_minor"],
+                     "orders": cur["orders"], "unique_invoices": cur["unique_invoices"],
+                     "avg_paid": cur["avg_paid"], "batches_with_sales": cur["batches_with_sales"],
+                     "top_batch": tb},
+            "daily": cur["daily"], "batches": cur["batches"],
+            "comparison": comp, "comparison_status": comp_status,
+            "has_comparison_data": (comp_status == "ok"),
+            "insights": insights}
+
+
+def _fmt_inr(minor):
+    r = _rupees(minor)
+    try:
+        return "₹" + format(int(round(r)), ",d")
+    except Exception:
+        return "₹%s" % r
+
+
+@router.get("/daily")
+def sales_daily(start: str = Query(""), end: str = Query(""), currency: str = Query("INR"),
+                db: Session = Depends(get_db), _=Depends(get_admin)):
+    nm = _batch_name_map(db)
+    rows = _base_q(db, start, end, currency or None).all()
+    days = {}
+    for t in rows:
+        d = t.purchase_at.date().isoformat() if t.purchase_at else "unknown"
+        dd = days.setdefault(d, {"date": d, "orders": 0, "minor": 0, "invoices": set(), "batches": {}, "unmapped": 0})
+        dd["orders"] += 1; dd["minor"] += (t.paid_amount_minor or 0)
+        if t.source_invoice_no:
+            dd["invoices"].add(t.source_invoice_no)
+        bname = nm.get(t.internal_batch_id, t.source_item_label or "Unmapped") if t.internal_batch_id else (t.source_item_label or "Unmapped")
+        dd["batches"][bname] = dd["batches"].get(bname, 0) + (t.paid_amount_minor or 0)
+        if not t.internal_batch_id:
+            dd["unmapped"] += 1
+    out = []
+    for d in sorted(days.values(), key=lambda x: x["date"]):
+        lead = max(d["batches"].items(), key=lambda kv: kv[1]) if d["batches"] else (None, 0)
+        out.append({"date": d["date"], "paid": _rupees(d["minor"]), "minor": d["minor"],
+                    "orders": d["orders"], "unique_invoices": len(d["invoices"]),
+                    "leading_batch": lead[0], "leading_batch_paid": _rupees(lead[1]),
+                    "batch_count": len(d["batches"]), "unmapped_rows": d["unmapped"]})
+    return {"days": out, "range": {"start": start, "end": end}, "currency": currency}
+
+
+@router.get("/batches")
+def sales_batches(start: str = Query(""), end: str = Query(""), currency: str = Query("INR"),
+                  db: Session = Depends(get_db), _=Depends(get_admin)):
+    cur = _aggregate(db, start, end, currency or None)
+    ps, pe = _prev_range(start, end)
+    prev = _aggregate(db, ps, pe, currency or None) if ps else {"batches": []}
+    prev_map = {b["key"]: b for b in prev.get("batches", [])}
+    rows = []
+    for b in cur["batches"]:
+        pm = prev_map.get(b["key"])
+        prev_minor = pm["minor"] if pm else 0
+        rows.append({**b, "avg_paid": _rupees(int(b["minor"] / b["orders"]) if b["orders"] else 0),
+                     "prev_paid": _rupees(prev_minor),
+                     "delta_paid": _rupees(b["minor"] - prev_minor),
+                     "growth_pct": (round((b["minor"] - prev_minor) * 100.0 / prev_minor, 1) if prev_minor > 0 else None),
+                     "trend": ("up" if b["minor"] > prev_minor else ("down" if b["minor"] < prev_minor else "flat")) if pm else "insufficient"})
+    return {"batches": rows, "total_paid": cur["total_paid"], "range": {"start": start, "end": end}, "currency": currency}
+
+
+@router.get("/transactions")
+def sales_transactions(start: str = Query(""), end: str = Query(""), q: str = Query(""),
+                       batch_key: str = Query(""), status: str = Query(""), currency: str = Query(""),
+                       page: int = Query(1), size: int = Query(50),
+                       db: Session = Depends(get_db), _=Depends(get_admin)):
+    qy = db.query(SalesTransaction)
+    s, end_excl = _date_bounds(start, end)
+    if s is not None:
+        qy = qy.filter(SalesTransaction.purchase_at >= s)
+    if end_excl is not None:
+        qy = qy.filter(SalesTransaction.purchase_at < end_excl)
+    if currency:
+        qy = qy.filter(SalesTransaction.currency == currency)
+    if status:
+        qy = qy.filter(SalesTransaction.validation_status == status)
+    if q:
+        like = "%" + q.strip() + "%"
+        qy = qy.filter(or_(SalesTransaction.source_invoice_no.like(like),
+                           SalesTransaction.source_item_label.like(like),
+                           SalesTransaction.source_item_id.like(like)))
+    if batch_key:
+        if batch_key.startswith("b:"):
+            qy = qy.filter(SalesTransaction.internal_batch_id == int(batch_key[2:] or 0))
+        elif batch_key.startswith("l:"):
+            qy = qy.filter(func.lower(SalesTransaction.source_item_label) == batch_key[2:])
+    total = qy.count()
+    page = max(1, int(page or 1)); size = min(200, max(10, int(size or 50)))
+    rows = qy.order_by(SalesTransaction.purchase_at.desc()).offset((page - 1) * size).limit(size).all()
+    nm = _batch_name_map(db)
+
+    def _mask_phone(p):
+        p = (p or "").strip()
+        return (p[:2] + "****" + p[-2:]) if len(p) >= 6 else ("****" if p else "")
+
+    out = [{
+        "id": t.id, "invoice": t.source_invoice_no, "item_label": t.source_item_label,
+        "item_id": t.source_item_id,
+        "batch": (nm.get(t.internal_batch_id) if t.internal_batch_id else (t.source_item_label or "Unmapped")),
+        "mapped": bool(t.internal_batch_id),
+        "paid": _rupees(t.paid_amount_minor), "currency": t.currency,
+        "purchase_at": (t.purchase_at.strftime("%d %b %Y, %I:%M %p") if t.purchase_at else ""),
+        "refund_status": t.refund_status or "Not supplied",
+        "validation_status": t.validation_status,
+        "buyer_name_masked": ((t.buyer_name[:1] + "***") if t.buyer_name else ""),
+        "buyer_phone_masked": _mask_phone(t.buyer_phone),
+    } for t in rows]
+    return {"transactions": out, "total": total, "page": page, "size": size,
+            "pages": ((total + size - 1) // size)}
+
+
+@router.get("/transactions/{tid}")
+def sales_transaction_detail(tid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Full detail incl. PII — Admin-only (permission-controlled drawer)."""
+    t = db.query(SalesTransaction).filter(SalesTransaction.id == tid).first()
+    if not t:
+        raise HTTPException(404, "Not found")
+    nm = _batch_name_map(db)
+    return {
+        "id": t.id, "invoice": t.source_invoice_no, "line_key": t.source_line_key,
+        "item_label": t.source_item_label, "item_id": t.source_item_id,
+        "batch": (nm.get(t.internal_batch_id) if t.internal_batch_id else None),
+        "mapped": bool(t.internal_batch_id), "paid": _rupees(t.paid_amount_minor),
+        "currency": t.currency,
+        "purchase_at": (t.purchase_at.strftime("%d %b %Y, %I:%M %p") if t.purchase_at else ""),
+        "start_at": (t.start_at.strftime("%d %b %Y, %I:%M %p") if t.start_at else ""),
+        "expires_at": (t.expires_at.strftime("%d %b %Y") if t.expires_at else ""),
+        "refund_status": t.refund_status or "Not supplied",
+        "validation_status": t.validation_status, "validation_note": t.validation_note,
+        "import_id": t.import_id, "source_row_number": t.source_row_number,
+        "buyer": {"name": t.buyer_name, "phone": t.buyer_phone, "email": t.buyer_email,
+                  "state": t.buyer_state, "district": t.buyer_district},
+    }
+
+
+# ---------------------------------------------------------------- mappings
+@router.get("/mappings")
+def sales_mappings(db: Session = Depends(get_db), _=Depends(get_admin)):
+    nm = _batch_name_map(db)
+    rows = db.query(SalesBatchMapping).order_by(SalesBatchMapping.mapping_status, SalesBatchMapping.normalized_source_label).all()
+    try:
+        from models import Batch
+        batches = [{"id": b.id, "name": b.name, "code": b.code} for b in db.query(Batch.id, Batch.name, Batch.code).all()]
+    except Exception:
+        batches = []
+    return {"mappings": [{
+        "id": m.id, "source_item_id": m.source_item_id, "label": m.source_item_label,
+        "internal_batch_id": m.internal_batch_id,
+        "internal_batch_name": (nm.get(m.internal_batch_id) if m.internal_batch_id else None),
+        "status": m.mapping_status, "active": m.active,
+    } for m in rows], "batches": batches}
+
+
+@router.post("/mappings/{mid}")
+def sales_mapping_update(mid: int, payload: dict = Body(...), db: Session = Depends(get_db), admin=Depends(get_admin)):
+    m = db.query(SalesBatchMapping).filter(SalesBatchMapping.id == mid).first()
+    if not m:
+        raise HTTPException(404, "Mapping not found")
+    if "internal_batch_id" in payload:
+        bid = payload.get("internal_batch_id")
+        m.internal_batch_id = (int(bid) if bid else None)
+        m.mapping_status = "confirmed" if m.internal_batch_id else "unmapped"
+    if "active" in payload:
+        m.active = bool(payload.get("active"))
+    m.updated_by = _actor(admin)
+    db.commit()
+    # re-apply confirmed mapping to existing transactions of this label (facts unchanged — only grouping)
+    applied = 0
+    if m.mapping_status == "confirmed" and m.internal_batch_id:
+        txns = db.query(SalesTransaction).filter(
+            func.lower(SalesTransaction.source_item_label) == m.normalized_source_label).all()
+        for t in txns:
+            if t.internal_batch_id != m.internal_batch_id:
+                t.internal_batch_id = m.internal_batch_id
+                applied += 1
+        db.commit()
+    return {"ok": True, "status": m.mapping_status, "reapplied": applied}
+
+
+# ---------------------------------------------------------------- alerts
+@router.get("/alerts")
+def sales_alerts(status: str = Query("open"), db: Session = Depends(get_db), _=Depends(get_admin)):
+    qy = db.query(SalesAlert)
+    if status:
+        qy = qy.filter(SalesAlert.status == status)
+    rows = qy.order_by(SalesAlert.created_at.desc()).limit(200).all()
+    return {"alerts": [{
+        "id": a.id, "type": a.alert_type, "severity": a.severity, "title": a.title,
+        "period": a.period, "status": a.status,
+        "created_at": (a.created_at.strftime("%d %b %Y, %I:%M %p") if a.created_at else ""),
+        "details": (json.loads(a.details_json) if a.details_json else None),
+    } for a in rows]}
+
+
+@router.post("/alerts/{aid}/acknowledge")
+def sales_alert_ack(aid: int, db: Session = Depends(get_db), admin=Depends(get_admin)):
+    a = db.query(SalesAlert).filter(SalesAlert.id == aid).first()
+    if not a:
+        raise HTTPException(404, "Not found")
+    a.status = "acknowledged"; a.acknowledged_by = _actor(admin); a.acknowledged_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True}

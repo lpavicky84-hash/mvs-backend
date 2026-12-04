@@ -16250,7 +16250,7 @@ async function openUserSessions(uid){
 // Master list of admin section titles (page key -> title). SINGLE SOURCE OF TRUTH:
 // koi bhi naya section yahan add karo -> nav title bhi milega AUR admin-user access
 // dropdown (ADMIN_SECTIONS) mein apne aap aa jaayega (neeche derive hota hai).
-const ADMIN_PAGE_TITLES={dashboard:'Dashboard',chatmgr:'Chat Manager',community:'Community',approvals:'Approvals',teachers:'Teachers',tranks:'Teacher Ranking',vtasks:'Task Manager',ytasks:'YouTuber Tasks',urgent:'Urgent Videos',students:'Students',admins:'Admin Users',subjects:'Subjects',syllabus:'Syllabus Manager',timetable:'Time Table',counts:'Student Count',live:'Live Users',compliance:'Class Compliance',material:'Classes Material',qbank:'Study Material',tests:'Tests Tracker',dpptracker:'DPP Tracker',batches:'Batches',attendance:'Teacher Attendance',payouts:'Payouts',prodteam:'Production Team',prodtrack:'Live Tracker',prodmon:'Production Overview',prodboard:'Production Board',upsched:'Upload Schedule',translation:'Translation Center',categories:'Teacher Categories',matcheck:'Material Checker',complaints:'Complaints & Resolution',feedback:'Feedback & Ratings',doubts:'Doubts',reports:'Teacher Reports',requests:'Student Requests',notify:'Send Notice',services:'MVS Services',acalendar:'Academic Calendar',appcontent:'App Content'};
+const ADMIN_PAGE_TITLES={dashboard:'Dashboard',chatmgr:'Chat Manager',community:'Community',approvals:'Approvals',teachers:'Teachers',tranks:'Teacher Ranking',vtasks:'Task Manager',ytasks:'YouTuber Tasks',urgent:'Urgent Videos',students:'Students',admins:'Admin Users',subjects:'Subjects',syllabus:'Syllabus Manager',timetable:'Time Table',counts:'Student Count',live:'Live Users',compliance:'Class Compliance',material:'Classes Material',qbank:'Study Material',tests:'Tests Tracker',dpptracker:'DPP Tracker',batches:'Batches',attendance:'Teacher Attendance',payouts:'Payouts',prodteam:'Production Team',prodtrack:'Live Tracker',prodmon:'Production Overview',prodboard:'Production Board',upsched:'Upload Schedule',translation:'Translation Center',categories:'Teacher Categories',matcheck:'Material Checker',complaints:'Complaints & Resolution',feedback:'Feedback & Ratings',doubts:'Doubts',reports:'Teacher Reports',requests:'Student Requests',notify:'Send Notice',services:'MVS Services',acalendar:'Academic Calendar',appcontent:'App Content',sales_overview:'Sales Intelligence',sales_batches:'Batch Performance',sales_daily:'Daily Sales',sales_txns:'Transactions',sales_imports:'Imports & History',sales_alerts:'Alerts & Insights'};
 // Dynamic admin pages: inka page-div STATIC HTML me nahi hota — openAdmin() ke init me banta hai.
 // page-key -> uska init function (jo a-page-<key> div banata hai). aPage() navigate se PEHLE isse
 // ensure karta hai ki div zaroor exist kare. (Teacher/Student ke notification-target pages — timetable,
@@ -16314,6 +16314,12 @@ function _aLoadPage(page){
   else if(page==='ytasks') loadAYtTasks('a-ytasks-content');
   else if(page==='urgent') loadAUrgent();
   else if(page==='approvals') loadAApprovals();
+  else if(page==='sales_overview') loadSalesOverview();
+  else if(page==='sales_batches') loadSalesBatches();
+  else if(page==='sales_daily') loadSalesDaily();
+  else if(page==='sales_txns') loadSalesTxns();
+  else if(page==='sales_imports') loadSalesImports();
+  else if(page==='sales_alerts') loadSalesAlerts();
   else if(page==='material') loadAMaterial();
   else if(page==='compliance') loadACompliance();
   else if(page==='reports') loadAReports();
@@ -22276,6 +22282,235 @@ async function delAppReview(id,btn){
   if(btn){ btn.disabled=true; }
   try{ await api('/api/admin/app-reviews/'+id,'DELETE'); toast('Review deleted.'); loadAppReviews(); }
   catch(e){ if(btn){ btn.disabled=false; } toast(e.message,true); }
+}
+/* ============================================================================
+   SALES INTELLIGENCE (Admin-only) — Overview / Batch Performance / Daily Sales /
+   Transactions / Imports & History / Alerts. One backend aggregation service feeds
+   all of it (/api/admin/sales/*). Charts are hand-drawn SVG (app convention).
+   ============================================================================ */
+var _salesState={start:'',end:'',label:'This Month',currency:'INR',compare:'prev'};
+function _slPad(n){ return (n<10?'0':'')+n; }
+function _slFmt(d){ return d.getFullYear()+'-'+_slPad(d.getMonth()+1)+'-'+_slPad(d.getDate()); }
+function _slRange(label){
+  var now=new Date(), s=new Date(now), e=new Date(now);
+  if(label==='Today'){ }
+  else if(label==='Yesterday'){ s.setDate(s.getDate()-1); e.setDate(e.getDate()-1); }
+  else if(label==='This Week'){ var dow=(now.getDay()+6)%7; s.setDate(now.getDate()-dow); }
+  else if(label==='This Month'){ s=new Date(now.getFullYear(),now.getMonth(),1); e=new Date(now.getFullYear(),now.getMonth()+1,0); }
+  return {start:_slFmt(s),end:_slFmt(e),label:label};
+}
+function _slInit(){ if(!_salesState.start){ var r=_slRange('This Month'); _salesState.start=r.start; _salesState.end=r.end; _salesState.label=r.label; } }
+function _slInr(r){ try{ return '₹'+Number(r||0).toLocaleString('en-IN'); }catch(e){ return '₹'+(r||0); } }
+function _slQS(){ return 'start='+_salesState.start+'&end='+_salesState.end+'&currency='+encodeURIComponent(_salesState.currency||'INR'); }
+function _slSetRange(label){ var r=_slRange(label); _salesState.start=r.start; _salesState.end=r.end; _salesState.label=label; var p=_slCurPage(); if(p) p(); }
+function _slCustom(which,val){ _salesState[which]=val; _salesState.label='Custom'; }
+function _slApplyCustom(){ var p=_slCurPage(); if(p) p(); }
+var _slCurPage=function(){ return null; };
+function _slDateBar(){
+  var btns=['Today','Yesterday','This Week','This Month'].map(function(l){
+    return '<button class="btn btn-sm '+(_salesState.label===l?'btn-primary':'btn-ghost')+'" onclick="_slSetRange(\''+l+'\')">'+l+'</button>';
+  }).join('');
+  return '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px">'+btns+
+    '<span style="width:1px;height:22px;background:var(--border);margin:0 2px"></span>'+
+    '<input type="date" class="form-control" style="width:auto;padding:7px 10px" value="'+_salesState.start+'" onchange="_slCustom(\'start\',this.value)">'+
+    '<span style="color:var(--text-muted)">to</span>'+
+    '<input type="date" class="form-control" style="width:auto;padding:7px 10px" value="'+_salesState.end+'" onchange="_slCustom(\'end\',this.value)">'+
+    '<button class="btn btn-ghost btn-sm" onclick="_slApplyCustom()">Apply</button>'+
+    '<span style="flex:1"></span>'+
+    '<button class="btn btn-primary btn-sm" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>';
+}
+// ---- SVG charts ----
+function _slLineChart(daily){
+  if(!daily||!daily.length) return '<div class="empty-state"><p>No sales in this period.</p></div>';
+  var W=760,H=220,pad=38, n=daily.length;
+  var max=Math.max.apply(null,daily.map(function(d){return d.paid;}))||1;
+  var stepX=(W-pad*2)/Math.max(1,n-1);
+  var pts=daily.map(function(d,i){ var x=pad+i*stepX; var y=H-pad-(d.paid/max)*(H-pad*2); return [x,y,d]; });
+  var line=pts.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1);}).join(' ');
+  var area='M'+pad+','+(H-pad)+' L'+line.replace(/ /g,' L')+' L'+(pad+(n-1)*stepX).toFixed(1)+','+(H-pad);
+  var dots=pts.map(function(p){ return '<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="4" fill="#b8941f"><title>'+esc(p[2].date)+' — '+_slInr(p[2].paid)+' ('+p[2].orders+' orders)</title></circle>'; }).join('');
+  var labels=pts.map(function(p,i){ if(n>10 && i%2) return ''; return '<text x="'+p[0].toFixed(1)+'" y="'+(H-12)+'" font-size="10" fill="var(--text-muted)" text-anchor="middle">'+esc(p[2].date.slice(5))+'</text>'; }).join('');
+  return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto"><path d="'+area+' Z" fill="rgba(184,148,31,.12)"/><polyline points="'+line+'" fill="none" stroke="#b8941f" stroke-width="2.5"/>'+dots+labels+'</svg>';
+}
+function _slBars(batches){
+  if(!batches||!batches.length) return '<div class="empty-state"><p>No batch sales in this period.</p></div>';
+  var top=batches.slice(0,8); var max=Math.max.apply(null,top.map(function(b){return b.minor;}))||1;
+  return '<div style="display:flex;flex-direction:column;gap:10px">'+top.map(function(b){
+    var pct=Math.round(b.minor*100/max);
+    return '<div onclick="aPage(\'sales_txns\',null);setTimeout(function(){_slTxnByBatch(\''+esc((b.key||'')).replace(/'/g,'')+'\')},300)" style="cursor:pointer">'+
+      '<div style="display:flex;justify-content:space-between;font-size:.82rem;margin-bottom:3px"><span style="font-weight:600">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</span><span style="font-weight:700">'+_slInr(b.paid)+' <span style="color:var(--text-muted);font-weight:500">· '+b.orders+'</span></span></div>'+
+      '<div style="height:12px;background:var(--surface-2,#f1ece0);border-radius:7px;overflow:hidden"><div style="height:100%;width:'+pct+'%;background:linear-gradient(90deg,#c9a227,#b8941f);border-radius:7px"></div></div></div>';
+  }).join('')+'</div>';
+}
+// ---- Overview ----
+async function loadSalesOverview(){
+  _slInit(); _slCurPage=loadSalesOverview;
+  var el=document.getElementById('a-sales_overview-content'); if(!el) return;
+  el.innerHTML=_slDateBar()+'<div class="spinner"></div>';
+  try{
+    var d=await api('/api/admin/sales/overview?'+_slQS()+'&compare='+_salesState.compare);
+    var k=d.kpis||{};
+    var cmp=d.comparison, cmpTxt='';
+    if(d.comparison_status==='ok' && cmp){ var up=(cmp.delta_minor>=0); cmpTxt='<span style="color:'+(up?'#2e9e6b':'#c1443a')+';font-weight:700;font-size:.8rem">'+(up?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(up?'+':'')+cmp.growth_pct+'%)'):'')+' vs prev</span>'; }
+    else if(d.comparison_status==='no_baseline'){ cmpTxt='<span style="color:var(--text-muted);font-size:.78rem">No historical baseline</span>'; }
+    function card(lbl,val,sub){ return '<div class="count-card" style="cursor:default"><div class="count-num" style="font-size:1.6rem">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div style="margin-top:4px">'+sub+'</div>':'')+'</div>'; }
+    var kpis='<div class="count-grid" style="margin-bottom:20px">'+
+      card('Paid Amount',_slInr(k.total_paid),cmpTxt)+
+      card('Paid Orders',(k.orders||0),'')+
+      card('Unique Invoices',(k.unique_invoices||0),'')+
+      card('Avg Paid',_slInr(k.avg_paid),'')+
+      card('Batches with Sales',(k.batches_with_sales||0),'')+'</div>';
+    var ins=(d.insights||[]).map(function(i){ var c=i.severity==='warning'?'#c1443a':(i.severity==='critical'?'#dc2626':'#8a6d1a'); return '<div style="display:flex;gap:9px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border)"><span style="color:'+c+';margin-top:1px">'+ic(i.severity==='info'?'check':'alert')+'</span><span style="font-size:.88rem;line-height:1.5">'+esc(i.text)+'</span></div>'; }).join('')||'<p style="color:var(--text-muted)">No insights for this period.</p>';
+    el.innerHTML=_slDateBar()+kpis+
+      '<div class="card"><div class="card-header"><h3>Daily Paid Amount Trend</h3></div><div class="card-body">'+_slLineChart(d.daily)+'</div></div>'+
+      '<div class="grid-2" style="margin-top:18px"><div class="card"><div class="card-header"><h3>Revenue by Batch (Top 8)</h3></div><div class="card-body">'+_slBars(d.batches)+'</div></div>'+
+      '<div class="card"><div class="card-header"><h3>What Needs Attention</h3></div><div class="card-body">'+ins+'</div></div></div>'+
+      '<div style="font-size:.74rem;color:var(--text-muted);margin-top:14px">Paid Amount = source-reported amount (not gross/net revenue). Refund status not supplied in source.</div>';
+  }catch(e){ el.innerHTML=_slDateBar()+errHtml(e); }
+}
+// ---- Daily Sales ----
+async function loadSalesDaily(){
+  _slInit(); _slCurPage=loadSalesDaily;
+  var el=document.getElementById('a-sales_daily-content'); if(!el) return;
+  el.innerHTML=_slDateBar()+'<div class="spinner"></div>';
+  try{
+    var d=await api('/api/admin/sales/daily?'+_slQS());
+    var rows=(d.days||[]).map(function(x){ return '<tr onclick="aPage(\'sales_txns\',null)" style="cursor:pointer"><td>'+esc(x.date)+'</td><td style="font-weight:700">'+_slInr(x.paid)+'</td><td>'+x.orders+'</td><td>'+x.unique_invoices+'</td><td>'+esc(x.leading_batch||'—')+'</td><td>'+_slInr(x.leading_batch_paid)+'</td><td>'+x.batch_count+'</td><td>'+(x.unmapped_rows?('<span style="color:#c1443a">'+x.unmapped_rows+'</span>'):'0')+'</td></tr>'; }).join('');
+    el.innerHTML=_slDateBar()+'<div class="card"><div class="card-header"><h3>Daily Sales</h3></div><div class="card-body" style="overflow-x:auto">'+
+      (rows?('<table class="data-table"><thead><tr><th>Date</th><th>Paid</th><th>Orders</th><th>Invoices</th><th>Leading Batch</th><th>Leader Paid</th><th>Batches</th><th>Unmapped</th></tr></thead><tbody>'+rows+'</tbody></table>'):'<div class="empty-state"><p>No sales in this period.</p></div>')+
+      '</div></div>';
+  }catch(e){ el.innerHTML=_slDateBar()+errHtml(e); }
+}
+// ---- Batch Performance ----
+async function loadSalesBatches(){
+  _slInit(); _slCurPage=loadSalesBatches;
+  var el=document.getElementById('a-sales_batches-content'); if(!el) return;
+  el.innerHTML=_slDateBar()+'<div class="spinner"></div>';
+  try{
+    var d=await api('/api/admin/sales/batches?'+_slQS());
+    var rows=(d.batches||[]).map(function(b){
+      var g=(b.growth_pct==null)?'<span style="color:var(--text-muted)">—</span>':('<span style="color:'+(b.growth_pct>=0?'#2e9e6b':'#c1443a')+';font-weight:700">'+(b.growth_pct>=0?'+':'')+b.growth_pct+'%</span>');
+      var tr={up:'▲',down:'▼',flat:'=',insufficient:'—'}[b.trend]||'';
+      return '<tr onclick="_slTxnByBatch(\''+esc((b.key||'')).replace(/'/g,'')+'\')" style="cursor:pointer"><td style="font-weight:600">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</td><td>'+b.orders+'</td><td style="font-weight:700">'+_slInr(b.paid)+'</td><td>'+_slInr(b.avg_paid)+'</td><td>'+b.share+'%</td><td>'+_slInr(b.prev_paid)+'</td><td>'+g+' '+tr+'</td></tr>';
+    }).join('');
+    el.innerHTML=_slDateBar()+'<div class="card"><div class="card-header"><h3>Batch Performance</h3><span class="chip">Total '+_slInr(d.total_paid)+'</span></div><div class="card-body" style="overflow-x:auto">'+
+      (rows?('<table class="data-table"><thead><tr><th>Batch</th><th>Orders</th><th>Paid</th><th>Avg</th><th>Share</th><th>Prev</th><th>Growth</th></tr></thead><tbody>'+rows+'</tbody></table>'):'<div class="empty-state"><p>No batch sales in this period.</p></div>')+
+      '</div></div>';
+  }catch(e){ el.innerHTML=_slDateBar()+errHtml(e); }
+}
+// ---- Transactions ----
+var _slTxnPage=1, _slTxnQ='', _slTxnBatch='';
+function _slTxnByBatch(key){ _slTxnBatch=key; _slTxnPage=1; aPage('sales_txns',null); setTimeout(loadSalesTxns,60); }
+function _slTxnSearch(v){ _slTxnQ=v; _slTxnPage=1; loadSalesTxns(); }
+function _slTxnGo(p){ _slTxnPage=p; loadSalesTxns(); }
+async function loadSalesTxns(){
+  _slInit(); _slCurPage=loadSalesTxns;
+  var el=document.getElementById('a-sales_txns-content'); if(!el) return;
+  if(!el.querySelector('#sl-txn-table')) el.innerHTML=_slDateBar()+'<div class="card"><div class="card-header"><h3>Transactions</h3></div><div class="card-body"><input class="form-control" id="sl-txn-search" placeholder="Search invoice, batch, item id..." style="margin-bottom:12px" oninput="clearTimeout(window._slTxnT);window._slTxnT=setTimeout(function(){_slTxnSearch(document.getElementById(\'sl-txn-search\').value)},350)" value="'+esc(_slTxnQ)+'"><div id="sl-txn-table"><div class="spinner"></div></div></div></div>';
+  var box=document.getElementById('sl-txn-table'); if(box) box.innerHTML='<div class="spinner"></div>';
+  try{
+    var qs=_slQS()+'&page='+_slTxnPage+'&size=50'+(_slTxnQ?('&q='+encodeURIComponent(_slTxnQ)):'')+(_slTxnBatch?('&batch_key='+encodeURIComponent(_slTxnBatch)):'');
+    var d=await api('/api/admin/sales/transactions?'+qs);
+    var rows=(d.transactions||[]).map(function(t){ return '<tr onclick="_slTxnDetail('+t.id+')" style="cursor:pointer"><td>'+esc(t.invoice)+'</td><td>'+esc(t.batch)+(t.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</td><td style="font-weight:700">'+_slInr(t.paid)+'</td><td>'+esc(t.purchase_at)+'</td><td>'+(t.validation_status==='valid'?'<span style="color:#2e9e6b">valid</span>':'<span style="color:#c1443a">'+esc(t.validation_status)+'</span>')+'</td></tr>'; }).join('');
+    var pg=''; if((d.pages||1)>1){ pg='<div style="display:flex;gap:8px;justify-content:center;margin-top:14px">'+(d.page>1?'<button class="btn btn-ghost btn-sm" onclick="_slTxnGo('+(d.page-1)+')">Prev</button>':'')+'<span style="align-self:center;font-size:.82rem">Page '+d.page+' / '+d.pages+' · '+d.total+' records</span>'+(d.page<d.pages?'<button class="btn btn-ghost btn-sm" onclick="_slTxnGo('+(d.page+1)+')">Next</button>':'')+'</div>'; }
+    var bf=_slTxnBatch?('<div style="margin-bottom:10px"><span class="chip">Filtered by batch <button onclick="_slTxnBatch=\'\';loadSalesTxns()" style="border:none;background:none;cursor:pointer;color:#c1443a;font-weight:700">×</button></span></div>'):'';
+    box.innerHTML=bf+(rows?('<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>Invoice</th><th>Batch</th><th>Paid</th><th>Purchase</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pg):'<div class="empty-state"><p>No transactions match.</p></div>');
+  }catch(e){ if(box) box.innerHTML=errHtml(e); }
+}
+async function _slTxnDetail(id){
+  try{
+    var t=await api('/api/admin/sales/transactions/'+id);
+    var b=t.buyer||{};
+    showModal('Transaction '+esc(t.invoice),
+      '<div style="font-size:.9rem;line-height:1.9">'+
+      '<div><b>Batch:</b> '+esc(t.batch||t.item_label)+(t.mapped?'':' (unmapped)')+'</div>'+
+      '<div><b>Source label:</b> '+esc(t.item_label)+'</div>'+
+      '<div><b>Item ID:</b> '+esc(t.item_id||'—')+'</div>'+
+      '<div><b>Paid:</b> '+_slInr(t.paid)+' '+esc(t.currency)+'</div>'+
+      '<div><b>Purchase:</b> '+esc(t.purchase_at)+'</div>'+
+      '<div><b>Start:</b> '+esc(t.start_at||'—')+' &nbsp; <b>Expiry:</b> '+esc(t.expires_at||'—')+'</div>'+
+      '<div><b>Refund:</b> '+esc(t.refund_status)+'</div>'+
+      '<div><b>Validation:</b> '+esc(t.validation_status)+(t.validation_note?(' — '+esc(t.validation_note)):'')+'</div>'+
+      '<div><b>Import:</b> #'+t.import_id+' row '+t.source_row_number+'</div>'+
+      '<hr style="margin:10px 0;border:none;border-top:1px solid var(--border)">'+
+      '<div style="font-size:.74rem;color:var(--text-muted);margin-bottom:4px">STUDENT (Admin-only)</div>'+
+      '<div><b>Name:</b> '+esc(b.name||'—')+'</div><div><b>Phone:</b> '+esc(b.phone||'—')+'</div><div><b>Email:</b> '+esc(b.email||'—')+'</div><div><b>State:</b> '+esc(b.state||'—')+'</div>'+
+      '</div>',
+      '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  }catch(e){ toast((e&&e.message)||'Failed',true); }
+}
+// ---- Imports & History ----
+async function loadSalesImports(){
+  _slCurPage=loadSalesImports;
+  var el=document.getElementById('a-sales_imports-content'); if(!el) return;
+  el.innerHTML='<div style="margin-bottom:14px"><button class="btn btn-primary btn-sm" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div><div class="spinner"></div>';
+  try{
+    var d=await api('/api/admin/sales/imports');
+    var stale=(d.stale_days!=null&&d.stale_days>2)?('<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:.85rem">⚠ Latest import is '+d.stale_days+' days old — dashboard data may be stale.</div>'):'';
+    var rows=(d.imports||[]).map(function(r){ return '<tr><td>'+esc(r.filename||'—')+'</td><td>'+esc(r.uploaded_at)+'</td><td>'+esc(r.uploaded_by)+'</td><td>'+esc(r.period_start)+' – '+esc(r.period_end)+'</td><td>'+r.total_rows+'</td><td style="color:#2e9e6b;font-weight:700">'+r.imported_rows+'</td><td>'+r.duplicate_rows+'</td><td>'+(r.rejected_rows?('<span style="color:#c1443a">'+r.rejected_rows+'</span>'):'0')+'</td><td>'+esc(r.encoding)+'/'+esc(r.delimiter)+'</td><td>'+esc(r.status)+'</td></tr>'; }).join('');
+    el.innerHTML='<div style="margin-bottom:14px"><button class="btn btn-primary btn-sm" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>'+stale+
+      '<div class="card"><div class="card-header"><h3>Imports &amp; History</h3></div><div class="card-body" style="overflow-x:auto">'+
+      (rows?('<table class="data-table"><thead><tr><th>File</th><th>When</th><th>By</th><th>Period</th><th>Rows</th><th>Imported</th><th>Dup</th><th>Rejected</th><th>Format</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>'):'<div class="empty-state"><p>No imports yet. Upload your sales export to begin.</p></div>')+
+      '</div></div>';
+  }catch(e){ el.innerHTML=errHtml(e); }
+}
+// ---- Alerts ----
+async function loadSalesAlerts(){
+  _slCurPage=loadSalesAlerts;
+  var el=document.getElementById('a-sales_alerts-content'); if(!el) return;
+  el.innerHTML='<div class="spinner"></div>';
+  try{
+    var d=await api('/api/admin/sales/alerts?status=open');
+    var rows=(d.alerts||[]).map(function(a){ var c=a.severity==='critical'?'#dc2626':(a.severity==='warning'?'#c1443a':'#8a6d1a'); return '<div class="doubt-card" style="border-left-color:'+c+'"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px"><div><h4>'+esc(a.title)+'</h4><p style="font-size:.8rem;color:var(--text-muted);margin-top:4px">'+esc(a.type)+' · '+esc(a.created_at)+(a.period?(' · '+esc(a.period)):'')+'</p></div><button class="btn btn-ghost btn-sm" onclick="_slAckAlert('+a.id+')">'+ic('check')+' Acknowledge</button></div></div>'; }).join('');
+    el.innerHTML='<div class="card"><div class="card-header"><h3>Alerts &amp; Insights</h3><span class="chip">'+(d.alerts||[]).length+'</span></div><div class="card-body">'+(rows||'<div class="empty-state"><p>No open alerts. 🎉</p></div>')+'</div></div>';
+  }catch(e){ el.innerHTML=errHtml(e); }
+}
+async function _slAckAlert(id){ try{ await api('/api/admin/sales/alerts/'+id+'/acknowledge','POST',{}); toast('Acknowledged'); loadSalesAlerts(); }catch(e){ toast(e.message,true); } }
+// ---- Upload wizard ----
+var _slFile=null, _slPreview=null;
+async function _slUpload(path, file){
+  var fd=new FormData(); fd.append('file',file);
+  var res=await fetch(API+path,{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
+  var data=null; try{ data=await res.json(); }catch(e){}
+  if(!res.ok){ var m=(data&&data.detail); throw new Error((typeof m==='string'?m:('Upload failed ('+res.status+')'))); }
+  return data||{};
+}
+function salesUpload(){
+  _slFile=null; _slPreview=null;
+  showModal('Upload Sales Sheet',
+    '<div id="sl-up-body"><p style="font-size:.86rem;color:var(--text-muted);margin-bottom:12px">Upload your purchase/sales export (CSV, TSV or UTF-16 .csv). The importer auto-detects encoding &amp; delimiter, previews and validates before committing. Re-uploading the same file will not double-count.</p>'+
+    '<input type="file" id="sl-up-file" accept=".csv,.tsv,.txt" class="form-control" onchange="_slPickFile()"><div id="sl-up-preview" style="margin-top:14px"></div></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="sl-up-commit" style="display:none" onclick="_slCommit()">'+ic('check')+' Confirm Import</button>');
+}
+async function _slPickFile(){
+  var f=(document.getElementById('sl-up-file')||{}).files; if(!f||!f[0]) return;
+  _slFile=f[0];
+  var pv=document.getElementById('sl-up-preview'); pv.innerHTML='<div class="spinner"></div>';
+  try{
+    var d=await _slUpload('/api/admin/sales/imports/preview',_slFile);
+    _slPreview=d;
+    if(!d.ok){ pv.innerHTML='<div style="color:#c1443a;font-size:.88rem">'+esc(d.message||'Invalid file')+'</div>'; return; }
+    var c=d.counts||{};
+    var warn=d.already_imported_file?'<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:8px;padding:8px 12px;font-size:.82rem;margin-bottom:10px">⚠ This exact file looks already imported. Duplicate rows will be skipped automatically.</div>':'';
+    pv.innerHTML=warn+'<div style="font-size:.85rem;line-height:1.9;background:var(--surface-2,#f7f3e9);border-radius:10px;padding:12px 14px">'+
+      '<div><b>Format:</b> '+esc(d.encoding)+' / '+(d.delimiter==='\t'?'tab':esc(d.delimiter))+'</div>'+
+      '<div><b>Period:</b> '+esc((d.period_start||'').slice(0,10)||'—')+' – '+esc((d.period_end||'').slice(0,10)||'—')+'</div>'+
+      '<div><b>Total rows:</b> '+c.total+' &nbsp; <b>New:</b> <span style="color:#2e9e6b;font-weight:700">'+c.new_rows+'</span> &nbsp; <b>Already imported:</b> '+c.duplicates_already_imported+'</div>'+
+      '<div><b>Valid:</b> '+c.valid+' &nbsp; <b>Low amount:</b> '+c.low_amount+' &nbsp; <b>Rejected:</b> '+(c.rejected?('<span style="color:#c1443a;font-weight:700">'+c.rejected+'</span>'):'0')+'</div>'+
+      '<div><b>Unique invoices:</b> '+c.unique_invoices+' &nbsp; <b>Paid total:</b> '+_slInr(d.sum_paid)+' ('+(d.currencies||[]).join(', ')+')</div></div>'+
+      (c.rejected?('<div style="font-size:.78rem;color:#c1443a;margin-top:8px">'+c.rejected+' row(s) will be rejected (blank invoice / bad amount / bad date) and reported — not imported.</div>'):'');
+    document.getElementById('sl-up-commit').style.display='';
+  }catch(e){ pv.innerHTML='<div style="color:#c1443a">'+esc((e&&e.message)||'Preview failed')+'</div>'; }
+}
+async function _slCommit(){
+  if(!_slFile){ toast('Pick a file',true); return; }
+  var b=document.getElementById('sl-up-commit'); if(b){ b.disabled=true; b.textContent='Importing...'; }
+  try{
+    var d=await _slUpload('/api/admin/sales/imports/commit',_slFile);
+    closeModal(); toast(d.message||'Imported');
+    if(document.getElementById('a-sales_overview-content')&&document.getElementById('a-page-sales_overview').classList.contains('active')) loadSalesOverview();
+    else if(_slCurPage) _slCurPage();
+  }catch(e){ if(b){ b.disabled=false; b.textContent='Confirm Import'; } toast((e&&e.message)||'Import failed',true); }
 }
 async function loadAApprovals(){
   const el=document.getElementById('a-approvals-content');
