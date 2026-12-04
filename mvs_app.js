@@ -22297,6 +22297,9 @@ function _slRange(label){
   else if(label==='Yesterday'){ s.setDate(s.getDate()-1); e.setDate(e.getDate()-1); }
   else if(label==='This Week'){ var dow=(now.getDay()+6)%7; s.setDate(now.getDate()-dow); }
   else if(label==='This Month'){ s=new Date(now.getFullYear(),now.getMonth(),1); e=new Date(now.getFullYear(),now.getMonth()+1,0); }
+  else if(label==='This Year'){ s=new Date(now.getFullYear(),0,1); e=new Date(now.getFullYear(),11,31); }
+  else if(label==='Last Year'){ s=new Date(now.getFullYear()-1,0,1); e=new Date(now.getFullYear()-1,11,31); }
+  else if(label==='All Time'){ return {start:'',end:'',label:'All Time'}; }
   return {start:_slFmt(s),end:_slFmt(e),label:label};
 }
 function _slInit(){ if(!_salesState.start){ var r=_slRange('This Month'); _salesState.start=r.start; _salesState.end=r.end; _salesState.label=r.label; } }
@@ -22306,19 +22309,76 @@ function _slSetRange(label){ var r=_slRange(label); _salesState.start=r.start; _
 function _slCustom(which,val){ _salesState[which]=val; _salesState.label='Custom'; }
 function _slJumpTo(s,e){ _salesState.start=s; _salesState.end=e; _salesState.label='Custom'; var p=_slCurPage(); if(p)p(); else loadSalesOverview(); }
 function _slApplyCustom(){ var p=_slCurPage(); if(p) p(); }
+function _slSetCompare(v){ _salesState.compare=v; var p=_slCurPage(); if(p) p(); }
 var _slCurPage=function(){ return null; };
+function _slDateBarCss(){
+  if(document.getElementById('sl-bar-css')) return;
+  var s=document.createElement('style'); s.id='sl-bar-css';
+  s.textContent=
+    '.sl-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:20px}'+
+    '.sl-seg{display:inline-flex;gap:3px;background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e8e2d4);border-radius:14px;padding:4px}'+
+    '.sl-pill{display:inline-flex;align-items:center;gap:6px;border:none;cursor:pointer;font-size:.82rem;font-weight:700;padding:9px 15px;border-radius:10px;transition:all .16s cubic-bezier(.2,.8,.25,1);background:transparent;color:var(--text-muted,#8a7d5c);white-space:nowrap}'+
+    '.sl-pill:hover{background:rgba(184,148,31,.12);color:#8a6d1a}'+
+    '.sl-pill.on{background:linear-gradient(135deg,#c9a227,#9a7b16);color:#fff;box-shadow:0 4px 12px rgba(184,148,31,.4)}'+
+    '.sl-pill svg{width:15px;height:15px}'+
+    '.sl-chip{display:inline-flex;align-items:center;gap:7px;background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e8e2d4);border-radius:12px;padding:5px 8px 5px 13px}'+
+    '.sl-chip input[type=date]{border:none;background:transparent;font-size:.82rem;color:var(--text,#2a2416);outline:none;font-weight:600}'+
+    '.sl-mini{border:none;cursor:pointer;font-size:.78rem;font-weight:700;padding:8px 13px;border-radius:9px;background:rgba(184,148,31,.15);color:#8a6d1a;transition:.15s}'+
+    '.sl-mini:hover{background:rgba(184,148,31,.28)}'+
+    '.sl-sel{border:1px solid var(--border,#e8e2d4);background:var(--surface-2,#f4f1e9);border-radius:11px;padding:9px 12px;font-size:.8rem;font-weight:700;color:var(--text,#2a2416);cursor:pointer;outline:none}'+
+    '.sl-up{display:inline-flex;align-items:center;gap:8px;border:none;cursor:pointer;font-size:.86rem;font-weight:800;padding:11px 18px;border-radius:12px;background:linear-gradient(135deg,#c9a227,#9a7b16);color:#fff;box-shadow:0 5px 16px rgba(184,148,31,.4);transition:.15s}'+
+    '.sl-up:hover{transform:translateY(-1px);box-shadow:0 7px 20px rgba(184,148,31,.5)}'+
+    '.sl-kpi{cursor:pointer;transition:all .18s cubic-bezier(.2,.8,.25,1);position:relative;overflow:hidden}'+
+    '.sl-kpi:hover{transform:translateY(-3px);box-shadow:0 12px 28px rgba(0,0,0,.12);border-color:rgba(184,148,31,.5)}'+
+    '.sl-kpi::after{content:"";position:absolute;top:10px;right:12px;width:7px;height:7px;border-right:2px solid rgba(184,148,31,.5);border-top:2px solid rgba(184,148,31,.5);transform:rotate(45deg);opacity:0;transition:.18s}'+
+    '.sl-kpi:hover::after{opacity:1}';
+  document.head.appendChild(s);
+}
 function _slDateBar(){
-  var btns=['Today','Yesterday','This Week','This Month'].map(function(l){
-    return '<button class="btn btn-sm '+(_salesState.label===l?'btn-primary':'btn-ghost')+'" onclick="_slSetRange(\''+l+'\')">'+l+'</button>';
-  }).join('');
-  return '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:16px">'+btns+
-    '<span style="width:1px;height:22px;background:var(--border);margin:0 2px"></span>'+
-    '<input type="date" class="form-control" style="width:auto;padding:7px 10px" value="'+_salesState.start+'" onchange="_slCustom(\'start\',this.value)">'+
-    '<span style="color:var(--text-muted)">to</span>'+
-    '<input type="date" class="form-control" style="width:auto;padding:7px 10px" value="'+_salesState.end+'" onchange="_slCustom(\'end\',this.value)">'+
-    '<button class="btn btn-ghost btn-sm" onclick="_slApplyCustom()">Apply</button>'+
+  _slDateBarCss();
+  var ranges=[['Today','clock'],['Yesterday','clock'],['This Week','calendar'],['This Month','calendar'],['This Year','trophy'],['Last Year','calendar'],['All Time','chart']];
+  var pills=ranges.map(function(r){ var on=(_salesState.label===r[0]); return '<button class="sl-pill'+(on?' on':'')+'" onclick="_slSetRange(\''+r[0]+'\')">'+ic(r[1])+r[0]+'</button>'; }).join('');
+  var cmp=_salesState.compare||'prev';
+  return '<div class="sl-bar">'+
+    '<div class="sl-seg">'+pills+'</div>'+
+    '<div class="sl-chip">'+ic('calendar')+
+      '<input type="date" value="'+_salesState.start+'" onchange="_slCustom(\'start\',this.value)">'+
+      '<span style="color:var(--text-muted);font-size:.8rem">to</span>'+
+      '<input type="date" value="'+_salesState.end+'" onchange="_slCustom(\'end\',this.value)">'+
+      '<button class="sl-mini" onclick="_slApplyCustom()">Apply</button></div>'+
+    '<select class="sl-sel" onchange="_slSetCompare(this.value)"><option value="prev"'+(cmp==='prev'?' selected':'')+'>vs Previous period</option><option value="none"'+(cmp==='none'?' selected':'')+'>No comparison</option></select>'+
     '<span style="flex:1"></span>'+
-    '<button class="btn btn-primary btn-sm" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>';
+    '<button class="sl-up" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>';
+}
+// ---- Focus / comparison modal (KPI click) — "kahan mehnat karni hai" ----
+async function _slFocusModal(){
+  showModal('Where to focus — '+(_salesState.label||'Selected period'),'<div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  try{
+    var d=await api('/api/admin/sales/batches?'+_slQS());
+    var bs=d.batches||[];
+    var hasCmp=bs.some(function(b){ return b.trend!=='insufficient'; });
+    var down=bs.filter(function(b){return b.trend==='down';}).sort(function(a,b){return a.delta_paid-b.delta_paid;});
+    var up=bs.filter(function(b){return b.trend==='up';}).sort(function(a,b){return b.delta_paid-a.delta_paid;});
+    var flat=bs.filter(function(b){return b.trend==='flat';});
+    var insuf=bs.filter(function(b){return b.trend==='insufficient';});
+    function rowH(b,kind){
+      var c=kind==='down'?'#c1443a':(kind==='up'?'#2e9e6b':'#8a7d5c');
+      var g=(b.growth_pct==null)?'':(' <b style="color:'+c+'">'+(b.growth_pct>=0?'+':'')+b.growth_pct+'%</b>');
+      var act=kind==='down'?'Needs a push — review lead follow-up & batch visibility':(kind==='up'?'Good momentum — keep it going':'Holding steady');
+      return '<div onclick="closeModal();_slTxnByBatch(\''+esc((b.key||'')).replace(/\x27/g,'')+'\')" style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:11px 2px;border-bottom:1px solid var(--border);cursor:pointer"><div style="min-width:0"><div style="font-weight:700;font-size:.9rem">'+esc(b.name)+'</div><div style="font-size:.75rem;color:var(--text-muted)">'+act+'</div></div><div style="text-align:right;white-space:nowrap"><div style="font-weight:800">'+_slInr(b.paid)+g+'</div><div style="font-size:.73rem;color:var(--text-muted)">was '+_slInr(b.prev_paid)+'</div></div></div>';
+    }
+    function sect(title,icn,col,arr,kind){ if(!arr.length) return ''; return '<div style="margin-bottom:16px"><div style="display:flex;align-items:center;gap:7px;font-weight:800;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:'+col+';margin-bottom:4px">'+ic(icn)+title+' ('+arr.length+')</div>'+arr.map(function(b){return rowH(b,kind);}).join('')+'</div>'; }
+    var body='<div style="font-size:.85rem;color:var(--text-muted);margin-bottom:14px">Period <b style="color:var(--text)">'+esc(_salesState.start||'all')+'</b> to <b style="color:var(--text)">'+esc(_salesState.end||'now')+'</b> · Total <b style="color:var(--text)">'+_slInr(d.total_paid)+'</b></div>';
+    if(!bs.length){ body='<div class="empty-state"><p>No sales in this period.</p></div>'; }
+    else{
+      if(!hasCmp) body+='<div style="background:rgba(184,148,31,.1);border:1px solid rgba(184,148,31,.35);border-radius:10px;padding:11px 14px;font-size:.85rem;margin-bottom:14px">'+ic('alert')+' No historical baseline for comparison. Upload an earlier-period sheet to unlock growth/decline &amp; focus guidance.</div>';
+      body+=sect('Needs attention','alert','#c1443a',down,'down');
+      body+=sect('Doing well','trophy','#2e9e6b',up,'up');
+      body+=sect('Stable','check','#8a7d5c',flat,'flat');
+      if(hasCmp) body+=sect('New / no baseline','clock','#8a7d5c',insuf,'flat');
+    }
+    showModal('Where to focus — '+(_salesState.label||'Selected period'),body,'<button class="btn btn-ghost" onclick="closeModal()">Close</button><button class="btn btn-primary" onclick="closeModal();aPage(\'sales_batches\',null)">'+ic('chart')+' Full Batch Report</button>');
+  }catch(e){ showModal('Where to focus',errHtml(e),'<button class="btn btn-ghost" onclick="closeModal()">Close</button>'); }
 }
 // ---- SVG charts ----
 function _slLineChart(daily){
@@ -22354,7 +22414,7 @@ async function loadSalesOverview(){
     var cmp=d.comparison, cmpTxt='';
     if(d.comparison_status==='ok' && cmp){ var up=(cmp.delta_minor>=0); cmpTxt='<span style="color:'+(up?'#2e9e6b':'#c1443a')+';font-weight:700;font-size:.8rem">'+(up?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(up?'+':'')+cmp.growth_pct+'%)'):'')+' vs prev</span>'; }
     else if(d.comparison_status==='no_baseline'){ cmpTxt='<span style="color:var(--text-muted);font-size:.78rem">No historical baseline</span>'; }
-    function card(lbl,val,sub){ return '<div class="count-card" style="cursor:default"><div class="count-num" style="font-size:1.6rem">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div style="margin-top:4px">'+sub+'</div>':'')+'</div>'; }
+    function card(lbl,val,sub){ return '<div class="count-card sl-kpi" onclick="_slFocusModal()" title="Click for full comparison &amp; where to focus"><div class="count-num" style="font-size:1.6rem">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div style="margin-top:4px">'+sub+'</div>':'')+'</div>'; }
     var kpis='<div class="count-grid" style="margin-bottom:20px">'+
       card('Paid Amount',_slInr(k.total_paid),cmpTxt)+
       card('Paid Orders',(k.orders||0),'')+
@@ -31449,7 +31509,7 @@ function _accGroupClose(nav, forceAll){
     sec._items=items;
     if(!sec.querySelector('.nav-sec-ic')){
       var _lbl=(sec.textContent||'').trim().toLowerCase();
-      var _SIC={main:'grid',home:'grid',overview:'grid',content:'folder',materials:'folder',material:'folder',work:'clipboard',progress:'chart',account:'user',academics:'book',production:'play',teachers:'users','leads & support':'help',system:'shield',sales:'chart',tracking:'clipboard',support:'help'};
+      var _SIC={main:'grid',home:'grid',overview:'grid',content:'folder',materials:'folder',material:'folder',work:'clipboard',progress:'chart',account:'user',academics:'book',production:'play',teachers:'users','leads & support':'help',system:'shield',sales:'chart','sales intelligence':'chart',tracking:'clipboard',support:'help'};
       var icw=document.createElement('span'); icw.className='nav-sec-ic'; try{ icw.innerHTML=ic(_SIC[_lbl]||'folder'); }catch(e){}
       sec.insertBefore(icw, sec.firstChild);
     }
