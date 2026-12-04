@@ -716,11 +716,53 @@ def _student_codes(db, sp):
 
 
 def _sessions(db):
+    """Dropdown ki session list. (1) Rolling base — har saal apne-aap aage shift (oct2027,
+    apr2028…). (2) Admin ne koi session customize kiya ho (saved syl_sessions) to uske edits
+    jeetenge. (3) Jis-jis session ka STUDENT hai wo session hamesha list me ho (window ke bahar
+    bhi) — taaki har student ko apni assigned session dikhe aur auto-select ho sake."""
     try:
-        out = json.loads(_setting(db, "syl_sessions", "[]"))
-        return out if out else SD.EXAM_SESSIONS
+        gen = SD.build_exam_sessions()
     except Exception:
-        return SD.EXAM_SESSIONS
+        gen = list(SD.EXAM_SESSIONS)
+    by_id, order = {}, []
+    for s in gen:
+        if isinstance(s, dict) and s.get("id"):
+            by_id[s["id"]] = dict(s)
+            order.append(s["id"])
+    # (2) admin ki genuine saved list (DB row) -> same id ke edits merge, naye add
+    try:
+        row = db.query(AppSetting).filter(AppSetting.key == "syl_sessions").first()
+        stored = json.loads(row.value) if (row and row.value) else []
+        if isinstance(stored, list):
+            for s in stored:
+                if isinstance(s, dict) and s.get("id"):
+                    if s["id"] in by_id:
+                        by_id[s["id"]].update(s)
+                    else:
+                        by_id[s["id"]] = dict(s)
+                        order.append(s["id"])
+    except Exception:
+        pass
+    # (3) har student ki assigned session dropdown me ho
+    try:
+        rows = db.execute(_text(
+            "SELECT DISTINCT exam_session FROM student_profiles "
+            "WHERE exam_session IS NOT NULL AND exam_session <> ''")).fetchall()
+        for r in rows:
+            sid = (str(r[0]) if r and r[0] is not None else "").strip()
+            if sid and sid not in by_id:
+                ex = SD.session_for_id(sid)
+                if ex:
+                    by_id[sid] = ex
+                    order.append(sid)
+    except Exception:
+        pass
+    # order: year-sessions chronological (theory_date), Stream 2 / On Demand sabse aakhir me
+    tail_ids = ("stream2", "ondemand")
+    years = [by_id[i] for i in order if i not in tail_ids]
+    years.sort(key=lambda x: x.get("theory_date") or "")
+    tail = [by_id[i] for i in order if i in tail_ids]
+    return years + tail
 
 
 def _dleft(iso):

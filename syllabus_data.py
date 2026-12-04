@@ -553,22 +553,104 @@ def resolve_chapter(subject, text, accept=0.62, review=0.42):
 # NIOS does not publish the exact date sheet months in advance, so every date
 # here is an expectation, not a confirmation. The labels below are what the
 # learner sees, the dates are only used to count the days.
-EXAM_SESSIONS = [
-    # tma: True  -> Stream 1, the learner gets an assignment share of the paper
-    # tma: False -> no assignment, the whole written paper counts as theory
-    {"id": "oct2026", "label": "October 2026 Public Examination",
-     "theory_date": "2026-10-05", "practical_date": "2026-09-16", "tma": True,
-     "theory_label": "First week of October 2026",
-     "practical_label": "Around 16 September 2026"},
-    {"id": "apr2027", "label": "April 2027 Public Examination",
-     "theory_date": "2027-04-02", "practical_date": "2027-03-15", "tma": True,
-     "theory_label": "First week of April 2027",
-     "practical_label": "Around 15 March 2027"},
-    {"id": "stream2", "label": "Stream 2 Examination",
-     "theory_date": "2026-10-05", "practical_date": "2026-09-16", "tma": False,
-     "theory_label": "First week of October 2026",
-     "practical_label": "Around 16 September 2026"},
-    {"id": "ondemand", "label": "On Demand Examination",
-     "theory_date": "", "practical_date": "", "ask_date": True, "tma": False,
-     "theory_label": "", "practical_label": "About three weeks before your paper"},
-]
+import copy as _sd_copy
+import datetime as _sd_dt
+import re as _sd_re
+
+# BASE TEMPLATES — do Stream-1 Public Examination windows. Future sessions (oct2027,
+# apr2028, …) in se GENERATE hote hain: dates +whole years aage, labels naye saal ke.
+# Isse tracker har saal apne-aap aage shift ho jaata hai, bina code badle. October saare
+# sessions October-2026 window follow karte hain; April saare April-2027 window.
+# tma: True -> Stream 1 (assignment share), tma: False -> poora likhit paper theory.
+_OCT_BASE = {"id": "oct2026", "label": "October 2026 Public Examination",
+             "theory_date": "2026-10-05", "practical_date": "2026-09-16", "tma": True,
+             "theory_label": "First week of October 2026",
+             "practical_label": "Around 16 September 2026"}
+_APR_BASE = {"id": "apr2027", "label": "April 2027 Public Examination",
+             "theory_date": "2027-04-02", "practical_date": "2027-03-15", "tma": True,
+             "theory_label": "First week of April 2027",
+             "practical_label": "Around 15 March 2027"}
+_STREAM2 = {"id": "stream2", "label": "Stream 2 Examination",
+            "theory_date": "2026-10-05", "practical_date": "2026-09-16", "tma": False,
+            "theory_label": "First week of October 2026",
+            "practical_label": "Around 16 September 2026"}
+_ONDEMAND = {"id": "ondemand", "label": "On Demand Examination",
+             "theory_date": "", "practical_date": "", "ask_date": True, "tma": False,
+             "theory_label": "", "practical_label": "About three weeks before your paper"}
+
+_SD_MONTHS = ["January", "February", "March", "April", "May", "June", "July",
+              "August", "September", "October", "November", "December"]
+
+
+def _roll_session(base, base_year, target_year):
+    """base window (October ya April) ko target_year par roll karo — theory/practical dates
+    +whole years, labels naye saal ke, id = oct<year> / apr<year>."""
+    s = _sd_copy.deepcopy(base)
+    delta = target_year - base_year
+
+    def _sh(iso):
+        if not iso:
+            return iso
+        try:
+            d = _sd_dt.date.fromisoformat(str(iso)[:10])
+            return d.replace(year=d.year + delta).isoformat()
+        except Exception:
+            return iso
+
+    is_oct = str(base.get("id", "")).startswith("oct")
+    mon = "October" if is_oct else "April"
+    pref = "oct" if is_oct else "apr"
+    s["id"] = "%s%d" % (pref, target_year)
+    s["label"] = "%s %d Public Examination" % (mon, target_year)
+    s["theory_date"] = _sh(base.get("theory_date", ""))
+    s["practical_date"] = _sh(base.get("practical_date", ""))
+    s["theory_label"] = "First week of %s %d" % (mon, target_year)
+    try:
+        pdt = _sd_dt.date.fromisoformat(s["practical_date"])
+        s["practical_label"] = "Around %d %s %d" % (pdt.day, _SD_MONTHS[pdt.month - 1], pdt.year)
+    except Exception:
+        pass
+    return s
+
+
+def build_exam_sessions(today=None):
+    """Rolling session list: October 2026..(cur+1) + April 2027..(cur+1), chronological,
+    phir Stream 2 + On Demand. cur = aaj ka saal -> har saal apne-aap aage (oct2027, apr2028…)."""
+    today = today or _sd_dt.date.today()
+    cur = today.year
+    out = []
+    # window: base saal se le kar (cur + 2) tak -> aaj (Dec 2026) October 2026/2027/2028 aur
+    # April 2027/2028 dono aate hain (oct2027 + apr2028 zaroor), aur har saal aage shift.
+    end = cur + 2
+    for y in range(2026, max(2026, end) + 1):
+        out.append(_roll_session(_OCT_BASE, 2026, y))
+    for y in range(2027, max(2027, end) + 1):
+        out.append(_roll_session(_APR_BASE, 2027, y))
+    out.sort(key=lambda x: x.get("theory_date") or "")
+    out.append(_sd_copy.deepcopy(_STREAM2))
+    out.append(_sd_copy.deepcopy(_ONDEMAND))
+    return out
+
+
+def session_for_id(sid):
+    """Kisi session id (oct2027 / apr2028 / stream2 / ondemand) ka full dict — taaki student ki
+    assigned session dropdown me hamesha dikhe, chahe rolling window ke bahar ho. None agar invalid."""
+    sid = (sid or "").strip()
+    if not sid:
+        return None
+    if sid == "stream2":
+        return _sd_copy.deepcopy(_STREAM2)
+    if sid == "ondemand":
+        return _sd_copy.deepcopy(_ONDEMAND)
+    m = _sd_re.match(r"^(oct|apr)(\d{4})$", sid)
+    if m:
+        pref, yr = m.group(1), int(m.group(2))
+        base = _OCT_BASE if pref == "oct" else _APR_BASE
+        base_year = 2026 if pref == "oct" else 2027
+        return _roll_session(base, base_year, yr)
+    return None
+
+
+# Backward-compatible module-level snapshot (import-time). Prefer build_exam_sessions() for
+# a fresh, auto-shifted list at request time.
+EXAM_SESSIONS = build_exam_sessions()
