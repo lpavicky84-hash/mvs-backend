@@ -5070,6 +5070,11 @@ def admin_students_list(q: str = "", subject: str = "", cls: str = "", session: 
             continue
         disp_subs = _SR.canon_list(ssubs, sp.class_level) if _SR else ssubs
         _bnm, _bses, _blbl = _student_batch_fields(db, sp, _lbmap)
+        # SESSION hamesha exam_session (source of truth) se -> filter aur display consistent.
+        _tses = _norm_session_label(db, sp.exam_session or "")
+        if _tses:
+            _bses = _tses
+            _blbl = (_bnm + " — " + _tses) if _bnm else _blbl
         out.append({"id": sp.id, "name": nm, "phone": sp.phone, "class": sp.class_level,
                     "subjects": disp_subs, "all_subjects": disp_subs, "has_photo": (sp.id in _photo_ids),
                     "batch": sp.batch_name, "batch_session": _bses, "batch_label": _blbl,
@@ -5270,6 +5275,14 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
             ssubs = sp.subjects or []
             disp = _SR.canon_list(ssubs, sp.class_level) if _SR else ssubs
             _bnm, _bses, _blbl = _student_batch_fields(db, sp, _bmap)
+            # SESSION hamesha exam_session (single source of truth) se dikhao — list ka session
+            # filter bhi exam_session par chalta hai, isliye display aur filter HAMESHA match karein.
+            # (Pehle batch ka stale session dikhta tha: e.g. exam_session Oct 2027 par batch abhi
+            # Oct 2026 -> "Oct 2027 filter me Oct 2026 student" wala confusion. Ab mismatch nahi.)
+            _tses = _norm_session_label(db, sp.exam_session or "")
+            if _tses:
+                _bses = _tses
+                _blbl = (_bnm + " — " + _tses) if _bnm else _blbl
             students.append({"id": sp.id, "profile_id": sp.id,
                              "name": (sp.user.name if sp.user else "") or "", "phone": sp.phone,
                              "class": sp.class_level, "class_level": sp.class_level,
