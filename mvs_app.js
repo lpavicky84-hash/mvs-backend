@@ -22364,8 +22364,9 @@ function _slDateBarCss(){
     '.sl-kpi:hover::before{opacity:1}'+
     '.sl-kic{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,rgba(201,162,39,.18),rgba(154,123,22,.12));color:#9a7b16;margin-bottom:8px}'+
     '.sl-kic svg{width:17px;height:17px}'+
-    '.sl-badge{display:inline-flex;align-items:center;gap:4px;font-size:.74rem;font-weight:800;padding:3px 9px;border-radius:20px;margin-top:6px}'+
+    '.sl-badge{display:inline-flex;align-items:center;gap:5px;font-size:.73rem;font-weight:700;line-height:1;padding:6px 11px;border-radius:20px;white-space:nowrap;max-width:100%}'+
     '.sl-badge.up{background:rgba(46,158,107,.14);color:#2e9e6b}.sl-badge.down{background:rgba(193,68,58,.13);color:#c1443a}.sl-badge.flat{background:rgba(138,125,92,.14);color:#8a7d5c}'+
+    '.sl-sub{margin-top:9px;min-height:1px}'+                 // holds the trend badge on its own line, left-aligned
     // collapsible card
     '.sl-coll .card-header{cursor:pointer;user-select:none}'+
     '.sl-coll .card-header .sl-chev{transition:transform .2s;color:var(--text-muted)}'+
@@ -22551,7 +22552,7 @@ async function loadSalesOverview(){
     var cmp=d.comparison, cmpTxt='';
     if(d.comparison_status==='ok' && cmp){ var up=(cmp.delta_minor>=0); cmpTxt='<span class="sl-badge '+(up?'up':'down')+'">'+(up?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(up?'+':'')+cmp.growth_pct+'%)'):'')+'</span>'; }
     else if(d.comparison_status==='no_baseline'){ cmpTxt='<span class="sl-badge flat">No baseline</span>'; }
-    function card(lbl,val,sub,icn){ return '<div class="count-card sl-kpi" onclick="_slFocusModal()" title="Click for full comparison &amp; where to focus"><div class="sl-kic">'+ic(icn||'chart')+'</div><div class="count-num" style="font-size:1.6rem">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div>'+sub+'</div>':'')+'</div>'; }
+    function card(lbl,val,sub,icn){ return '<div class="count-card sl-kpi" onclick="_slFocusModal()" title="Click for full comparison &amp; where to focus"><div class="sl-kic">'+ic(icn||'chart')+'</div><div class="count-num" style="font-size:1.6rem">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div class="sl-sub">'+sub+'</div>':'')+'</div>'; }
     var kpis='<div class="count-grid" style="margin-bottom:20px">'+
       card('Paid Amount',_slInr(k.total_paid),cmpTxt,'wallet')+
       card('Paid Orders',(k.orders||0),'','bag')+

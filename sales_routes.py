@@ -255,21 +255,15 @@ def _commit_import(db, raw, filename, actor, dry_run=False):
         "currencies": summary["currencies"], "low_amount": low,
     })
 
-    # alerts: low amounts + unmapped labels
+    # alerts: only low paid-amount rows (genuinely needs a human look).
+    # NOTE: we intentionally do NOT raise per-label "unmapped" alerts anymore — mapping is
+    # optional (sales are fully counted either way), so those were just noise. Unmapped labels
+    # are still visible as a soft "(unmapped)" tag on batch rows for anyone who wants to link them.
     if low:
         _raise_alert(db, "low_amount", "warning",
                      "%d low paid-amount row(s) need review" % low,
                      "low_amount:import:%d" % imp.id, period="import %d" % imp.id,
                      details={"count": low})
-    try:
-        for (iid, label) in distinct_pairs.keys():
-            if _resolve_fast(iid, label) is None:
-                _raise_alert(db, "unmapped", "info",
-                             "Unmapped batch label: %s" % label,
-                             "unmapped:%s" % _norm_label(label),
-                             details={"label": label, "item_id": iid})
-    except Exception:
-        pass
 
     db.commit()
     return {"ok": True, "stage": "committed", "import_id": imp.id,
@@ -432,10 +426,8 @@ def sales_overview(start: str = Query(""), end: str = Query(""), currency: str =
     if low_n:
         insights.append({"type": "low_amount", "severity": "warning",
                          "text": "%d low/anomalous paid-amount row(s) need review — nothing was auto-adjusted." % low_n})
-    unmapped_n = db.query(SalesBatchMapping).filter(SalesBatchMapping.mapping_status == "unmapped").count()
-    if unmapped_n:
-        insights.append({"type": "unmapped", "severity": "warning",
-                         "text": "%d source batch label(s) are unmapped — confirm them in Sales Settings." % unmapped_n})
+    # Unmapped labels are intentionally NOT surfaced as an insight — mapping is optional and the
+    # sales are fully counted regardless. (Shown only as a soft "(unmapped)" tag on batch rows.)
     # where does the user's data actually sit? (helps when selected period is empty)
     rng = db.query(func.min(SalesTransaction.purchase_at), func.max(SalesTransaction.purchase_at)).filter(
         SalesTransaction.validation_status.in_(_COUNTED_STATUSES)).first()
@@ -649,6 +641,9 @@ def sales_alerts(status: str = Query("open"), db: Session = Depends(get_db), _=D
     qy = db.query(SalesAlert)
     if status:
         qy = qy.filter(SalesAlert.status == status)
+    # "unmapped" alerts are just noise (mapping is optional, sales still count) — hide them,
+    # which also clears the backlog of old unmapped alerts from earlier imports.
+    qy = qy.filter(SalesAlert.alert_type != "unmapped")
     rows = qy.order_by(SalesAlert.created_at.desc()).limit(200).all()
     return {"alerts": [{
         "id": a.id, "type": a.alert_type, "severity": a.severity, "title": a.title,
