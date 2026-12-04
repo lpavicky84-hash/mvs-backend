@@ -43434,10 +43434,17 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       b.push('<button class="'+cls+noc+'" onclick="'+stop+'prodChapAct(\''+portal+'\','+taskId+','+cid+',\'changes\')">Request Changes</button>');
     }
     if(rv==='approved'){
+      // Lifecycle-gated (backend chapter_allowed_actions se match): video PUBLISH/live ho jaane ke baad
+      // "Assign Editor"/"Assign Graphics"/"Remove" NAHI dikhenge (pehle ye hamesha aa jaate the —
+      // published card pe bhi "Assign Editor" galat aata tha). Sirf editing-phase me hi ye options.
+      var _lcA=ch.lifecycle||'';
+      var _edOk=(_lcA==='approved'||_lcA==='editor_assigned'||_lcA==='editing'||_lcA==='editing_paused'||_lcA==='qc_changes');
+      var _hasFinalThumb=!!((''+(ch.thumbnail_link||'')).trim());
+      var _gfxOk=(['approved','editor_assigned','editing','editing_paused','qc_pending','qc_changes','ready_for_youtube'].indexOf(_lcA)>=0) && !_hasFinalThumb;
       var asg=(ch.editor_name||ch.graphics_name);
-      b.push('<button class="'+cls+pric+'" onclick="'+stop+'prodChapAssignEditor(\''+portal+'\','+cid+')">'+(ch.editor_name?'Reassign Editor':'Assign Editor')+'</button>');
-      b.push('<button class="'+cls+'" onclick="'+stop+'prodChapAssignGraphics(\''+portal+'\','+cid+')">'+(ch.graphics_name?'Graphics · '+esc(ch.graphics_name):'Assign Graphics')+'</button>');
-      if(asg) b.push('<button class="'+cls+'" onclick="'+stop+'prodChapUnassign(\''+portal+'\','+taskId+','+cid+')">Remove</button>');
+      if(_edOk) b.push('<button class="'+cls+pric+'" onclick="'+stop+'prodChapAssignEditor(\''+portal+'\','+cid+')">'+(ch.editor_name?'Reassign Editor':'Assign Editor')+'</button>');
+      if(_gfxOk) b.push('<button class="'+cls+'" onclick="'+stop+'prodChapAssignGraphics(\''+portal+'\','+cid+')">'+(ch.graphics_name?'Graphics · '+esc(ch.graphics_name):'Assign Graphics')+'</button>');
+      if(asg && (_edOk||_gfxOk)) b.push('<button class="'+cls+'" onclick="'+stop+'prodChapUnassign(\''+portal+'\','+taskId+','+cid+')">Remove</button>');
     }
     // ⚠ Lifecycle rules backend ki "chapter_allowed_actions" se match hone chahiye — JS yahan
     //   apne hisaab se guess na kare (warna QC-pending card pe "Post YouTube URL" jaisa IMPOSSIBLE
@@ -43475,6 +43482,8 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       b.push('<button class="'+cls+pric+_ytNext+'" onclick="'+stop+'prodChapYoutube(\''+portal+'\','+taskId+','+cid+',\''+tnm+'\')">'+ic('upload')+' Post YouTube URL</button>');
     }
     if(ch.youtube_url) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.youtube_url)+'\',\'_blank\',\'noopener\')">'+ic('play')+' On YouTube</button>');
+    // Galat YouTube link? PM/Admin published chapter ka link FIX kar sake (task system jaisa).
+    if(_isPM && _ytUrl) b.push('<button class="'+cls+'" onclick="'+stop+'prodChapYoutube(\''+portal+'\','+taskId+','+cid+',\''+tnm+'\',\''+_esc1(ch.youtube_url)+'\')">'+ic('edit')+' Update YouTube URL</button>');
     if(ch.edited_link) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.edited_link)+'\',\'_blank\',\'noopener\')">Edited</button>');
     // RATE EDITOR — QC paas ho chuki ho (qc_status approved) + editor + edited video ho, to card pe hi
     // seedha editor rating ka button (TASK system jaisa). Pehle rating di hai to "Rated N★" dikhao.
@@ -43836,6 +43845,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(A.schedule_upload) add(_wiUp?'':'mvs-next-blink','Set Upload Date','prodChapSchedule('+cid+')');
       if(A.post_youtube) add('p-btn-primary'+(_wiUp?' mvs-next-blink':''),''+ic('upload')+' Post YouTube URL','prodChapYoutube(\''+portal+'\','+tid+','+cid+',\''+_esc1(wi.title)+'\')');
       if(A.link_existing_youtube) add('','Link Existing YouTube','prodChapLinkYT('+cid+')');
+      if(A.edit_youtube) add('',ic('edit')+' Update YouTube URL','prodChapYoutube(\''+portal+'\','+tid+','+cid+',\''+_esc1(wi.title)+'\',\''+_esc1(wi.youtube_url||'')+'\')');
       // PM/Admin: editor deadline change + pending extension-request approve/reject (normal task jaisa)
       if((portal==='production'||portal==='admin') && wi.editor){
         if(wi.deadline_req_status==='pending'){
@@ -44002,13 +44012,14 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }).catch(function(e){ if(sub){ sub.disabled=false; sub.style.opacity='1'; } toast((e&&e.message)||'Failed',true); });
   };
   // PM/Admin posts the YouTube URL for a QC-approved chapter -> uploaded/completed
-  window.prodChapYoutube=function(portal,taskId,cid,title){
+  window.prodChapYoutube=function(portal,taskId,cid,title,curUrl){
     ensureCSS();
+    var _upd=!!((''+(curUrl||'')).trim());   // update mode: galat link theek karna
     var old=document.getElementById('prod-modal'); if(old) old.remove();
     var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-    dr.innerHTML='<div class="p-modal" style="max-width:460px"><div class="pd-head"><div><div class="h-title">Post YouTube URL</div><div style="font-size:.8rem;color:var(--muted,#8a7d5c);margin-top:2px">'+esc(title||'Chapter')+'</div></div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-      '<div class="p-modal-body"><div class="p-field"><label>Published YouTube URL</label><input class="p-input" id="pcy-url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off"></div></div>'+
-      '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Cancel</button><button class="p-btn p-btn-primary" id="pcy-sub" onclick="prodChapYoutubeDo(\''+portal+'\','+taskId+','+cid+')">'+ic('check')+' Publish</button></div></div></div>';
+    dr.innerHTML='<div class="p-modal" style="max-width:460px"><div class="pd-head"><div><div class="h-title">'+(_upd?'Update YouTube URL':'Post YouTube URL')+'</div><div style="font-size:.8rem;color:var(--muted,#8a7d5c);margin-top:2px">'+esc(title||'Chapter')+'</div></div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
+      '<div class="p-modal-body"><div class="p-field"><label>Published YouTube URL</label><input class="p-input" id="pcy-url" placeholder="https://www.youtube.com/watch?v=..." autocomplete="off" value="'+_esc1(curUrl||'')+'">'+(_upd?'<div style="font-size:.76rem;color:var(--muted,#8a7d5c);margin-top:5px">Galat link theek karo — students ko dobara notification nahi jaayega.</div>':'')+'</div></div>'+
+      '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Cancel</button><button class="p-btn p-btn-primary" id="pcy-sub" onclick="prodChapYoutubeDo(\''+portal+'\','+taskId+','+cid+')">'+ic('check')+' '+(_upd?'Update':'Publish')+'</button></div></div></div>';
     dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
     document.body.appendChild(dr);
     setTimeout(function(){ var el=document.getElementById('pcy-url'); if(el) el.focus(); },60);
@@ -44019,7 +44030,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var b=document.getElementById('pcy-sub'); if(b){ b.disabled=true; b.style.opacity='.6'; }
     api(P.production.api+'/chapter-youtube','POST',{chapter_id:cid,youtube_url:url}).then(function(){
       try{ prodDismiss(); }catch(e){}
-      toast('Published to YouTube ✓');
+      toast('YouTube link saved ✓');
       if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
       else { try{ prodCloseChapter(); }catch(e){} _chapRefreshCard(portal, taskId, cid); }
     }).catch(function(e){ if(b){ b.disabled=false; b.style.opacity='1'; } toast((e&&e.message)||'Failed',true); });
@@ -45952,7 +45963,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // Lightbox ko HAMESHA sabse upar rakho — chat/modal (.p-modal-wrap z-index:1600) ke andar se khulne
     // par bhi image peeche na jaaye. Inline z-index CSS cascade ko beat karta hai.
     b.style.position='fixed'; b.style.inset='0'; b.style.zIndex='100000';
-    b.innerHTML='<img loading="lazy" src="'+src+'">'; b.onclick=function(){ b.remove(); }; document.body.appendChild(b); };
+    b.innerHTML='<img loading="lazy" src="'+esc(src)+'">'+
+      '<button class="p-lb-dl" style="position:fixed;bottom:24px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:7px;background:linear-gradient(135deg,#b8941f,#9a7b16);color:#fff;border:none;font-weight:800;font-size:.92rem;padding:12px 20px;border-radius:12px;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.4);z-index:5" onclick="event.stopPropagation();_dlImageUrl(\''+_esc1(src)+'\',\'image.jpg\')" title="Download image to your device">'+ic('download')+' Download</button>';
+    b.onclick=function(){ b.remove(); }; document.body.appendChild(b); };
   window.prodProgForm=function(id){
     var box=_actsBox(); if(!box) return;
     var btns=[10,25,40,50,75,90,100].map(function(p){ return '<button type="button" onclick="prodProgPick(this,'+p+')">'+p+'%</button>'; }).join('');

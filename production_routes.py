@@ -4810,7 +4810,10 @@ def _chapter_set_youtube(db, me, cid, url, youtuber_id=None):
     if not row:
         raise HTTPException(404, "Video not found")
     lc = _vt._chapter_lifecycle(row)
-    if lc not in ("ready_for_youtube", "upload_scheduled", "uploaded"):
+    # UPDATE mode (task parity): agar chapter pehle se live/completed hai (ya URL set hai) to PM galat
+    # YouTube link ko FIX kar sake — publish gate yahan apply na ho. Pehli baar publish ke liye hi gate.
+    already_live = bool((getattr(row, "youtube_url", "") or "").strip()) or lc in ("uploaded", "completed")
+    if (not already_live) and lc not in ("ready_for_youtube", "upload_scheduled", "uploaded"):
         raise HTTPException(400, "This video is not QC-approved / ready for YouTube yet")
     url = (url or "").strip()
     vid = _yt_extract_id(url)
@@ -4820,27 +4823,32 @@ def _chapter_set_youtube(db, me, cid, url, youtuber_id=None):
     row.yt_video_id = vid
     if youtuber_id:
         row.youtuber_id = youtuber_id
-    row.uploaded_at = datetime.utcnow()
-    _vt.set_chapter_state(db, row, "uploaded", actor=me, note="YouTube URL added", force=True)
-    _vt.set_chapter_state(db, row, "completed", actor=me, note="Published", force=True)
+    if not already_live:
+        row.uploaded_at = datetime.utcnow()
+        _vt.set_chapter_state(db, row, "uploaded", actor=me, note="YouTube URL added", force=True)
+        _vt.set_chapter_state(db, row, "completed", actor=me, note="Published", force=True)
+    else:
+        # sirf galat link theek ho raha hai — timeline me audit, par dobara notify/student-send nahi.
+        _vt.set_chapter_state(db, row, "completed", actor=me, note="YouTube URL updated", force=True)
     t = db.query(VideoTask).filter(VideoTask.id == row.task_id).first()
-    # notify editor + teacher(s) that the chapter is live
-    try:
-        if row.editor_id:
-            ep = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == row.editor_id).first()
-            if ep and ep.user_id:
-                pc.notify(db, ep.user_id, "Your video is live",
-                          f'"{row.title}" you edited is now on YouTube.', "appreciation", link=str(row.task_id))
-    except Exception:
-        pass
-    # AUTO: teacher ke sabhi students ko chapter ka published YouTube link bhej do (sirf ek baar)
-    try:
-        if t is not None and not bool(getattr(row, "students_notified", False)):
-            auto_notify_students_video(db, t.teacher_id, row.youtube_url, row.title,
-                                       getattr(t, "channel_name", "") or "", actor_id=getattr(me, "id", None))
-            row.students_notified = True
-    except Exception:
-        pass
+    # notify editor + teacher(s) that the chapter is live — SIRF pehli baar publish par.
+    if not already_live:
+        try:
+            if row.editor_id:
+                ep = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == row.editor_id).first()
+                if ep and ep.user_id:
+                    pc.notify(db, ep.user_id, "Your video is live",
+                              f'"{row.title}" you edited is now on YouTube.', "appreciation", link=str(row.task_id))
+        except Exception:
+            pass
+        # AUTO: teacher ke sabhi students ko chapter ka published YouTube link bhej do (sirf ek baar)
+        try:
+            if t is not None and not bool(getattr(row, "students_notified", False)):
+                auto_notify_students_video(db, t.teacher_id, row.youtube_url, row.title,
+                                           getattr(t, "channel_name", "") or "", actor_id=getattr(me, "id", None))
+                row.students_notified = True
+        except Exception:
+            pass
     db.commit()
     return {"ok": True, "chapter_id": row.id, "youtube_url": url, "yt_video_id": vid,
             "lifecycle": row.lifecycle}
@@ -5058,6 +5066,9 @@ def chapter_allowed_actions(c, role="pm"):
         # reconcile an already-live video for any not-yet-published chapter
         if lc not in ("completed",) and not (getattr(c, "youtube_url", "") or "").strip():
             A["link_existing_youtube"] = True
+        # already-live chapter ka GALAT YouTube link PM fix kar sake (task parity)
+        if (getattr(c, "youtube_url", "") or "").strip():
+            A["edit_youtube"] = True
     if role == "editor":
         if lc in ("editor_assigned",):
             A["start_editing"] = True
