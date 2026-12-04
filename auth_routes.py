@@ -89,7 +89,16 @@ def auth_session(request: Request, response: Response, db: Session = Depends(get
                     slots = {}
                 valid = set(v for v in slots.values() if v)
                 if valid and tsid not in valid:
-                    raise HTTPException(status_code=401, detail=SESSION_SUPERSEDED)
+                    # Superseded (doosre device ne kick kiya): COOKIE bhi clear karo taaki ye dead
+                    # session dobara recover na ho. (raise HTTPException response ka cookie discard
+                    # kar deta hai, isliye JSONResponse + delete_cookie se return karte hain.)
+                    from fastapi.responses import JSONResponse as _JR
+                    _resp = _JR(status_code=401, content={"detail": SESSION_SUPERSEDED})
+                    try:
+                        _resp.delete_cookie(key=AUTH_COOKIE, path="/")
+                    except Exception:
+                        pass
+                    return _resp
     # SLIDING SESSION: har app-load/refresh par FRESH token (wahi sid -> student device-kick nahi,
     # slot match rehta) + cookie refresh. Isse active user ki session practically kabhi expire nahi
     # hoti -> sirf explicit logout par band. Fresh na ban paye to purana token hi chalega (safe).
@@ -102,6 +111,15 @@ def auth_session(request: Request, response: Response, db: Session = Depends(get
         out_tok = tok
     _set_auth_cookie(response, out_tok)   # persistent cookie plant/refresh (fresh expiry)
     return {"access_token": out_tok, "role": _role_val(user), "name": user.name}
+
+
+@router.post("/session-clear")
+def auth_session_clear(response: Response):
+    """Device-kick / logout ke baad persistent auth cookie ko BINA auth ke clear karo. Isse ek
+    superseded (kicked) session cookie se dobara recover nahi ho paata -> 'Signed in on another
+    device' modal ka baar-baar loop khatam. Hamesha ok (idempotent)."""
+    _clear_auth_cookie(response)
+    return {"ok": True}
 
 def generate_user_id(name: str, db: Session) -> str:
     """Auto-generate unique user ID from name e.g. Rahul Sharma → RS001"""

@@ -1135,6 +1135,11 @@ function _saveSession(){
 }
 function _clearSession(){ try{ if(ROLE) localStorage.removeItem('mvs_sess_'+(typeof ROLE_PORTAL==='function'?ROLE_PORTAL(ROLE):ROLE)); localStorage.removeItem('mvs_sess'); }catch(e){} }
 async function _restoreSession(){
+  // DEVICE-KICK ke baad ka reload: ek baar sirf LOGIN screen dikhao. Purani (superseded) session
+  // ko localStorage/cookie se recover MAT karo — warna recovered dead token API par dobara
+  // SESSION_SUPERSEDED deta tha aur "Signed in on another device" modal baar-baar LOOP karta tha.
+  // Flag sirf is ek reload ke liye (sessionStorage) -> uske baad normal login/restore chalta hai.
+  try{ if(sessionStorage.getItem('mvs_kicked')){ sessionStorage.removeItem('mvs_kicked'); return false; } }catch(e){}
   // Jis portal ka URL khula hai (/, /teacher, /admin) — usi role ki session restore hogi.
   var want=_portalFromPath();
   if(want==='landing') return false;   // /portal -> chooser dikhega, auto-restore nahi
@@ -2236,6 +2241,10 @@ function _sessionKicked(){
   // saved session clear + token hatao -> refresh/redirect par dobara andar na aaye (loop na ho)
   try{ _clearSession(); }catch(e){}
   try{ TOKEN=null; }catch(e){}
+  // reload ke baad bhi recover na ho: (1) ek-baar ka kicked flag -> boot pe seedha login,
+  // (2) server-set httpOnly cookie bhi clear karo -> _fetchSession() superseded token wapas na laaye.
+  try{ sessionStorage.setItem('mvs_kicked','1'); }catch(e){}
+  try{ fetch(API+'/api/auth/session-clear',{method:'POST',credentials:'include',keepalive:true}).catch(function(){}); }catch(e){}
   var _ic=''; try{ _ic=ic('alert'); }catch(e){ _ic='!'; }
   try{ var old=document.getElementById('sess-kick-ov'); if(old) old.remove(); }catch(e){}
   var ov=document.createElement('div');
