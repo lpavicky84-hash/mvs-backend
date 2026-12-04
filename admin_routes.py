@@ -5172,17 +5172,20 @@ def admin_student_reset_password(sid: int, db: Session = Depends(get_db), _=Depe
 _SPAGED_SUBJ_CACHE = {}   # canonical-subject match ke liye matched-id list ka short cache (paging fast)
 @router.get("/students-paged")
 def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session: str = "",
-                         medium: str = "", source: str = "", batch: str = "",
+                         medium: str = "", source: str = "", batch: str = "", blocked: str = "",
                          page: int = 1, page_size: int = 25,
                          db: Session = Depends(get_db), _=Depends(get_admin)):
     """Scale-ready: sirf ek PAGE ke students laata hai (poora data kabhi load nahi hoga).
-    Filter/search/sort sab server par — 1 lakh+ students par bhi turant."""
+    Filter/search/sort sab server par — 1 lakh+ students par bhi turant.
+    blocked='1' -> SIRF deactivated (blocked) students (Blocked Users section ke liye); default sab."""
     from models import StudentProfile, User
     from sqlalchemy import or_
     import json as _json
     page = max(1, int(page or 1)); page_size = min(200, max(5, int(page_size or 25)))
     from sqlalchemy.orm import joinedload
     qy = db.query(StudentProfile).options(defer(StudentProfile.photo_b64), joinedload(StudentProfile.user))
+    if (blocked or "").strip() in ("1", "true", "yes", "only"):
+        qy = qy.filter(StudentProfile.blocked == True)  # noqa: E712
     if source: qy = qy.filter(StudentProfile.source == source)
     if cls: qy = qy.filter(StudentProfile.class_level == str(cls))
     if session:
@@ -5297,6 +5300,9 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
                              "goal": (sp.goal_custom if sp.goal == "other" else sp.goal),
                              "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
                              "is_verified": bool(sp.is_verified),
+                             "blocked": bool(getattr(sp, "blocked", False)),
+                             "block_reason": (getattr(sp, "block_reason", "") or ""),
+                             "blocked_at": (sp.blocked_at.strftime("%d %b %Y, %I:%M %p") if getattr(sp, "blocked_at", None) else None),
                              "user_id": (sp.user.user_id if sp.user else None)})
         except Exception:
             continue
@@ -6158,6 +6164,60 @@ def delete_student(sid: int, db: Session = Depends(get_db), _=Depends(get_admin)
             detail="Delete incomplete — kuch juda hua data saaf nahi hua. Issues: "
                    + (", ".join(sorted(set(errors))[:6]) or "unknown"))
     return {"message": "Student deleted"}
+
+# ===== ADMIN: DEACTIVATE / BLOCK A STUDENT (login band + reason) =====
+@router.post("/student/{sid}/deactivate")
+def admin_deactivate_student(sid: int, payload: dict = Body(...), db: Session = Depends(get_db), admin=Depends(get_admin)):
+    """Student ko deactivate/block karo — login band ho jaata hai aur login par use ek blocked popup
+    (reason ke saath) dikhega. Current active session bhi turant kick (active_session_token clear)."""
+    from models import StudentProfile
+    from datetime import datetime as _dt
+    sp = db.query(StudentProfile).filter(StudentProfile.id == sid).first()
+    if not sp:
+        raise HTTPException(status_code=404, detail="Student not found")
+    reason = (payload.get("reason") or "").strip()[:500]
+    if not reason:
+        raise HTTPException(status_code=400, detail="Deactivate karne ka reason likhna zaroori hai.")
+    sp.blocked = True
+    sp.block_reason = reason
+    sp.blocked_at = _dt.utcnow()
+    try:
+        sp.blocked_by = ((getattr(admin, "name", None) or getattr(admin, "user_id", None) or "admin"))[:120]
+    except Exception:
+        sp.blocked_by = "admin"
+    # turant logout: single-session token clear -> uski khuli hui app/portal agli request par kick
+    try:
+        sp.active_session_token = None
+    except Exception:
+        pass
+    db.commit()
+    return {"message": "Student deactivated", "blocked": True, "reason": reason}
+
+
+@router.post("/student/{sid}/activate")
+def admin_activate_student(sid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Deactivated student ko dobara activate karo — login phir se chalu."""
+    from models import StudentProfile
+    sp = db.query(StudentProfile).filter(StudentProfile.id == sid).first()
+    if not sp:
+        raise HTTPException(status_code=404, detail="Student not found")
+    sp.blocked = False
+    sp.block_reason = None
+    sp.blocked_at = None
+    sp.blocked_by = None
+    db.commit()
+    return {"message": "Student activated", "blocked": False}
+
+
+@router.get("/students/blocked-count")
+def admin_blocked_count(db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Blocked Users section ke badge ke liye — kitne students deactivated hain."""
+    from models import StudentProfile
+    try:
+        n = db.query(StudentProfile).filter(StudentProfile.blocked == True).count()  # noqa: E712
+    except Exception:
+        n = 0
+    return {"count": n}
 
 # ===== ADMIN: SEND NOTIFICATION TO A SINGLE TEACHER =====
 @router.post("/teacher/{tid}/notify")

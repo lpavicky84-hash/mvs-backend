@@ -270,6 +270,15 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=401, detail="Password daalein.")
     if not verify_password(password, user.password):
         raise HTTPException(status_code=401, detail="Password galat hai. Bhool gaye ho to 'Forgot Password' dabao.")
+    # ACCOUNT DEACTIVATED (admin ne block kiya) — credentials sahi hone par bhi login na ho.
+    # Structured 403 detail -> frontend ek premium blocked-popup (EN/HI) dikhata hai with the reason.
+    if getattr(sp, "blocked", False):
+        _reason = (getattr(sp, "block_reason", "") or "").strip()
+        raise HTTPException(status_code=403, detail={
+            "code": "ACCOUNT_BLOCKED",
+            "reason": _reason,
+            "message": "Your account has been deactivated and you cannot log in right now."
+        })
     token = issue_session_token(db, user, request)
     try:
         sp.active_session_token = token

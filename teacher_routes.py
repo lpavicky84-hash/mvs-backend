@@ -1579,25 +1579,88 @@ def list_tt_entries(db: Session = Depends(get_db), current_user=Depends(get_teac
     ).all()
     return [_serialize_tt(e) for e in es]
 
-@router.delete("/timetable-entry/{entry_id}")
-def delete_tt_entry(entry_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Teacher apni timeline me dikhne wali koi bhi class delete kar sakta hai —
-    apni uploaded ya admin-uploaded (subject match), same scope jaise my-timetable."""
+def _tt_batch_label(e, bmap):
+    """Ek timetable entry kis BATCH ki hai uska readable naam — batch name, warna class, warna Global."""
+    try:
+        return (bmap.get(getattr(e, "batch_id", None)) or (getattr(e, "class_name", "") or "").strip() or "Global")
+    except Exception:
+        return "Global"
+
+
+@router.get("/timetable-entry/{entry_id}/batches")
+def tt_entry_batches(entry_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    """Ek part/class kin-kin BATCHES me hai (same physical class ke sister-batch copies) — delete se
+    pehle teacher ko dikhane ke liye. Grouping bilkul wahi jo edit/report propagate karta hai
+    (same subject+date+time, alag batch, chapter-type). Isse delete bhi edit jaisa batch-aware."""
     tp = get_teacher_profile(current_user, db)
-    from models import TimetableEntry
+    from models import TimetableEntry, Batch
     e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
     if not e or (e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
         raise HTTPException(status_code=404, detail="Entry not found")
+    try:
+        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
+    except Exception:
+        bmap = {}
+    try:
+        sibs = _report_group_siblings(db, e)
+    except Exception:
+        sibs = []
+    batches = []
+    seen = set()
+    for x in [e] + list(sibs):
+        key = x.batch_id if getattr(x, "batch_id", None) else ("cls:" + (getattr(x, "class_name", "") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        batches.append({"id": x.id, "batch_id": getattr(x, "batch_id", None),
+                        "batch": _tt_batch_label(x, bmap),
+                        "completed": bool(getattr(x, "completed", False)),
+                        "is_this": (x.id == e.id)})
+    return {"id": e.id, "part": e.part or "", "chapter": e.chapter or "",
+            "subject": e.subject or "", "date": str(e.entry_date) if e.entry_date else "",
+            "time": getattr(e, "time_text", "") or "", "count": len(batches), "batches": batches}
+
+
+@router.delete("/timetable-entry/{entry_id}")
+def delete_tt_entry(entry_id: int, scope: str = "one", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    """Teacher apni timeline me dikhne wali koi bhi class delete kar sakta hai — apni uploaded ya
+    admin-uploaded (subject match), same scope jaise my-timetable.
+    scope='all' -> ye part jin-jin BATCHES me hai sabse delete (edit jaisa batch-aware). Default
+    'one' -> sirf yahi entry (purana safe behaviour; dusre callers par koi asar nahi)."""
+    tp = get_teacher_profile(current_user, db)
+    from models import TimetableEntry, Batch
+    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
+    if not e or (e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
+        raise HTTPException(status_code=404, detail="Entry not found")
+    _subj, _chap, _part = e.subject, e.chapter, e.part
     _pd = e.entry_date.strftime("%d %b") if e.entry_date else ""
-    _det = "Deleted class"
-    if e.part:
-        _det = "Deleted part '%s'" % e.part
+    targets = [e]
+    batch_labels = []
+    if (scope or "").lower() in ("all", "group", "across", "batches"):
+        try:
+            sibs = _report_group_siblings(db, e)
+            targets = [e] + list(sibs)
+        except Exception:
+            targets = [e]
+    try:
+        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
+    except Exception:
+        bmap = {}
+    for t in targets:
+        lbl = _tt_batch_label(t, bmap)
+        if lbl not in batch_labels:
+            batch_labels.append(lbl)
+    n = 0
+    for t in targets:
+        db.delete(t); n += 1
+    db.commit()
+    _det = ("Deleted part '%s'" % _part) if _part else "Deleted class"
     if _pd:
         _det += " (%s)" % _pd
-    _subj, _chap = e.subject, e.chapter
-    db.delete(e); db.commit()
+    if n > 1:
+        _det += " from %d batches: %s" % (len(batch_labels), ", ".join(batch_labels))
     _log_activity(db, tp, "class_delete", _subj, _chap, _det)
-    return {"message": "Class deleted"}
+    return {"message": "Class deleted", "deleted": n, "batches": batch_labels}
 
 @router.delete("/timetable-entries/all")
 def clear_tt_entries(db: Session = Depends(get_db), current_user=Depends(get_teacher)):

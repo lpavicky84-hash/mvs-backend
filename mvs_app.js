@@ -810,7 +810,7 @@ async function _apiCore(path, method='GET', body=null) {
  // Single-session: ye ID kisi NAYE device pe login hui -> ye session supersede. Turant (bina
  // 2-strike wait) professional message + clean logout.
  if(res.status===401 && msg==='SESSION_SUPERSEDED'){ try{ _sessionKicked(); }catch(e){} }
- const err = new Error(msg); err.status = res.status; throw err;
+ const err = new Error((typeof msg==='string')?msg:'Error '+res.status); err.status = res.status; err.data = data; err.detail = (data&&data.detail); throw err;
   }
   if(typeof _auth401!=='undefined') _auth401=0;   // koi bhi success -> 401-streak reset
   if(method==='GET'){
@@ -1248,7 +1248,15 @@ async function studentLoginNext(){
     if(!pass){ toast('Please enter your password.',true); return; }
     if(btn){ btn.disabled=true; btn.textContent='Logging in\u2026'; }
     try{ var data=await api('/api/auth/student-login','POST',{phone:phone,password:pass}); _slFinishLogin(data); }
-    catch(e){ toast((e&&e.message)||'Incorrect password.',true); var pw=document.getElementById('sp-pass'); if(pw) pw.focus(); if(btn){ btn.disabled=false; btn.textContent='Login'; } }
+    catch(e){
+      var _bd=(e&&e.detail); // backend structured detail for a deactivated account
+      if(_bd && typeof _bd==='object' && _bd.code==='ACCOUNT_BLOCKED'){
+        if(btn){ btn.disabled=false; btn.textContent='Login'; }
+        try{ _showBlockedPopup(_bd.reason, _bd.message); }catch(_e){ toast('Your account has been deactivated. Please contact the office.',true); }
+        return;
+      }
+      toast((e&&e.message)||'Incorrect password.',true); var pw=document.getElementById('sp-pass'); if(pw) pw.focus(); if(btn){ btn.disabled=false; btn.textContent='Login'; }
+    }
     return;
   }
   if(btn){ btn.disabled=true; btn.textContent='Please wait\u2026'; }
@@ -1272,6 +1280,72 @@ async function studentLoginNext(){
   }catch(e){ toast((e&&e.message)||'Could not continue. Please try again.',true); if(btn){ btn.disabled=false; btn.textContent='Continue'; } }
 }
 function fetchStudent(){ return studentLoginNext(); }
+// ===== DEACTIVATED / BLOCKED ACCOUNT POPUP (premium, professional, EN/HI toggle) =====
+function _blockedPopupCss(){
+  if(document.getElementById('mvs-blocked-css')) return;
+  var s=document.createElement('style'); s.id='mvs-blocked-css';
+  s.textContent=
+    '@keyframes mvsBlkIn{0%{opacity:0;transform:translateY(14px) scale(.97)}100%{opacity:1;transform:none}}'+
+    '#mvs-blocked-ov{position:fixed;inset:0;z-index:99999;background:rgba(17,14,8,.62);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;padding:18px;box-sizing:border-box}'+
+    '.mvs-blk{width:100%;max-width:440px;background:linear-gradient(180deg,#fffdf7,#fbf6e9);border:1px solid rgba(184,148,31,.28);border-radius:22px;box-shadow:0 24px 70px rgba(0,0,0,.4);overflow:hidden;animation:mvsBlkIn .34s cubic-bezier(.2,.8,.25,1);font-family:inherit}'+
+    '.mvs-blk-top{display:flex;justify-content:flex-end;gap:6px;padding:12px 14px 0}'+
+    '.mvs-blk-lng{font-size:.74rem;font-weight:800;letter-spacing:.02em;border:1px solid rgba(184,148,31,.4);background:#fff;color:#8a6d1a;padding:6px 13px;border-radius:999px;cursor:pointer;transition:.15s}'+
+    '.mvs-blk-lng.on{background:linear-gradient(135deg,#b8941f,#9a7b16);color:#fff;border-color:transparent;box-shadow:0 3px 10px rgba(184,148,31,.35)}'+
+    '.mvs-blk-body{padding:8px 26px 26px;text-align:center}'+
+    '.mvs-blk-ic{width:78px;height:78px;margin:6px auto 16px;border-radius:50%;background:radial-gradient(circle at 50% 35%,rgba(220,38,38,.16),rgba(220,38,38,.06));display:flex;align-items:center;justify-content:center;border:1px solid rgba(220,38,38,.25)}'+
+    '.mvs-blk-ic svg{width:38px;height:38px;color:#dc2626}'+
+    '.mvs-blk-tag{display:inline-block;font-size:.68rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#b91c1c;background:rgba(220,38,38,.1);padding:4px 12px;border-radius:999px;margin-bottom:12px}'+
+    '.mvs-blk-h{font-size:1.32rem;font-weight:800;color:#2a2416;line-height:1.3;margin:0 0 10px}'+
+    '.mvs-blk-p{font-size:.93rem;color:#5c5340;line-height:1.6;margin:0 0 16px}'+
+    '.mvs-blk-reason{text-align:left;background:#fff;border:1px solid rgba(184,148,31,.25);border-left:4px solid #dc2626;border-radius:12px;padding:12px 15px;margin:0 0 18px}'+
+    '.mvs-blk-rk{font-size:.66rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:#b91c1c;margin-bottom:4px}'+
+    '.mvs-blk-rv{font-size:.95rem;font-weight:600;color:#2a2416;line-height:1.5;overflow-wrap:anywhere}'+
+    '.mvs-blk-foot{font-size:.85rem;color:#8a7f66;line-height:1.55;margin:0 0 20px}'+
+    '.mvs-blk-btn{width:100%;border:none;cursor:pointer;font-size:1rem;font-weight:800;color:#fff;background:linear-gradient(135deg,#b8941f,#9a7b16);padding:14px;border-radius:14px;box-shadow:0 6px 18px rgba(184,148,31,.35)}'+
+    '@media (max-width:480px){.mvs-blk-body{padding:6px 18px 22px}.mvs-blk-h{font-size:1.18rem}}';
+  document.head.appendChild(s);
+}
+function _showBlockedPopup(reason, enMsg){
+  try{ var old=document.getElementById('mvs-blocked-ov'); if(old) old.remove(); }catch(e){}
+  _blockedPopupCss();
+  var R=(''+(reason||'')).trim();
+  var _lock='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>';
+  var T={
+    en:{ tag:'Account Deactivated', h:'Your account has been deactivated',
+         p:'Your access to the MVS Foundation app has been turned off by the administration, so you are unable to log in at the moment.',
+         rk:'Reason for deactivation', r:(R||'Not specified'),
+         foot:'Please get in touch with the MVS Foundation office to have your account activated again.',
+         btn:'Okay, I understand', lng:'English' },
+    hi:{ tag:'खाता निष्क्रिय', h:'आपका खाता निष्क्रिय कर दिया गया है',
+         p:'प्रशासन द्वारा MVS Foundation ऐप तक आपकी पहुँच बंद कर दी गई है, इसलिए आप इस समय लॉगिन नहीं कर सकते।',
+         rk:'निष्क्रिय करने का कारण', r:(R||'नहीं बताया गया'),
+         foot:'अपना खाता दोबारा चालू कराने के लिए कृपया MVS Foundation कार्यालय से संपर्क करें।',
+         btn:'ठीक है, समझ गया', lng:'हिंदी' }
+  };
+  var ov=document.createElement('div'); ov.id='mvs-blocked-ov';
+  function _render(lang){
+    var t=T[lang]||T.en;
+    ov.innerHTML=
+      '<div class="mvs-blk" role="dialog" aria-modal="true">'+
+        '<div class="mvs-blk-top">'+
+          '<button class="mvs-blk-lng'+(lang==='en'?' on':'')+'" onclick="window._blkLang(\'en\')">English</button>'+
+          '<button class="mvs-blk-lng'+(lang==='hi'?' on':'')+'" onclick="window._blkLang(\'hi\')">हिंदी</button>'+
+        '</div>'+
+        '<div class="mvs-blk-body">'+
+          '<div class="mvs-blk-ic">'+_lock+'</div>'+
+          '<div class="mvs-blk-tag">'+esc(t.tag)+'</div>'+
+          '<h2 class="mvs-blk-h">'+esc(t.h)+'</h2>'+
+          '<p class="mvs-blk-p">'+esc(t.p)+'</p>'+
+          '<div class="mvs-blk-reason"><div class="mvs-blk-rk">'+esc(t.rk)+'</div><div class="mvs-blk-rv">'+esc(t.r)+'</div></div>'+
+          '<p class="mvs-blk-foot">'+esc(t.foot)+'</p>'+
+          '<button class="mvs-blk-btn" onclick="(function(){var o=document.getElementById(\'mvs-blocked-ov\');if(o)o.remove();})()">'+esc(t.btn)+'</button>'+
+        '</div>'+
+      '</div>';
+  }
+  window._blkLang=function(l){ _render(l); };
+  _render('en');
+  document.body.appendChild(ov);
+}
 async function studentForgotPw(firstTime){
   window._slFirstTime=!!firstTime;   // pehli baar password set kar rahe -> premium "Set Password" wording
   var phone=(((document.getElementById('sp-phone')||{}).value)||'').replace(/\D/g,'').slice(-10);
@@ -5975,7 +6049,61 @@ function fmtDate(d){
   if(m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
   return d;
 }
-async function deleteTTEntry(id){ if(!confirm('Delete this class from your timetable?')) return; try{ await api('/api/teacher/timetable-entry/'+id,'DELETE'); toast('Class deleted.'); loadTTimetable(); }catch(e){ toast(e.message,true); } }
+async function deleteTTEntry(id){
+  // BATCH-AWARE delete (edit jaisa): ye part jin-jin batches me hai pehle woh dikhao, phir teacher
+  // chune — sab batches se hatao ya sirf isi batch se. Ek hi batch me hai to seedha simple confirm.
+  let info=null;
+  try{ info=await api('/api/teacher/timetable-entry/'+id+'/batches'); }catch(e){}
+  const batches=(info&&info.batches)||[];
+  if(batches.length>1){ _ttDelBatchModal(id, info); return; }
+  if(!confirm('Delete this class from your timetable?')) return;
+  try{ await api('/api/teacher/timetable-entry/'+id,'DELETE'); toast('Class deleted.'); loadTTimetable(); }catch(e){ toast(e.message,true); }
+}
+function _ttDelBatchCss(){
+  if(document.getElementById('ttdb-css')) return;
+  var s=document.createElement('style'); s.id='ttdb-css';
+  s.textContent=
+    '.ttdb-head{display:flex;gap:9px;align-items:flex-start;background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.25);border-radius:12px;padding:12px 14px;font-size:.9rem;line-height:1.5;color:var(--text,#1f2937)}'+
+    '.ttdb-head svg{width:20px;height:20px;flex:0 0 auto;color:#dc2626;margin-top:1px}'+
+    '.ttdb-sub{font-size:.76rem;font-weight:700;letter-spacing:.03em;text-transform:uppercase;color:var(--text-muted,#8a7d5c);margin:14px 2px 8px}'+
+    '.ttdb-chips{display:flex;flex-wrap:wrap;gap:8px}'+
+    '.ttdb-chip{display:inline-flex;align-items:center;gap:6px;font-size:.84rem;font-weight:600;background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e5e0d4);border-radius:999px;padding:7px 13px;color:var(--text,#1f2937)}'+
+    '.ttdb-chip svg{width:15px;height:15px;opacity:.7}'+
+    '.ttdb-chip.me{background:linear-gradient(135deg,rgba(184,148,31,.16),rgba(184,148,31,.06));border-color:rgba(184,148,31,.5)}'+
+    '.ttdb-you{font-size:.66rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#9a7b16;background:rgba(184,148,31,.18);padding:2px 7px;border-radius:999px}'+
+    '.ttdb-done{font-size:.66rem;font-weight:800;letter-spacing:.04em;text-transform:uppercase;color:#2e9e6b;background:rgba(46,158,107,.14);padding:2px 7px;border-radius:999px}'+
+    '.ttdb-note{font-size:.82rem;color:var(--text-muted,#8a7d5c);line-height:1.55;margin-top:14px}';
+  document.head.appendChild(s);
+}
+function _ttDelBatchModal(id, info){
+  _ttDelBatchCss();
+  const batches=(info&&info.batches)||[];
+  const n=batches.length;
+  const name=(info&&(info.part||info.chapter))||'this class';
+  const chips=batches.map(function(b){
+    return '<span class="ttdb-chip'+(b.is_this?' me':'')+'">'+ic('users')+' '+esc(b.batch)+
+      (b.completed?' <span class="ttdb-done">done</span>':'')+
+      (b.is_this?' <span class="ttdb-you">current</span>':'')+'</span>';
+  }).join('');
+  showModal('Delete across batches?',
+    '<div class="ttdb-head">'+ic('alert')+'<div><b>'+esc(name)+'</b> is scheduled in <b>'+n+' batches</b>. '+
+      'Editing already syncs across all of them — deleting can too, so you don’t have to remove it one batch at a time.</div></div>'+
+    '<div class="ttdb-sub">This part appears in these batches</div>'+
+    '<div class="ttdb-chips">'+chips+'</div>'+
+    '<div class="ttdb-note">Pick <b>Delete from all '+n+' batches</b> to remove it everywhere at once, or <b>Only this batch</b> to remove just the current one.</div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+
+    '<button class="btn btn-ghost" onclick="_ttDelDo('+id+',\'one\')">Only this batch</button>'+
+    '<button class="btn btn-danger" onclick="_ttDelDo('+id+',\'all\')">'+ic('trash')+' Delete from all '+n+' batches</button>');
+}
+async function _ttDelDo(id, scope){
+  try{
+    const r=await api('/api/teacher/timetable-entry/'+id+'?scope='+encodeURIComponent(scope),'DELETE');
+    closeModal();
+    if(scope==='all' && r && (r.deleted||0)>1){ toast('Deleted from '+((r.batches&&r.batches.length)||r.deleted)+' batches.'); }
+    else{ toast('Class deleted.'); }
+    loadTTimetable();
+  }catch(e){ toast((e&&e.message)||'Delete failed',true); }
+}
 // Recently Completed / report list se seedha delete — jo galat ya duplicate (dusri class ka,
 // orphan) entry editable timetable me nahi dikhti, usko yahin se hata sako.
 async function _delReportEntry(id){
@@ -22785,18 +22913,20 @@ async function submitBulkPhone(){
   }catch(e){ document.getElementById('bp-status').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Add Students'; }
 }
 let _aStu=[]; let _aCounts={total:0,subjects:[]}; let _stuFilter=''; let _stuClass=''; let _stuSearch=''; let _stuPage=1; let _stuSize=10;
+let _stuBlocked=false;   // Blocked Users section: true = sirf deactivated students dikhao
 let _stuSess=''; let _stuMed=''; let _stuBatch='';   // master filters: Exam Session + Medium + Batch
 let _aStuPageRows=[]; let _aStuTotal=0;
 let _aStuFC={total:0,batches:[],classes:[],sessions:[],subjects:[]};
 async function loadAStudents(){
   const el=document.getElementById('a-students-content');
   try{
-    _stuFilter='';_stuSearch='';_stuPage=1;_stuSess='';_stuMed='';_stuBatch='';_stuClass='';_stuSrcFilter='';
+    _stuFilter='';_stuSearch='';_stuPage=1;_stuSess='';_stuMed='';_stuBatch='';_stuClass='';_stuSrcFilter='';_stuBlocked=false;
     if(el && !(_aStuPageRows&&_aStuPageRows.length)) el.innerHTML='<div style="padding:40px;text-align:center"><div class="spinner"></div></div>';
     // FAST: counts+list PARALLEL. portal-overview ek EXTERNAL (MVS Portal) call hai jo slow
     // ho sakti hai — usko block mat karo, background me laao aur aane par re-render kar do.
     await _stuRefreshAll();
     api('/api/admin/portal-overview').then(function(ov){ window._aPortalOv=ov; try{ aRenderStudents(); }catch(e){} }).catch(function(){});
+    _stuLoadBlockedCount();
     // v170: fresh open par hi filters reset hote hain (upar). Background SWR refresh ab
     // filters/search ko WIPE na kare — sirf current filters ke saath list dobara laaye.
     _curLoader=function(){ try{ _stuReloadCounts(); }catch(e){} _stuReload(); };
@@ -22807,6 +22937,7 @@ function _stuQP(){
     +'&cls='+encodeURIComponent(_stuClass||'')+'&session='+encodeURIComponent(_stuSess||'')
     +'&medium='+encodeURIComponent(_stuMed||'')+'&batch='+encodeURIComponent(_stuBatch||'')
     +'&subject='+encodeURIComponent(_stuFilter?_stuFParts().sub:'')
+    +'&blocked='+(_stuBlocked?'1':'')
     +'&page='+_stuPage+'&page_size='+_stuSize;
 }
 async function _stuReload(skipRender){
@@ -23538,8 +23669,8 @@ function aRenderStudents(){
   const page=_aStuPageRows;
   const rows=page.length?page.map(s=>{
     const subs=(s.subjects||[]).slice(0,4).map(x=>`<span class="chip">${esc(x)}</span>`).join('');
-    return `<div class="stu-row" onclick="openStudentProfile(${s.profile_id})"><div class="stu-photo" id="sphoto-${s.profile_id}" onclick="event.stopPropagation();viewPhoto('sphoto-${s.profile_id}','${esc((s.name||'').replace(/'/g,''))}',0)">${esc(initials(s.name||'S'))}</div><div class="stu-info"><div class="stu-name">${esc(s.name)}</div><div class="stu-meta">${esc(s.user_id)} · ${esc(s.phone||'no phone')} · ${esc(s.batch_label||s.batch||'no batch')} · <span class="xm-chip" style="font-size:.6rem;padding:2px 7px;${s.source==='mvs_portal'?'background:rgba(201,150,46,.16);color:#b07f1e':''}">${s.source==='mvs_portal'?'MVS PORTAL':'MVS APP'}</span></div><div class="slist-chips" style="margin-top:4px">${subs}</div></div><div class="stu-act" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" onclick='openEditStudent(${s.profile_id},${JSON.stringify({name:s.name,phone:s.phone,email:s.email,batch_name:s.batch_name,class_level:s.class_level,medium:s.medium||'',subjects:s.subjects||[],exam_session:s.exam_session||'',nios_ref:s.nios_ref||''}).replace(/'/g,"&#39;")})'>${ic('edit')}</button><button class="btn btn-danger btn-sm" onclick="deleteStudent(${s.profile_id},'${esc((s.name||'').replace(/'/g,''))}')">${ic('trash')}</button></div></div>`;
-  }).join(''):`<div class="empty-state"><p>No students match this view.</p>${window._stuLastErr?`<p style="color:#c1443a;font-size:.82rem;margin-top:8px">⚠ ${esc(window._stuLastErr)}</p>`:''}</div>`;
+    return `<div class="stu-row" onclick="openStudentProfile(${s.profile_id})"><div class="stu-photo" id="sphoto-${s.profile_id}" onclick="event.stopPropagation();viewPhoto('sphoto-${s.profile_id}','${esc((s.name||'').replace(/'/g,''))}',0)">${esc(initials(s.name||'S'))}</div><div class="stu-info"><div class="stu-name">${esc(s.name)}</div><div class="stu-meta">${esc(s.user_id)} · ${esc(s.phone||'no phone')} · ${esc(s.batch_label||s.batch||'no batch')} · <span class="xm-chip" style="font-size:.6rem;padding:2px 7px;${s.source==='mvs_portal'?'background:rgba(201,150,46,.16);color:#b07f1e':''}">${s.source==='mvs_portal'?'MVS PORTAL':'MVS APP'}</span>${s.blocked?` · <span class="xm-chip" style="font-size:.6rem;padding:2px 7px;background:rgba(220,38,38,.14);color:#c1443a;font-weight:800">${ic('shield')} BLOCKED</span>`:''}</div><div class="slist-chips" style="margin-top:4px">${subs}</div></div><div class="stu-act" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" onclick='openEditStudent(${s.profile_id},${JSON.stringify({name:s.name,phone:s.phone,email:s.email,batch_name:s.batch_name,class_level:s.class_level,medium:s.medium||'',subjects:s.subjects||[],exam_session:s.exam_session||'',nios_ref:s.nios_ref||''}).replace(/'/g,"&#39;")})'>${ic('edit')}</button><button class="btn btn-danger btn-sm" onclick="deleteStudent(${s.profile_id},'${esc((s.name||'').replace(/'/g,''))}')">${ic('trash')}</button></div></div>`;
+  }).join(''):`<div class="empty-state"><p>${_stuBlocked?(_stuSearch?'No blocked student matches your search.':'No deactivated students — everyone can log in. 🎉'):'No students match this view.'}</p>${window._stuLastErr?`<p style="color:#c1443a;font-size:.82rem;margin-top:8px">⚠ ${esc(window._stuLastErr)}</p>`:''}</div>`;
   const ov=window._aPortalOv;
   const segB=(id,label,n)=>`<button class="seg-b ${_stuSrcFilter===id?'active':''}" onclick="aStuSrcFilter('${id}')">${label}<span class="seg-n">${n}</span></button>`;
   const srcChips=ov?`<div style="display:flex;gap:12px;flex-wrap:wrap;margin:0 4px 16px;align-items:center">
@@ -23547,7 +23678,7 @@ function aRenderStudents(){
       <button class="pp-btn" onclick="openPortalPending()">${ic('bell')} Portal Pending<span class="pp-n">${ov.portal_reachable?ov.pending_count:'?'}</span></button>
       ${ov.last_upload?`<span title="When you last uploaded a student sheet" style="display:inline-flex;align-items:center;gap:6px;font-size:.78rem;font-weight:600;color:#8a5a12;background:rgba(201,150,46,.14);border:1px solid rgba(201,150,46,.3);border-radius:999px;padding:6px 14px">${ic('calendar')} Last sheet upload: <b style="color:#6b4410">${esc(ov.last_upload)}</b></span>`:''}
     </div>`:'';
-  el.innerHTML=`<div class="card-header" style="padding:0 4px 12px;border:none"><h3 style="font-size:1.3rem">Students</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-success btn-sm" onclick="openBulkPhone()">${ic('users')} Add by Phone</button><button class="btn btn-ghost btn-sm" onclick="openExcelUpload()">${ic('upload')} Excel Upload</button><button class="btn btn-success btn-sm" onclick="openFormUpload()">${ic('upload')} Form Upload</button><button class="btn btn-primary btn-sm" onclick="openAddStudent()">${ic('user')} Add Student</button><button class="btn btn-success btn-sm" onclick="openWhatsApp()">${ic('megaphone')} WhatsApp</button><button class="btn btn-ghost btn-sm" onclick="openPortalSync()">${ic('refresh')} Sync Portal</button><button class="btn btn-ghost btn-sm" onclick="openMediumFix()">${ic('book')} Fix Medium</button><button class="btn btn-ghost btn-sm" onclick="openSessionFix()">${ic('calendar')} Fix Session</button><button class="btn btn-ghost btn-sm" onclick="openBatchAlign()">${ic('shield')} Fix Batch ↔ Session</button><button class="btn btn-ghost btn-sm" onclick="openSsoCheck()">${ic('shield')} Portal Check</button><button class="btn btn-danger btn-sm" onclick="openDeleteAllStudents()">${ic('trash')} Delete All</button></div></div>${srcChips}
+  el.innerHTML=`<div class="card-header" style="padding:0 4px 12px;border:none"><h3 style="font-size:1.3rem">Students</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-success btn-sm" onclick="openBulkPhone()">${ic('users')} Add by Phone</button><button class="btn btn-ghost btn-sm" onclick="openExcelUpload()">${ic('upload')} Excel Upload</button><button class="btn btn-success btn-sm" onclick="openFormUpload()">${ic('upload')} Form Upload</button><button class="btn btn-primary btn-sm" onclick="openAddStudent()">${ic('user')} Add Student</button><button class="btn btn-success btn-sm" onclick="openWhatsApp()">${ic('megaphone')} WhatsApp</button><button class="btn btn-ghost btn-sm" onclick="openPortalSync()">${ic('refresh')} Sync Portal</button><button class="btn btn-ghost btn-sm" onclick="openMediumFix()">${ic('book')} Fix Medium</button><button class="btn btn-ghost btn-sm" onclick="openSessionFix()">${ic('calendar')} Fix Session</button><button class="btn btn-ghost btn-sm" onclick="openBatchAlign()">${ic('shield')} Fix Batch ↔ Session</button><button class="btn btn-ghost btn-sm" onclick="openSsoCheck()">${ic('shield')} Portal Check</button><button class="btn btn-sm" onclick="aStuToggleBlocked()" style="${_stuBlocked?'background:linear-gradient(135deg,#dc2626,#b91c1c);color:#fff;border-color:transparent':'color:#c1443a;border:1px solid rgba(220,38,38,.4);background:#fff'}">${ic('shield')} Blocked Users${window._blkCount?` (${window._blkCount})`:''}</button><button class="btn btn-danger btn-sm" onclick="openDeleteAllStudents()">${ic('trash')} Delete All</button></div></div>${_stuBlocked?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 4px 16px;background:rgba(220,38,38,.07);border:1px solid rgba(220,38,38,.25);border-radius:12px;padding:11px 15px"><span style="color:#c1443a;display:inline-flex;align-items:center;gap:7px;font-weight:800;font-size:.9rem">${ic('shield')} Blocked Users</span><span style="color:#8a5a52;font-size:.84rem">These students are deactivated and cannot log in until you activate them. Use the search box to find any student by name, phone, ID or email.</span><button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="aStuToggleBlocked()">← Back to all students</button></div>`:srcChips}
     ${cards.join('')}
     <div class="card"><div class="card-body">
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px"><input id="a-stu-q" class="form-control" style="flex:1;min-width:180px" placeholder="Search name, phone, ID, email..." value="${esc(_stuSearch)}" oninput="aStuSearch(this.value,this)"><select class="form-control" style="width:auto" onchange="aStuSize(this.value)">${[10,25,50,100].map(n=>`<option value="${n}"${_stuSize===n?' selected':''}>${n} / page</option>`).join('')}</select></div>
@@ -23558,6 +23689,21 @@ function aRenderStudents(){
   page.forEach(s=>{ if(s.has_photo) loadImgInto('sphoto-'+s.profile_id,'/api/admin/student/'+s.profile_id+'/photo'); });
 }
 function aStuSetFilter(sub){ _stuFilter=sub; _stuPage=1; _stuReload(); }
+// Blocked Users section toggle — sirf deactivated students dikhao (universal search wahi search box).
+function aStuToggleBlocked(){
+  _stuBlocked=!_stuBlocked; _stuPage=1; _stuSearch='';
+  // blocked view me baaki filters confusing honge -> clear
+  _stuFilter='';_stuSess='';_stuMed='';_stuBatch='';_stuClass='';_stuSrcFilter='';
+  _stuReload();
+}
+function _stuLoadBlockedCount(){
+  try{
+    api('/api/admin/students/blocked-count').then(function(r){
+      window._blkCount=(r&&r.count)||0;
+      try{ if(document.getElementById('a-students-content')) aRenderStudents(); }catch(e){}
+    }).catch(function(){});
+  }catch(e){}
+}
 function aStuSess(v){ _stuSess=v; _stuPage=1; _stuRefreshAll(); }
 function aStuMed(v){ _stuMed=v; _stuPage=1; _stuRefreshAll(); }
 function aStuBatch(v){ _stuBatch=v; _stuPage=1; _stuReload(); }
@@ -23663,6 +23809,7 @@ function openStudentProfile(sid){
   showModal('Student Profile',
     `<div class="sp-head"><div class="sp-photo" id="spp-${sid}">${esc(initials(s.name||'S'))}</div>`
     +`<div style="flex:1;min-width:0"><h2 class="sp-name">${esc(s.name)}</h2><div class="sp-sub">${esc(s.user_id||'')}${(s.batch_label||s.batch)?(' · '+esc(s.batch_label||s.batch)):''}</div></div></div>`
+    +(s.blocked?`<div style="display:flex;gap:10px;align-items:flex-start;background:rgba(220,38,38,.08);border:1px solid rgba(220,38,38,.28);border-left:4px solid #dc2626;border-radius:12px;padding:12px 14px;margin-bottom:14px">${ic('shield')}<div style="min-width:0"><div style="font-weight:800;color:#b91c1c;font-size:.9rem">Account deactivated — this student cannot log in</div>${s.block_reason?`<div style="font-size:.84rem;color:#5c5340;margin-top:3px;overflow-wrap:anywhere"><b>Reason:</b> ${esc(s.block_reason)}</div>`:''}${s.blocked_at?`<div style="font-size:.74rem;color:#8a7f66;margin-top:3px">Since ${esc(s.blocked_at)}</div>`:''}</div></div>`:'')
     +`<div class="sp-cred"><div class="sp-cred-h">Login Credentials</div>`
       +`<div class="sp-cred-row"><span class="sp-cred-k">Student ID</span><span class="sp-cred-v" id="sp-uid-${sid}">${esc(s.user_id||'—')}</span><button class="sp-icobtn" title="Copy" onclick="_spCopy('${esc((s.user_id||'').replace(/'/g,''))}',this)">${ic('copy')}</button></div>`
       +`<div class="sp-cred-row"><span class="sp-cred-k">Password</span><span class="sp-cred-v" id="sp-pw-${sid}"><span class="sp-dots">••••••••</span></span><button class="sp-icobtn" title="Show / hide" onclick="_spReveal(${sid})">${ic('eye')}</button><button class="sp-icobtn" title="Copy" onclick="_spCopyPw(${sid},this)">${ic('copy')}</button></div>`
@@ -23670,7 +23817,11 @@ function openStudentProfile(sid){
       +`<div id="sp-cred-note" style="font-size:.73rem;color:var(--text-muted);margin-top:8px"></div></div>`
     +`<div class="sp-grid">${info.map(([k,v])=>`<div class="sp-cell"><div class="sp-k">${k}</div><div class="sp-v">${esc(v)}</div></div>`).join('')}</div>`
     +`<div class="sp-cell" style="margin-top:12px"><div class="sp-k">Subjects</div><div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap">${subs}</div></div>`,
-    `<button class="btn btn-secondary" onclick="openStudentBatches(${sid},'${esc((s.name||'').replace(/'/g,''))}')">${ic('folder')} Batches</button><button class="btn btn-danger" onclick="closeModal();deleteStudent(${sid},'${esc((s.name||'').replace(/'/g,''))}')">${ic('trash')} Delete</button><button class="btn btn-primary" onclick='closeModal();openEditStudent(${sid},${editData})'>${ic('edit')} Edit</button>`);
+    `<button class="btn btn-secondary" onclick="openStudentBatches(${sid},'${esc((s.name||'').replace(/'/g,''))}')">${ic('folder')} Batches</button>`
+    +(s.blocked
+      ? `<button class="btn btn-success" onclick="_spActivate(${sid},'${esc((s.name||'').replace(/'/g,''))}')">${ic('check')} Activate</button>`
+      : `<button class="btn" style="background:#fff;color:#c1443a;border:1px solid rgba(220,38,38,.45)" onclick="_spDeactivate(${sid},'${esc((s.name||'').replace(/'/g,''))}')">${ic('shield')} Deactivate</button>`)
+    +`<button class="btn btn-danger" onclick="closeModal();deleteStudent(${sid},'${esc((s.name||'').replace(/'/g,''))}')">${ic('trash')} Delete</button><button class="btn btn-primary" onclick='closeModal();openEditStudent(${sid},${editData})'>${ic('edit')} Edit</button>`);
   if(s.has_photo) loadImgInto('spp-'+sid,'/api/admin/student/'+sid+'/photo');
   _spLoadCreds(sid);
 }
@@ -23720,6 +23871,42 @@ async function _spSavePassword(sid,name){
       +`<div style="font-size:.79rem;color:var(--text-muted);margin-top:12px">The old password no longer works. Share the new one with the student, or use "Resend on WhatsApp" from their profile.</div>`,
       `<button class="btn btn-primary" onclick="closeModal()">Done</button>`);
   }catch(e){ _err((e&&e.message)||'Failed'); if(btn){ btn.disabled=false; btn.textContent='Save changes'; } }
+}
+// ===== ADMIN: DEACTIVATE / ACTIVATE a student (block login with a reason) =====
+function _spDeactivate(sid,name){
+  showModal('Deactivate Student',
+    `<div style="font-size:.86rem;color:var(--text-muted);line-height:1.55;margin-bottom:14px">`
+     +`<b>${esc(name||'This student')}</b> ko deactivate karne par wo login nahi kar payega. Login karne par use ek blocked popup (aapka reason ke saath) dikhega — jab tak aap use dobara activate na karein.</div>`
+    +`<div class="form-group"><label class="form-label">Reason for deactivation <span style="color:#dc2626">*</span></label>`
+     +`<textarea class="form-control" id="sp-deact-reason" rows="3" placeholder="e.g. Fees pending for 2 months / Registration incomplete / Admin review" style="resize:vertical"></textarea>`
+     +`<div style="font-size:.73rem;color:var(--text-muted);margin-top:6px">Ye reason student ko blocked popup me dikhega — saaf aur professional likhein.</div></div>`
+    +`<div id="sp-deact-msg" style="font-size:.79rem;color:#dc2626;margin-top:2px"></div>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-danger" id="sp-deact-btn" onclick="_spDeactivateDo(${sid})">${ic('shield')} Deactivate</button>`);
+  setTimeout(function(){ var t=document.getElementById('sp-deact-reason'); if(t) t.focus(); },60);
+}
+async function _spDeactivateDo(sid){
+  var reason=((document.getElementById('sp-deact-reason')||{}).value||'').trim();
+  var msg=document.getElementById('sp-deact-msg');
+  if(!reason){ if(msg) msg.textContent='Reason likhna zaroori hai.'; return; }
+  var btn=document.getElementById('sp-deact-btn'); if(btn){ btn.disabled=true; btn.textContent='Deactivating...'; }
+  try{
+    await api('/api/admin/student/'+sid+'/deactivate','POST',{reason:reason});
+    closeModal(); toast('Student deactivated — login band kar diya gaya.');
+    try{ _stuReload(); }catch(e){} try{ _stuLoadBlockedCount(); }catch(e){}
+  }catch(e){ if(msg) msg.textContent=(e&&e.message)||'Failed'; if(btn){ btn.disabled=false; btn.textContent='Deactivate'; } }
+}
+function _spActivate(sid,name){
+  showModal('Activate Student',
+    `<div style="font-size:.88rem;color:var(--text);line-height:1.55">Re-activate <b>${esc(name||'this student')}</b>? Wo turant dobara login kar payega aur blocked popup hat jaayega.</div>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-success" id="sp-act-btn" onclick="_spActivateDo(${sid})">${ic('check')} Activate</button>`);
+}
+async function _spActivateDo(sid){
+  var btn=document.getElementById('sp-act-btn'); if(btn){ btn.disabled=true; btn.textContent='Activating...'; }
+  try{
+    await api('/api/admin/student/'+sid+'/activate','POST',{});
+    closeModal(); toast('Student activated — login chalu ho gaya. ✅');
+    try{ _stuReload(); }catch(e){} try{ _stuLoadBlockedCount(); }catch(e){}
+  }catch(e){ toast((e&&e.message)||'Failed',true); if(btn){ btn.disabled=false; btn.textContent='Activate'; } }
 }
 async function openAddStudent(){
   await ensureSubjects();
@@ -38633,6 +38820,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '</div>'+
         '<div style="display:flex;gap:8px;flex-wrap:wrap">'+
           '<button class="ytp-post" onclick="event.stopPropagation();_ytpPost('+t.id+')">'+ic('play')+' Post YT link</button>'+
+          (thumb?('<button class="p-btn" onclick="event.stopPropagation();_ytpDownloadThumb('+i+')" title="Download the thumbnail to your device">'+ic('download')+' Download thumbnail</button>'):'')+
           '<button class="p-btn" onclick="event.stopPropagation();prodUploadSchedule('+t.id+')" title="Change the upload date">'+ic('calendar')+' Edit date</button>'+
         '</div>'+
       '</div>'+
@@ -38641,6 +38829,26 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _ytpRerender(){ var w=document.getElementById('ytpend-wrap'); if(w) w.innerHTML=_ytpBannerHtml(); }
   window._ytpMove=function(delta){ var list=window._ytpList||[]; var i=(window._ytpIdx||0)+delta; if(i<0)i=0; if(i>list.length-1)i=list.length-1; window._ytpIdx=i; _ytpRerender(); };
   window._ytpZoom=function(i){ var t=(window._ytpList||[])[+i]; if(t&&t.thumbnail) prodLightbox(t.thumbnail); };
+  // Thumbnail ko DIRECT download karo (youtuber ek click me apne system pe le le). Pehle blob fetch
+  // (taaki browser save kare, naye tab me khole nahi); CORS/koi dikkat aaye to seedha link se fallback.
+  function _dlImageUrl(url, filename){
+    url=(''+(url||'')).trim(); if(!url){ try{ toast('No thumbnail to download',true); }catch(e){} return; }
+    filename=filename||'thumbnail.jpg';
+    var fb=function(){ var a=document.createElement('a'); a.href=url; a.download=filename; a.target='_blank'; a.rel='noopener'; document.body.appendChild(a); a.click(); setTimeout(function(){ try{ a.remove(); }catch(e){} },600); };
+    try{
+      fetch(url,{mode:'cors'}).then(function(r){ if(!r.ok) throw 0; return r.blob(); }).then(function(b){
+        var o=URL.createObjectURL(b); var a=document.createElement('a'); a.href=o; a.download=filename; document.body.appendChild(a); a.click();
+        setTimeout(function(){ try{ URL.revokeObjectURL(o); a.remove(); }catch(e){} },1500);
+        try{ toast('Thumbnail downloaded ✓'); }catch(e){}
+      }).catch(fb);
+    }catch(e){ fb(); }
+  }
+  window._dlImageUrl=_dlImageUrl;
+  window._ytpDownloadThumb=function(i){
+    var t=(window._ytpList||[])[+i]||{}; var u=(t.thumbnail||'');
+    var base=((''+(t.title||'thumbnail')).replace(/[^a-z0-9]+/gi,'_').replace(/^_+|_+$/g,'')||'thumbnail');
+    _dlImageUrl(u, base+'.jpg');
+  };
   window._ytpOpen=function(id){ prodOpenTask('production',id); };
   window._ytpPost=function(id){
     var old=document.getElementById('prod-modal'); if(old) old.remove();
@@ -43238,10 +43446,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(_isPM && _heldThumb){
       b.push('<button class="'+cls+'" onclick="'+stop+'prodOpenChapter(\''+portal+'\','+cid+')" title="QC approved — ab final thumbnail ka intezaar hai. Thumbnail review/approve karo, uske baad ye apne aap Ready for YouTube ho jayega." style="opacity:.85">'+ic('clock')+' Waiting for Thumbnail</button>');
     }
-    // PM/Admin: ready_for_youtube pe TENTATIVE upload date set karo (TASK system jaisa) — set karte
-    // hi ye "Weekly Upload Schedule" section me apne aap aa jaata hai. Card pe hi, drawer dhoondhne
-    // ki zaroorat nahi.
-    if(_isPM && ch.lifecycle==='ready_for_youtube' && !_ytUrl && (ch.edit_status||'')!=='uploaded'){
+    // PM/Admin: edited video QC-approved hote hi TENTATIVE upload date set karo (TASK system jaisa)
+    // — chahe thumbnail abhi final ho (ready_for_youtube) ya abhi pending ho (_heldThumb). Date set
+    // karte hi ye "Weekly Upload Schedule" section me apne aap aa jaata hai (backend upload-schedule
+    // me chapter upload_date != None sab ko utha leta hai). Purani ho ya nayi — QC paas hui to ye
+    // button sab chapters pe dikhega. Card pe hi, drawer dhoondhne ki zaroorat nahi.
+    if(_isPM && (ch.lifecycle==='ready_for_youtube' || _heldThumb) && !_ytUrl && (ch.edit_status||'')!=='uploaded'){
       // NEXT STEP guidance: QC paas hote hi agar date set nahi -> "Set Upload Date" blink kare.
       var _upNext=(!ch.upload_date?' mvs-next-blink':'');
       b.push('<button class="'+cls+(ch.upload_date?'':okc)+_upNext+'" onclick="'+stop+'prodChapSchedule('+cid+')">'+ic('calendar')+' '+(ch.upload_date?'Edit Upload Date':'Set Upload Date')+'</button>');
@@ -43296,7 +43506,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     window._pjChapCache[ch.id]=cc;
     var st=_chapSt(ch);
     var rv=ch.review||ch.review_status||((ch.link&&(''+ch.link).trim())?'approved':'');
-    var thumb=(ch.thumbnail_link||'').trim();
+    // TASK system jaisa: jo bhi thumbnail chapter pe maujood hai (final approved YA abhi submit hua
+    // candidate) card header pe dikhao — blank letter placeholder tabhi jab sach me koi image na ho.
+    var thumb=(ch.thumb_preview||ch.thumbnail_link||'').trim();
     var hcol=_PTC_HCOL[(ch.id||0)%_PTC_HCOL.length];
     var letter=((ch.title||'C').trim().charAt(0)||'C').toUpperCase();
     var header=thumb
@@ -43450,9 +43662,50 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var st=window._pjChapOpen;
     if(st && st.cid==cid && document.getElementById('prod-chap-drawer')){ _chapAfter(); return; }
     try{ if(document.getElementById('prod-live')) _lpLoad(true); }catch(e){}
-    try{ var c=(window._pjChapCache||{})[cid]; var tid=c&&c.task_id; if(tid && document.getElementById('pjch-'+tid)) window._prodProjChaps(tid); }catch(e){}
+    // SILENT: poora grid rebuild (Loading flash + scroll jump) NAHI — sirf us ek card ko in-place patch.
+    try{ window._pjPatchChapCard(cid); }catch(e){
+      try{ var c=(window._pjChapCache||{})[cid]; var tid=c&&c.task_id; if(tid && document.getElementById('pjch-'+tid)) window._prodProjChaps(tid); }catch(e2){}
+    }
   }
   window._chapAfterAny=_chapAfterAny;
+  // ===== OPTIMISTIC single-card refresh =====
+  // Project section me kisi bhi chapter pe action (Set Upload Date, QC approve, Post URL, Rate,
+  // Assign…) ke baad PEHLE poora portal/project-grid reload hota tha -> "Loading…" flash aata, scroll
+  // top pe chala jaata, user ko pata hi nahi chalta woh kaha tha. Ab: agar us chapter ka card screen
+  // pe maujood hai to SIRF usi card ko fresh data se in-place replace karte hain (teacher/admin/
+  // production — teeno portal, kyunki har card pe data-pjc hota hai). Baaki page jaise ka taisa.
+  window._pjPatchChapCard=function(cid){
+    var node=document.querySelector('[data-pjc="'+cid+'"]');
+    var cc=(window._pjChapCache||{})[cid]||{};
+    var tid=cc.task_id;
+    if(!node || !tid){
+      // card dikh nahi raha -> purana behaviour (project grid ka light refresh) fallback
+      try{ if(tid && document.getElementById('pjch-'+tid)) window._prodProjChaps(tid); }catch(e){}
+      return;
+    }
+    var portal=cc._portal||'production';
+    api(P.production.api+'/tasks/'+tid+'/chapters').then(function(r){
+      var chs=(r.chapters||[]); var ch=null, idx=-1;
+      for(var i=0;i<chs.length;i++){ if(chs[i].id==cid){ ch=chs[i]; idx=i; break; } }
+      try{ if(window._pjChapsCache && window._pjChapsCache[tid]) window._pjChapsCache[tid].chs=chs; }catch(e){}
+      if(!ch) return;
+      var cobj=(window._pjChapsCache||{})[tid]||{};
+      var subj=cobj.subject||cc.subject||ch.subject||'';
+      var teacher=cobj.teacher||cc.teacher||ch.teacher||'';
+      var live=document.querySelector('[data-pjc="'+cid+'"]'); if(!live || !live.parentNode) return;
+      var tmp=document.createElement('div');
+      tmp.innerHTML=_prodChapCard(portal, ch, (idx<0?0:idx), {taskId:tid, subject:subj, teacher:teacher});
+      var fresh=tmp.firstChild;
+      if(fresh) live.parentNode.replaceChild(fresh, live);
+    }).catch(function(){});
+  };
+  // Card se chali action ke baad: card screen pe ho to silent single-card patch; na ho to heavy refresh.
+  function _chapRefreshCard(portal, taskId, cid){
+    if(cid && document.querySelector('[data-pjc="'+cid+'"]')){
+      try{ window._pjPatchChapCard(cid); return; }catch(e){}
+    }
+    _chapRefresh(portal, taskId);
+  }
   function _link(u,lbl){ return u?('<a href="'+esc(u)+'" target="_blank" rel="noopener">'+esc(lbl)+'</a>'):'<span style="color:var(--muted,#8a7d5c)">—</span>'; }
   function _chapRate(wi, roleKey, label, stars, note, dims, who){ if(!stars) return ''; stars=Math.max(0,Math.min(5,stars|0));
     var key='chap'+(wi.id)+':'+roleKey; window._RATEREG=window._RATEREG||{};
@@ -43644,7 +43897,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     api(url,'POST',{chapter_id:cid,action:action,note:note}).then(function(){
       toast(action==='approve'?'Video approved':'Sent back for changes');
       if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
-      else { try{ prodCloseChapter(); }catch(e){} _chapRefresh(portal, taskId); }
+      else { try{ prodCloseChapter(); }catch(e){} _chapRefreshCard(portal, taskId, cid); }
     }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
   };
   window.prodChapAssign=function(portal,taskId,cid,title){
@@ -43698,7 +43951,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       try{ prodDismiss(); }catch(e){}
       toast('Sent back to editor for changes');
       if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
-      else { try{ prodCloseChapter(); }catch(e){} _chapRefresh(portal, taskId); }
+      else { try{ prodCloseChapter(); }catch(e){} _chapRefreshCard(portal, taskId, cid); }
     }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
   };
   // APPROVE ka STEP 2: same modal me rating (optional) + CONFIRM. Yahan tak approval commit nahi hui.
@@ -43731,7 +43984,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         try{ prodDismiss(); }catch(e){}
         toast(stars?('QC approved · rated '+stars+'★'):'QC approved ✓');
         if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
-        else { try{ prodCloseChapter(); }catch(e){} _chapRefresh(portal, taskId); }
+        else { try{ prodCloseChapter(); }catch(e){} _chapRefreshCard(portal, taskId, cid); }
       };
       if(stars){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:stars,quality_note:rnote,quality_dims:{}}).then(done).catch(function(){ done(); }); }
       else { done(); }
@@ -43757,7 +44010,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       try{ prodDismiss(); }catch(e){}
       toast('Published to YouTube ✓');
       if(document.getElementById('prod-chap-drawer') && (window._pjChapOpen||{}).cid==cid){ _chapAfter(); }
-      else { try{ prodCloseChapter(); }catch(e){} _chapRefresh(portal, taskId); }
+      else { try{ prodCloseChapter(); }catch(e){} _chapRefreshCard(portal, taskId, cid); }
     }).catch(function(e){ if(b){ b.disabled=false; b.style.opacity='1'; } toast((e&&e.message)||'Failed',true); });
   };
   function _prodQcCss(){
@@ -43952,8 +44205,8 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var wi=(typeof _chWiFor==='function')?_chWiFor(cid):_chWi(); var R=wi.ratings||{};
     _rateCapture({role:'editor',title:'Rate the Editor',allowRemove:!!R.pm_editor,
       cur:{stars:R.pm_editor||0,note:R.pm_editor_note||'',dims:R.pm_editor_dims||{}},
-      onSubmit:function(stars,note,dims){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:stars,quality_note:note,quality_dims:dims}).then(function(){ prodDismiss(); toast('Rating saved \u2713'); _chapAfter(); }).catch(function(e){ var bb=document.getElementById('rc-sub'); if(bb){bb.disabled=false;bb.style.opacity='1';} toast((e&&e.message)||'Failed',true); }); },
-      onRemove:function(){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:0,quality_note:''}).then(function(){ prodDismiss(); toast('Rating removed'); _chapAfter(); }).catch(function(e){ toast((e&&e.message)||'Failed',true); }); }});
+      onSubmit:function(stars,note,dims){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:stars,quality_note:note,quality_dims:dims}).then(function(){ prodDismiss(); toast('Rating saved \u2713'); _chapAfterAny(cid); }).catch(function(e){ var bb=document.getElementById('rc-sub'); if(bb){bb.disabled=false;bb.style.opacity='1';} toast((e&&e.message)||'Failed',true); }); },
+      onRemove:function(){ api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:0,quality_note:''}).then(function(){ prodDismiss(); toast('Rating removed'); _chapAfterAny(cid); }).catch(function(e){ toast((e&&e.message)||'Failed',true); }); }});
   };
   window.prodChapSchedule=function(cid){
     // Drawer ke andar se ya seedha CARD se — dono jagah se kaam kare. Card se aaye to work-item
@@ -45134,7 +45387,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   window.prodThumbView=function(url){
     if(!url) return; var old=document.getElementById('prod-lightbox'); if(old) old.remove();
     var lb=document.createElement('div'); lb.id='prod-lightbox'; lb.className='p-lightbox';
-    lb.innerHTML='<img loading="lazy" src="'+esc(url)+'" alt="thumbnail"><button class="p-lb-x" onclick="document.getElementById(\'prod-lightbox\').remove()">&times;</button>';
+    lb.innerHTML='<img loading="lazy" src="'+esc(url)+'" alt="thumbnail">'+
+      '<button class="p-lb-dl" style="position:fixed;bottom:22px;left:50%;transform:translateX(-50%);display:inline-flex;align-items:center;gap:7px;background:linear-gradient(135deg,#b8941f,#9a7b16);color:#fff;border:none;font-weight:800;font-size:.9rem;padding:11px 18px;border-radius:12px;cursor:pointer;box-shadow:0 6px 20px rgba(0,0,0,.35);z-index:5" onclick="event.stopPropagation();_dlImageUrl(\''+_esc1(url)+'\',\'thumbnail.jpg\')" title="Download thumbnail to your device">'+ic('download')+' Download</button>'+
+      '<button class="p-lb-x" onclick="document.getElementById(\'prod-lightbox\').remove()">&times;</button>';
     lb.addEventListener('click',function(e){ if(e.target===lb||e.target.className==='p-lb-x') lb.remove(); });
     document.body.appendChild(lb);
   };
