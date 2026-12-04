@@ -193,7 +193,25 @@ def _commit_import(db, raw, filename, actor, dry_run=False):
 
     inserted = 0; dup = 0; rejected = 0; warned = 0; low = 0
     seen_in_file = set()
+    # SPEED: preload all CONFIRMED mappings ONCE (in-memory resolve) — no per-row DB query.
+    # Earlier 2000+ rows x 2 queries each caused the request to time out (502).
+    conf_by_id = {}; conf_by_label = {}
+    for m in db.query(SalesBatchMapping).filter(
+            SalesBatchMapping.active == True,  # noqa: E712
+            SalesBatchMapping.mapping_status == "confirmed").all():
+        if m.internal_batch_id:
+            if m.source_item_id:
+                conf_by_id[m.source_item_id] = m.internal_batch_id
+            conf_by_label[m.normalized_source_label] = m.internal_batch_id
+
+    def _resolve_fast(iid, label):
+        if iid and iid in conf_by_id:
+            return conf_by_id[iid]
+        return conf_by_label.get(_norm_label(label))
+
     distinct_pairs = {}
+    now = datetime.utcnow()
+    bulk = []
     for (st, note, p) in validated:
         if st == "rejected":
             rejected += 1
@@ -204,23 +222,25 @@ def _commit_import(db, raw, filename, actor, dry_run=False):
             continue
         seen_in_file.add(k)
         distinct_pairs[(p["item_id"], p["item"])] = True
-        ibid = _resolve_mapping(db, p["item_id"], p["item"])
         if st == "low_amount":
             low += 1
         if st in ("low_amount", "review"):
             warned += 1
-        db.add(SalesTransaction(
-            source_system="purchase_export", source_invoice_no=p["invoice"],
-            source_line_key=k, source_item_id=p["item_id"], source_item_label=p["item"],
-            internal_batch_id=ibid, currency=p["currency"],
-            paid_amount_minor=p["paid_minor"], purchase_at=p["purchase_at"],
-            start_at=p["start_at"], expires_at=p["expires_at"], refund_status=p["refund_status"],
-            buyer_name=p["name"], buyer_phone=p["phone"], buyer_email=p["email"],
-            buyer_state=p["state"], buyer_district=p["district"],
-            import_id=imp.id, source_row_number=p["row_number"],
-            validation_status=st, validation_note=note,
-        ))
+        bulk.append({
+            "source_system": "purchase_export", "source_invoice_no": p["invoice"],
+            "source_line_key": k, "source_item_id": p["item_id"], "source_item_label": p["item"],
+            "internal_batch_id": _resolve_fast(p["item_id"], p["item"]), "currency": p["currency"],
+            "paid_amount_minor": p["paid_minor"], "purchase_at": p["purchase_at"],
+            "start_at": p["start_at"], "expires_at": p["expires_at"], "refund_status": p["refund_status"],
+            "buyer_name": p["name"], "buyer_phone": p["phone"], "buyer_email": p["email"],
+            "buyer_state": p["state"], "buyer_district": p["district"],
+            "import_id": imp.id, "source_row_number": p["row_number"],
+            "validation_status": st, "validation_note": note, "created_at": now,
+        })
         inserted += 1
+
+    if bulk:
+        db.bulk_insert_mappings(SalesTransaction, bulk)   # one fast batched INSERT
 
     _ensure_mapping_rows(db, list(distinct_pairs.keys()), actor)
 
@@ -243,7 +263,7 @@ def _commit_import(db, raw, filename, actor, dry_run=False):
                      details={"count": low})
     try:
         for (iid, label) in distinct_pairs.keys():
-            if _resolve_mapping(db, iid, label) is None:
+            if _resolve_fast(iid, label) is None:
                 _raise_alert(db, "unmapped", "info",
                              "Unmapped batch label: %s" % label,
                              "unmapped:%s" % _norm_label(label),
@@ -322,39 +342,42 @@ def _base_q(db, start_s, end_s, currency=None):
 
 
 def _aggregate(db, start_s, end_s, currency=None):
-    """One source of truth: totals, daily series, by-batch, for a date range + currency."""
+    """One source of truth: totals, daily series, by-batch. Uses SQL GROUP BY (DB does the heavy
+    lifting) so it stays fast even at 1 lakh+ rows — never pulls every row into Python."""
+    from sqlalchemy import distinct as _distinct
     nm = _batch_name_map(db)
-    rows = _base_q(db, start_s, end_s, currency).all()
-    total_minor = 0; orders = 0; invoices = set()
-    daily = {}; by_batch = {}
-    for t in rows:
-        total_minor += (t.paid_amount_minor or 0)
-        orders += 1
-        if t.source_invoice_no:
-            invoices.add(t.source_invoice_no)
-        d = t.purchase_at.date().isoformat() if t.purchase_at else "unknown"
-        dd = daily.setdefault(d, {"date": d, "orders": 0, "minor": 0})
-        dd["orders"] += 1; dd["minor"] += (t.paid_amount_minor or 0)
-        if t.internal_batch_id:
-            key = "b:%d" % t.internal_batch_id
-            name = nm.get(t.internal_batch_id, t.source_item_label or "Batch")
-            mapped = True
+    base = _base_q(db, start_s, end_s, currency)
+    SM = SalesTransaction
+    # totals (1 query)
+    tot = base.with_entities(func.coalesce(func.sum(SM.paid_amount_minor), 0),
+                             func.count(SM.id),
+                             func.count(_distinct(SM.source_invoice_no))).first()
+    total_minor = int(tot[0] or 0); orders = int(tot[1] or 0); invoices = int(tot[2] or 0)
+    # daily (1 query, grouped by date)
+    dcol = func.date(SM.purchase_at)
+    dq = base.with_entities(dcol.label("d"), func.count(SM.id),
+                            func.coalesce(func.sum(SM.paid_amount_minor), 0)).group_by("d").order_by("d").all()
+    daily_list = [{"date": str(r[0]), "orders": int(r[1]), "minor": int(r[2]), "paid": _rupees(int(r[2]))}
+                  for r in dq if r[0]]
+    # by batch (1 query, grouped) — merge mapped/unmapped in Python over the few groups
+    bq = base.with_entities(SM.internal_batch_id, SM.source_item_label, func.count(SM.id),
+                            func.coalesce(func.sum(SM.paid_amount_minor), 0)
+                            ).group_by(SM.internal_batch_id, SM.source_item_label).all()
+    by_batch = {}
+    for (ibid, label, cnt, minor) in bq:
+        if ibid:
+            key = "b:%d" % ibid; name = nm.get(ibid, label or "Batch"); mapped = True
         else:
-            key = "l:%s" % _norm_label(t.source_item_label)
-            name = t.source_item_label or "Unmapped"
-            mapped = False
+            key = "l:%s" % _norm_label(label); name = label or "Unmapped"; mapped = False
         bb = by_batch.setdefault(key, {"key": key, "name": name, "orders": 0, "minor": 0, "mapped": mapped})
-        bb["orders"] += 1; bb["minor"] += (t.paid_amount_minor or 0)
-    daily_list = sorted(daily.values(), key=lambda x: x["date"])
-    for d in daily_list:
-        d["paid"] = _rupees(d["minor"])
+        bb["orders"] += int(cnt); bb["minor"] += int(minor)
     batch_list = sorted(by_batch.values(), key=lambda x: x["minor"], reverse=True)
     for b in batch_list:
         b["paid"] = _rupees(b["minor"])
         b["share"] = (round(b["minor"] * 100.0 / total_minor, 1) if total_minor else 0.0)
     return {
         "total_minor": total_minor, "total_paid": _rupees(total_minor),
-        "orders": orders, "unique_invoices": len(invoices),
+        "orders": orders, "unique_invoices": invoices,
         "avg_minor": (int(total_minor / orders) if orders else 0),
         "avg_paid": (_rupees(int(total_minor / orders)) if orders else 0.0),
         "batches_with_sales": len(batch_list),
@@ -413,8 +436,15 @@ def sales_overview(start: str = Query(""), end: str = Query(""), currency: str =
     if unmapped_n:
         insights.append({"type": "unmapped", "severity": "warning",
                          "text": "%d source batch label(s) are unmapped — confirm them in Sales Settings." % unmapped_n})
+    # where does the user's data actually sit? (helps when selected period is empty)
+    rng = db.query(func.min(SalesTransaction.purchase_at), func.max(SalesTransaction.purchase_at)).filter(
+        SalesTransaction.validation_status.in_(_COUNTED_STATUSES)).first()
+    data_min, data_max = (rng[0], rng[1]) if rng else (None, None)
     return {"generated_at": datetime.utcnow().isoformat(),
             "range": {"start": start, "end": end}, "currency": currency,
+            "has_any_data": bool(data_min),
+            "data_range": {"start": (data_min.date().isoformat() if data_min else None),
+                           "end": (data_max.date().isoformat() if data_max else None)},
             "kpis": {"total_paid": cur["total_paid"], "total_minor": cur["total_minor"],
                      "orders": cur["orders"], "unique_invoices": cur["unique_invoices"],
                      "avg_paid": cur["avg_paid"], "batches_with_sales": cur["batches_with_sales"],

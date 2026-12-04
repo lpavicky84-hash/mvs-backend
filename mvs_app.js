@@ -22304,6 +22304,7 @@ function _slInr(r){ try{ return '₹'+Number(r||0).toLocaleString('en-IN'); }cat
 function _slQS(){ return 'start='+_salesState.start+'&end='+_salesState.end+'&currency='+encodeURIComponent(_salesState.currency||'INR'); }
 function _slSetRange(label){ var r=_slRange(label); _salesState.start=r.start; _salesState.end=r.end; _salesState.label=label; var p=_slCurPage(); if(p) p(); }
 function _slCustom(which,val){ _salesState[which]=val; _salesState.label='Custom'; }
+function _slJumpTo(s,e){ _salesState.start=s; _salesState.end=e; _salesState.label='Custom'; var p=_slCurPage(); if(p)p(); else loadSalesOverview(); }
 function _slApplyCustom(){ var p=_slCurPage(); if(p) p(); }
 var _slCurPage=function(){ return null; };
 function _slDateBar(){
@@ -22361,7 +22362,16 @@ async function loadSalesOverview(){
       card('Avg Paid',_slInr(k.avg_paid),'')+
       card('Batches with Sales',(k.batches_with_sales||0),'')+'</div>';
     var ins=(d.insights||[]).map(function(i){ var c=i.severity==='warning'?'#c1443a':(i.severity==='critical'?'#dc2626':'#8a6d1a'); return '<div style="display:flex;gap:9px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border)"><span style="color:'+c+';margin-top:1px">'+ic(i.severity==='info'?'check':'alert')+'</span><span style="font-size:.88rem;line-height:1.5">'+esc(i.text)+'</span></div>'; }).join('')||'<p style="color:var(--text-muted)">No insights for this period.</p>';
-    el.innerHTML=_slDateBar()+kpis+
+    // selected period khaali hai PAR data maujood hai (dusre dates pe) -> user ko wahan le jaao
+    var jump='';
+    if((k.orders||0)===0 && d.has_any_data && d.data_range && d.data_range.start){
+      var ds=d.data_range.start, de=d.data_range.end;
+      jump='<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;background:rgba(184,148,31,.1);border:1px solid rgba(184,148,31,.35);border-radius:12px;padding:12px 16px;margin-bottom:16px">'+
+        '<span style="color:#8a6d1a">'+ic('alert')+'</span>'+
+        '<span style="font-size:.9rem;flex:1;min-width:200px">Selected period mein koi sales nahi. Aapka imported data <b>'+esc(ds)+'</b> se <b>'+esc(de)+'</b> tak hai.</span>'+
+        '<button class="btn btn-primary btn-sm" onclick="_slJumpTo(\''+esc(ds)+'\',\''+esc(de)+'\')">'+ic('calendar')+' Us period ko dekho</button></div>';
+    }
+    el.innerHTML=_slDateBar()+jump+kpis+
       '<div class="card"><div class="card-header"><h3>Daily Paid Amount Trend</h3></div><div class="card-body">'+_slLineChart(d.daily)+'</div></div>'+
       '<div class="grid-2" style="margin-top:18px"><div class="card"><div class="card-header"><h3>Revenue by Batch (Top 8)</h3></div><div class="card-body">'+_slBars(d.batches)+'</div></div>'+
       '<div class="card"><div class="card-header"><h3>What Needs Attention</h3></div><div class="card-body">'+ins+'</div></div></div>'+
