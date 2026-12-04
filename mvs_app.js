@@ -6049,15 +6049,21 @@ function fmtDate(d){
   if(m) return `${m[1]}-${m[2].padStart(2,'0')}-${m[3].padStart(2,'0')}`;
   return d;
 }
-async function deleteTTEntry(id){
-  // BATCH-AWARE delete (edit jaisa): ye part jin-jin batches me hai pehle woh dikhao, phir teacher
-  // chune — sab batches se hatao ya sirf isi batch se. Ek hi batch me hai to seedha simple confirm.
+// SHARED batch-aware delete flow — teacher AUR admin dono portal isi ko use karte hain.
+// cfg = { base:'/api/teacher'|'/api/admin', id, onDone }. Ek hi batch me ho to simple confirm;
+// multiple batches me ho to premium popup (kin batches me hai + all/one choice).
+async function _ttBatchAwareDelete(cfg){
+  window.__ttDel=cfg||{};
   let info=null;
-  try{ info=await api('/api/teacher/timetable-entry/'+id+'/batches'); }catch(e){}
+  try{ info=await api(cfg.base+'/timetable-entry/'+cfg.id+'/batches'); }catch(e){}
   const batches=(info&&info.batches)||[];
-  if(batches.length>1){ _ttDelBatchModal(id, info); return; }
-  if(!confirm('Delete this class from your timetable?')) return;
-  try{ await api('/api/teacher/timetable-entry/'+id,'DELETE'); toast('Class deleted.'); loadTTimetable(); }catch(e){ toast(e.message,true); }
+  if(batches.length>1){ _ttDelBatchModal(info); return; }
+  if(!confirm('Delete this class from the timetable?')) return;
+  try{ await api(cfg.base+'/timetable-entry/'+cfg.id,'DELETE'); toast('Class deleted.'); if(cfg.onDone)cfg.onDone(); }catch(e){ toast((e&&e.message)||'Delete failed',true); }
+}
+async function deleteTTEntry(id){
+  // Teacher portal — batch-aware delete (edit jaisa).
+  return _ttBatchAwareDelete({base:'/api/teacher', id:id, onDone:function(){ try{ loadTTimetable(); }catch(e){} }});
 }
 function _ttDelBatchCss(){
   if(document.getElementById('ttdb-css')) return;
@@ -6075,7 +6081,7 @@ function _ttDelBatchCss(){
     '.ttdb-note{font-size:.82rem;color:var(--text-muted,#8a7d5c);line-height:1.55;margin-top:14px}';
   document.head.appendChild(s);
 }
-function _ttDelBatchModal(id, info){
+function _ttDelBatchModal(info){
   _ttDelBatchCss();
   const batches=(info&&info.batches)||[];
   const n=batches.length;
@@ -6092,16 +6098,17 @@ function _ttDelBatchModal(id, info){
     '<div class="ttdb-chips">'+chips+'</div>'+
     '<div class="ttdb-note">Pick <b>Delete from all '+n+' batches</b> to remove it everywhere at once, or <b>Only this batch</b> to remove just the current one.</div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+
-    '<button class="btn btn-ghost" onclick="_ttDelDo('+id+',\'one\')">Only this batch</button>'+
-    '<button class="btn btn-danger" onclick="_ttDelDo('+id+',\'all\')">'+ic('trash')+' Delete from all '+n+' batches</button>');
+    '<button class="btn btn-ghost" onclick="_ttDelDo(\'one\')">Only this batch</button>'+
+    '<button class="btn btn-danger" onclick="_ttDelDo(\'all\')">'+ic('trash')+' Delete from all '+n+' batches</button>');
 }
-async function _ttDelDo(id, scope){
+async function _ttDelDo(scope){
+  var cfg=window.__ttDel||{}; if(!cfg.base||!cfg.id){ return; }
   try{
-    const r=await api('/api/teacher/timetable-entry/'+id+'?scope='+encodeURIComponent(scope),'DELETE');
+    const r=await api(cfg.base+'/timetable-entry/'+cfg.id+'?scope='+encodeURIComponent(scope),'DELETE');
     closeModal();
     if(scope==='all' && r && (r.deleted||0)>1){ toast('Deleted from '+((r.batches&&r.batches.length)||r.deleted)+' batches.'); }
     else{ toast('Class deleted.'); }
-    loadTTimetable();
+    if(cfg.onDone)cfg.onDone();
   }catch(e){ toast((e&&e.message)||'Delete failed',true); }
 }
 // Recently Completed / report list se seedha delete — jo galat ya duplicate (dusri class ka,
@@ -24841,8 +24848,12 @@ function aRenderTT(){
 }
 function aClassFilter(v){ _attClass=v; _attActiveSub=''; aRenderTT(); }
 async function adminDeleteTT(id){
-  if(!confirm('Delete this class from the timetable?')) return;
-  try{ await api('/api/admin/timetable-entry/'+id,'DELETE'); toast('Class deleted.'); _apiForget('timetable'); _attEntries=await api('/api/admin/timetable-all'); aRenderTT(); }catch(e){ toast(e.message,true); }
+  // Admin portal — teacher jaisa batch-aware delete (shared flow). Ye part multiple batches me ho
+  // to premium popup (kin batches me hai + all/one choice), warna simple confirm.
+  return _ttBatchAwareDelete({base:'/api/admin', id:id, onDone:async function(){
+    try{ _apiForget('timetable'); }catch(e){}
+    try{ _attEntries=await api('/api/admin/timetable-all'); aRenderTT(); }catch(e){}
+  }});
 }
 // ===== ADMIN: FULL EDIT OF ANY TIMETABLE ENTRY =====
 function adminEditTT(id){

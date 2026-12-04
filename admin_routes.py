@@ -4103,14 +4103,75 @@ def admin_student_counts(db: Session = Depends(get_db), _=Depends(get_admin)):
     return {"total_students": len(students), "subjects": out}
 
 # ===== ADMIN: DELETE A TIMETABLE CLASS (admin-only) =====
-@router.delete("/timetable-entry/{eid}")
-def admin_delete_tt(eid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
-    from models import TimetableEntry
+def _admin_tt_label(e, bmap):
+    try:
+        return (bmap.get(getattr(e, "batch_id", None)) or (getattr(e, "class_name", "") or "").strip() or "Global")
+    except Exception:
+        return "Global"
+
+
+@router.get("/timetable-entry/{eid}/batches")
+def admin_tt_entry_batches(eid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Ek part/class kin-kin BATCHES me hai — admin delete se pehle dikhane ke liye. Grouping wahi
+    (same subject+date+time, alag batch, chapter-type) jo teacher side use karti hai -> consistent."""
+    from models import TimetableEntry, Batch
     e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).first()
     if not e:
         raise HTTPException(status_code=404, detail="Entry not found")
-    db.delete(e); db.commit()
-    return {"message": "Class deleted"}
+    try:
+        from teacher_routes import _report_group_siblings
+        sibs = _report_group_siblings(db, e)
+    except Exception:
+        sibs = []
+    try:
+        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
+    except Exception:
+        bmap = {}
+    batches = []
+    seen = set()
+    for x in [e] + list(sibs):
+        key = x.batch_id if getattr(x, "batch_id", None) else ("cls:" + (getattr(x, "class_name", "") or ""))
+        if key in seen:
+            continue
+        seen.add(key)
+        batches.append({"id": x.id, "batch_id": getattr(x, "batch_id", None),
+                        "batch": _admin_tt_label(x, bmap),
+                        "completed": bool(getattr(x, "completed", False)),
+                        "is_this": (x.id == e.id)})
+    return {"id": e.id, "part": e.part or "", "chapter": e.chapter or "",
+            "subject": e.subject or "", "date": str(e.entry_date) if e.entry_date else "",
+            "time": getattr(e, "time_text", "") or "", "count": len(batches), "batches": batches}
+
+
+@router.delete("/timetable-entry/{eid}")
+def admin_delete_tt(eid: int, scope: str = "one", db: Session = Depends(get_db), _=Depends(get_admin)):
+    """scope='all' -> ye part jin-jin BATCHES me hai sabse delete (edit jaisa batch-aware).
+    Default 'one' -> sirf yahi entry (purana safe behaviour)."""
+    from models import TimetableEntry, Batch
+    e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).first()
+    if not e:
+        raise HTTPException(status_code=404, detail="Entry not found")
+    targets = [e]
+    batch_labels = []
+    if (scope or "").lower() in ("all", "group", "across", "batches"):
+        try:
+            from teacher_routes import _report_group_siblings
+            targets = [e] + list(_report_group_siblings(db, e))
+        except Exception:
+            targets = [e]
+    try:
+        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
+        for t in targets:
+            lbl = _admin_tt_label(t, bmap)
+            if lbl not in batch_labels:
+                batch_labels.append(lbl)
+    except Exception:
+        pass
+    n = 0
+    for t in targets:
+        db.delete(t); n += 1
+    db.commit()
+    return {"message": "Class deleted", "deleted": n, "batches": batch_labels}
 
 # ===== ADMIN: FULL EDIT OF ANY TIMETABLE ENTRY =====
 @router.patch("/timetable-entry/{eid}")
