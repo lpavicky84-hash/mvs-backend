@@ -403,6 +403,8 @@ def ensure_columns():
         "ALTER TABLE timetable_entries ADD COLUMN notif_live_at DATETIME NULL",
         # Batch admission class (10/12) — profile-setup batch dropdown class-wise filter ke liye.
         "ALTER TABLE batches ADD COLUMN class_level VARCHAR(5) NULL",
+        # Project chapter COLLAB editors — ek project video 2 editors ko (collab) de sakein, single-video jaisa.
+        "ALTER TABLE video_task_chapters ADD COLUMN collab_editor_ids TEXT",
         # Student account deactivation / block — admin login band kar sake with a reason.
         "ALTER TABLE student_profiles ADD COLUMN blocked BOOLEAN DEFAULT 0",
         "ALTER TABLE student_profiles ADD COLUMN block_reason VARCHAR(500) NULL",

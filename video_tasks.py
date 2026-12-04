@@ -2690,10 +2690,12 @@ def _chat_access_ok(db, user, c=None, pid=None):
         from models import VideoTaskChapter as _VC
         if role == "editor":
             if c is not None:
-                return (getattr(c, "editor_id", None) == sp.id) or bool(t and getattr(t, "project_editor_id", None) == sp.id)
+                return (getattr(c, "editor_id", None) == sp.id) or (sp.id in _pc.collab_editor_ids(c)) or bool(t and getattr(t, "project_editor_id", None) == sp.id)
             if t and getattr(t, "project_editor_id", None) == sp.id:
                 return True
-            return db.query(_VC).filter(_VC.task_id == int(pid or 0), _VC.editor_id == sp.id).first() is not None
+            return db.query(_VC).filter(_VC.task_id == int(pid or 0),
+                                        or_(_VC.editor_id == sp.id,
+                                            _VC.collab_editor_ids.like("%" + str(sp.id) + "%"))).first() is not None
         if role == "graphics":
             if c is not None:
                 return getattr(c, "graphics_id", None) == sp.id

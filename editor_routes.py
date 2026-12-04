@@ -75,7 +75,11 @@ def editor_project_videos(db: Session = Depends(get_db), me=Depends(get_editor))
     vids = []
     if pmap:
         for c in (db.query(_VC).filter(_VC.task_id.in_(list(pmap.keys())),
-                                       _VC.editor_id == sp.id).all()):
+                                       or_(_VC.editor_id == sp.id,
+                                           _VC.collab_editor_ids.like("%" + str(sp.id) + "%"))).all()):
+            # LIKE is a coarse pre-filter (id 1 can match "11") — confirm exact membership.
+            if c.editor_id != sp.id and sp.id not in pc.collab_editor_ids(c):
+                continue
             t = pmap.get(c.task_id)
             # EDITOR deadline = per-chapter editor_deadline (admin/PM ne assign pe jo set kiya), fir
             # chapter.deadline, fir project deadline. Pehle sirf c.deadline padha jaata tha isliye
@@ -120,7 +124,7 @@ def editor_project_videos(db: Session = Depends(get_db), me=Depends(get_editor))
 def _my_pv_chapter(db, sp, cid):
     from models import VideoTaskChapter as _VC
     c = db.query(_VC).filter(_VC.id == int(cid or 0)).first()
-    if not c or c.editor_id != sp.id:
+    if not c or (c.editor_id != sp.id and sp.id not in pc.collab_editor_ids(c)):
         raise HTTPException(404, "Assigned video not found")
     return c
 

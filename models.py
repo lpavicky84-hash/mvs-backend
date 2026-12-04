@@ -820,6 +820,7 @@ class VideoTaskChapter(Base):
     editor_deadline     = Column(DateTime, nullable=True)    # editor must finish by (per-chapter)
     editor_instructions = Column(Text, default="")           # PM brief for the editor
     editor_reference    = Column(Text, default="")           # editor reference link / notes
+    collab_editor_ids   = Column(Text, default="")           # JSON list of ADDITIONAL editor ids (collab edit — parity with VideoTask)
     priority            = Column(String(10), default="normal")  # normal | urgent
     # ---- editor DEADLINE-EXTENSION request (parity with VideoTask.deadline_req) ----
     deadline_req        = Column(DateTime, nullable=True)    # editor-requested new editor_deadline (pending PM approval)

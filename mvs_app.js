@@ -17971,7 +17971,7 @@ function _pjAdminCard(t,c,idx){
   acts+='<button onclick="_pjChatOpen(\'/api/production\','+c.id+',\''+esc(''+(c.title||'')).replace(/[\\\x27\x22]/g,'')+'\',\'production_manager\')">💬 Chat</button>';
   acts+='<button onclick="_pjTimelineOpen(\'/api/production\','+c.id+')">Timeline</button>';
   var who='';
-  if(c.editor_name) who+='Editor: '+esc(c.editor_name)+'<br>';
+  if(c.editor_name){ var _cc=(c.collab_editor_names&&c.collab_editor_names.length); who+=(_cc?'Editors':'Editor')+': '+esc(c.editor_name)+(_cc?(' + '+c.collab_editor_names.map(function(n){return esc(n);}).join(' + ')):'')+'<br>'; }
   if(c.graphics_name) who+='Graphics: '+esc(c.graphics_name)+'<br>';
   if(rv==='changes'&&c.review_note) who+='<span style="color:#b91c1c">Note: '+esc(c.review_note)+'</span>';
   var ctrls=c.link?('<div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap">'+_avtChSel(t,c)+_avtVinSel(t,c)+'</div>'):'';
@@ -43532,7 +43532,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(_cn.no) chips.push('<span class="pw-chip pw-chapno">'+esc(_cn.no)+'</span>');
     if(subject) chips.push('<span class="pw-chip">'+esc(subject)+'</span>');
     if(teacher) chips.push('<span class="pw-chip who">'+ic('user')+esc(teacher)+'</span>');
-    if(ch.editor_name) chips.push('<span class="pw-chip ed">Editor: '+esc(ch.editor_name)+'</span>');
+    if(ch.editor_name){ var _chEc=!!(ch.collab_editor_names&&ch.collab_editor_names.length); if(_chEc) chips.push('<span class="pw-chip ed pw-edcollab-blink">'+ic('users')+' Collab · '+esc(ch.editor_name)+' + '+ch.collab_editor_names.map(function(n){return esc(n);}).join(' + ')+'</span>'); else chips.push('<span class="pw-chip ed">Editor: '+esc(ch.editor_name)+'</span>'); }
     if(ch.graphics_name) chips.push('<span class="pw-chip gr">Graphics: '+esc(ch.graphics_name)+'</span>');
     if(!rv) chips.push('<span class="pw-chip pw-shoot-blink">'+ic('clock')+' Awaiting teacher upload</span>');
     // premium status/deadline box (same look as task card dl box)
@@ -44277,10 +44277,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     window._pasfPause=null;
     api(P.production.api+'/people?role=').then(function(p){
       var eds=(p.editors||[]); var cur=wi.editor_id||'';
+      var _collabIds=(wi.collab_editor_ids||[]); var collabOn=!!(_collabIds&&_collabIds.length); var cur2=(collabOn?_collabIds[0]:'');
       var edOpts='<option value="">\u2014 choose editor \u2014</option>'+eds.map(function(e){return '<option value="'+e.id+'"'+(String(cur)===String(e.id)?' selected':'')+'>'+esc(e.name)+' ('+(e.active||0)+' active)</option>';}).join('');
+      var edOpts2='<option value="">\u2014 choose second editor \u2014</option>'+eds.map(function(e){return '<option value="'+e.id+'"'+(String(cur2)===String(e.id)?' selected':'')+'>'+esc(e.name)+' ('+(e.active||0)+' active)</option>';}).join('');
       _chModal((wi.editor?'Reassign Editor':'Assign Editor'), wi.title||'Chapter',
         '<div class="p-field"><label>Choose editor</label><select class="p-select" id="pced-sel" onchange="_pcedEditorSel(this.value)">'+edOpts+'</select></div>'+
         '<div id="pced-activebox" class="pasf-active" style="display:none"></div>'+
+        '<div class="p-field"><label>Assign editor(s)?</label><select class="p-select" id="pced-mode" onchange="_pcedModeChange(this.value)">'+
+          '<option value="single"'+(collabOn?'':' selected')+'>Single editor</option>'+
+          '<option value="collab"'+(collabOn?' selected':'')+'>Collab \u2014 2 editors (urgent video)</option></select></div>'+
+        '<div class="p-field" id="pced-collab-wrap" style="display:'+(collabOn?'block':'none')+'"><label>Second editor</label>'+
+          '<select class="p-select" id="pced-sel2">'+edOpts2+'</select>'+
+          '<div style="font-size:.73rem;color:var(--muted,#8a7d5c);margin-top:5px">'+ic('users')+' Dono editors ko ye video dikhegi aur dono edit kar sakte hain \u2014 urgent videos ke liye best.</div></div>'+
         '<div class="p-field"><label>Editor instructions / brief (optional)</label><textarea class="p-area" id="pced-ins" placeholder="e.g. Cut the intro, add captions, keep it under 12 min">'+_esc1(wi.editor_instructions||'')+'</textarea></div>'+
         '<div class="p-field"><label>Editor reference link (optional)</label><input class="p-input" id="pced-ref" placeholder="https://... reference edit / style" value="'+_esc1(wi.editor_reference||'')+'"></div>'+
         '<div class="p-field"><label>Priority</label><select class="p-select" id="pced-pri"><option value="normal"'+(wi.priority==='urgent'?'':' selected')+'>Normal</option><option value="urgent"'+(wi.priority==='urgent'?' selected':'')+'>Urgent</option></select></div>'+
@@ -44290,9 +44298,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }).catch(function(e){ toast((e&&e.message)||'Could not load editors',true); });
   };
   window._pcedEditorSel=function(editorId){ try{ window._editorActivePanel('pced-activebox', editorId, 0, 'pced'); }catch(e){} };
+  window._pcedModeChange=function(mode){ var w=document.getElementById('pced-collab-wrap'); if(w) w.style.display=(mode==='collab'?'block':'none'); };
   window.prodChapAssignEditorDo=function(cid){
     var v=(document.getElementById('pced-sel')||{}).value||''; if(!v){ toast('Pick an editor',true); return; }
     var body={chapter_id:cid, editor_id:parseInt(v,10)};
+    // COLLAB: 2 editors ko ek hi video (single-video jaisa). Second editor collab_editor_ids me jaata hai.
+    var _mode=(document.getElementById('pced-mode')||{}).value||'single';
+    if(_mode==='collab'){
+      var v2=(document.getElementById('pced-sel2')||{}).value||'';
+      if(!v2){ toast('Pick the second editor for a collab (or switch to Single editor)',true); return; }
+      if(String(v2)===String(v)){ toast('Second editor must be different from the first',true); return; }
+      body.collab_editor_ids=[parseInt(v2,10)];
+    } else { body.collab_editor_ids=[]; }
     body.editor_instructions=((document.getElementById('pced-ins')||{}).value||'').trim();
     body.editor_reference=((document.getElementById('pced-ref')||{}).value||'').trim();
     var pri=(document.getElementById('pced-pri')||{}).value||''; if(pri) body.priority=pri;

@@ -4483,6 +4483,8 @@ def prod_task_chapters(tid: int, db: Session = Depends(get_db), me=Depends(get_p
                           "editor_inherited": bool(getattr(c, "editor_inherited", False)),
                           "review_note": (getattr(c, "review_note", "") or ""),
                           "editor_id": c.editor_id, "editor_name": nm.get(c.editor_id, ""),
+                          "collab_editor_ids": pc.collab_editor_ids(c),
+                          "collab_editor_names": [pc._name_for_staff(db, _ci) for _ci in pc.collab_editor_ids(c)],
                           "graphics_id": c.graphics_id, "graphics_name": nm.get(c.graphics_id, ""),
                           "edit_state": (getattr(c, "edit_state", "") or ""),
                           "edited_link": (getattr(c, "edited_link", "") or ""),
@@ -4495,6 +4497,7 @@ def prod_task_chapters(tid: int, db: Session = Depends(get_db), me=Depends(get_p
                           "edit_review_rating": (getattr(c, "edit_review_rating", None)),
                           "quality_rating": (getattr(c, "quality_rating", None)),
                           "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
+                          "thumb_preview": _chap_thumb_preview(c),
                           "gfx_state": (getattr(c, "gfx_state", "") or ""),
                           "upload_date": (c.upload_date.strftime("%d %b %Y, %I:%M %p") if getattr(c, "upload_date", None) else ""),
                           "upload_date_iso": (c.upload_date.strftime("%Y-%m-%dT%H:%M:%S") if getattr(c, "upload_date", None) else ""),
@@ -4543,6 +4546,8 @@ def pm_board_chapters(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)
                 "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
                 "youtube_url": (getattr(c, "youtube_url", "") or ""),
                 "editor_id": c.editor_id, "editor_name": nm.get(c.editor_id, ""),
+                "collab_editor_ids": pc.collab_editor_ids(c),
+                "collab_editor_names": [pc._name_for_staff(db, _ci) for _ci in pc.collab_editor_ids(c)],
                 "graphics_id": c.graphics_id, "graphics_name": nm.get(c.graphics_id, ""),
                 "review_status": rs, "edit_state": es, "edit_status": est,
                 "qc_status": (getattr(c, "qc_status", "") or ""),
@@ -4908,6 +4913,25 @@ def _chap_thumb_final(c):
     return bool((getattr(c, "thumbnail_link", "") or "").strip())
 
 
+def _chap_thumb_preview(c):
+    """Best available thumbnail IMAGE to paint on a chapter card: the final approved
+    thumbnail if one exists, else the newest submitted candidate (so an approved OR
+    just-submitted thumbnail shows up on the card like the task system — never a blank
+    letter placeholder when an image is on file). Returns a URL string ('' if none)."""
+    link = (getattr(c, "thumbnail_link", "") or "").strip()
+    if link:
+        return link
+    cands = _chap_json_list(getattr(c, "thumb_candidates", ""))
+    for v in reversed(cands):
+        if isinstance(v, dict):
+            u = (v.get("url") or v.get("link") or v.get("src") or "").strip()
+        else:
+            u = str(v or "").strip()
+        if u:
+            return u
+    return ""
+
+
 def _chap_lock(db, c):
     """Take a row lock on the chapter for the rest of the transaction (optimistic -> pessimistic
     at the moment of mutation). No-op on SQLite; serialises concurrent writers on MySQL/InnoDB."""
@@ -5101,6 +5125,9 @@ def chapter_work_item(db, c, t=None, role="pm", name_map=None):
         "reject_count": getattr(c, "reject_count", 0) or 0,
         "editor_id": getattr(c, "editor_id", None),
         "editor": nm.get(getattr(c, "editor_id", None), ""),
+        "editor_name": nm.get(getattr(c, "editor_id", None), ""),
+        "collab_editor_ids": pc.collab_editor_ids(c),
+        "collab_editor_names": [pc._name_for_staff(db, _ci) for _ci in pc.collab_editor_ids(c)],
         "editor_deadline": _dt(getattr(c, "editor_deadline", None)),
         "editor_deadline_iso": (c.editor_deadline.strftime("%Y-%m-%dT%H:%M:%S") if getattr(c, "editor_deadline", None) else ""),
         "editor_assigned_at": pc._dt(getattr(c, "editor_assigned_at", None) or getattr(c, "assigned_at", None)),   # UTC -> IST
@@ -5933,6 +5960,17 @@ def pm_assign_project_video(payload: dict = Body(...), db: Session = Depends(get
         if _vt._chapter_lifecycle(row) in ("approved", "editor_assigned"):
             _vt.set_chapter_state(db, row, "editor_assigned", actor=me,
                                   note="Editor assigned", force=True)
+    # COLLAB editors (parity with single-video): additional editor ids who SHARE this edit. Primary
+    # editor assign ke saath hi set/replace hota hai — "Single editor" chunne par list clear ho jaati
+    # hai. Collab editors ko bhi assignment notification + unke portal me ye video dikhti hai.
+    _collab_new = []
+    if eid:
+        import json as _jce
+        for x in (payload.get("collab_editor_ids") or []):
+            _cx = _valid_staff(db, x, "editor")
+            if _cx and _cx != eid and _cx not in _collab_new:
+                _collab_new.append(_cx)
+        row.collab_editor_ids = _jce.dumps(_collab_new) if _collab_new else ""
     # rich editor-assignment fields (parity with the normal task's assign-editor)
     if eid:
         if "editor_instructions" in payload:
@@ -5995,6 +6033,13 @@ def pm_assign_project_video(payload: dict = Body(...), db: Session = Depends(get
                                   "creative_brief", link=("%d:%d" % (row.task_id, row.id)))
                 except Exception:
                     pass
+            # COLLAB editors — notify each additional editor (same deep-link to the chapter).
+            for _cx in _collab_new:
+                cp = db.query(_SP).filter(_SP.id == _cx).first()
+                if cp and cp.user_id:
+                    pc.notify(db, cp.user_id, "Collab video assigned for editing",
+                              f'"{row.title}" from "{proj}" has been assigned to you as a collab edit.',
+                              "video_task", link=("chap:%d" % row.id))
         if gid:
             gp = db.query(_SP).filter(_SP.id == gid).first()
             if gp and gp.user_id:
@@ -6012,9 +6057,12 @@ def pm_assign_project_video(payload: dict = Body(...), db: Session = Depends(get
         except Exception:
             pass
     db.commit()
-    nm = _staff_name_map(db, [row.editor_id, row.graphics_id])
+    _cids = pc.collab_editor_ids(row)
+    nm = _staff_name_map(db, [row.editor_id, row.graphics_id] + _cids)
     return {"ok": True, "chapter_id": row.id,
             "editor_id": row.editor_id, "editor_name": nm.get(row.editor_id, ""),
+            "collab_editor_ids": _cids,
+            "collab_editor_names": [nm.get(_i, "") for _i in _cids],
             "graphics_id": row.graphics_id, "graphics_name": nm.get(row.graphics_id, ""),
             "edit_state": (getattr(row, "edit_state", "") or "")}
 
