@@ -17959,14 +17959,14 @@ function tvtChEditCard(tid,cid){
 function _pjAdminCard(t,c,idx){
   var rv=c.review_status||(c.link?'approved':'');
   var pill=_pjPill(c), acts='';
-  if(c.link) acts+='<a href="'+esc(c.link)+'" target="_blank" rel="noopener">'+ic('play')+' Open video</a>';
+  if(c.link) acts+='<a href="'+esc(window._extUrl?window._extUrl(c.link):c.link)+'" target="_blank" rel="noopener">'+ic('play')+' Open video</a>';
   if(rv==='pending'){ acts+='<button class="ok" onclick="avtChReview('+t.id+','+c.id+',\'approve\')">Approve</button><button class="no" onclick="avtChReview('+t.id+','+c.id+',\'changes\')">Changes</button>'; }
   if(rv==='approved'){
     var assigned=(c.editor_name||c.graphics_name);
     acts+='<button class="primary" onclick="avtAssignVideo('+t.id+','+c.id+',\''+esc(''+c.title).replace(/[\\\x27\x22]/g,'')+'\')">'+(assigned?'Reassign Editor':'Assign Editor')+'</button>';
     if(assigned) acts+='<button onclick="avtUnassignVideo('+c.id+')">Remove</button>';
-    if(c.edited_link) acts+='<a href="'+esc(c.edited_link)+'" target="_blank" rel="noopener">Edited</a>';
-    if(c.thumbnail_link) acts+='<a href="'+esc(c.thumbnail_link)+'" target="_blank" rel="noopener">Thumbnail</a>';
+    if(c.edited_link) acts+='<a href="'+esc(window._extUrl?window._extUrl(c.edited_link):c.edited_link)+'" target="_blank" rel="noopener">'+ic('play')+' Edited Video</a>';
+    if(c.thumbnail_link) acts+='<a href="'+esc(window._extUrl?window._extUrl(c.thumbnail_link):c.thumbnail_link)+'" target="_blank" rel="noopener">Thumbnail</a>';
   }
   acts+='<button onclick="_pjChatOpen(\'/api/production\','+c.id+',\''+esc(''+(c.title||'')).replace(/[\\\x27\x22]/g,'')+'\',\'production_manager\')">💬 Chat</button>';
   acts+='<button onclick="_pjTimelineOpen(\'/api/production\','+c.id+')">Timeline</button>';
@@ -22290,10 +22290,15 @@ async function loadAApprovals(){
    api('/api/admin/letter-remarks').catch(()=>[])]);
  let html='';
  // Extra-class requests
- html+=`<div class="card"><div class="card-header"><h3>Extra Class Requests</h3><span class="chip">${pc.length}</span></div><div class="card-body">`;
+ window._ecrGroups={};
+ html+=`<div class="card"><div class="card-header"><h3>Extra Class Requests</h3><span class="chip" id="ecr-count">${pc.length}</span></div><div class="card-body" id="ecr-body">`;
  if(pc.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No extra-class requests.</p></div>`;
  pc.forEach(r=>{
-   html+=`<div class="doubt-card" style="border-left-color:var(--primary)"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px"><div><h4>${esc(r.subject)} — ${esc(r.topic||'Extra Class')}</h4><p style="font-size:.82rem;color:var(--text-muted);margin-top:4px">Teacher: <strong>${esc(r.teacher||'-')}</strong> &nbsp;|&nbsp; ${esc(r.date||'')} ${esc(r.time||'')} &nbsp;|&nbsp; ${esc(r.class_name||'')}</p></div><span class="tag tag-pending">Pending</span></div><div style="display:flex;gap:10px;margin-top:16px"><button class="btn btn-success btn-sm" onclick="approveClass(${r.id})">${ic('check')} Approve</button><button class="btn btn-danger btn-sm" onclick="rejectClass(${r.id})">${ic('trash')} Reject</button></div></div>`;
+   window._ecrGroups[r.id]=r;
+   const n=(r.count||1), multi=n>1;
+   const batchBtn = multi?`<button class="btn btn-ghost btn-sm" onclick="showExtraClassBatches(${r.id})">${ic('folder')} Batches (${n})</button>`:'';
+   const meta = multi?`<strong>${n} batches</strong>`:esc(r.class_name||'');
+   html+=`<div class="doubt-card" id="ecr-${r.id}" style="border-left-color:var(--primary)"><div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px"><div><h4>${esc(r.subject)} — ${esc(r.topic||'Extra Class')}</h4><p style="font-size:.82rem;color:var(--text-muted);margin-top:4px">Teacher: <strong>${esc(r.teacher||'-')}</strong> &nbsp;|&nbsp; ${esc(r.date||'')} ${esc(r.time||'')} &nbsp;|&nbsp; ${meta}</p></div><span class="tag tag-pending">Pending</span></div><div style="display:flex;gap:10px;margin-top:16px;flex-wrap:wrap">${batchBtn}<button class="btn btn-success btn-sm" onclick="approveClass(${r.id})">${ic('check')} Approve${multi?' all':''}</button><button class="btn btn-danger btn-sm" onclick="rejectClass(${r.id})">${ic('trash')} Reject${multi?' all':''}</button></div></div>`;
  });
  html+=`</div></div>`;
  // v86: Teacher ne topic-edit modal se bheji timetable-class reschedule requests.
@@ -22339,11 +22344,32 @@ async function reviewTTRs(id,status){
 async function reviewRs(id,status){
   try{ await api(`/api/admin/reschedules/${id}/review`,'PATCH',{status,admin_note:status==='rejected'?'Rejected by admin':'Approved'}); toast(`Reschedule ${status}!`); loadAApprovals(); }catch(e){ toast(e.message,true); }
 }
+// Extra-class ki saari batches ek modal me dikhao — ek click me poora group approve bhi ho sake.
+function showExtraClassBatches(id){
+  var g=(window._ecrGroups||{})[id]||{}; var bs=g.batches||[];
+  var chips=bs.map(function(b){ return '<span style="display:inline-flex;align-items:center;gap:6px;font-size:.85rem;font-weight:600;background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e5e0d4);border-radius:999px;padding:7px 13px">'+ic('users')+' '+esc(b)+'</span>'; }).join('');
+  showModal('Batches for this extra class',
+    '<div style="font-size:.88rem;color:var(--text-muted);margin-bottom:12px"><b>'+esc(g.subject||'')+'</b> — '+esc(g.topic||'Extra Class')+'<br>'+esc(g.date||'')+' '+esc(g.time||'')+'</div>'+
+    '<div style="display:flex;flex-wrap:wrap;gap:8px">'+chips+'</div>'+
+    '<div style="font-size:.82rem;color:var(--text-muted);margin-top:14px">Approving once will add this extra class to all '+bs.length+' batches at once.</div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button><button class="btn btn-success" onclick="closeModal();approveClass('+id+')">'+ic('check')+' Approve all '+bs.length+' batches</button>');
+}
+function _ecrRemoveCard(id){
+  var c=document.getElementById('ecr-'+id); if(c) c.remove();
+  var cc=document.getElementById('ecr-count'); if(cc){ var n=Math.max(0,(parseInt(cc.textContent,10)||1)-1); cc.textContent=n; if(n===0){ var b=document.getElementById('ecr-body'); if(b) b.innerHTML='<div class="empty-state"><div class="empty-icon"></div><p>No extra-class requests.</p></div>'; } }
+}
+// OPTIMISTIC: click karte hi card hat jaata hai (instant feel) — API background me. Fail ho to reload.
 async function approveClass(id){
-  try{ await api(`/api/admin/class/${id}/approve`,'POST'); toast('Class approved. Teacher and students have been notified.'); loadAApprovals(); }catch(e){ toast(e.message,true); }
+  var g=(window._ecrGroups||{})[id]||{}; var ids=(g.ids&&g.ids.length)?g.ids:[id];
+  _ecrRemoveCard(id);
+  try{ await api('/api/admin/class-group/approve','POST',{ids:ids}); toast('Approved'+(ids.length>1?(' for '+ids.length+' batches'):'')+'. Teacher & students notified.'); }
+  catch(e){ toast((e&&e.message)||'Failed',true); loadAApprovals(); }
 }
 async function rejectClass(id){
-  try{ await api(`/api/admin/class/${id}/reject`,'POST'); toast('Request rejected.'); loadAApprovals(); }catch(e){ toast(e.message,true); }
+  var g=(window._ecrGroups||{})[id]||{}; var ids=(g.ids&&g.ids.length)?g.ids:[id];
+  _ecrRemoveCard(id);
+  try{ await api('/api/admin/class-group/reject','POST',{ids:ids}); toast('Request rejected'+(ids.length>1?(' for '+ids.length+' batches'):'')+'.'); }
+  catch(e){ toast((e&&e.message)||'Failed',true); loadAApprovals(); }
 }
 async function loadACounts(){
   const el=document.getElementById('a-counts-content');
@@ -43418,6 +43444,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   }
   function _chapPrefix(portal){ return (portal==='teacher')?'/api/teacher':'/api/production'; }
   function _esc1(s){ return esc(''+(s==null?'':s)).replace(/'/g,''); }
+  // External link ko SAFE banao: agar scheme (https://) nahi hai to laga do — warna window.open use
+  // ko relative samajh ke app ke andar hi khol deta hai (youtube.com/live/... -> 404 "Not Found").
+  function _extUrl(u){ u=(''+(u==null?'':u)).trim(); if(!u) return ''; if(/^(https?:)?\/\//i.test(u)||/^(mailto:|tel:)/i.test(u)) return u; return 'https://'+u.replace(/^\/+/,''); }
+  window._extUrl=_extUrl;
   // shared action buttons — where==='card' -> .ptc-btn, where==='panel' -> .p-btn
   function _chapActBtns(portal, ch, taskId, where){
     var rv=ch.review||ch.review_status||((ch.link&&(''+ch.link).trim())?'approved':'');
@@ -43428,7 +43458,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var pric=(where==='panel')?' p-btn-primary':' ptc-ok';
     var tnm=(''+(ch.title||'')).replace(/[\\\x27\x22]/g,'');
     var pf=_chapPrefix(portal), role=(portal==='teacher')?'teacher':(portal==='admin'?'admin':'production_manager');
-    if(ch.link) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.link)+'\',\'_blank\',\'noopener\')">'+ic('play')+' Open Video</button>');
+    if(ch.link) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(_extUrl(ch.link))+'\',\'_blank\',\'noopener\')">'+ic('play')+' Open Video</button>');
     if(rv==='pending'){
       b.push('<button class="'+cls+okc+' ptc-review-blink" onclick="'+stop+'prodChapAct(\''+portal+'\','+taskId+','+cid+',\'approve\')"><span class="rev-dot"></span>Approve</button>');
       b.push('<button class="'+cls+noc+'" onclick="'+stop+'prodChapAct(\''+portal+'\','+taskId+','+cid+',\'changes\')">Request Changes</button>');
@@ -43481,10 +43511,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       var _ytNext=(ch.upload_date?' mvs-next-blink':'');
       b.push('<button class="'+cls+pric+_ytNext+'" onclick="'+stop+'prodChapYoutube(\''+portal+'\','+taskId+','+cid+',\''+tnm+'\')">'+ic('upload')+' Post YouTube URL</button>');
     }
-    if(ch.youtube_url) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.youtube_url)+'\',\'_blank\',\'noopener\')">'+ic('play')+' On YouTube</button>');
+    if(ch.youtube_url) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(_extUrl(ch.youtube_url))+'\',\'_blank\',\'noopener\')">'+ic('play')+' On YouTube</button>');
     // Galat YouTube link? PM/Admin published chapter ka link FIX kar sake (task system jaisa).
     if(_isPM && _ytUrl) b.push('<button class="'+cls+'" onclick="'+stop+'prodChapYoutube(\''+portal+'\','+taskId+','+cid+',\''+tnm+'\',\''+_esc1(ch.youtube_url)+'\')">'+ic('edit')+' Update YouTube URL</button>');
-    if(ch.edited_link) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(ch.edited_link)+'\',\'_blank\',\'noopener\')">Edited</button>');
+    if(ch.edited_link) b.push('<button class="'+cls+'" onclick="'+stop+'window.open(\''+_esc1(_extUrl(ch.edited_link))+'\',\'_blank\',\'noopener\')">'+ic('play')+' Edited Video</button>');
     // RATE EDITOR — QC paas ho chuki ho (qc_status approved) + editor + edited video ho, to card pe hi
     // seedha editor rating ka button (TASK system jaisa). Pehle rating di hai to "Rated N★" dikhao.
     if(_isPM && (ch.editor_id||ch.editor_name) && (''+(ch.edited_link||'')).trim() && ch.qc_status==='approved'){
@@ -43859,7 +43889,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       var legacy=_chapActBtns(portal, wi._legacy||wi, tid, 'panel'); if(legacy) return '<div class="p-acts">'+legacy+'</div>';
     }
     // always-available
-    if(wi.source_video) b.push('<button class="p-btn" onclick="'+stop+'window.open(\''+_esc1(wi.source_video)+'\',\'_blank\',\'noopener\')">'+ic('play')+' Open Video</button>');
+    if(wi.source_video) b.push('<button class="p-btn" onclick="'+stop+'window.open(\''+_esc1(_extUrl(wi.source_video))+'\',\'_blank\',\'noopener\')">'+ic('play')+' Open Video</button>');
     b.push('<button class="p-btn" onclick="'+stop+'_pjChatOpen(\''+_chapPrefix(portal)+'\','+cid+',\''+_esc1(wi.title)+'\',\''+((portal==='admin')?'admin':'production_manager')+'\')">💬 Chat</button>');
     b.push('<button class="p-btn" onclick="'+stop+'prodChapTab(\'timeline\')">Timeline</button>');
     return b.length?('<div class="p-acts">'+b.join('')+'</div>'):'';

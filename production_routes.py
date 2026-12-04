@@ -1770,6 +1770,8 @@ def add_youtube(tid: int, payload: dict = Body(...),
     url = (payload.get("youtube_url") or "").strip()
     if not url:
         raise HTTPException(400, "youtube_url required")
+    if not (url.lower().startswith("http://") or url.lower().startswith("https://")):
+        url = "https://" + url.lstrip("/")
     vid = _yt_extract_id(url)
     if not vid:
         raise HTTPException(400, "Could not read a valid YouTube video id from that URL")
@@ -4816,6 +4818,9 @@ def _chapter_set_youtube(db, me, cid, url, youtuber_id=None):
     if (not already_live) and lc not in ("ready_for_youtube", "upload_scheduled", "uploaded"):
         raise HTTPException(400, "This video is not QC-approved / ready for YouTube yet")
     url = (url or "").strip()
+    # scheme ensure karo — warna frontend window.open ise RELATIVE samajh ke app ke andar khol deta hai (404).
+    if url and not (url.lower().startswith("http://") or url.lower().startswith("https://")):
+        url = "https://" + url.lstrip("/")
     vid = _yt_extract_id(url)
     if not vid:
         raise HTTPException(400, "Could not read a valid YouTube video id from that URL")

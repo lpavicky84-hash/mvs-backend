@@ -3892,18 +3892,132 @@ def admin_pending_materials(db: Session = Depends(get_db), _=Depends(get_admin))
 # ===== ADMIN: EXTRA-CLASS APPROVAL =====
 @router.get("/pending-classes")
 def admin_pending_classes(db: Session = Depends(get_db), _=Depends(get_admin)):
-    from models import TimetableEntry, TeacherProfile
+    """Extra-class requests — GROUPED. Ek subject ki class multiple batches me ho to teacher ne jo
+    ek hi request bheji thi uske liye alag-alag pending entries banti hain (ek per batch). Yahan unhe
+    ek hi card me group kar dete hain (teacher+subject+chapter+date+time) — saath me saare batch naam
+    aur sabhi ids, taaki admin ek click me poore group ko approve/reject kar sake."""
+    from models import TimetableEntry, TeacherProfile, Batch
     es = db.query(TimetableEntry).filter(TimetableEntry.status == "pending").order_by(TimetableEntry.entry_date).all()
-    out = []
+    try:
+        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
+    except Exception:
+        bmap = {}
+    _tn = {}
+    def _tname(tid):
+        if not tid:
+            return None
+        if tid in _tn:
+            return _tn[tid]
+        tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
+        nm = tp.user.name if tp and tp.user else None
+        _tn[tid] = nm
+        return nm
+    groups = {}
+    order = []
     for e in es:
-        tname = None
-        if e.teacher_id:
-            tp = db.query(TeacherProfile).filter(TeacherProfile.id == e.teacher_id).first()
-            tname = tp.user.name if tp and tp.user else None
-        out.append({"id": e.id, "teacher": tname, "subject": e.subject, "class_name": e.class_name,
-                    "topic": e.chapter, "date": str(e.entry_date) if e.entry_date else None,
-                    "day": e.day, "time": e.time_text})
+        key = (e.teacher_id, (e.subject or ""), (e.chapter or ""),
+               str(e.entry_date or ""), (e.time_text or ""))
+        g = groups.get(key)
+        if not g:
+            g = {"id": e.id, "ids": [], "teacher": _tname(e.teacher_id), "subject": e.subject,
+                 "class_name": e.class_name, "topic": e.chapter,
+                 "date": str(e.entry_date) if e.entry_date else None, "day": e.day,
+                 "time": e.time_text, "batches": []}
+            groups[key] = g
+            order.append(key)
+        g["ids"].append(e.id)
+        lbl = (bmap.get(e.batch_id) or (e.class_name or "").strip() or "All batches")
+        if lbl not in g["batches"]:
+            g["batches"].append(lbl)
+    out = []
+    for k in order:
+        g = groups[k]
+        g["count"] = len(g["ids"])
+        out.append(g)
     return out
+
+
+def _notify_students_new_class(db, subject, date_s, time_s):
+    """Subject ke students ko ek-baar 'new class' notification — group approve me yeh SIRF EK baar
+    chale (pehle har batch ke liye alag chalta tha -> har student ko N duplicate + bahut slow)."""
+    from models import StudentProfile, Notification
+    _nk = (_SR.canon_norm(subject) if _SR else subject)
+    for sp in db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).all():
+        if sp.subjects and _nk in {(_SR.canon_norm(x) if _SR else x) for x in sp.subjects} and sp.user:
+            db.add(Notification(user_id=sp.user_id, title=f"New Class: {subject}",
+                                message=f"An extra class was added for {subject} ({date_s} {time_s or ''}). See the time table.",
+                                notif_type="new_class"))
+
+
+@router.post("/class-group/approve")
+def approve_class_group(payload: dict = Body(...), db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Ek extra-class request ke SAARE batch entries ek saath approve. Teacher + students ko sirf
+    EK baar notify (speed + no duplicate spam)."""
+    from models import TimetableEntry, TeacherProfile, Notification
+    ids = [int(x) for x in (payload.get("ids") or []) if x]
+    if not ids:
+        raise HTTPException(status_code=400, detail="No requests to approve")
+    entries = db.query(TimetableEntry).filter(TimetableEntry.id.in_(ids),
+                                              TimetableEntry.status == "pending").all()
+    if not entries:
+        raise HTTPException(status_code=404, detail="Not found")
+    shifted_total = 0
+    for e in entries:
+        e.status = "approved"
+        if getattr(e, "shift_plan", None):
+            try:
+                import json as _json
+                from datetime import datetime as _dtx
+                for row in _json.loads(e.shift_plan):
+                    tgt = db.query(TimetableEntry).filter(TimetableEntry.id == row.get("id")).first()
+                    if not tgt or not row.get("to"):
+                        continue
+                    nd = _dtx.strptime(row["to"], "%Y-%m-%d").date()
+                    tgt.entry_date = nd
+                    tgt.day = nd.strftime("%a")
+                    shifted_total += 1
+                e.shift_plan = None
+            except Exception:
+                pass
+    e0 = entries[0]
+    n = len(entries)
+    if e0.teacher_id:
+        tp = db.query(TeacherProfile).filter(TeacherProfile.id == e0.teacher_id).first()
+        if tp and tp.user:
+            msg = f"Aapki {e0.subject} extra class ({e0.entry_date}) approve ho gayi"
+            msg += (f" ({n} batches)." if n > 1 else ".")
+            if shifted_total:
+                msg += f" {shifted_total} later classes were shifted automatically."
+            db.add(Notification(user_id=tp.user_id, title="Extra Class Approved",
+                                message=msg, notif_type="class_approved"))
+    _notify_students_new_class(db, e0.subject, str(e0.entry_date or ""), e0.time_text)
+    db.commit()
+    return {"message": f"Approved for {n} batch{'es' if n > 1 else ''}!",
+            "approved": n, "shifted": shifted_total}
+
+
+@router.post("/class-group/reject")
+def reject_class_group(payload: dict = Body(...), db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Ek extra-class request ke SAARE batch entries ek saath reject (delete). Teacher ko ek baar notify."""
+    from models import TimetableEntry, TeacherProfile, Notification
+    ids = [int(x) for x in (payload.get("ids") or []) if x]
+    if not ids:
+        raise HTTPException(status_code=400, detail="No requests to reject")
+    entries = db.query(TimetableEntry).filter(TimetableEntry.id.in_(ids),
+                                              TimetableEntry.status == "pending").all()
+    if not entries:
+        raise HTTPException(status_code=404, detail="Not found")
+    tid = entries[0].teacher_id
+    subj = entries[0].subject
+    for e in entries:
+        db.delete(e)
+    if tid:
+        tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
+        if tp and tp.user:
+            db.add(Notification(user_id=tp.user_id, title="Extra Class Rejected",
+                                message=f"Your {subj} extra class request was rejected.", notif_type="class_rejected"))
+    db.commit()
+    return {"message": "Rejected", "rejected": len(entries)}
 
 @router.post("/class/{eid}/approve")
 def approve_class(eid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
