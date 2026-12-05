@@ -11,7 +11,12 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-SECRET_KEY = os.getenv("SECRET_KEY", "mvs-foundation-change-this")
+_SECRET_DEFAULT = "mvs-foundation-change-this"
+SECRET_KEY = os.getenv("SECRET_KEY", _SECRET_DEFAULT)
+# True when the deploy is still running on the public default key -> ANY admin JWT can be
+# forged. main.py logs a CRITICAL at startup; the only real fix is setting a strong SECRET_KEY
+# env on Railway. We never hard-crash on it (would take the whole site down on a bad deploy).
+SECRET_IS_WEAK = (SECRET_KEY == _SECRET_DEFAULT or len(SECRET_KEY or "") < 24)
 ALGORITHM = "HS256"
 # "Ek baar login -> explicit logout tak kabhi logout na ho" (owner requirement). Token kam se kam
 # 1 SAAL valid rehta hai. Agar prod env (Railway) ne ACCESS_TOKEN_EXPIRE_HOURS ko chhota (e.g. 24)
@@ -55,10 +60,30 @@ def verify_password(plain: str, hashed: str) -> bool:
             return False
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    import uuid as _uuid
     to_encode = data.copy()
-    expire = datetime.utcnow() + (expires_delta or timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS))
-    to_encode.update({"exp": expire})
+    now = datetime.utcnow()
+    expire = now + (expires_delta or timedelta(hours=ACCESS_TOKEN_EXPIRE_HOURS))
+    # iat (issued-at) + jti (unique token id) harden the token WITHOUT breaking old ones:
+    # decode/get_current_user never *require* them, so tokens minted before this still validate.
+    to_encode.update({"exp": expire, "iat": now, "jti": _uuid.uuid4().hex})
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
+
+
+# A pre-computed bcrypt hash of a random string. When a login names an unknown user we still run
+# one verify against this so "no such user" and "wrong password" take ~the same time — closes the
+# timing side-channel that lets an attacker enumerate valid user IDs.
+_DUMMY_HASH = "$2b$12$5oHjaUYe1.b8bb7jhlnCCO89VYssWIwNtilkT7gkwNQG579ukqwum"
+
+
+def verify_dummy():
+    """Constant-work no-op verify for unknown users (timing equalisation). Always False."""
+    try:
+        import bcrypt as _bcrypt
+        _bcrypt.checkpw(b"x", _DUMMY_HASH.encode("utf-8"))
+    except Exception:
+        pass
+    return False
 
 
 # ---- Single-session (all roles) ----

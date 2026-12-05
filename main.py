@@ -1112,6 +1112,34 @@ else:
 from fastapi.middleware.gzip import GZipMiddleware
 app.add_middleware(GZipMiddleware, minimum_size=500)
 
+# ===== SECURITY HEADERS (defense-in-depth; safe for an inline-heavy app) =====
+# No Content-Security-Policy here on purpose — a strict CSP would break the portal's inline
+# scripts/CDN/R2 images. These headers are universally safe and block the common attacks:
+# MIME-sniffing, clickjacking, referrer leakage, and force HTTPS (Railway is HTTPS-only).
+@app.middleware("http")
+async def _mvs_security_headers(request, call_next):
+    resp = await call_next(request)
+    try:
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        resp.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        resp.headers.setdefault("Permissions-Policy", "geolocation=(), microphone=(), camera=(), payment=()")
+        resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+        resp.headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    except Exception:
+        pass
+    return resp
+
+# ===== SECRET_KEY health check (the single most important admin-security control) =====
+try:
+    import security as _sec
+    if getattr(_sec, "SECRET_IS_WEAK", False):
+        _mvs_log.critical(
+            "SECURITY: SECRET_KEY is weak/default — ANY admin token can be forged. "
+            "Set a strong SECRET_KEY env var (32+ random chars) on the server NOW.")
+except Exception:
+    pass
+
 # ===== ROUTERS =====
 app.include_router(auth_routes.router)
 app.include_router(teacher_routes.router)

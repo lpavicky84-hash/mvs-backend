@@ -3,9 +3,31 @@ from sqlalchemy.orm import Session
 from datetime import datetime
 
 from database import get_db
-from security import hash_password, verify_password, create_access_token, get_current_user, issue_session_token
+from security import hash_password, verify_password, create_access_token, get_current_user, issue_session_token, verify_dummy
 from models import User, TeacherProfile, StudentProfile, UserRole
 from schemas import RegisterRequest, LoginRequest, TokenResponse, UserOut
+import ratelimit as _rl
+import logging as _logging
+
+_sec_log = _logging.getLogger("mvs.security")
+
+
+def _login_guard(request, username):
+    """Brute-force gate used by every credential endpoint. Raises 429 while locked."""
+    ip = _rl.client_ip(request)
+    wait = _rl.locked_for(ip=ip, username=username)
+    if wait > 0:
+        _sec_log.warning("LOGIN_LOCKED ip=%s user=%s retry_in=%ss", ip, username, wait)
+        raise HTTPException(status_code=429,
+                            detail="Bahut zyada galat attempts. %d minute baad dobara try karein." % max(1, round(wait / 60)))
+    return ip
+
+
+def _login_failed(request, ip, username):
+    """Record a failed attempt + audit log. Returns nothing (caller raises 401)."""
+    locked = _rl.record_failure(ip=ip, username=username)
+    _sec_log.warning("LOGIN_FAIL ip=%s user=%s%s", ip, username, (" LOCKED %ss" % locked) if locked else "")
+
 
 router = APIRouter(prefix="/api/auth", tags=["Auth"])
 
@@ -200,11 +222,18 @@ def register(req: RegisterRequest, request: Request = None, db: Session = Depend
 
 @router.post("/login", response_model=TokenResponse)
 def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
+    ip = _login_guard(request, req.user_id)              # 429 if IP/user is locked out
     user = db.query(User).filter(User.user_id == req.user_id).first()
-    if not user or not verify_password(req.password, user.password):
+    # constant-time: unknown user still runs one verify so timing can't enumerate valid IDs
+    ok = verify_password(req.password, user.password) if user else verify_dummy()
+    if not user or not ok:
+        _login_failed(request, ip, req.user_id)
         raise HTTPException(status_code=401, detail="User ID ya Password galat hai")
     if not user.is_active:
         raise HTTPException(status_code=403, detail="Account inactive hai. Admin se contact karein.")
+    _rl.record_success(ip=ip, username=req.user_id)      # correct creds -> clear counters
+    if user.role == UserRole.admin:
+        _sec_log.info("ADMIN_LOGIN ok user=%s ip=%s", req.user_id, ip)
 
     # Session: student -> 1 phone + 1 computer slot; non-student -> no enforcement (multi-device ok).
     token = issue_session_token(db, user, request)
@@ -252,6 +281,7 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
     password = (req.get("password") or "").strip()
     if len(phone) != 10:
         raise HTTPException(status_code=400, detail="Sahi 10-digit phone number daalein.")
+    ip = _login_guard(request, phone)                    # brute-force gate (per IP + per phone)
     sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
     if not sp or not sp.user:
         raise HTTPException(status_code=404, detail="Is phone number par koi account nahi mila. Admin se contact karein.")
@@ -269,7 +299,9 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
     if not password:
         raise HTTPException(status_code=401, detail="Password daalein.")
     if not verify_password(password, user.password):
+        _login_failed(request, ip, phone)
         raise HTTPException(status_code=401, detail="Password galat hai. Bhool gaye ho to 'Forgot Password' dabao.")
+    _rl.record_success(ip=ip, username=phone)
     # ACCOUNT DEACTIVATED (admin ne block kiya) — credentials sahi hone par bhi login na ho.
     # Structured 403 detail -> frontend ek premium blocked-popup (EN/HI) dikhata hai with the reason.
     if getattr(sp, "blocked", False):
@@ -361,7 +393,7 @@ def forgot_send_otp(req: dict, db: Session = Depends(get_db)):
 
 
 @router.post("/forgot-verify-otp")
-def forgot_verify_otp(req: dict, db: Session = Depends(get_db)):
+def forgot_verify_otp(req: dict, request: Request = None, db: Session = Depends(get_db)):
     """OTP + naya password verify karke reset. Sahi OTP par password badal jaata hai."""
     from models import StudentProfile
     from sqlalchemy import text as _t
@@ -374,6 +406,8 @@ def forgot_verify_otp(req: dict, db: Session = Depends(get_db)):
         raise HTTPException(status_code=400, detail="Sahi phone number daalein.")
     if len(new_pw) < 4:
         raise HTTPException(status_code=400, detail="Naya password kam se kam 4 characters ka ho.")
+    _otp_key = "otp:" + phone                              # separate lockout bucket from login
+    ip = _login_guard(request, _otp_key)                   # stops OTP code brute-forcing
     sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
     if not sp or not sp.user:
         raise HTTPException(status_code=404, detail="Account nahi mila.")
@@ -384,7 +418,9 @@ def forgot_verify_otp(req: dict, db: Session = Depends(get_db)):
     if not r or not r[0]:
         raise HTTPException(status_code=400, detail="OTP nahi mila — dobara 'Send OTP' dabayein.")
     if str(r[0]) != otp:
+        _login_failed(request, ip, _otp_key)
         raise HTTPException(status_code=400, detail="OTP galat hai.")
+    _rl.record_success(ip=ip, username=_otp_key)
     if int(r[1] or 0) < int(time.time()):
         raise HTTPException(status_code=400, detail="OTP expire ho gaya — dobara bhejein.")
     sp.user.password = hash_password(new_pw)
