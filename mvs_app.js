@@ -22391,6 +22391,19 @@ function _slDateBarCss(){
     '.sl-yoy>div{flex:1;min-width:140px;background:var(--surface-2,#f7f3e9);border:1px solid var(--border,#e8e2d4);border-radius:13px;padding:14px 16px}'+
     '.sl-yoy .lbl{font-size:.72rem;color:var(--text-muted,#8a7d5c);text-transform:uppercase;letter-spacing:.04em}'+
     '.sl-yoy .big{font-size:1.5rem;font-weight:800;margin-top:4px;white-space:nowrap}'+
+    // donut legend rows — name wraps, amount + % stay aligned on the right (never jam)
+    '.sl-leg{display:flex;align-items:center;gap:10px;padding:6px 8px;border-radius:9px;margin-bottom:2px;transition:.14s}'+
+    '.sl-leg.cl{cursor:pointer}.sl-leg.cl:hover{background:rgba(184,148,31,.08)}'+
+    '.sl-leg .dot{width:11px;height:11px;border-radius:3px;flex:none}'+
+    '.sl-leg .nm{flex:1;min-width:0;font-size:.84rem;line-height:1.3}'+
+    '.sl-leg .amt{font-size:.8rem;color:var(--text-muted);white-space:nowrap}'+
+    '.sl-leg .pc{font-size:.84rem;font-weight:800;width:52px;text-align:right;white-space:nowrap}'+
+    // compact overview tables — headers & numbers never break; only the batch name wraps
+    '.sl-mini-tbl{font-size:.82rem;width:100%}'+
+    '.sl-mini-tbl th,.sl-mini-tbl td{white-space:nowrap;vertical-align:middle}'+
+    '.sl-mini-tbl th{font-size:.7rem;letter-spacing:.02em}'+
+    '.sl-mini-tbl .bn{white-space:normal;min-width:120px;line-height:1.35}'+
+    '.sl-mini-tbl .num{text-align:right}'+
     // KPI cards (image-7 style: icon chip + big number + trend badge)
     '.sl-kpi{cursor:pointer;transition:all .2s cubic-bezier(.2,.8,.25,1);position:relative;overflow:visible;border:1px solid var(--border,#e8e2d4);border-radius:12px;min-width:0}'+
     '.sl-kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:12px 0 0 12px;background:linear-gradient(180deg,#e7c348,#9a7b16);opacity:0;transition:.2s}'+
@@ -22515,7 +22528,16 @@ function _slDonut(batches){
   if(restPaid>0) segs.push({name:'Others ('+rest.length+')',paid:restPaid,key:''});
   var R=70,C=2*Math.PI*R,cx=90,cy=90,off=0;
   var arcs=segs.map(function(s,i){ var len=(s.paid/total)*C; var dash=len+' '+(C-len); var a='<circle cx="'+cx+'" cy="'+cy+'" r="'+R+'" fill="none" stroke="'+_SL_DONUT_COL[i%_SL_DONUT_COL.length]+'" stroke-width="22" stroke-dasharray="'+dash+'" stroke-dashoffset="'+(-off)+'" transform="rotate(-90 '+cx+' '+cy+')"/>'; off+=len; return a; }).join('');
-  var legend=segs.map(function(s,i){ var pct=Math.round(s.paid*1000/total)/10; var click=s.key?(' onclick="_slTxnByBatch(\''+esc((s.key||'')).replace(/\x27/g,'')+'\')" style="cursor:pointer"'):''; return '<div'+click+' style="display:flex;align-items:center;gap:8px;margin-bottom:7px'+(s.key?';cursor:pointer':'')+'"><span style="width:11px;height:11px;border-radius:3px;background:'+_SL_DONUT_COL[i%_SL_DONUT_COL.length]+';flex:none"></span><span style="flex:1;min-width:0;font-size:.84rem">'+esc(s.name)+'</span><span style="font-size:.8rem;color:var(--text-muted)">'+_slInr(s.paid)+'</span><span style="font-size:.82rem;font-weight:700;width:48px;text-align:right">'+pct+'%</span></div>'; }).join('');
+  var legend=segs.map(function(s,i){
+    var pct=Math.round(s.paid*1000/total)/10;
+    var clickAttr=s.key?(' onclick="_slTxnByBatch(\''+esc((s.key||'')).replace(/\x27/g,'')+'\')"'):'';
+    var col=_SL_DONUT_COL[i%_SL_DONUT_COL.length];
+    return '<div'+clickAttr+' class="sl-leg'+(s.key?' cl':'')+'">'+
+      '<span class="dot" style="background:'+col+'"></span>'+
+      '<span class="nm">'+esc(s.name)+'</span>'+
+      '<span class="amt">'+_slInr(s.paid)+'</span>'+
+      '<span class="pc">'+pct+'%</span></div>';
+  }).join('');
   return '<div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div style="position:relative;flex:none"><svg viewBox="0 0 180 180" width="170" height="170">'+arcs+'</svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none"><div style="font-size:.66rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">Total</div><div style="font-weight:800;font-size:1.02rem">'+_slInr(total)+'</div></div></div><div style="flex:1;min-width:190px">'+legend+'</div></div>';
 }
 function _slBestLow(daily){ var d=(daily||[]).filter(function(x){return (x.minor||x.paid||0)>0;}); if(!d.length) return null; var best=d[0],low=d[0]; d.forEach(function(x){ if((x.paid||0)>(best.paid||0))best=x; if((x.paid||0)<(low.paid||0))low=x; }); return {best:best,low:low,avg:d.reduce(function(a,x){return a+(x.paid||0);},0)/d.length}; }
@@ -22717,14 +22739,14 @@ async function loadSalesOverview(){
     var dtbCard='', impCard='';
     if(_slOvExtra){
       var days=(_slOvExtra.daily&&_slOvExtra.daily.days)||[];
-      var dtbRows=days.slice().reverse().slice(0,8).map(function(x){ return '<tr><td>'+esc(x.date)+'</td><td>'+ic('trophy')+' '+esc(x.leading_batch||'—')+'</td><td style="text-align:right;font-weight:700">'+_slInr(x.leading_batch_paid)+'</td></tr>'; }).join('');
-      dtbCard=_slCard('Daily Top Batch',(dtbRows?('<table class="data-table"><thead><tr><th>Date</th><th>Top Batch</th><th style="text-align:right">Revenue</th></tr></thead><tbody>'+dtbRows+'</tbody></table>'):'<div class="empty-state"><p>No sales in this period.</p></div>'));
+      var dtbRows=days.slice().reverse().slice(0,8).map(function(x){ return '<tr><td>'+esc(x.date)+'</td><td class="bn">'+ic('trophy')+' '+esc(x.leading_batch||'—')+'</td><td class="num" style="font-weight:700">'+_slInr(x.leading_batch_paid)+'</td></tr>'; }).join('');
+      dtbCard=_slCard('Daily Top Batch',(dtbRows?('<table class="data-table sl-mini-tbl"><thead><tr><th>Date</th><th>Top Batch</th><th class="num">Revenue</th></tr></thead><tbody>'+dtbRows+'</tbody></table>'):'<div class="empty-state"><p>No sales in this period.</p></div>'));
       var imps=(_slOvExtra.imports&&_slOvExtra.imports.imports)||[];
       var impRows=imps.slice(0,6).map(function(r){ return '<div onclick="aPage(\'sales_imports\',null)" style="display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer"><span class="sl-kic" style="margin:0;width:28px;height:28px">'+ic('clipboard')+'</span><span style="flex:1;min-width:0"><div style="font-weight:600;font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(r.filename||'sheet')+'</div><div style="font-size:.74rem;color:var(--text-muted)">'+esc(r.uploaded_at||'')+' · '+(r.imported_rows||0)+' rows</div></span><span class="sl-badge '+(r.status==='committed'||r.status==='completed'?'up':'flat')+'" style="font-size:.66rem">'+esc(r.status||'')+'</span></div>'; }).join('');
       impCard=_slCard('Recent Imports',(impRows||'<div class="empty-state"><p>No imports yet.</p></div>'));
     }
-    var topBatches=(d.batches||[]).slice(0,5).map(function(b,i){ return '<tr onclick="_slTxnByBatch(\''+esc((b.key||'')).replace(/\x27/g,'')+'\')" style="cursor:pointer"><td>'+(i+1)+'</td><td style="font-weight:600">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.68rem">(unmapped)</span>')+'</td><td>'+(b.orders||0)+'</td><td style="font-weight:700">'+_slInr(b.paid)+'</td><td>'+(b.share||0)+'%</td></tr>'; }).join('');
-    var topCard=_slCard('Batch Performance (Top 5)',(topBatches?('<table class="data-table"><thead><tr><th>#</th><th>Batch</th><th>Orders</th><th>Revenue</th><th>Share</th></tr></thead><tbody>'+topBatches+'</tbody></table><div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="aPage(\'sales_batches\',null)">'+ic('chart')+' View all batches</button></div>'):'<div class="empty-state"><p>No batch sales.</p></div>'));
+    var topBatches=(d.batches||[]).slice(0,5).map(function(b,i){ return '<tr onclick="_slTxnByBatch(\''+esc((b.key||'')).replace(/\x27/g,'')+'\')" style="cursor:pointer"><td>'+(i+1)+'</td><td class="bn" style="font-weight:600">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.68rem">(unmapped)</span>')+'</td><td class="num">'+(b.orders||0)+'</td><td class="num" style="font-weight:700">'+_slInr(b.paid)+'</td><td class="num">'+(b.share||0)+'%</td></tr>'; }).join('');
+    var topCard=_slCard('Batch Performance (Top 5)',(topBatches?('<table class="data-table sl-mini-tbl"><thead><tr><th>#</th><th>Batch</th><th class="num">Orders</th><th class="num">Revenue</th><th class="num">Share</th></tr></thead><tbody>'+topBatches+'</tbody></table><div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="aPage(\'sales_batches\',null)">'+ic('chart')+' View all batches</button></div>'):'<div class="empty-state"><p>No batch sales.</p></div>'));
     // assemble panels in order, render exactly once each, 2 per row
     var panels=[];
     panels.push(_slCard('Revenue by Batch',_slDonut(d.batches),'<span class="chip">'+((d.batches||[]).length)+'</span>'));
