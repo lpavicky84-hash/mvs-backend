@@ -4638,7 +4638,17 @@ def prod_chapter_qc(payload: dict = Body(...), db: Session = Depends(get_db),
     row = db.query(_PVChapter).filter(_PVChapter.id == int(payload.get("chapter_id") or 0)).first()
     if not row:
         raise HTTPException(404, "Video not found")
-    if (getattr(row, "edit_state", "") or "") != "edited":
+    # A chapter is "awaiting QC" exactly when the UI shows the Review-Edit button, i.e.
+    # chapter_allowed_actions -> qc_approve: canonical lifecycle == 'qc_pending' and not yet
+    # QC-approved. Earlier this gated on edit_state=='edited' alone, which drifts on legacy/
+    # admin-reset/partial-write rows (lifecycle says qc_pending but edit_state is stale) — so the
+    # button appeared yet the endpoint rejected it with "not submitted for QC yet". Key off the
+    # canonical lifecycle (+ a present edited link) so the button and the endpoint never disagree.
+    import video_tasks as _vt
+    _lc = _vt._chapter_lifecycle(row)
+    _qc = (getattr(row, "qc_status", "") or "")
+    _has_edit = ((getattr(row, "edit_state", "") or "") == "edited") or bool((getattr(row, "edited_link", "") or "").strip())
+    if not (_has_edit and _lc == "qc_pending" and _qc != "approved"):
         raise HTTPException(400, "This video is not submitted for QC yet")
     action = (payload.get("action") or "").strip()
     note = (payload.get("note") or "").strip()
