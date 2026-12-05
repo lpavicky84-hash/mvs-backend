@@ -22309,6 +22309,7 @@ function _slRange(label){
 //    kept getting reset back to This Month — that was the bug the user reported.
 function _slInit(){ if(_slInited) return; _slInited=true; var r=_slRange('This Month'); _salesState.start=r.start; _salesState.end=r.end; _salesState.label=r.label; _slEnsureYears(_slRun); }
 function _slInr(r){ try{ return '₹'+Number(r||0).toLocaleString('en-IN'); }catch(e){ return '₹'+(r||0); } }
+function _slInrShort(r){ var n=Number(r||0); var a=Math.abs(n); var s=function(v,u){ var x=(v).toFixed(1).replace(/\.0$/,''); return '₹'+x+u; }; if(a>=1e7) return s(n/1e7,'Cr'); if(a>=1e5) return s(n/1e5,'L'); if(a>=1e3) return s(n/1e3,'K'); return '₹'+Math.round(n); }
 function _slQS(){ return 'start='+_salesState.start+'&end='+_salesState.end+'&currency='+encodeURIComponent(_salesState.currency||'INR'); }
 var _slCurPage=null;
 function _slRun(){ if(typeof _slCurPage==='function') _slCurPage(); }
@@ -22360,7 +22361,20 @@ function _slDateBarCss(){
     '@keyframes slShine{0%{background-position:-180% 0}60%,100%{background-position:180% 0}}'+
     '@keyframes slRise{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}'+
     '@keyframes slGrow{from{width:0}}'+
+    '@keyframes slBarGrow{from{transform:scaleY(0)}to{transform:scaleY(1)}}'+
+    '@keyframes slPop{from{opacity:0;transform:scale(.92)}to{opacity:1;transform:none}}'+
+    '@keyframes slFadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}'+
     '.sl-wrap{animation:slRise .35s cubic-bezier(.2,.8,.25,1)}'+
+    // premium bar-trend chart
+    '.sl-bc rect.bar{transform-box:fill-box;transform-origin:bottom;animation:slBarGrow .75s cubic-bezier(.2,.9,.25,1) both}'+
+    '.sl-bc .bl{cursor:default}.sl-bc .bl:hover rect.bar{filter:brightness(1.07)}'+
+    '.sl-bc .vlab{animation:slFadeUp .5s ease both}'+
+    '.sl-donut-svg{animation:slPop .55s cubic-bezier(.2,.8,.25,1)}'+
+    // premium sales card chrome (sales-only, no global impact)
+    '.sl-coll{border-radius:16px;box-shadow:0 1px 2px rgba(0,0,0,.03);transition:box-shadow .22s,transform .22s}'+
+    '.sl-coll:hover{box-shadow:0 12px 30px rgba(0,0,0,.08)}'+
+    '.sl-coll>.card-header h3{display:flex;align-items:center;gap:10px}'+
+    '.sl-coll>.card-header h3::before{content:"";width:4px;height:17px;border-radius:3px;background:linear-gradient(180deg,#e7c348,#9a7b16);display:inline-block;flex:none}'+
     '.sl-bar{display:flex;gap:12px;flex-wrap:wrap;align-items:center;margin-bottom:22px}'+
     '.sl-seg{display:inline-flex;gap:3px;background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e8e2d4);border-radius:16px;padding:5px;box-shadow:inset 0 1px 2px rgba(0,0,0,.04)}'+
     '.sl-pill{position:relative;display:inline-flex;align-items:center;gap:6px;border:none;cursor:pointer;font-size:.82rem;font-weight:700;padding:9px 15px;border-radius:11px;transition:all .18s cubic-bezier(.2,.8,.25,1);background:transparent;color:var(--text-muted,#8a7d5c);white-space:nowrap}'+
@@ -22404,6 +22418,27 @@ function _slDateBarCss(){
     '.sl-mini-tbl th{font-size:.7rem;letter-spacing:.02em}'+
     '.sl-mini-tbl .bn{white-space:normal;min-width:120px;line-height:1.35}'+
     '.sl-mini-tbl .num{text-align:right}'+
+    // premium Key Metrics tiles
+    '.sl-km{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));gap:12px}'+
+    '.sl-kmt{position:relative;border:1px solid var(--border,#e8e2d4);border-radius:13px;padding:14px 14px 13px;background:var(--surface-2,#fffdf8);overflow:hidden;animation:slFadeUp .5s ease both;transition:transform .2s,box-shadow .2s}'+
+    '.sl-kmt:hover{transform:translateY(-3px);box-shadow:0 12px 26px rgba(0,0,0,.09)}'+
+    '.sl-kmt .edge{position:absolute;left:0;top:0;bottom:0;width:3px}'+
+    '.sl-kmt .ic{display:inline-flex;align-items:center;justify-content:center;width:32px;height:32px;border-radius:9px;margin-bottom:9px}'+
+    '.sl-kmt .ic svg{width:16px;height:16px}'+
+    '.sl-kmt .kl{font-size:.7rem;color:var(--text-muted,#8a7d5c);text-transform:uppercase;letter-spacing:.04em}'+
+    '.sl-kmt .kv{font-size:1.22rem;font-weight:800;line-height:1.15;margin-top:2px;white-space:nowrap}'+
+    '.sl-kmt .ks{font-size:.74rem;color:var(--text-muted,#8a7d5c);margin-top:2px}'+
+    // premium Period Comparison
+    '.sl-pc-blk{flex:1;min-width:150px;border-radius:13px;padding:14px 16px;animation:slFadeUp .5s ease both}'+
+    '.sl-pc-blk .pt{font-size:.7rem;color:var(--text-muted,#8a7d5c);text-transform:uppercase;letter-spacing:.03em}'+
+    '.sl-pc-blk .pn{font-size:1.4rem;font-weight:800;white-space:nowrap;margin-top:3px}'+
+    '.sl-pcrow{display:flex;align-items:center;gap:10px;margin:7px 0}'+
+    '.sl-pcrow .pl{width:66px;font-size:.7rem;color:var(--text-muted,#8a7d5c);text-transform:uppercase}'+
+    '.sl-pcrow .pbar{flex:1;height:14px;border-radius:7px;background:var(--surface-2,#f1ece0);overflow:hidden}'+
+    '.sl-pcrow .pbar>i{display:block;height:100%;border-radius:7px;animation:slGrow .8s cubic-bezier(.2,.8,.25,1)}'+
+    '.sl-pcrow .pv{width:92px;text-align:right;font-weight:700;font-size:.82rem;white-space:nowrap}'+
+    '.sl-pc-arrow{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#e7c348,#9a7b16);color:#fff;flex:none;align-self:center}'+
+    '.sl-pc-arrow svg{width:16px;height:16px}'+
     // KPI cards (image-7 style: icon chip + big number + trend badge)
     '.sl-kpi{cursor:pointer;transition:all .2s cubic-bezier(.2,.8,.25,1);position:relative;overflow:visible;border:1px solid var(--border,#e8e2d4);border-radius:12px;min-width:0}'+
     '.sl-kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:12px 0 0 12px;background:linear-gradient(180deg,#e7c348,#9a7b16);opacity:0;transition:.2s}'+
@@ -22507,6 +22542,36 @@ function _slLineChart(daily){
   var labels=pts.map(function(p,i){ if(n>10 && i%2) return ''; return '<text x="'+p[0].toFixed(1)+'" y="'+(H-12)+'" font-size="10" fill="var(--text-muted)" text-anchor="middle">'+esc(p[2].date.slice(5))+'</text>'; }).join('');
   return '<svg viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto"><path d="'+area+' Z" fill="rgba(184,148,31,.12)"/><polyline points="'+line+'" fill="none" stroke="#b8941f" stroke-width="2.5"/>'+dots+labels+'</svg>';
 }
+// PREMIUM trend: gold gradient bars (<=40 pts, image-2 style with value labels) OR a gradient
+// area line for long ranges. Animated, gridlines, hover tooltips. Never breaks on big numbers.
+function _slTrendChart(daily){
+  if(!daily||!daily.length) return '<div class="empty-state"><p>No sales in this period.</p></div>';
+  var n=daily.length, W=760, H=250, padL=16, padR=16, padT=34, padB=34;
+  var innerW=W-padL-padR, innerH=H-padT-padB;
+  var max=Math.max.apply(null,daily.map(function(d){return d.paid||0;}))||1;
+  var grid=''; for(var g=0;g<=4;g++){ var gy=padT+innerH*g/4; grid+='<line x1="'+padL+'" y1="'+gy.toFixed(1)+'" x2="'+(W-padR)+'" y2="'+gy.toFixed(1)+'" stroke="var(--border,#e8e2d4)" stroke-width="1" stroke-dasharray="2 5"/>'; }
+  var defs='<defs><linearGradient id="slbarg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#eccb52"/><stop offset="1" stop-color="#b8941f"/></linearGradient><linearGradient id="slareag" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="rgba(201,162,39,.28)"/><stop offset="1" stop-color="rgba(201,162,39,0)"/></linearGradient></defs>';
+  if(n<=40){
+    var gap=innerW/n, bw=Math.min(44, gap*0.6);
+    var showLab=(n<=16);
+    var bars=daily.map(function(d,i){
+      var h=Math.max(2,(d.paid/max)*innerH), x=padL+gap*i+gap/2-bw/2, y=padT+innerH-h;
+      var rx=Math.min(7,bw/2), dly=(i*0.045).toFixed(2);
+      var lab=showLab?('<text class="vlab" x="'+(x+bw/2).toFixed(1)+'" y="'+(y-7).toFixed(1)+'" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text,#2a2416)" style="animation-delay:'+dly+'s">'+esc(_slInrShort(d.paid))+'</text>'):'';
+      var xl=(n<=16||i%Math.ceil(n/12)===0)?('<text x="'+(x+bw/2).toFixed(1)+'" y="'+(H-12)+'" text-anchor="middle" font-size="10" fill="var(--text-muted,#8a7d5c)">'+esc((d.date||'').slice(5))+'</text>'):'';
+      return '<g class="bl"><rect class="bar" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="'+rx+'" fill="url(#slbarg)" style="animation-delay:'+dly+'s"><title>'+esc(d.date)+' — '+_slInr(d.paid)+' ('+(d.orders||0)+' orders)</title></rect>'+lab+xl+'</g>';
+    }).join('');
+    return '<svg class="sl-bc" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+defs+grid+bars+'</svg>';
+  }
+  // long range -> premium gradient area line
+  var stepX=innerW/Math.max(1,n-1);
+  var pts=daily.map(function(d,i){ return [padL+i*stepX, padT+innerH-(d.paid/max)*innerH, d]; });
+  var line=pts.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1);}).join(' ');
+  var area='M'+padL.toFixed(1)+','+(padT+innerH).toFixed(1)+' L'+line.replace(/ /g,' L')+' L'+(padL+(n-1)*stepX).toFixed(1)+','+(padT+innerH).toFixed(1)+' Z';
+  var dots=pts.map(function(p,i){ return (i%Math.ceil(n/20)===0)?('<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.2" fill="#b8941f"><title>'+esc(p[2].date)+' — '+_slInr(p[2].paid)+'</title></circle>'):''; }).join('');
+  var xlabs=pts.map(function(p,i){ return (i%Math.ceil(n/10)===0)?('<text x="'+p[0].toFixed(1)+'" y="'+(H-12)+'" text-anchor="middle" font-size="10" fill="var(--text-muted,#8a7d5c)">'+esc((p[2].date||'').slice(5))+'</text>'):''; }).join('');
+  return '<svg class="sl-bc" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+defs+grid+'<path d="'+area+'" fill="url(#slareag)"/><polyline points="'+line+'" fill="none" stroke="#b8941f" stroke-width="2.5" stroke-linejoin="round"/>'+dots+xlabs+'</svg>';
+}
 function _slBars(batches){
   if(!batches||!batches.length) return '<div class="empty-state"><p>No batch sales in this period.</p></div>';
   var top=batches.slice(0,8); var max=Math.max.apply(null,top.map(function(b){return b.minor;}))||1;
@@ -22538,7 +22603,7 @@ function _slDonut(batches){
       '<span class="amt">'+_slInr(s.paid)+'</span>'+
       '<span class="pc">'+pct+'%</span></div>';
   }).join('');
-  return '<div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div style="position:relative;flex:none"><svg viewBox="0 0 180 180" width="170" height="170">'+arcs+'</svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none"><div style="font-size:.66rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">Total</div><div style="font-weight:800;font-size:1.02rem">'+_slInr(total)+'</div></div></div><div style="flex:1;min-width:190px">'+legend+'</div></div>';
+  return '<div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div style="position:relative;flex:none"><svg class="sl-donut-svg" viewBox="0 0 180 180" width="170" height="170">'+arcs+'</svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none"><div style="font-size:.66rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">Total</div><div style="font-weight:800;font-size:1.02rem">'+_slInr(total)+'</div></div></div><div style="flex:1;min-width:190px">'+legend+'</div></div>';
 }
 function _slBestLow(daily){ var d=(daily||[]).filter(function(x){return (x.minor||x.paid||0)>0;}); if(!d.length) return null; var best=d[0],low=d[0]; d.forEach(function(x){ if((x.paid||0)>(best.paid||0))best=x; if((x.paid||0)<(low.paid||0))low=x; }); return {best:best,low:low,avg:d.reduce(function(a,x){return a+(x.paid||0);},0)/d.length}; }
 // ============================================================================
@@ -22721,20 +22786,27 @@ async function loadSalesOverview(){
     // Period Comparison panel (matches mockup)
     var pcmp='';
     if(d.comparison_status==='ok'&&cmp){ var pu=(cmp.delta_minor>=0);
-      pcmp=_slCard('Period Comparison','<div style="display:flex;gap:14px;align-items:stretch;flex-wrap:wrap">'+
-        '<div style="flex:1;min-width:150px;background:var(--surface-2,#f7f3e9);border-radius:12px;padding:13px 15px"><div class="lbl" style="font-size:.72rem;color:var(--text-muted);text-transform:uppercase">Previous ('+esc(cmp.range?cmp.range.start:'')+' → '+esc(cmp.range?cmp.range.end:'')+')</div><div style="font-size:1.25rem;font-weight:800;white-space:nowrap;margin-top:3px">'+_slInr(cmp.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(cmp.orders||0)+' orders</div></div>'+
-        '<div style="display:flex;align-items:center;color:#9a7b16;font-size:1.3rem">→</div>'+
-        '<div style="flex:1;min-width:150px;background:'+(pu?'rgba(46,158,107,.08)':'rgba(193,68,58,.07)')+';border:1px solid '+(pu?'rgba(46,158,107,.3)':'rgba(193,68,58,.25)')+';border-radius:12px;padding:13px 15px"><div class="lbl" style="font-size:.72rem;color:var(--text-muted);text-transform:uppercase">Current ('+esc(_salesState.start||'')+' → '+esc(_salesState.end||'')+')</div><div style="font-size:1.25rem;font-weight:800;white-space:nowrap;margin-top:3px">'+_slInr(k.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(k.orders||0)+' orders</div></div>'+
-        '</div><div style="margin-top:12px"><span class="sl-badge '+(pu?'up':'down')+'" style="font-size:.86rem">'+(pu?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(pu?'+':'')+cmp.growth_pct+'%)'):'')+'</span></div>');
+      var _pmax=Math.max(cmp.total_minor||0,k.total_minor||0)||1;
+      var _pPrev=Math.round((cmp.total_minor||0)*100/_pmax), _pCur=Math.round((k.total_minor||0)*100/_pmax);
+      pcmp=_slCard('Period Comparison',
+        '<div style="display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:14px">'+
+          '<div class="sl-pc-blk" style="background:var(--surface-2,#f7f3e9)"><div class="pt">Previous</div><div style="font-size:.71rem;color:var(--text-muted)">'+esc(cmp.range?cmp.range.start:'')+' → '+esc(cmp.range?cmp.range.end:'')+'</div><div class="pn">'+_slInr(cmp.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(cmp.orders||0)+' orders</div></div>'+
+          '<div class="sl-pc-arrow">→</div>'+
+          '<div class="sl-pc-blk" style="background:'+(pu?'rgba(46,158,107,.09)':'rgba(193,68,58,.08)')+';border:1px solid '+(pu?'rgba(46,158,107,.3)':'rgba(193,68,58,.25)')+'"><div class="pt">Current</div><div style="font-size:.71rem;color:var(--text-muted)">'+esc(_salesState.start||'')+' → '+esc(_salesState.end||'')+'</div><div class="pn">'+_slInr(k.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(k.orders||0)+' orders</div></div>'+
+        '</div>'+
+        '<div class="sl-pcrow"><span class="pl">Previous</span><div class="pbar"><i style="width:'+_pPrev+'%;background:linear-gradient(90deg,#c9b88a,#8a7d5c)"></i></div><span class="pv">'+_slInr(cmp.total_paid)+'</span></div>'+
+        '<div class="sl-pcrow"><span class="pl">Current</span><div class="pbar"><i style="width:'+_pCur+'%;background:linear-gradient(90deg,#e7c348,#b8941f)"></i></div><span class="pv">'+_slInr(k.total_paid)+'</span></div>'+
+        '<div style="margin-top:12px"><span class="sl-badge '+(pu?'up':'down')+'" style="font-size:.88rem">'+(pu?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(pu?'+':'')+cmp.growth_pct+'%)'):'')+' vs previous</span></div>');
     }
-    // Key Metrics (best/lowest day, batches, rev per day)
+    // Key Metrics — premium stat tiles (icon chip + colored edge, animated)
     var bl=_slBestLow(d.daily); var km='';
-    if(bl){ var kmcell=function(lbl,v,s){ return '<div style="flex:1;min-width:120px;text-align:center;padding:10px"><div style="font-size:.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">'+lbl+'</div><div style="font-size:1.1rem;font-weight:800;margin-top:4px">'+v+'</div>'+(s?'<div style="font-size:.74rem;color:var(--text-muted)">'+s+'</div>':'')+'</div>'; };
-      km=_slCard('Key Metrics','<div style="display:flex;flex-wrap:wrap;divide">'+
-        kmcell('Best Day',esc((bl.best.date||'').slice(5)),_slInr(bl.best.paid))+
-        kmcell('Lowest Day',esc((bl.low.date||'').slice(5)),_slInr(bl.low.paid))+
-        kmcell('Batches',(k.batches_with_sales||0),'with sales')+
-        kmcell('Revenue / Day',_slInr(Math.round(bl.avg)),'avg')+'</div>'); }
+    if(bl){ var kmt=function(lbl,v,s,icn,col,tint,dly){ return '<div class="sl-kmt" style="animation-delay:'+dly+'s"><span class="edge" style="background:'+col+'"></span><span class="ic" style="background:'+tint+';color:'+col+'">'+ic(icn)+'</span><div class="kl">'+lbl+'</div><div class="kv">'+v+'</div>'+(s?'<div class="ks">'+s+'</div>':'')+'</div>'; };
+      km=_slCard('Key Metrics','<div class="sl-km">'+
+        kmt('Best Day',esc((bl.best.date||'').slice(5)),_slInr(bl.best.paid),'trophy','#2e9e6b','rgba(46,158,107,.14)','0')+
+        kmt('Lowest Day',esc((bl.low.date||'').slice(5)),_slInr(bl.low.paid),'calendar','#c1443a','rgba(193,68,58,.12)','.06')+
+        kmt('Batches',(k.batches_with_sales||0),'with sales','users','#8a6d1a','rgba(184,148,31,.15)','.12')+
+        kmt('Revenue / Day',_slInr(Math.round(bl.avg)),'avg','chart','#378add','rgba(55,138,221,.13)','.18')+
+        '</div>'); }
     // Daily Top Batch + Recent Imports from parallel fetches (best effort — panel skipped on error)
     var dtbCard='', impCard='';
     if(_slOvExtra){
@@ -22758,7 +22830,7 @@ async function loadSalesOverview(){
     if(impCard) panels.push(impCard);
     var grid=''; for(var _i=0;_i<panels.length;_i+=2){ grid+='<div class="grid-2" style="margin-top:18px">'+panels[_i]+(panels[_i+1]||'')+'</div>'; }
     el.innerHTML='<div class="sl-wrap">'+_slDateBar()+jump+kpis+
-      _slCard('Daily Paid Amount Trend',_slLineChart(d.daily))+grid+
+      _slCard('Daily Paid Amount Trend',_slTrendChart(d.daily))+grid+
       '<div style="font-size:.74rem;color:var(--text-muted);margin-top:14px">Paid Amount = source-reported amount (not gross/net revenue). Refund status not supplied in source.</div></div>';
   }catch(e){ el.innerHTML='<div class="sl-wrap">'+_slDateBar()+errHtml(e)+'</div>'; }
 }
