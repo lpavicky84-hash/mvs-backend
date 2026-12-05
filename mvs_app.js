@@ -22439,6 +22439,32 @@ function _slDateBarCss(){
     '.sl-pcrow .pv{width:92px;text-align:right;font-weight:700;font-size:.82rem;white-space:nowrap}'+
     '.sl-pc-arrow{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#e7c348,#9a7b16);color:#fff;flex:none;align-self:center}'+
     '.sl-pc-arrow svg{width:16px;height:16px}'+
+    // premium ranked batch list (medals + mini bars)
+    '.sl-rank-row{display:flex;align-items:center;gap:12px;padding:11px 10px;border-radius:12px;transition:.15s;cursor:pointer;animation:slFadeUp .45s ease both}'+
+    '.sl-rank-row:hover{background:rgba(184,148,31,.07)}'+
+    '.sl-rank-row+.sl-rank-row{border-top:1px solid var(--border,#eee5d3)}'+
+    '.sl-rk{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:.84rem;flex:none}'+
+    '.sl-rk.r1{background:linear-gradient(135deg,#f3d774,#c9a227);color:#5a4708}'+
+    '.sl-rk.r2{background:linear-gradient(135deg,#e6e6e6,#b7b7b7);color:#444}'+
+    '.sl-rk.r3{background:linear-gradient(135deg,#eab98f,#c98a5e);color:#5a3517}'+
+    '.sl-rk.rn{background:var(--surface-2,#f1ece0);color:#8a7d5c}'+
+    // premium daily-top-batch rows (trophy + date pill)
+    '.sl-day-row{display:flex;align-items:center;gap:12px;padding:11px 10px;border-radius:12px;transition:.15s;animation:slFadeUp .45s ease both}'+
+    '.sl-day-row:hover{background:rgba(184,148,31,.07)}'+
+    '.sl-day-row+.sl-day-row{border-top:1px solid var(--border,#eee5d3)}'+
+    '.sl-day-date{font-size:.76rem;font-weight:700;color:var(--text,#2a2416);background:var(--surface-2,#f1ece0);border-radius:8px;padding:4px 9px;white-space:nowrap;flex:none}'+
+    '.sl-day-tro{width:28px;height:28px;border-radius:8px;background:linear-gradient(135deg,#f3d774,#c9a227);color:#5a4708;display:flex;align-items:center;justify-content:center;flex:none}'+
+    '.sl-day-tro svg{width:15px;height:15px}'+
+    // premium insight cards
+    '.sl-ins{display:flex;gap:12px;align-items:flex-start;padding:13px 14px;border-radius:12px;margin-bottom:10px;border:1px solid var(--border,#e8e2d4);animation:slFadeUp .45s ease both}'+
+    '.sl-ins:last-child{margin-bottom:0}'+
+    '.sl-ins.ok{background:rgba(46,158,107,.06);border-color:rgba(46,158,107,.25)}'+
+    '.sl-ins.warn{background:rgba(193,68,58,.05);border-color:rgba(193,68,58,.22)}'+
+    '.sl-ins .ic{width:30px;height:30px;border-radius:9px;display:flex;align-items:center;justify-content:center;flex:none}'+
+    '.sl-ins .ic svg{width:16px;height:16px}'+
+    '.sl-ins.ok .ic{background:rgba(46,158,107,.15);color:#2e9e6b}'+
+    '.sl-ins.warn .ic{background:rgba(193,68,58,.13);color:#c1443a}'+
+    '.sl-ins .tx{font-size:.88rem;line-height:1.55}'+
     // KPI cards (image-7 style: icon chip + big number + trend badge)
     '.sl-kpi{cursor:pointer;transition:all .2s cubic-bezier(.2,.8,.25,1);position:relative;overflow:visible;border:1px solid var(--border,#e8e2d4);border-radius:12px;min-width:0}'+
     '.sl-kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:12px 0 0 12px;background:linear-gradient(180deg,#e7c348,#9a7b16);opacity:0;transition:.2s}'+
@@ -22606,6 +22632,30 @@ function _slDonut(batches){
   return '<div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div style="position:relative;flex:none"><svg class="sl-donut-svg" viewBox="0 0 180 180" width="170" height="170">'+arcs+'</svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none"><div style="font-size:.66rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">Total</div><div style="font-weight:800;font-size:1.02rem">'+_slInr(total)+'</div></div></div><div style="flex:1;min-width:190px">'+legend+'</div></div>';
 }
 function _slBestLow(daily){ var d=(daily||[]).filter(function(x){return (x.minor||x.paid||0)>0;}); if(!d.length) return null; var best=d[0],low=d[0]; d.forEach(function(x){ if((x.paid||0)>(best.paid||0))best=x; if((x.paid||0)<(low.paid||0))low=x; }); return {best:best,low:low,avg:d.reduce(function(a,x){return a+(x.paid||0);},0)/d.length}; }
+// premium ranked batch list (medals + mini revenue bars)
+function _slTopBatchList(batches){
+  var bs=(batches||[]).slice(0,5); if(!bs.length) return '<div class="empty-state"><p>No batch sales.</p></div>';
+  var mx=Math.max.apply(null,bs.map(function(b){return b.paid||0;}).concat([1]));
+  return bs.map(function(b,i){
+    var rk=(i===0?'r1':i===1?'r2':i===2?'r3':'rn'), pct=Math.round((b.paid||0)*100/mx);
+    return '<div class="sl-rank-row" style="animation-delay:'+(i*0.05)+'s" onclick="_slTxnByBatch(\''+esc((b.key||'')).replace(/\x27/g,'')+'\')">'+
+      '<span class="sl-rk '+rk+'">'+(i+1)+'</span>'+
+      '<div style="flex:1;min-width:0"><div style="font-weight:600;font-size:.88rem;line-height:1.3">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.68rem">(unmapped)</span>')+'</div><div class="sl-cbar" style="margin-top:6px;max-width:220px"><i style="width:'+pct+'%;background:linear-gradient(90deg,#e7c348,#b8941f)"></i></div></div>'+
+      '<div style="text-align:right;white-space:nowrap"><div style="font-weight:800">'+_slInr(b.paid)+'</div><div style="font-size:.73rem;color:var(--text-muted)">'+(b.share||0)+'% · '+(b.orders||0)+' orders</div></div></div>';
+  }).join('')+'<div style="margin-top:12px"><button class="btn btn-ghost btn-sm" onclick="aPage(\'sales_batches\',null)">'+ic('chart')+' View all batches</button></div>';
+}
+// premium daily-top-batch rows (date pill + trophy)
+function _slDailyTopList(days){
+  var ds=(days||[]).slice().reverse().slice(0,8); if(!ds.length) return '<div class="empty-state"><p>No sales in this period.</p></div>';
+  return ds.map(function(x,i){
+    return '<div class="sl-day-row" style="animation-delay:'+(i*0.05)+'s"><span class="sl-day-date">'+esc(x.date||'')+'</span><span class="sl-day-tro">'+ic('trophy')+'</span><span style="flex:1;min-width:0;font-weight:600;font-size:.86rem;line-height:1.3">'+esc(x.leading_batch||'—')+'</span><span style="font-weight:800;white-space:nowrap">'+_slInr(x.leading_batch_paid)+'</span></div>';
+  }).join('');
+}
+// premium insight cards (green ok / red warn, tinted)
+function _slInsightCards(insights){
+  var ins=(insights||[]); if(!ins.length) return '<p style="color:var(--text-muted)">No insights for this period.</p>';
+  return ins.map(function(it,i){ var warn=(it.severity==='warning'||it.severity==='critical'); return '<div class="sl-ins '+(warn?'warn':'ok')+'" style="animation-delay:'+(i*0.06)+'s"><span class="ic">'+ic(warn?'alert':'check')+'</span><span class="tx">'+esc(it.text)+'</span></div>'; }).join('');
+}
 // ============================================================================
 //  MULTI-BATCH COMPARISON — select any number of batches, compare in the SAME
 //  duration: ranking, growth %, kitne ki kami/badhotari, kahan mehnat karni hai.
@@ -22773,7 +22823,7 @@ async function loadSalesOverview(){
       card('Avg Paid',_slInr(k.avg_paid),'','target','Paid Amount ÷ Paid Orders')+
       card('Batches with Sales',(k.batches_with_sales||0),'','users','Distinct batches with qualifying sales in the selected period')+
       gKpi+'</div>';
-    var ins=(d.insights||[]).map(function(i){ var c=i.severity==='warning'?'#c1443a':(i.severity==='critical'?'#dc2626':'#8a6d1a'); return '<div style="display:flex;gap:9px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border)"><span style="color:'+c+';margin-top:1px">'+ic(i.severity==='info'?'check':'alert')+'</span><span style="font-size:.88rem;line-height:1.5">'+esc(i.text)+'</span></div>'; }).join('')||'<p style="color:var(--text-muted)">No insights for this period.</p>';
+    var ins=_slInsightCards(d.insights);
     // selected period khaali hai PAR data maujood hai (dusre dates pe) -> user ko wahan le jaao
     var jump='';
     if((k.orders||0)===0 && d.has_any_data && d.data_range && d.data_range.start){
@@ -22811,14 +22861,12 @@ async function loadSalesOverview(){
     var dtbCard='', impCard='';
     if(_slOvExtra){
       var days=(_slOvExtra.daily&&_slOvExtra.daily.days)||[];
-      var dtbRows=days.slice().reverse().slice(0,8).map(function(x){ return '<tr><td>'+esc(x.date)+'</td><td class="bn">'+ic('trophy')+' '+esc(x.leading_batch||'—')+'</td><td class="num" style="font-weight:700">'+_slInr(x.leading_batch_paid)+'</td></tr>'; }).join('');
-      dtbCard=_slCard('Daily Top Batch',(dtbRows?('<table class="data-table sl-mini-tbl"><thead><tr><th>Date</th><th>Top Batch</th><th class="num">Revenue</th></tr></thead><tbody>'+dtbRows+'</tbody></table>'):'<div class="empty-state"><p>No sales in this period.</p></div>'));
+      dtbCard=_slCard('Daily Top Batch',_slDailyTopList(days));
       var imps=(_slOvExtra.imports&&_slOvExtra.imports.imports)||[];
       var impRows=imps.slice(0,6).map(function(r){ return '<div onclick="aPage(\'sales_imports\',null)" style="display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer"><span class="sl-kic" style="margin:0;width:28px;height:28px">'+ic('clipboard')+'</span><span style="flex:1;min-width:0"><div style="font-weight:600;font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(r.filename||'sheet')+'</div><div style="font-size:.74rem;color:var(--text-muted)">'+esc(r.uploaded_at||'')+' · '+(r.imported_rows||0)+' rows</div></span><span class="sl-badge '+(r.status==='committed'||r.status==='completed'?'up':'flat')+'" style="font-size:.66rem">'+esc(r.status||'')+'</span></div>'; }).join('');
       impCard=_slCard('Recent Imports',(impRows||'<div class="empty-state"><p>No imports yet.</p></div>'));
     }
-    var topBatches=(d.batches||[]).slice(0,5).map(function(b,i){ return '<tr onclick="_slTxnByBatch(\''+esc((b.key||'')).replace(/\x27/g,'')+'\')" style="cursor:pointer"><td>'+(i+1)+'</td><td class="bn" style="font-weight:600">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.68rem">(unmapped)</span>')+'</td><td class="num">'+(b.orders||0)+'</td><td class="num" style="font-weight:700">'+_slInr(b.paid)+'</td><td class="num">'+(b.share||0)+'%</td></tr>'; }).join('');
-    var topCard=_slCard('Batch Performance (Top 5)',(topBatches?('<table class="data-table sl-mini-tbl"><thead><tr><th>#</th><th>Batch</th><th class="num">Orders</th><th class="num">Revenue</th><th class="num">Share</th></tr></thead><tbody>'+topBatches+'</tbody></table><div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="aPage(\'sales_batches\',null)">'+ic('chart')+' View all batches</button></div>'):'<div class="empty-state"><p>No batch sales.</p></div>'));
+    var topCard=_slCard('Batch Performance (Top 5)',_slTopBatchList(d.batches));
     // assemble panels in order, render exactly once each, 2 per row
     var panels=[];
     panels.push(_slCard('Revenue by Batch',_slDonut(d.batches),'<span class="chip">'+((d.batches||[]).length)+'</span>'));
