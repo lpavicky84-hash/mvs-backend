@@ -22290,6 +22290,7 @@ async function delAppReview(id,btn){
    ============================================================================ */
 var _salesState={start:'',end:'',label:'This Month',currency:'INR',compare:'prev',year:null};
 var _slInited=false;              // v: flag-based init so All Time (empty range) survives
+var _slOvExtra=null;              // overview side-panels data (daily + imports), fetched in parallel
 function _slPad(n){ return (n<10?'0':'')+n; }
 function _slFmt(d){ return d.getFullYear()+'-'+_slPad(d.getMonth()+1)+'-'+_slPad(d.getDate()); }
 function _slRange(label){
@@ -22298,6 +22299,7 @@ function _slRange(label){
   else if(label==='Yesterday'){ s.setDate(s.getDate()-1); e.setDate(e.getDate()-1); }
   else if(label==='This Week'){ var dow=(now.getDay()+6)%7; s.setDate(now.getDate()-dow); }
   else if(label==='This Month'){ s=new Date(now.getFullYear(),now.getMonth(),1); e=new Date(now.getFullYear(),now.getMonth()+1,0); }
+  else if(label==='This Quarter'){ var q=Math.floor(now.getMonth()/3); s=new Date(now.getFullYear(),q*3,1); e=new Date(now.getFullYear(),q*3+3,0); }
   else if(label==='This Year'){ s=new Date(now.getFullYear(),0,1); e=new Date(now.getFullYear(),11,31); }
   else if(label==='Last Year'){ s=new Date(now.getFullYear()-1,0,1); e=new Date(now.getFullYear()-1,11,31); }
   else if(label==='All Time'){ return {start:'',end:'',label:'All Time'}; }
@@ -22329,6 +22331,28 @@ var _slBatchPage=1, _slDailyPage=1;
 function _slBatchGo(p){ _slBatchPage=p; loadSalesBatches(); }
 function _slDailyGo(p){ _slDailyPage=p; loadSalesDaily(); }
 function _slPager(page,pages,fn){ if((pages||1)<=1) return ''; return '<div class="sl-pager">'+(page>1?'<button class="btn btn-ghost btn-sm" onclick="'+fn+'('+(page-1)+')">'+ic('back')+' Prev</button>':'')+'<span>Page '+page+' / '+pages+'</span>'+(page<pages?'<button class="btn btn-ghost btn-sm" onclick="'+fn+'('+(page+1)+')">Next</button>':'')+'</div>'; }
+// CSV export — honours current date filter, auth'd fetch -> blob download (no PII, formula-safe)
+async function _slDownloadCsv(kind){
+  try{
+    toast('Export ban raha hai…');
+    var res=await fetch(API+'/api/admin/sales/export?kind='+encodeURIComponent(kind)+'&'+_slQS(),{headers:{Authorization:'Bearer '+TOKEN}});
+    if(!res.ok) throw new Error('Export failed ('+res.status+')');
+    var blob=await res.blob();
+    var cd=res.headers.get('Content-Disposition')||''; var m=cd.match(/filename="?([^"]+)"?/);
+    var fn=(m&&m[1])||('mvs_sales_'+kind+'.csv');
+    var url=URL.createObjectURL(blob); var a=document.createElement('a'); a.href=url; a.download=fn; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(url); },2000);
+    closeModal();
+  }catch(e){ toast((e&&e.message)||'Export failed',true); }
+}
+function _slExportMenu(){
+  var opt=function(kind,label,desc,icn){ return '<div class="sl-pick" onclick="_slDownloadCsv(\''+kind+'\')"><span class="sl-kic" style="margin:0">'+ic(icn)+'</span><span style="flex:1;min-width:0"><div style="font-weight:700">'+label+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+desc+'</div></span>'+ic('download')+'</div>'; };
+  var body='<div style="font-size:.84rem;color:var(--text-muted);margin-bottom:12px">Current filter (<b style="color:var(--text)">'+esc(_salesState.label||'')+'</b>) ke hisaab se CSV download hoga — formula-injection safe, koi student PII nahi.</div>'+
+    opt('overview','Overview summary','KPIs — paid amount, orders, invoices, avg, batches','clipboard')+
+    opt('batches','Batch performance','Rank, orders, revenue, share per batch','chart')+
+    opt('daily','Daily sales','Date-wise paid amount &amp; orders','calendar')+
+    opt('transactions','Transactions','Date, invoice, batch, amount, status','clipboard');
+  showModal('Export — '+(_salesState.label||'current period'),body,'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+}
 function _slDateBarCss(){
   if(document.getElementById('sl-bar-css')) return;
   var s=document.createElement('style'); s.id='sl-bar-css';
@@ -22357,16 +22381,29 @@ function _slDateBarCss(){
     '.sl-up:hover{transform:translateY(-2px);box-shadow:0 10px 24px rgba(184,148,31,.55)}'+
     '.sl-cmp{display:inline-flex;align-items:center;gap:8px;border:1.5px solid rgba(184,148,31,.45);cursor:pointer;font-size:.84rem;font-weight:800;padding:10px 16px;border-radius:13px;background:var(--surface,#fff);color:#8a6d1a;transition:.18s}'+
     '.sl-cmp:hover{background:rgba(184,148,31,.1);transform:translateY(-1px);box-shadow:0 6px 16px rgba(184,148,31,.2)}'+
+    '.sl-gro{display:inline-flex;align-items:center;gap:8px;border:none;cursor:pointer;font-size:.84rem;font-weight:800;padding:10px 16px;border-radius:13px;color:#fff;background:linear-gradient(135deg,#3fcf8e,#1d9e75 55%,#0f6e56);box-shadow:0 6px 16px rgba(29,158,117,.4);transition:.18s}'+
+    '.sl-gro:hover{transform:translateY(-2px);box-shadow:0 10px 22px rgba(29,158,117,.5)}'+
+    '.sl-gro svg{width:16px;height:16px}'+
+    // premium dropdown used inside modals (compare / growth period picker)
+    '.sl-mdsel{border:1px solid rgba(184,148,31,.4);background:linear-gradient(135deg,rgba(201,162,39,.12),rgba(154,123,22,.08));border-radius:11px;padding:9px 13px;font-size:.84rem;font-weight:700;color:#8a6d1a;cursor:pointer;outline:none;transition:.15s}'+
+    '.sl-mdsel:hover{border-color:rgba(184,148,31,.7)}'+
+    '.sl-yoy{display:flex;flex-wrap:wrap;gap:14px;align-items:stretch;margin-bottom:18px}'+
+    '.sl-yoy>div{flex:1;min-width:140px;background:var(--surface-2,#f7f3e9);border:1px solid var(--border,#e8e2d4);border-radius:13px;padding:14px 16px}'+
+    '.sl-yoy .lbl{font-size:.72rem;color:var(--text-muted,#8a7d5c);text-transform:uppercase;letter-spacing:.04em}'+
+    '.sl-yoy .big{font-size:1.5rem;font-weight:800;margin-top:4px;white-space:nowrap}'+
     // KPI cards (image-7 style: icon chip + big number + trend badge)
-    '.sl-kpi{cursor:pointer;transition:all .2s cubic-bezier(.2,.8,.25,1);position:relative;overflow:hidden;border:1px solid var(--border,#e8e2d4)}'+
-    '.sl-kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:linear-gradient(180deg,#e7c348,#9a7b16);opacity:0;transition:.2s}'+
+    '.sl-kpi{cursor:pointer;transition:all .2s cubic-bezier(.2,.8,.25,1);position:relative;overflow:visible;border:1px solid var(--border,#e8e2d4);border-radius:12px;min-width:0}'+
+    '.sl-kpi::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;border-radius:12px 0 0 12px;background:linear-gradient(180deg,#e7c348,#9a7b16);opacity:0;transition:.2s}'+
     '.sl-kpi:hover{transform:translateY(-4px);box-shadow:0 16px 34px rgba(0,0,0,.13);border-color:rgba(184,148,31,.5)}'+
     '.sl-kpi:hover::before{opacity:1}'+
+    '.sl-kpi .count-num{white-space:nowrap;font-variant-numeric:tabular-nums;letter-spacing:-.01em;line-height:1.15}'+   // never break a big number across lines
+    '.sl-knum-lg{font-size:1.5rem}.sl-knum-md{font-size:1.25rem}.sl-knum-sm{font-size:1.02rem}'+                          // auto-shrink by digit count
     '.sl-kic{display:inline-flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:linear-gradient(135deg,rgba(201,162,39,.18),rgba(154,123,22,.12));color:#9a7b16;margin-bottom:8px}'+
     '.sl-kic svg{width:17px;height:17px}'+
-    '.sl-badge{display:inline-flex;align-items:center;gap:5px;font-size:.73rem;font-weight:700;line-height:1;padding:6px 11px;border-radius:20px;white-space:nowrap;max-width:100%}'+
+    '.sl-badge{display:inline-flex;align-items:center;gap:5px;font-size:.71rem;font-weight:700;line-height:1;padding:6px 10px;border-radius:20px;white-space:nowrap;max-width:100%}'+
     '.sl-badge.up{background:rgba(46,158,107,.14);color:#2e9e6b}.sl-badge.down{background:rgba(193,68,58,.13);color:#c1443a}.sl-badge.flat{background:rgba(138,125,92,.14);color:#8a7d5c}'+
     '.sl-sub{margin-top:9px;min-height:1px}'+                 // holds the trend badge on its own line, left-aligned
+    '.sl-subnote{font-size:.72rem;color:var(--text-muted,#8a7d5c);margin-top:5px;line-height:1.3;font-weight:600}'+
     // collapsible card
     '.sl-coll .card-header{cursor:pointer;user-select:none}'+
     '.sl-coll .card-header .sl-chev{transition:transform .2s;color:var(--text-muted)}'+
@@ -22385,7 +22422,7 @@ function _slDateBarCss(){
 }
 function _slDateBar(){
   _slDateBarCss();
-  var ranges=[['Today','clock'],['Yesterday','clock'],['This Week','calendar'],['This Month','calendar'],['All Time','chart']];
+  var ranges=[['Today','clock'],['Yesterday','clock'],['This Week','calendar'],['This Month','calendar'],['This Quarter','calendar'],['All Time','chart']];
   var pills=ranges.map(function(r){ var on=(_salesState.label===r[0]); return '<button class="sl-pill'+(on?' on':'')+'" onclick="_slSetRange(\''+r[0]+'\')">'+ic(r[1])+'<span>'+r[0]+'</span></button>'; }).join('');
   // Year dropdown — years that actually have data (falls back to current & last year until loaded)
   var now=new Date(), yrs=(window._slYears&&window._slYears.length)?window._slYears.slice():[now.getFullYear(),now.getFullYear()-1];
@@ -22403,8 +22440,10 @@ function _slDateBar(){
       '<button class="sl-mini" onclick="_slApplyCustom()">Apply</button></div>'+
     '<select class="sl-sel" onchange="_slSetCompare(this.value)"><option value="prev"'+(cmp==='prev'?' selected':'')+'>vs Previous period</option><option value="none"'+(cmp==='none'?' selected':'')+'>No comparison</option></select>'+
     '<span style="flex:1"></span>'+
+    '<button class="sl-gro" onclick="_slGrowthOpen()">'+ic('chart')+' Growth</button>'+
     '<button class="sl-cmp" onclick="_slCompareOpen()">'+ic('target')+' Compare Batches</button>'+
-    '<button class="sl-up" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>';
+    '<button class="sl-up" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button>'+
+    '<button class="sl-cmp" onclick="_slExportMenu()">'+ic('download')+' Export</button></div>';
 }
 // ---- Focus / comparison modal (KPI click) — "kahan mehnat karni hai" ----
 async function _slFocusModal(){
@@ -22465,19 +22504,44 @@ function _slBars(batches){
       '<div class="sl-cbar"><i style="width:'+pct+'%;background:linear-gradient(90deg,#e7c348,#b8941f)"></i></div></div>';
   }).join('')+'</div>';
 }
+// Donut (Revenue by Batch) — SVG, top 6 + Others, with legend. Click legend -> batch txns.
+var _SL_DONUT_COL=['#c9a227','#378add','#1d9e75','#d85a30','#7f77dd','#d4537e','#8a7d5c'];
+function _slDonut(batches){
+  var bs=(batches||[]).slice(); if(!bs.length) return '<div class="empty-state"><p>No batch sales in this period.</p></div>';
+  var total=bs.reduce(function(a,b){return a+(b.paid||0);},0)||1;
+  var top=bs.slice(0,6), rest=bs.slice(6);
+  var restPaid=rest.reduce(function(a,b){return a+(b.paid||0);},0);
+  var segs=top.map(function(b){return {name:b.name,paid:b.paid,key:b.key};});
+  if(restPaid>0) segs.push({name:'Others ('+rest.length+')',paid:restPaid,key:''});
+  var R=70,C=2*Math.PI*R,cx=90,cy=90,off=0;
+  var arcs=segs.map(function(s,i){ var len=(s.paid/total)*C; var dash=len+' '+(C-len); var a='<circle cx="'+cx+'" cy="'+cy+'" r="'+R+'" fill="none" stroke="'+_SL_DONUT_COL[i%_SL_DONUT_COL.length]+'" stroke-width="22" stroke-dasharray="'+dash+'" stroke-dashoffset="'+(-off)+'" transform="rotate(-90 '+cx+' '+cy+')"/>'; off+=len; return a; }).join('');
+  var legend=segs.map(function(s,i){ var pct=Math.round(s.paid*1000/total)/10; var click=s.key?(' onclick="_slTxnByBatch(\''+esc((s.key||'')).replace(/\x27/g,'')+'\')" style="cursor:pointer"'):''; return '<div'+click+' style="display:flex;align-items:center;gap:8px;margin-bottom:7px'+(s.key?';cursor:pointer':'')+'"><span style="width:11px;height:11px;border-radius:3px;background:'+_SL_DONUT_COL[i%_SL_DONUT_COL.length]+';flex:none"></span><span style="flex:1;min-width:0;font-size:.84rem">'+esc(s.name)+'</span><span style="font-size:.8rem;color:var(--text-muted)">'+_slInr(s.paid)+'</span><span style="font-size:.82rem;font-weight:700;width:48px;text-align:right">'+pct+'%</span></div>'; }).join('');
+  return '<div style="display:flex;gap:20px;align-items:center;flex-wrap:wrap"><div style="position:relative;flex:none"><svg viewBox="0 0 180 180" width="170" height="170">'+arcs+'</svg><div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;pointer-events:none"><div style="font-size:.66rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">Total</div><div style="font-weight:800;font-size:1.02rem">'+_slInr(total)+'</div></div></div><div style="flex:1;min-width:190px">'+legend+'</div></div>';
+}
+function _slBestLow(daily){ var d=(daily||[]).filter(function(x){return (x.minor||x.paid||0)>0;}); if(!d.length) return null; var best=d[0],low=d[0]; d.forEach(function(x){ if((x.paid||0)>(best.paid||0))best=x; if((x.paid||0)<(low.paid||0))low=x; }); return {best:best,low:low,avg:d.reduce(function(a,x){return a+(x.paid||0);},0)/d.length}; }
 // ============================================================================
 //  MULTI-BATCH COMPARISON — select any number of batches, compare in the SAME
 //  duration: ranking, growth %, kitne ki kami/badhotari, kahan mehnat karni hai.
 //  No limit on how many batches. Pure frontend over /batches (already has prev-period).
 // ============================================================================
-var _slCmp={sel:{},batches:[],total:0};
+var _slCmp={sel:{},batches:[],total:0,label:'This Month',start:'',end:''};
+// period choices shared by Compare + Growth dropdowns
+var _SL_PERIODS=['Today','Yesterday','This Week','This Month','This Quarter','This Year','Last Year','All Time','Custom'];
+function _slPeriodRange(label){ if(label==='Custom'){ return {start:_salesState.start,end:_salesState.end,label:'Custom'}; } return _slRange(label); }
+function _slPeriodSelect(cur,onchange){ return '<select class="sl-mdsel" onchange="'+onchange+'(this.value)">'+_SL_PERIODS.map(function(p){ return '<option value="'+p+'"'+(cur===p?' selected':'')+'>'+p+'</option>'; }).join('')+'</select>'; }
 async function _slCompareOpen(){
+  _slInit();
+  // seed the compare period from whatever the date bar currently shows
+  _slCmp.label=_salesState.label||'This Month'; _slCmp.start=_salesState.start; _slCmp.end=_salesState.end;
+  _slCompareFetch();
+}
+function _slCmpQS(){ return 'start='+(_slCmp.start||'')+'&end='+(_slCmp.end||'')+'&currency='+encodeURIComponent(_salesState.currency||'INR'); }
+async function _slCompareSetPeriod(label){ var r=_slPeriodRange(label); _slCmp.label=label; _slCmp.start=r.start; _slCmp.end=r.end; _slCompareFetch(); }
+async function _slCompareFetch(){
   showModal('Compare Batches','<div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
   try{
-    _slInit();
-    var d=await api('/api/admin/sales/batches?'+_slQS());
+    var d=await api('/api/admin/sales/batches?'+_slCmpQS());
     _slCmp.batches=d.batches||[]; _slCmp.total=d.total_paid||0;
-    if(!_slCmp.batches.length){ showModal('Compare Batches','<div class="empty-state"><p>No batch sales in this period. Pehle ek period chuno jisme data ho.</p></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>'); return; }
     _slCompareRenderPick();
   }catch(e){ showModal('Compare Batches',errHtml(e),'<button class="btn btn-ghost" onclick="closeModal()">Close</button>'); }
 }
@@ -22487,9 +22551,11 @@ function _slCompareRenderPick(){
     return '<label class="sl-pick'+(on?' sel':'')+'" onclick="return _slCompareToggle(\''+esc((b.key||'')).replace(/\x27/g,'')+'\',event)"><input type="checkbox"'+(on?' checked':'')+' tabindex="-1"><span style="flex:1;min-width:0"><span style="font-weight:700">'+esc(b.name)+'</span>'+(b.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</span><span style="font-weight:700;white-space:nowrap">'+_slInr(b.paid)+' <span style="color:var(--text-muted);font-weight:500">· '+(b.orders||0)+'</span></span></label>';
   }).join('');
   var nSel=Object.keys(_slCmp.sel).length;
-  var head='<div style="font-size:.86rem;color:var(--text-muted);margin-bottom:12px">Period <b style="color:var(--text)">'+esc(_salesState.start||'all')+'</b> → <b style="color:var(--text)">'+esc(_salesState.end||'now')+'</b> · jitne chaaho batches chuno, koi limit nahi.</div>'+
-    '<div style="display:flex;gap:8px;margin-bottom:12px"><button class="btn btn-ghost btn-sm" onclick="_slCompareAll(1)">Select all</button><button class="btn btn-ghost btn-sm" onclick="_slCompareAll(0)">Clear</button><span style="flex:1"></span><span class="chip" id="sl-cmp-n">'+nSel+' selected</span></div>';
-  showModal('Compare Batches',head+'<div style="max-height:52vh;overflow:auto">'+list+'</div>',
+  var periodBar='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:12px"><span style="font-size:.82rem;color:var(--text-muted);font-weight:700">Timeframe:</span>'+_slPeriodSelect(_slCmp.label,'_slCompareSetPeriod')+'<span style="font-size:.8rem;color:var(--text-muted)">'+esc(_slCmp.start||'all')+' → '+esc(_slCmp.end||'now')+'</span></div>';
+  var tip='<div style="font-size:.84rem;color:var(--text-muted);margin-bottom:12px">Jitne chaaho batches chuno (koi limit nahi) — 2026 vs 2027 batch bhi. Phir dekho kaun aage, kaun pichhe.</div>';
+  if(!_slCmp.batches.length){ showModal('Compare Batches',periodBar+'<div class="empty-state"><p>Is timeframe mein koi batch sale nahi. Upar se doosra period chuno.</p></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>'); return; }
+  var ctrls='<div style="display:flex;gap:8px;margin-bottom:12px"><button class="btn btn-ghost btn-sm" onclick="_slCompareAll(1)">Select all</button><button class="btn btn-ghost btn-sm" onclick="_slCompareAll(0)">Clear</button><span style="flex:1"></span><span class="chip" id="sl-cmp-n">'+nSel+' selected</span></div>';
+  showModal('Compare Batches',periodBar+tip+ctrls+'<div style="max-height:46vh;overflow:auto">'+list+'</div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="sl-cmp-go" onclick="_slCompareRun()"'+(nSel<2?' disabled':'')+'>'+ic('target')+' Compare ('+nSel+')</button>');
 }
 function _slCompareToggle(key,ev){ if(ev){ ev.preventDefault(); } if(_slCmp.sel[key]) delete _slCmp.sel[key]; else _slCmp.sel[key]=1; _slCompareRenderPick(); return false; }
@@ -22536,29 +22602,90 @@ function _slCompareRun(){
     '<span style="flex:1"></span>'+
     '<div style="text-align:right"><div style="font-size:.72rem;color:var(--text-muted)">Prev total</div><div style="font-weight:700">'+_slInr(selPrev)+'</div></div></div>';
   var nob=hasCmp?'':'<div style="background:rgba(184,148,31,.1);border:1px solid rgba(184,148,31,.35);border-radius:10px;padding:11px 14px;font-size:.85rem;margin-bottom:14px">'+ic('alert')+' Growth/kami dikhane ke liye pichle period ka data chahiye. Ek earlier-period sheet upload karo.</div>';
-  var body='<div style="font-size:.84rem;color:var(--text-muted);margin-bottom:12px">Period <b style="color:var(--text)">'+esc(_salesState.start||'all')+'</b> → <b style="color:var(--text)">'+esc(_salesState.end||'now')+'</b> · same duration comparison</div>'+
-    summary+nob+
+  // head-to-head verdict when exactly 2 batches selected (e.g. 2026 vs 2027 batch)
+  var h2h='';
+  if(sel.length===2){
+    var A=sel[0],B=sel[1]; var diff=(A.paid||0)-(B.paid||0); var hp=(B.paid>0)?Math.round(diff*1000/B.paid)/10:null;
+    h2h='<div style="background:linear-gradient(135deg,rgba(201,162,39,.12),rgba(154,123,22,.06));border:1px solid rgba(184,148,31,.4);border-radius:13px;padding:14px 16px;margin-bottom:16px">'+
+      '<div style="font-weight:800;font-size:.78rem;text-transform:uppercase;letter-spacing:.04em;color:#8a6d1a;margin-bottom:6px">'+ic('target')+' Head to head</div>'+
+      '<div style="font-size:.95rem;line-height:1.6"><b>'+esc(A.name)+'</b> is <b style="color:#2e9e6b">'+_slInr(Math.abs(diff))+'</b>'+(hp!=null?(' ('+(hp>=0?'+':'')+hp+'%)'):'')+' '+(diff>=0?'aage':'pichhe')+' vs <b>'+esc(B.name)+'</b> is period mein.</div></div>';
+  }
+  var body='<div style="font-size:.84rem;color:var(--text-muted);margin-bottom:12px">Timeframe <b style="color:var(--text)">'+esc(_slCmp.label||'')+'</b> · <b style="color:var(--text)">'+esc(_slCmp.start||'all')+'</b> → <b style="color:var(--text)">'+esc(_slCmp.end||'now')+'</b></div>'+
+    h2h+summary+nob+
     '<div style="font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted);margin-bottom:4px">Ranking &amp; growth</div>'+bars+focus+win;
   showModal('Batch Comparison ('+sel.length+')',body,'<button class="btn btn-ghost" onclick="_slCompareRenderPick()">'+ic('back')+' Change selection</button><button class="btn btn-primary" onclick="closeModal()">Done</button>');
+}
+// ============================================================================
+//  GROWTH — year-over-year: this period vs the SAME period one year ago, per batch.
+//  "aaj vs pichle saal aaj" with a premium period dropdown.
+// ============================================================================
+var _slGro={label:'This Month',start:'',end:''};
+function _slGrowthOpen(){
+  _slInit();
+  _slGro.label=(_salesState.label && _salesState.label!=='All Time' && _salesState.label!=='Custom')?_salesState.label:'This Month';
+  var r=_slPeriodRange(_slGro.label); _slGro.start=r.start; _slGro.end=r.end;
+  _slGrowthRun();
+}
+function _slGrowthSetPeriod(label){ if(label==='All Time'){ toast('Growth ke liye ek fixed period chuno (All Time nahi)',true); _slGrowthRun(); return; } var r=_slPeriodRange(label); _slGro.label=label; _slGro.start=r.start; _slGro.end=r.end; _slGrowthRun(); }
+async function _slGrowthRun(){
+  var dd=_slPeriodSelect(_slGro.label,'_slGrowthSetPeriod');
+  showModal('Growth — year over year','<div style="margin-bottom:12px">'+dd+'</div><div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  try{
+    var d=await api('/api/admin/sales/growth?start='+(_slGro.start||'')+'&end='+(_slGro.end||'')+'&currency='+encodeURIComponent(_salesState.currency||'INR'));
+    var cur=d.current||{}, ly=d.last_year||{}, up=(d.delta_minor>=0);
+    var gbadge=(d.growth_pct==null)?'<span class="sl-badge flat">no last-year data</span>':('<span class="sl-badge '+(up?'up':'down')+'" style="font-size:.9rem">'+(up?'▲':'▼')+' '+(d.growth_pct>=0?'+':'')+d.growth_pct+'%</span>');
+    var curYr=(cur.range&&cur.range.start)?cur.range.start.slice(0,4):'';
+    var periodBar='<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:14px"><span style="font-size:.82rem;color:var(--text-muted);font-weight:700">Period:</span>'+dd+'<span style="font-size:.8rem;color:var(--text-muted)">'+esc(cur.range?cur.range.start:'')+' → '+esc(cur.range?cur.range.end:'')+'</span></div>';
+    var yoy='<div class="sl-yoy">'+
+      '<div><div class="lbl">This period'+(curYr?(' ('+curYr+')'):'')+'</div><div class="big">'+_slInr(cur.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted);margin-top:3px">'+(cur.orders||0)+' orders · '+(cur.batches_with_sales||0)+' batches</div></div>'+
+      '<div><div class="lbl">Same period last year</div><div class="big">'+_slInr(ly.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted);margin-top:3px">'+esc(ly.range?ly.range.start:'')+' → '+esc(ly.range?ly.range.end:'')+'</div></div>'+
+      '<div style="display:flex;flex-direction:column;justify-content:center"><div class="lbl">Growth</div><div style="margin-top:6px">'+gbadge+'</div><div style="font-size:.78rem;color:var(--text-muted);margin-top:5px">'+(up?'+':'−')+_slInr(Math.abs(d.delta_paid))+' vs last year</div></div></div>';
+    var note=ly.has_data?'':'<div style="background:rgba(184,148,31,.1);border:1px solid rgba(184,148,31,.35);border-radius:10px;padding:11px 14px;font-size:.85rem;margin-bottom:14px">'+ic('alert')+' Pichle saal is period ka data nahi hai. '+esc(ly.range?ly.range.start:'')+' wali sheet upload karoge to exact growth dikhega.</div>';
+    var bs=d.batches||[]; var mx=Math.max.apply(null,bs.map(function(b){return Math.max(b.minor||0,b.ly_minor||0);}).concat([1]));
+    var rows=bs.slice(0,40).map(function(b){
+      var tag=b.is_new?' <span class="sl-badge up" style="font-size:.64rem;padding:3px 7px">NEW</span>':(b.is_lost?' <span class="sl-badge down" style="font-size:.64rem;padding:3px 7px">LOST</span>':'');
+      var g=(b.growth_pct==null)?(b.is_new?'<span class="sl-badge up">new</span>':'<span class="sl-badge flat">—</span>'):('<span class="sl-badge '+(b.growth_pct>=0?'up':'down')+'">'+(b.growth_pct>=0?'▲':'▼')+' '+(b.growth_pct>=0?'+':'')+b.growth_pct+'%</span>');
+      var pc=Math.round((b.minor||0)*100/mx), pl=Math.round((b.ly_minor||0)*100/mx);
+      return '<div style="padding:11px 0;border-bottom:1px solid var(--border)">'+
+        '<div style="display:flex;justify-content:space-between;gap:10px;margin-bottom:6px"><span style="min-width:0"><b>'+esc(b.name)+'</b>'+tag+'</span><span style="white-space:nowrap">'+g+'</span></div>'+
+        '<div style="display:flex;align-items:center;gap:8px;margin-bottom:3px"><span style="font-size:.7rem;color:var(--text-muted);width:58px">This yr</span><div class="sl-cbar" style="flex:1"><i style="width:'+pc+'%;background:linear-gradient(90deg,#e7c348,#b8941f)"></i></div><span style="font-size:.78rem;font-weight:700;width:96px;text-align:right">'+_slInr(b.paid)+'</span></div>'+
+        '<div style="display:flex;align-items:center;gap:8px"><span style="font-size:.7rem;color:var(--text-muted);width:58px">Last yr</span><div class="sl-cbar" style="flex:1"><i style="width:'+pl+'%;background:linear-gradient(90deg,#c9b88a,#8a7d5c)"></i></div><span style="font-size:.78rem;color:var(--text-muted);width:96px;text-align:right">'+_slInr(b.ly_paid)+'</span></div></div>';
+    }).join('');
+    var body=periodBar+note+yoy+'<div style="font-weight:800;font-size:.8rem;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted);margin:6px 0 4px">Batches sold · this year vs last year</div>'+(bs.length?rows:'<div class="empty-state"><p>Is period mein koi sale nahi.</p></div>');
+    showModal('Growth — year over year',body,'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  }catch(e){ showModal('Growth — year over year',errHtml(e),'<button class="btn btn-ghost" onclick="closeModal()">Close</button>'); }
 }
 // ---- Overview ----
 async function loadSalesOverview(){
   _slInit(); _slCurPage=loadSalesOverview;
   var el=document.getElementById('a-sales_overview-content'); if(!el) return;
   el.innerHTML=_slDateBar()+'<div class="spinner"></div>';
+  _slOvExtra=null;
   try{
-    var d=await api('/api/admin/sales/overview?'+_slQS()+'&compare='+_salesState.compare);
+    var _qs=_slQS();
+    var _res=await Promise.all([
+      api('/api/admin/sales/overview?'+_qs+'&compare='+_salesState.compare),
+      api('/api/admin/sales/daily?'+_qs).catch(function(){return null;}),
+      api('/api/admin/sales/imports').catch(function(){return null;})
+    ]);
+    var d=_res[0]; _slOvExtra={daily:_res[1],imports:_res[2]};
     var k=d.kpis||{};
     var cmp=d.comparison, cmpTxt='';
-    if(d.comparison_status==='ok' && cmp){ var up=(cmp.delta_minor>=0); cmpTxt='<span class="sl-badge '+(up?'up':'down')+'">'+(up?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(up?'+':'')+cmp.growth_pct+'%)'):'')+'</span>'; }
+    if(d.comparison_status==='ok' && cmp){ var up=(cmp.delta_minor>=0); var pc=(cmp.growth_pct!=null)?((up?'+':'')+cmp.growth_pct+'%'):'—'; cmpTxt='<span class="sl-badge '+(up?'up':'down')+'">'+(up?'▲':'▼')+' '+pc+'</span><div class="sl-subnote">'+(up?'+':'−')+_slInr(Math.abs(cmp.delta_paid))+' vs last period</div>'; }
     else if(d.comparison_status==='no_baseline'){ cmpTxt='<span class="sl-badge flat">No baseline</span>'; }
-    function card(lbl,val,sub,icn){ return '<div class="count-card sl-kpi" onclick="_slFocusModal()" title="Click for full comparison &amp; where to focus"><div class="sl-kic">'+ic(icn||'chart')+'</div><div class="count-num" style="font-size:1.6rem">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div class="sl-sub">'+sub+'</div>':'')+'</div>'; }
+    // KPI card with an info tooltip (formula) — spec wants each KPI to explain its calculation
+    function card(lbl,val,sub,icn,tip){ var L=(''+val).replace(/<[^>]*>/g,'').length; var sz=(L>12?'sl-knum-sm':(L>9?'sl-knum-md':'sl-knum-lg')); return '<div class="count-card sl-kpi" onclick="_slFocusModal()" title="'+esc(tip||'Click for full comparison & where to focus')+'"><div class="sl-kic">'+ic(icn||'chart')+'</div><div class="count-num '+sz+'">'+val+'</div><div class="count-sub">'+lbl+'</div>'+(sub?'<div class="sl-sub">'+sub+'</div>':'')+'</div>'; }
+    // dedicated Growth KPI (matches mockup) — revenue % change vs comparison period
+    var gKpi='';
+    if(d.comparison_status==='ok'&&cmp){ var gu=(cmp.growth_pct!=null&&cmp.growth_pct>=0); gKpi=card('Revenue Growth',(cmp.growth_pct!=null?((gu?'+':'')+cmp.growth_pct+'%'):'—'),'<div class="sl-subnote">vs previous period</div>','chart','Revenue % change vs the previous equal-length period'); }
+    else { gKpi=card('Revenue Growth','—','<span class="sl-badge flat">No baseline</span>','chart','Needs an earlier period to compare'); }
     var kpis='<div class="count-grid" style="margin-bottom:20px">'+
-      card('Paid Amount',_slInr(k.total_paid),cmpTxt,'wallet')+
-      card('Paid Orders',(k.orders||0),'','bag')+
-      card('Unique Invoices',(k.unique_invoices||0),'','clipboard')+
-      card('Avg Paid',_slInr(k.avg_paid),'','target')+
-      card('Batches with Sales',(k.batches_with_sales||0),'','users')+'</div>';
+      card('Paid Amount',_slInr(k.total_paid),cmpTxt,'wallet','Sum of source-reported paid amounts in the selected period (paise-accurate)')+
+      card('Paid Orders',(k.orders||0),'','bag','Count of qualifying paid rows in the selected period')+
+      card('Unique Invoices',(k.unique_invoices||0),'','clipboard','Distinct invoice/order numbers in the selected period')+
+      card('Avg Paid',_slInr(k.avg_paid),'','target','Paid Amount ÷ Paid Orders')+
+      card('Batches with Sales',(k.batches_with_sales||0),'','users','Distinct batches with qualifying sales in the selected period')+
+      gKpi+'</div>';
     var ins=(d.insights||[]).map(function(i){ var c=i.severity==='warning'?'#c1443a':(i.severity==='critical'?'#dc2626':'#8a6d1a'); return '<div style="display:flex;gap:9px;align-items:flex-start;padding:10px 0;border-bottom:1px solid var(--border)"><span style="color:'+c+';margin-top:1px">'+ic(i.severity==='info'?'check':'alert')+'</span><span style="font-size:.88rem;line-height:1.5">'+esc(i.text)+'</span></div>'; }).join('')||'<p style="color:var(--text-muted)">No insights for this period.</p>';
     // selected period khaali hai PAR data maujood hai (dusre dates pe) -> user ko wahan le jaao
     var jump='';
@@ -22569,10 +22696,47 @@ async function loadSalesOverview(){
         '<span style="font-size:.9rem;flex:1;min-width:200px">Selected period mein koi sales nahi. Aapka imported data <b>'+esc(ds)+'</b> se <b>'+esc(de)+'</b> tak hai.</span>'+
         '<button class="btn btn-primary btn-sm" onclick="_slJumpTo(\''+esc(ds)+'\',\''+esc(de)+'\')">'+ic('calendar')+' Us period ko dekho</button></div>';
     }
+    // Period Comparison panel (matches mockup)
+    var pcmp='';
+    if(d.comparison_status==='ok'&&cmp){ var pu=(cmp.delta_minor>=0);
+      pcmp=_slCard('Period Comparison','<div style="display:flex;gap:14px;align-items:stretch;flex-wrap:wrap">'+
+        '<div style="flex:1;min-width:150px;background:var(--surface-2,#f7f3e9);border-radius:12px;padding:13px 15px"><div class="lbl" style="font-size:.72rem;color:var(--text-muted);text-transform:uppercase">Previous ('+esc(cmp.range?cmp.range.start:'')+' → '+esc(cmp.range?cmp.range.end:'')+')</div><div style="font-size:1.25rem;font-weight:800;white-space:nowrap;margin-top:3px">'+_slInr(cmp.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(cmp.orders||0)+' orders</div></div>'+
+        '<div style="display:flex;align-items:center;color:#9a7b16;font-size:1.3rem">→</div>'+
+        '<div style="flex:1;min-width:150px;background:'+(pu?'rgba(46,158,107,.08)':'rgba(193,68,58,.07)')+';border:1px solid '+(pu?'rgba(46,158,107,.3)':'rgba(193,68,58,.25)')+';border-radius:12px;padding:13px 15px"><div class="lbl" style="font-size:.72rem;color:var(--text-muted);text-transform:uppercase">Current ('+esc(_salesState.start||'')+' → '+esc(_salesState.end||'')+')</div><div style="font-size:1.25rem;font-weight:800;white-space:nowrap;margin-top:3px">'+_slInr(k.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(k.orders||0)+' orders</div></div>'+
+        '</div><div style="margin-top:12px"><span class="sl-badge '+(pu?'up':'down')+'" style="font-size:.86rem">'+(pu?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(pu?'+':'')+cmp.growth_pct+'%)'):'')+'</span></div>');
+    }
+    // Key Metrics (best/lowest day, batches, rev per day)
+    var bl=_slBestLow(d.daily); var km='';
+    if(bl){ var kmcell=function(lbl,v,s){ return '<div style="flex:1;min-width:120px;text-align:center;padding:10px"><div style="font-size:.72rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.04em">'+lbl+'</div><div style="font-size:1.1rem;font-weight:800;margin-top:4px">'+v+'</div>'+(s?'<div style="font-size:.74rem;color:var(--text-muted)">'+s+'</div>':'')+'</div>'; };
+      km=_slCard('Key Metrics','<div style="display:flex;flex-wrap:wrap;divide">'+
+        kmcell('Best Day',esc((bl.best.date||'').slice(5)),_slInr(bl.best.paid))+
+        kmcell('Lowest Day',esc((bl.low.date||'').slice(5)),_slInr(bl.low.paid))+
+        kmcell('Batches',(k.batches_with_sales||0),'with sales')+
+        kmcell('Revenue / Day',_slInr(Math.round(bl.avg)),'avg')+'</div>'); }
+    // Daily Top Batch + Recent Imports from parallel fetches (best effort — panel skipped on error)
+    var dtbCard='', impCard='';
+    if(_slOvExtra){
+      var days=(_slOvExtra.daily&&_slOvExtra.daily.days)||[];
+      var dtbRows=days.slice().reverse().slice(0,8).map(function(x){ return '<tr><td>'+esc(x.date)+'</td><td>'+ic('trophy')+' '+esc(x.leading_batch||'—')+'</td><td style="text-align:right;font-weight:700">'+_slInr(x.leading_batch_paid)+'</td></tr>'; }).join('');
+      dtbCard=_slCard('Daily Top Batch',(dtbRows?('<table class="data-table"><thead><tr><th>Date</th><th>Top Batch</th><th style="text-align:right">Revenue</th></tr></thead><tbody>'+dtbRows+'</tbody></table>'):'<div class="empty-state"><p>No sales in this period.</p></div>'));
+      var imps=(_slOvExtra.imports&&_slOvExtra.imports.imports)||[];
+      var impRows=imps.slice(0,6).map(function(r){ return '<div onclick="aPage(\'sales_imports\',null)" style="display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer"><span class="sl-kic" style="margin:0;width:28px;height:28px">'+ic('clipboard')+'</span><span style="flex:1;min-width:0"><div style="font-weight:600;font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(r.filename||'sheet')+'</div><div style="font-size:.74rem;color:var(--text-muted)">'+esc(r.uploaded_at||'')+' · '+(r.imported_rows||0)+' rows</div></span><span class="sl-badge '+(r.status==='committed'||r.status==='completed'?'up':'flat')+'" style="font-size:.66rem">'+esc(r.status||'')+'</span></div>'; }).join('');
+      impCard=_slCard('Recent Imports',(impRows||'<div class="empty-state"><p>No imports yet.</p></div>'));
+    }
+    var topBatches=(d.batches||[]).slice(0,5).map(function(b,i){ return '<tr onclick="_slTxnByBatch(\''+esc((b.key||'')).replace(/\x27/g,'')+'\')" style="cursor:pointer"><td>'+(i+1)+'</td><td style="font-weight:600">'+esc(b.name)+(b.mapped?'':' <span style="color:#c1443a;font-size:.68rem">(unmapped)</span>')+'</td><td>'+(b.orders||0)+'</td><td style="font-weight:700">'+_slInr(b.paid)+'</td><td>'+(b.share||0)+'%</td></tr>'; }).join('');
+    var topCard=_slCard('Batch Performance (Top 5)',(topBatches?('<table class="data-table"><thead><tr><th>#</th><th>Batch</th><th>Orders</th><th>Revenue</th><th>Share</th></tr></thead><tbody>'+topBatches+'</tbody></table><div style="margin-top:10px"><button class="btn btn-ghost btn-sm" onclick="aPage(\'sales_batches\',null)">'+ic('chart')+' View all batches</button></div>'):'<div class="empty-state"><p>No batch sales.</p></div>'));
+    // assemble panels in order, render exactly once each, 2 per row
+    var panels=[];
+    panels.push(_slCard('Revenue by Batch',_slDonut(d.batches),'<span class="chip">'+((d.batches||[]).length)+'</span>'));
+    if(pcmp) panels.push(pcmp);
+    panels.push(topCard);
+    if(dtbCard) panels.push(dtbCard);
+    if(km) panels.push(km);
+    panels.push(_slCard('What Needs Attention',ins));
+    if(impCard) panels.push(impCard);
+    var grid=''; for(var _i=0;_i<panels.length;_i+=2){ grid+='<div class="grid-2" style="margin-top:18px">'+panels[_i]+(panels[_i+1]||'')+'</div>'; }
     el.innerHTML='<div class="sl-wrap">'+_slDateBar()+jump+kpis+
-      _slCard('Daily Paid Amount Trend',_slLineChart(d.daily))+
-      '<div class="grid-2" style="margin-top:18px">'+_slCard('Revenue by Batch (Top 8)',_slBars(d.batches),'<span class="chip">'+((d.batches||[]).length)+'</span>')+
-      _slCard('What Needs Attention',ins)+'</div>'+
+      _slCard('Daily Paid Amount Trend',_slLineChart(d.daily))+grid+
       '<div style="font-size:.74rem;color:var(--text-muted);margin-top:14px">Paid Amount = source-reported amount (not gross/net revenue). Refund status not supplied in source.</div></div>';
   }catch(e){ el.innerHTML='<div class="sl-wrap">'+_slDateBar()+errHtml(e)+'</div>'; }
 }

@@ -10,6 +10,7 @@ import json
 from datetime import datetime, date, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Body, Query
+from fastapi.responses import Response
 from sqlalchemy import func, and_, or_
 from sqlalchemy.orm import Session
 
@@ -393,6 +394,59 @@ def _prev_range(start_s, end_s):
     return ps.isoformat(), pe.isoformat()
 
 
+def _shift_year(s, n=-1):
+    """Same calendar date, n years away (Feb 29 -> Feb 28). For year-over-year."""
+    try:
+        d = datetime.strptime(s, "%Y-%m-%d").date()
+    except Exception:
+        return None
+    try:
+        return d.replace(year=d.year + n).isoformat()
+    except ValueError:
+        return d.replace(year=d.year + n, day=28).isoformat()
+
+
+@router.get("/growth")
+def sales_growth(start: str = Query(""), end: str = Query(""), currency: str = Query("INR"),
+                 db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Year-over-year: this period vs the SAME dates one year earlier, with per-batch deltas.
+    Powers the Growth button — 'aaj vs pichle saal aaj'. Never fabricates: if last year has no
+    data, has_data=false and growth stays null."""
+    cur = _aggregate(db, start, end, currency or None)
+    ls, le = _shift_year(start), _shift_year(end)
+    ly = _aggregate(db, ls, le, currency or None) if (ls and le) else None
+    cur_b = {b["key"]: b for b in cur["batches"]}
+    ly_b = {b["key"]: b for b in (ly["batches"] if ly else [])}
+    batches = []
+    for k in (set(cur_b) | set(ly_b)):
+        c = cur_b.get(k); l = ly_b.get(k)
+        cm = int(c["minor"]) if c else 0
+        lm = int(l["minor"]) if l else 0
+        delta = cm - lm
+        batches.append({
+            "key": k, "name": (c or l)["name"], "mapped": (c or l).get("mapped", False),
+            "paid": _rupees(cm), "minor": cm, "orders": (c["orders"] if c else 0),
+            "ly_paid": _rupees(lm), "ly_minor": lm, "ly_orders": (l["orders"] if l else 0),
+            "delta_paid": _rupees(delta), "delta_minor": delta,
+            "growth_pct": (round(delta * 100.0 / lm, 1) if lm > 0 else None),
+            "is_new": (lm == 0 and cm > 0), "is_lost": (cm == 0 and lm > 0),
+        })
+    batches.sort(key=lambda x: x["minor"], reverse=True)
+    cm = cur["total_minor"]; lm = (ly["total_minor"] if ly else 0)
+    delta = cm - lm
+    return {
+        "current": {"range": {"start": start, "end": end}, "total_paid": cur["total_paid"],
+                    "total_minor": cm, "orders": cur["orders"],
+                    "batches_with_sales": cur["batches_with_sales"]},
+        "last_year": {"range": {"start": ls, "end": le}, "total_paid": (ly["total_paid"] if ly else 0.0),
+                      "total_minor": lm, "orders": (ly["orders"] if ly else 0),
+                      "has_data": bool(ly and (lm > 0 or ly["orders"] > 0))},
+        "delta_paid": _rupees(delta), "delta_minor": delta,
+        "growth_pct": (round(delta * 100.0 / lm, 1) if lm > 0 else None),
+        "batches": batches,
+    }
+
+
 @router.get("/overview")
 def sales_overview(start: str = Query(""), end: str = Query(""), currency: str = Query("INR"),
                    compare: str = Query("prev"), db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -445,6 +499,58 @@ def sales_overview(start: str = Query(""), end: str = Query(""), currency: str =
             "comparison": comp, "comparison_status": comp_status,
             "has_comparison_data": (comp_status == "ok"),
             "insights": insights}
+
+
+# ---------------------------------------------------------------- CSV export
+def _csv_cell(v):
+    """Formula-injection safe CSV cell: neutralise leading =,+,-,@ (and tab/CR) with a quote,
+    then CSV-quote if it holds a separator."""
+    s = "" if v is None else str(v)
+    if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+        s = "'" + s
+    if any(c in s for c in [",", '"', "\n", "\r"]):
+        s = '"' + s.replace('"', '""') + '"'
+    return s
+
+
+def _csv(rows):
+    return "\r\n".join(",".join(_csv_cell(c) for c in r) for r in rows) + "\r\n"
+
+
+@router.get("/export")
+def sales_export(kind: str = Query("overview"), start: str = Query(""), end: str = Query(""),
+                 currency: str = Query("INR"), db: Session = Depends(get_db), admin=Depends(get_admin)):
+    """CSV export of the current view, honouring the active date filter. Formula-injection safe.
+    No student PII is included. Admin-only (same boundary as every other sales endpoint)."""
+    gen = datetime.utcnow().strftime("%Y-%m-%d %H:%M UTC")
+    period = (start or "all") + " to " + (end or "now")
+    agg = _aggregate(db, start, end, currency or None)
+    head = [["MVS Sales Intelligence — " + kind], ["Generated", gen], ["Period", period],
+            ["Note", "Paid Amount = source-reported amount; refund status not supplied in source."], []]
+    rows = list(head)
+    if kind == "batches":
+        rows.append(["Rank", "Batch", "Mapped", "Paid Orders", "Paid Amount (INR)", "Share %"])
+        for i, b in enumerate(agg["batches"], 1):
+            rows.append([i, b["name"], ("yes" if b["mapped"] else "no"), b["orders"], b["paid"], b["share"]])
+    elif kind == "daily":
+        rows.append(["Date", "Paid Orders", "Paid Amount (INR)"])
+        for d in agg["daily"]:
+            rows.append([d["date"], d["orders"], d["paid"]])
+    elif kind == "transactions":
+        rows.append(["Date", "Invoice/Order", "Batch", "Amount (INR)", "Status"])
+        q = _base_q(db, start, end, currency or None).order_by(SalesTransaction.purchase_at.desc()).limit(50000)
+        for t in q.all():
+            rows.append([(t.purchase_at.date().isoformat() if t.purchase_at else ""),
+                         t.source_invoice_no or "", t.source_item_label or "",
+                         _rupees(t.paid_amount_minor), t.validation_status])
+    else:  # overview summary
+        rows.append(["Metric", "Value"])
+        rows += [["Paid Amount (INR)", agg["total_paid"]], ["Paid Orders", agg["orders"]],
+                 ["Unique Invoices", agg["unique_invoices"]], ["Avg Paid (INR)", agg["avg_paid"]],
+                 ["Batches with Sales", agg["batches_with_sales"]]]
+    fn = "mvs_sales_%s_%s.csv" % (kind, datetime.utcnow().strftime("%Y%m%d_%H%M"))
+    return Response(content=_csv(rows), media_type="text/csv",
+                    headers={"Content-Disposition": 'attachment; filename="%s"' % fn})
 
 
 def _fmt_inr(minor):
