@@ -917,11 +917,15 @@ function _activePortal(){
 function _collectOpenCards(root){ var m={}; try{ root=root||document;
   root.querySelectorAll('.ptc.yt-open[data-ptc]').forEach(function(c){ m['p'+c.getAttribute('data-ptc')]=1; });
   root.querySelectorAll('.vt-card.vt-open[data-tid-card]').forEach(function(c){ m['t'+c.getAttribute('data-tid-card')]=1; });
+  // expanded PROJECT cards (One Shot / Rapid Revision / custom) — keyed by their stable DOM id
+  // (vt-os-<id>), so a silent re-render re-opens exactly the ones the user had open.
+  root.querySelectorAll('.vt-os.open[id]').forEach(function(c){ m['o'+c.id]=1; });
 }catch(e){} return m; }
 function _forceOpenCard(c, kind){ try{ c.classList.add(kind+'-open'); c.classList.remove(kind+'-collapsed'); var b=c.querySelector('.'+kind+'-viewdet'); if(b){ b.classList.add('on'); var s=b.querySelector('span'); if(s) s.textContent='Hide Details'; } }catch(e){} }
 function _applyOpenCards(root, m){ if(!m) return; try{ root=root||document;
   root.querySelectorAll('.ptc[data-ptc]').forEach(function(c){ if(m['p'+c.getAttribute('data-ptc')]) _forceOpenCard(c,'yt'); });
   root.querySelectorAll('.vt-card[data-tid-card]').forEach(function(c){ if(m['t'+c.getAttribute('data-tid-card')]) _forceOpenCard(c,'vt'); });
+  root.querySelectorAll('.vt-os[id]').forEach(function(c){ if(m['o'+c.id]) c.classList.add('open'); });  // re-open projects
 }catch(e){} }
 window._silentAutoSync=function(){
   try{
@@ -1096,6 +1100,14 @@ function logout(){
   try{ if(window._sTtCdTimer){ clearInterval(window._sTtCdTimer); window._sTtCdTimer=null; } }catch(e){}
   try{ window._ttSelfPhoto=null; window._tphotoCache={}; window._selfPhotoCache={}; window._m75Resize=null; }catch(e){}
   goHome();
+}
+// "Logout all devices" — har jagah ki session turant invalid (token_version bump). Security:
+// password/secret leak ya chori ke shaq pe ek click me sab bahar.
+async function logoutAllDevices(){
+  if(!confirm('Sabhi devices se logout kar dein? Har device (phone + computer) turant logout ho jayega aur aapko dobara login karna hoga.')) return;
+  try{ await api('/api/auth/logout-all','POST',{}); }catch(e){}
+  try{ toast('Sabhi devices se logout ho gaya'); }catch(e){}
+  logout();
 }
 // ===== SESSION PERSIST — refresh karne par logout na ho, wahi page par wapas aao =====
 // v171: session ab PORTAL-WISE store hoti hai (mvs_sess_admin / _teacher / _student).

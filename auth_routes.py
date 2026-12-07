@@ -8,8 +8,50 @@ from models import User, TeacherProfile, StudentProfile, UserRole
 from schemas import RegisterRequest, LoginRequest, TokenResponse, UserOut
 import ratelimit as _rl
 import logging as _logging
+import os as _os
+import re as _re
 
 _sec_log = _logging.getLogger("mvs.security")
+
+
+def _admin_ip_check(request, ip, user_id):
+    """Optional admin IP allowlist. Enforced ONLY if env ADMIN_IP_ALLOWLIST is set (comma-separated
+    IPs or CIDRs). Empty/unset = no enforcement (default, zero lockout risk). Supports IPv4/IPv6/CIDR."""
+    raw = (_os.getenv("ADMIN_IP_ALLOWLIST", "") or "").strip()
+    if not raw:
+        return
+    import ipaddress
+    try:
+        ipobj = ipaddress.ip_address(ip)
+    except Exception:
+        _sec_log.warning("ADMIN_IP block (unparseable) ip=%s user=%s", ip, user_id)
+        raise HTTPException(status_code=403, detail="Admin login sirf approved network se allowed hai.")
+    for a in [x.strip() for x in raw.split(",") if x.strip()]:
+        try:
+            if "/" in a:
+                if ipobj in ipaddress.ip_network(a, strict=False):
+                    return
+            elif ipobj == ipaddress.ip_address(a):
+                return
+        except Exception:
+            continue
+    _sec_log.warning("ADMIN_IP block ip=%s user=%s", ip, user_id)
+    raise HTTPException(status_code=403, detail="Admin login sirf approved network se allowed hai. Owner se contact karein.")
+
+
+_COMMON_PW = {"password", "password1", "admin123", "12345678", "123456789", "qwerty123",
+              "mvsadmin", "mvsfoundation", "admin@123", "welcome1", "iloveyou", "letmein1"}
+
+
+def validate_admin_password(pw):
+    """Strength policy for ADMIN passwords only (students/teachers unaffected). Raises 400 if weak."""
+    pw = pw or ""
+    if len(pw) < 10:
+        raise HTTPException(status_code=400, detail="Admin password kam se kam 10 characters ka hona chahiye.")
+    if not _re.search(r"[A-Za-z]", pw) or not _re.search(r"\d", pw):
+        raise HTTPException(status_code=400, detail="Admin password me letters aur numbers dono hone chahiye.")
+    if pw.lower() in _COMMON_PW:
+        raise HTTPException(status_code=400, detail="Ye password bahut common/guessable hai — kuch strong chuno.")
 
 
 def _login_guard(request, username):
@@ -128,7 +170,8 @@ def auth_session(request: Request, response: Response, db: Session = Depends(get
     out_tok = tok
     try:
         out_tok = create_access_token({"sub": str(user.id), "role": _role_val(user),
-                                       "sid": payload.get("sid")})
+                                       "sid": payload.get("sid"),
+                                       "tv": int(getattr(user, "token_version", 0) or 0)})
     except Exception:
         out_tok = tok
     _set_auth_cookie(response, out_tok)   # persistent cookie plant/refresh (fresh expiry)
@@ -169,6 +212,14 @@ def register(req: RegisterRequest, request: Request = None, db: Session = Depend
     existing = db.query(User).filter(User.user_id == req.user_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="Yeh User ID already le li gayi hai")
+
+    # ADMIN accounts must use a strong password (students/teachers keep their lenient rules).
+    try:
+        _is_admin = (getattr(req.role, "value", req.role) == "admin")
+    except Exception:
+        _is_admin = (str(req.role) == "admin")
+    if _is_admin:
+        validate_admin_password(req.password)
 
     # Create user
     user = User(
@@ -233,6 +284,7 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
         raise HTTPException(status_code=403, detail="Account inactive hai. Admin se contact karein.")
     _rl.record_success(ip=ip, username=req.user_id)      # correct creds -> clear counters
     if user.role == UserRole.admin:
+        _admin_ip_check(request, ip, req.user_id)        # optional admin IP allowlist (env-gated)
         _sec_log.info("ADMIN_LOGIN ok user=%s ip=%s", req.user_id, ip)
 
     # Session: student -> 1 phone + 1 computer slot; non-student -> no enforcement (multi-device ok).
@@ -249,6 +301,22 @@ def login(req: LoginRequest, request: Request, db: Session = Depends(get_db)):
 @router.get("/me", response_model=UserOut)
 def get_me(current_user=Depends(get_current_user)):
     return current_user
+
+
+@router.post("/logout-all")
+def logout_all(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    """Revoke EVERY existing session of the current user on all devices (bumps token_version).
+    The caller will also be logged out and must sign in again. Any role can use it for its own account."""
+    try:
+        current_user.token_version = int(getattr(current_user, "token_version", 0) or 0) + 1
+        db.add(current_user)
+        db.commit()
+    except Exception:
+        try: db.rollback()
+        except Exception: pass
+        raise HTTPException(status_code=500, detail="Sessions revoke nahi ho paaye, dobara try karein.")
+    _sec_log.warning("LOGOUT_ALL user=%s new_tv=%s", getattr(current_user, "user_id", "?"), current_user.token_version)
+    return {"ok": True}
 
 
 @router.post("/student-precheck")

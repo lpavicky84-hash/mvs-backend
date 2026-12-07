@@ -7453,8 +7453,15 @@ def admin_reset_password(payload: dict, db: Session = Depends(get_db), current_u
     else:
         user = admin_user
 
+    # ADMIN passwords get the strength policy (students/teachers keep the lenient 6-char rule).
+    if role == "admin" and new_pass:
+        from auth_routes import validate_admin_password
+        validate_admin_password(new_pass)
     if not new_pass:  # auto-generate friendly password
-        new_pass = "MVS@" + "".join(_secrets.choice(_string.digits) for _ in range(4))
+        if role == "admin":
+            new_pass = "MVS@" + "".join(_secrets.choice(_string.ascii_letters + _string.digits) for _ in range(10))
+        else:
+            new_pass = "MVS@" + "".join(_secrets.choice(_string.digits) for _ in range(4))
     if len(new_pass) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")
 

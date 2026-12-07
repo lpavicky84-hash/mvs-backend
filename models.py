@@ -228,6 +228,9 @@ class User(Base):
     # STUDENTS ONLY — do slot: {"m": sid_mobile, "d": sid_desktop}. Ek phone + ek computer saath chal
     # sakte hain. Usi type ki nayi device purane ko replace kar deti hai (naya phone -> purana phone out).
     active_sessions = Column(Text, nullable=True)
+    # "Logout all devices": bumping this invalidates EVERY existing token for this user (token carries
+    # tv=token_version; get_current_user rejects a mismatch). Default 0 -> no effect until first bump.
+    token_version = Column(Integer, default=0)
     # v94: restricted sub-admin — NULL = full access (super admin),
     # otherwise JSON list of allowed admin section keys (e.g. ["dashboard","doubts"])
     allowed_sections = Column(JSON, nullable=True)

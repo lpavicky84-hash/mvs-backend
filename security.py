@@ -118,7 +118,8 @@ def issue_session_token(db, user, request=None):
       -> ek saath kitni bhi device par login chal sakta hai (team ki problem fix)."""
     import uuid, json
     sid = uuid.uuid4().hex
-    token = create_access_token({"sub": str(user.id), "role": user.role, "sid": sid})
+    token = create_access_token({"sub": str(user.id), "role": user.role, "sid": sid,
+                                 "tv": int(getattr(user, "token_version", 0) or 0)})
     try:
         if _role_val(user) == "student":
             slot = "m" if _ua_is_mobile(request) else "d"
@@ -205,6 +206,17 @@ def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: 
             user = db.query(User).filter(User.id == int(user_id)).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User nahi mila ya inactive hai")
+    # "LOGOUT ALL DEVICES" — token ki tv (token_version) user ke current token_version se match honi
+    # chahiye. Backward-safe: dono default 0, aur sirf bump (logout-all) ke BAAD purane tokens (jinki
+    # tv chhoti/missing hai) reject hote hain -> har device se instant logout. Sabhi roles par.
+    try:
+        _uv = int(getattr(user, "token_version", 0) or 0)
+        if _uv > 0 and int(payload.get("tv", 0) or 0) != _uv:
+            raise HTTPException(status_code=401, detail="SESSION_REVOKED")
+    except HTTPException:
+        raise
+    except Exception:
+        pass
     # SESSION ENFORCEMENT — sirf STUDENTS par (Class Manager). Baaki sabhi roles
     # (teacher/admin/production/editor/youtuber/graphics) par KOI enforcement nahi ->
     # ek saath multiple device par login allowed (team ki problem fix).
