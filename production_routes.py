@@ -4615,6 +4615,48 @@ def prod_chapter_status(payload: dict = Body(...), db: Session = Depends(get_db)
 
 
 # ============================================================ PROJECTS LIST (premium section)
+@router.post("/chapter-edit")
+def prod_chapter_edit(payload: dict = Body(...), db: Session = Depends(get_db),
+                      me=Depends(get_pm_or_admin)):
+    """PM/Admin: edit a project chapter's own simple fields in ONE place (parity with task Edit) —
+    title (rename), deadline, thumbnail link, and YouTube URL. Editor/graphics assignment keep their
+    dedicated, side-effect-aware flows (the Edit drawer links to them), so nothing fragile is
+    duplicated here. YouTube goes through _chapter_set_youtube for scheme + lifecycle consistency."""
+    from models import VideoTaskChapter as _VC
+    cid = int(payload.get("chapter_id") or 0)
+    c = db.query(_VC).filter(_VC.id == cid).first()
+    if not c:
+        raise HTTPException(404, "Chapter not found")
+    title = (payload.get("title") or "").strip()
+    if title:
+        c.title = title[:300]
+    if "deadline" in payload:
+        dl = (payload.get("deadline") or "").strip()
+        if dl:
+            try:
+                c.deadline = datetime.fromisoformat(dl.replace("Z", ""))
+            except Exception:
+                pass
+        else:
+            c.deadline = None
+    if "thumbnail_link" in payload:
+        c.thumbnail_link = (payload.get("thumbnail_link") or "").strip()
+    try:
+        c.changed_at = datetime.utcnow()
+    except Exception:
+        pass
+    db.commit()
+    # YouTube last, via the shared helper (normalises scheme + flips lifecycle when live)
+    if "youtube_url" in payload:
+        yu = (payload.get("youtube_url") or "").strip()
+        if yu:
+            try:
+                _chapter_set_youtube(db, me, cid, yu)
+            except Exception:
+                pass
+    return {"ok": True}
+
+
 # Projects = one_shot / rapid_revision / project. Each shows chapter progress so the PM can
 # see, per subject, how many videos are done. Same VideoTask + VideoTaskChapter data as admin.
 @router.post("/chapter-review")
@@ -5195,6 +5237,7 @@ def chapter_work_item(db, c, t=None, role="pm", name_map=None):
         "published_at": _dt(getattr(c, "published_at", None)),
         "reconciled": bool(getattr(c, "reconciled", False)),
         "deadline": _dt(getattr(c, "deadline", None)),
+        "deadline_iso": (c.deadline.strftime("%Y-%m-%dT%H:%M:%S") if getattr(c, "deadline", None) else ""),
         "ratings": {"pm_editor": getattr(c, "quality_rating", None),
                     "teacher_edit": getattr(c, "edit_review_rating", None),
                     "pm_thumbnail": getattr(c, "thumb_quality", None),

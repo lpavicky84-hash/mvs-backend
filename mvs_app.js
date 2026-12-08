@@ -44291,6 +44291,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       b.push('<button class="'+cls+(_qr?'':okc)+'" onclick="'+stop+'prodChapRate('+cid+')">'+(_qr?('★ Rated '+_qr):('★ Rate Editor'))+'</button>');
     }
     if(ch.thumbnail_link) b.push('<button class="'+cls+'" onclick="'+stop+'prodThumbView(\''+_esc1(ch.thumbnail_link)+'\')">Thumbnail</button>');
+    // PM/Admin: full chapter Edit drawer (rename, deadline, thumbnail, YouTube + assignment shortcuts) —
+    // task Edit jaisa, ab project chapters me bhi.
+    if(_isPM) b.push('<button class="'+cls+'" onclick="'+stop+'prodChapEdit(\''+portal+'\','+cid+')">'+ic('edit')+' Edit</button>');
     b.push('<button class="'+cls+'" onclick="'+stop+'_pjChatOpen(\''+pf+'\','+cid+',\''+tnm+'\',\''+role+'\')">💬 Chat</button>');
     b.push('<button class="'+cls+'" onclick="'+stop+'prodChapTimeline('+cid+',\''+pf+'\')">Timeline</button>');
     return b.join('');
@@ -44487,6 +44490,44 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }
   }
   window._chapAfterAny=_chapAfterAny;
+  // ===== CHAPTER EDIT (PM/Admin) — task-Edit parity for project chapters =====
+  // Simple fields (title/deadline/thumbnail/youtube) ek drawer me; editor/graphics apne dedicated
+  // flow se (notifications/deadlines safe). Save -> silent card patch, poora refresh nahi.
+  window.prodChapEdit=function(portal,cid){
+    var base=_chapPrefix(portal);
+    api(base+'/chapters/'+cid+'/work-item').then(function(wi){
+      wi=wi||{};
+      var edName=wi.editor_name||wi.editor||'', gfxName=wi.graphics||wi.graphics_name||'';
+      var old=document.getElementById('prod-modal'); if(old) old.remove();
+      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
+      dr.innerHTML='<div class="p-modal">'+
+        '<div class="pd-head"><div class="h-title">Edit Chapter — '+esc(wi.title||'')+'</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
+        '<div class="p-modal-body">'+
+          '<div class="p-field"><label>Chapter / Video Title</label><input class="p-input" id="pce-title" value="'+esc(wi.title||'')+'"></div>'+
+          '<div class="p-field"><label>Deadline</label><input class="p-input" id="pce-deadline" type="datetime-local" value="'+esc(wi.deadline_iso||'')+'"></div>'+
+          '<div class="p-field"><label>Thumbnail link (Drive / image URL)</label><input class="p-input" id="pce-thumb" placeholder="https://drive.google.com/..." value="'+esc(wi.thumbnail||'')+'"></div>'+
+          '<div class="p-field"><label>YouTube URL (published video — change karo to fix ho jayega)</label><input class="p-input" id="pce-yt" placeholder="https://youtube.com/..." value="'+esc(wi.youtube_url||'')+'"></div>'+
+          '<div class="p-field"><label>Assignments</label><div style="display:flex;gap:8px;flex-wrap:wrap">'+
+            '<button class="p-btn" onclick="prodChapAssignEditor(\''+portal+'\','+cid+')">'+ic('edit')+' '+(edName?('Reassign Editor · '+esc(edName)):'Assign Editor')+'</button>'+
+            '<button class="p-btn" onclick="prodChapAssignGraphics(\''+portal+'\','+cid+')">'+ic('image')+' '+(gfxName?('Graphics · '+esc(gfxName)):'Assign Graphics')+'</button>'+
+          '</div><div style="font-size:.74rem;color:var(--muted);margin-top:6px">Editor / Graphics apne dedicated flow se badalte hain (notifications + deadlines sahi rahein).</div></div>'+
+        '</div>'+
+        '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Cancel</button><button class="p-btn p-btn-primary" onclick="prodChapEditSave(\''+portal+'\','+cid+')">Save Changes</button></div></div>'+
+        '</div>';
+      dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
+      document.body.appendChild(dr);
+    }).catch(function(e){ toast((e&&e.message)||'Could not open chapter',true); });
+  };
+  window.prodChapEditSave=function(portal,cid){
+    var g=function(x){ var e=document.getElementById(x); return e?e.value:''; };
+    var title=(g('pce-title')||'').trim(); if(!title){ toast('Title cannot be empty',true); return; }
+    var body={chapter_id:cid, title:title, deadline:(g('pce-deadline')||'').trim(), thumbnail_link:(g('pce-thumb')||'').trim()};
+    var ytEl=document.getElementById('pce-yt');   // YouTube sirf tab bhejo jab actually badla ho
+    if(ytEl && (ytEl.value||'').trim()!==(ytEl.defaultValue||'').trim()) body.youtube_url=(ytEl.value||'').trim();
+    api(_chapPrefix(portal)+'/chapter-edit','POST',body).then(function(){
+      prodDismiss(); toast('Chapter updated'); try{ _chapAfterAny(cid); }catch(e){}
+    }).catch(function(e){ toast((e&&e.message)||'Could not save',true); });
+  };
   // ===== OPTIMISTIC single-card refresh =====
   // Project section me kisi bhi chapter pe action (Set Upload Date, QC approve, Post URL, Rate,
   // Assign…) ke baad PEHLE poora portal/project-grid reload hota tha -> "Loading…" flash aata, scroll
