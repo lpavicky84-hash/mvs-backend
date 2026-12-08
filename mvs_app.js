@@ -44490,43 +44490,122 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }
   }
   window._chapAfterAny=_chapAfterAny;
-  // ===== CHAPTER EDIT (PM/Admin) — task-Edit parity for project chapters =====
-  // Simple fields (title/deadline/thumbnail/youtube) ek drawer me; editor/graphics apne dedicated
-  // flow se (notifications/deadlines safe). Save -> silent card patch, poora refresh nahi.
-  window.prodChapEdit=function(portal,cid){
-    var base=_chapPrefix(portal);
-    api(base+'/chapters/'+cid+'/work-item').then(function(wi){
-      wi=wi||{};
-      var edName=wi.editor_name||wi.editor||'', gfxName=wi.graphics||wi.graphics_name||'';
+  // ===== CHAPTER EDIT WIZARD (PM/Admin) — SAME 4-step system as a single-video task =====
+  // Teacher(details) · Graphics · Editor · Upload. Har tab wahi proven endpoints + field-IDs reuse
+  // karta hai jo chapter ke dedicated modals use karte the (prodChapAssignEditorDo / GraphicsDo /
+  // Youtube) — isliye collab editor, graphics, upload sab exactly task jaisa, bina kuch tode.
+  function _pcwEnsureCss(){
+    if(document.getElementById('pcw-css')) return;
+    var s=document.createElement('style'); s.id='pcw-css';
+    s.textContent='.pcw-tabs{display:flex;gap:4px;padding:2px 18px 0;border-bottom:1px solid var(--border,#e8e2d4);flex-wrap:wrap}'+
+      '.pcw-tab{flex:1;min-width:84px;text-align:center;font-size:.74rem;font-weight:800;color:#b0a483;padding:11px 6px;border:none;background:none;cursor:pointer;border-bottom:3px solid transparent;transition:.15s}'+
+      '.pcw-tab.on{color:#a9791f;border-bottom-color:#e6ad4e}.pcw-tab.done{color:#2e9e6b}'+
+      '.pcw-ro{background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e8e2d4);border-radius:10px;padding:9px 12px;font-size:.86rem;color:var(--text,#2a2416)}';
+    document.head.appendChild(s);
+  }
+  window.prodChapEdit=function(portal,cid){ window.prodChapWizard(portal,cid); };   // Edit button -> wizard
+  window.prodChapWizard=function(portal,cid){
+    portal=portal||'production';
+    Promise.all([
+      api(_chapPrefix(portal)+'/chapters/'+cid+'/work-item'),
+      api(P.production.api+'/people?role=').catch(function(){ return {editors:[],graphics:[]}; })
+    ]).then(function(res){
+      var wi=res[0]||{}, ppl=res[1]||{};
+      window._pcw={portal:portal, cid:cid, taskId:(wi.parent_project_id||0), wi:wi, ppl:ppl, step:1};
+      _pcwEnsureCss();
       var old=document.getElementById('prod-modal'); if(old) old.remove();
       var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-      dr.innerHTML='<div class="p-modal">'+
+      dr.innerHTML='<div class="p-modal" style="max-width:600px">'+
         '<div class="pd-head"><div class="h-title">Edit Chapter — '+esc(wi.title||'')+'</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-        '<div class="p-modal-body">'+
-          '<div class="p-field"><label>Chapter / Video Title</label><input class="p-input" id="pce-title" value="'+esc(wi.title||'')+'"></div>'+
-          '<div class="p-field"><label>Deadline</label><input class="p-input" id="pce-deadline" type="datetime-local" value="'+esc(wi.deadline_iso||'')+'"></div>'+
-          '<div class="p-field"><label>Thumbnail link (Drive / image URL)</label><input class="p-input" id="pce-thumb" placeholder="https://drive.google.com/..." value="'+esc(wi.thumbnail||'')+'"></div>'+
-          '<div class="p-field"><label>YouTube URL (published video — change karo to fix ho jayega)</label><input class="p-input" id="pce-yt" placeholder="https://youtube.com/..." value="'+esc(wi.youtube_url||'')+'"></div>'+
-          '<div class="p-field"><label>Assignments</label><div style="display:flex;gap:8px;flex-wrap:wrap">'+
-            '<button class="p-btn" onclick="prodChapAssignEditor(\''+portal+'\','+cid+')">'+ic('edit')+' '+(edName?('Reassign Editor · '+esc(edName)):'Assign Editor')+'</button>'+
-            '<button class="p-btn" onclick="prodChapAssignGraphics(\''+portal+'\','+cid+')">'+ic('image')+' '+(gfxName?('Graphics · '+esc(gfxName)):'Assign Graphics')+'</button>'+
-          '</div><div style="font-size:.74rem;color:var(--muted);margin-top:6px">Editor / Graphics apne dedicated flow se badalte hain (notifications + deadlines sahi rahein).</div></div>'+
-        '</div>'+
-        '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Cancel</button><button class="p-btn p-btn-primary" onclick="prodChapEditSave(\''+portal+'\','+cid+')">Save Changes</button></div></div>'+
-        '</div>';
+        '<div id="pcw-tabs" class="pcw-tabs"></div>'+
+        '<div class="p-modal-body" id="pcw-body"></div>'+
+        '<div class="pd-foot" id="pcw-foot"></div></div>';
       dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
       document.body.appendChild(dr);
+      _pcwRender();
     }).catch(function(e){ toast((e&&e.message)||'Could not open chapter',true); });
   };
-  window.prodChapEditSave=function(portal,cid){
+  window._pcwGo=function(n){ if(window._pcw){ window._pcw.step=n; _pcwRender(); } };
+  function _pcwRender(){
+    var w=window._pcw; if(!w) return; var wi=w.wi, cid=w.cid, portal=w.portal;
+    var labels=['Teacher','Graphics','Editor','Upload'];
+    var tb=document.getElementById('pcw-tabs'); if(tb) tb.innerHTML=labels.map(function(lbl,i){ var n=i+1; return '<button class="pcw-tab'+(n===w.step?' on':'')+'" onclick="_pcwGo('+n+')">'+n+'. '+lbl+'</button>'; }).join('');
+    var body=document.getElementById('pcw-body'), foot=document.getElementById('pcw-foot'); if(!body||!foot) return;
+    var eds=(w.ppl.editors)||[], gfx=(w.ppl.graphics)||[];
+    if(w.step===1){
+      // TEACHER / DETAILS — teacher/subject/channel/type project se inherit (read-only), title+deadline+thumb editable
+      body.innerHTML=
+        '<div class="p-field"><label>Teacher</label><div class="pcw-ro">'+esc(wi.teacher||'—')+'</div></div>'+
+        '<div class="p-field"><label>Subject</label><div class="pcw-ro">'+esc(wi.subject||'—')+'</div></div>'+
+        '<div class="p-field"><label>Channel</label><div class="pcw-ro">'+esc(wi.channel||'—')+'</div></div>'+
+        '<div class="p-field"><label>Video Type</label><div class="pcw-ro">'+esc(wi.video_type||'—')+'</div></div>'+
+        '<div class="p-field"><label>Chapter / Video Title</label><input class="p-input" id="pce-title" value="'+esc(wi.title||'')+'"></div>'+
+        '<div class="p-field"><label>Deadline</label><input class="p-input" id="pce-deadline" type="datetime-local" value="'+esc(wi.deadline_iso||'')+'"></div>'+
+        '<div class="p-field"><label>Thumbnail link (final — Drive / image URL)</label><input class="p-input" id="pce-thumb" placeholder="https://drive.google.com/..." value="'+esc(wi.thumbnail||'')+'"></div>'+
+        '<div style="font-size:.74rem;color:var(--muted,#8a7d5c)">Teacher / Subject / Channel poore project ke hain (yahan se nahi badalte).</div>';
+      foot.innerHTML='<div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Close</button><button class="p-btn p-btn-primary" onclick="prodChapDetailsSave()">Save Details</button><button class="p-btn" onclick="_pcwGo(2)">Next ›</button></div>';
+    } else if(w.step===2){
+      // GRAPHICS — same fields/ids as prodChapAssignGraphics -> prodChapAssignGraphicsDo reuse
+      var cur=wi.graphics_id||''; var gfOpts='<option value="">— choose designer —</option>'+gfx.map(function(g){return '<option value="'+g.id+'"'+(String(cur)===String(g.id)?' selected':'')+'>'+esc(g.name)+'</option>';}).join('');
+      window._pcgRefs=[]; window._pcgPending=0;
+      body.innerHTML=
+        '<div class="p-field"><label>Graphics Designer</label><select class="p-select" id="pcg-sel">'+gfOpts+'</select></div>'+
+        '<div class="p-field"><label>Thumbnail brief (optional)</label><textarea class="p-area" id="pcg-ins" placeholder="e.g. Face left, yellow headline, NIOS logo">'+_esc1(wi.thumb_instructions||'')+'</textarea></div>'+
+        '<div class="p-field"><label>Reference thumbnails (optional — click / drop / paste Ctrl+V)</label><div class="thumb-gal" id="pcg-gal"></div>'+
+          '<div id="pcg-drop" class="yt-drop" onclick="document.getElementById(\'pcg-file\').click()"><span>+ Add reference image — click, drop or paste</span></div>'+
+          '<input type="file" id="pcg-file" accept="image/*" multiple style="display:none"></div>'+
+        '<div class="p-field"><label>Graphics deadline (optional)</label><input class="p-input" id="pcg-dl" type="datetime-local"></div>'+
+        (wi.graphics?('<div style="font-size:.76rem;color:#2e9e6b">'+ic('check')+' Current designer: '+esc(wi.graphics)+'</div>'):'');
+      foot.innerHTML='<div class="p-acts"><button class="p-btn" onclick="_pcwGo(1)">‹ Back</button><button class="p-btn p-btn-primary" id="pcg-sub" onclick="prodChapAssignGraphicsDo('+cid+')">'+ic('image')+' '+(wi.graphics?'Reassign Graphics':'Assign Graphics')+'</button><button class="p-btn" onclick="_pcwGo(3)">Next ›</button></div>';
+      setTimeout(function(){ try{ _pcgWire(); }catch(e){} },40);
+    } else if(w.step===3){
+      // EDITOR — same fields/ids as prodChapAssignEditor -> prodChapAssignEditorDo reuse (collab included)
+      var cur=wi.editor_id||''; var _col=(wi.collab_editor_ids||[]); var collabOn=!!(_col&&_col.length); var cur2=(collabOn?_col[0]:'');
+      var edOpts='<option value="">— choose editor —</option>'+eds.map(function(e){return '<option value="'+e.id+'"'+(String(cur)===String(e.id)?' selected':'')+'>'+esc(e.name)+' ('+(e.active||0)+' active)</option>';}).join('');
+      var edOpts2='<option value="">— choose second editor —</option>'+eds.map(function(e){return '<option value="'+e.id+'"'+(String(cur2)===String(e.id)?' selected':'')+'>'+esc(e.name)+' ('+(e.active||0)+' active)</option>';}).join('');
+      body.innerHTML=
+        '<div class="p-field"><label>Editing status</label><div class="pcw-ro">'+esc(wi.lifecycle_label||wi.lifecycle||'—')+(wi.editor?(' · Editor: '+esc(wi.editor)):' · editing pending')+'</div></div>'+
+        '<div class="p-field"><label>Choose editor</label><select class="p-select" id="pced-sel" onchange="_pcedEditorSel(this.value)">'+edOpts+'</select></div>'+
+        '<div id="pced-activebox" class="pasf-active" style="display:none"></div>'+
+        '<div class="p-field"><label>Assign editor(s)?</label><select class="p-select" id="pced-mode" onchange="_pcedModeChange(this.value)"><option value="single"'+(collabOn?'':' selected')+'>Single editor</option><option value="collab"'+(collabOn?' selected':'')+'>Collab — 2 editors (urgent video)</option></select></div>'+
+        '<div class="p-field" id="pced-collab-wrap" style="display:'+(collabOn?'block':'none')+'"><label>Second editor</label><select class="p-select" id="pced-sel2">'+edOpts2+'</select><div style="font-size:.73rem;color:var(--muted,#8a7d5c);margin-top:5px">'+ic('users')+' Dono editors ko ye video dikhegi — urgent ke liye best.</div></div>'+
+        '<div class="p-field"><label>Editor instructions / brief (optional)</label><textarea class="p-area" id="pced-ins" placeholder="e.g. Cut the intro, add captions">'+_esc1(wi.editor_instructions||'')+'</textarea></div>'+
+        '<div class="p-field"><label>Editor reference link (optional)</label><input class="p-input" id="pced-ref" placeholder="https://..." value="'+_esc1(wi.editor_reference||'')+'"></div>'+
+        '<div class="p-field"><label>Priority</label><select class="p-select" id="pced-pri"><option value="normal"'+(wi.priority==='urgent'?'':' selected')+'>Normal</option><option value="urgent"'+(wi.priority==='urgent'?' selected':'')+'>Urgent</option></select></div>'+
+        '<div class="p-field"><label>Editing deadline (optional)</label><input class="p-input" id="pced-dl" type="datetime-local"></div>';
+      foot.innerHTML='<div class="p-acts"><button class="p-btn" onclick="_pcwGo(2)">‹ Back</button><button class="p-btn p-btn-primary" onclick="prodChapAssignEditorDo('+cid+')">'+ic('edit')+' '+(wi.editor?'Reassign Editor':'Assign Editor')+'</button><button class="p-btn" onclick="_pcwGo(4)">Next ›</button></div>';
+      if(cur) setTimeout(function(){ try{ _pcedEditorSel(cur); }catch(e){} },30);
+    } else {
+      // UPLOAD — youtube link + optional editor credit/rating (chapter-youtube + chapter-rate)
+      var _rt=wi.ratings&&wi.ratings.pm_editor||0;
+      var rtOpts='<option value="0">— no rating —</option>'+[1,2,3,4,5].map(function(n){ return '<option value="'+n+'"'+(_rt===n?' selected':'')+'>'+n+' ★</option>'; }).join('');
+      body.innerHTML=
+        '<div class="p-field"><label>Video status</label><div class="pcw-ro">'+(wi.youtube_url?(ic('check')+' Uploaded · live on YouTube'):'Not uploaded yet')+'</div></div>'+
+        '<div class="p-field"><label>Uploaded YouTube URL</label><input class="p-input" id="pcw-yt" placeholder="https://www.youtube.com/watch?v=..." value="'+_esc1(wi.youtube_url||'')+'"></div>'+
+        (wi.edited_link?('<div class="p-field"><label>Edited video</label><div class="pcw-ro"><a href="'+_esc1(_extUrl(wi.edited_link))+'" target="_blank" rel="noopener">'+ic('play')+' Open edited video</a></div></div>'):'')+
+        '<div class="p-field"><label>Editor who edited this (credit)</label><div class="pcw-ro">'+esc(wi.editor||'—')+'</div></div>'+
+        '<div class="p-field"><label>Rate the editor (optional)</label><select class="p-select" id="pcw-rate">'+rtOpts+'</select></div>';
+      foot.innerHTML='<div class="p-acts"><button class="p-btn" onclick="_pcwGo(3)">‹ Back</button><button class="p-btn p-btn-primary" onclick="_pcwUploadSave()">'+ic('check')+' Save Upload</button></div>';
+    }
+  }
+  window.prodChapDetailsSave=function(){
+    var w=window._pcw; if(!w) return; var cid=w.cid, portal=w.portal;
     var g=function(x){ var e=document.getElementById(x); return e?e.value:''; };
     var title=(g('pce-title')||'').trim(); if(!title){ toast('Title cannot be empty',true); return; }
     var body={chapter_id:cid, title:title, deadline:(g('pce-deadline')||'').trim(), thumbnail_link:(g('pce-thumb')||'').trim()};
-    var ytEl=document.getElementById('pce-yt');   // YouTube sirf tab bhejo jab actually badla ho
-    if(ytEl && (ytEl.value||'').trim()!==(ytEl.defaultValue||'').trim()) body.youtube_url=(ytEl.value||'').trim();
     api(_chapPrefix(portal)+'/chapter-edit','POST',body).then(function(){
-      prodDismiss(); toast('Chapter updated'); try{ _chapAfterAny(cid); }catch(e){}
+      prodDismiss(); toast('Details saved'); try{ _chapAfterAny(cid); }catch(e){}
     }).catch(function(e){ toast((e&&e.message)||'Could not save',true); });
+  };
+  window._pcwUploadSave=function(){
+    var w=window._pcw; if(!w) return; var cid=w.cid;
+    var url=((document.getElementById('pcw-yt')||{}).value||'').trim();
+    var rt=parseInt(((document.getElementById('pcw-rate')||{}).value||'0'),10)||0;
+    var chain=Promise.resolve();
+    if(url){ chain=chain.then(function(){ return api(P.production.api+'/chapter-youtube','POST',{chapter_id:cid,youtube_url:url}); }); }
+    if(rt>0){ chain=chain.then(function(){ return api(P.production.api+'/chapter-rate','POST',{chapter_id:cid,quality_rating:rt,quality_note:'',quality_dims:{}}); }); }
+    chain.then(function(){ prodDismiss(); toast('Upload saved'); try{ _chapAfterAny(cid); }catch(e){} })
+      .catch(function(e){ toast((e&&e.message)||'Could not save',true); });
   };
   // ===== OPTIMISTIC single-card refresh =====
   // Project section me kisi bhi chapter pe action (Set Upload Date, QC approve, Post URL, Rate,
