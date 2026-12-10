@@ -894,7 +894,11 @@ function _silentSafe(){
     if(typeof TOKEN==='undefined' || !TOKEN) return false;
     if(document.visibilityState!=='visible') return false;
     if(typeof navigator!=='undefined' && navigator.onLine===false) return false;
-    // any modal / drawer / overlay / notif panel open -> don't disturb it
+    // ANY modal / popup / drawer open -> don't disturb it. .p-modal-wrap catch-all covers
+    // prod-modal, prod-modal2 (collab popup), chapter wizard, youtube/qc modals, etc. — pehle
+    // sirf prod-modal check hota tha, isliye collab popup (prod-modal2) khula hone par bhi silent
+    // sync chal jaata tha aur popup ke peeche cards reconcile ho jaate the.
+    if(document.querySelector('.p-modal-wrap')) return false;
     if(document.getElementById('prod-modal')) return false;
     if(document.getElementById('prod-drawer')) return false;
     if(document.getElementById('prod-chap-drawer')) return false;
@@ -905,6 +909,10 @@ function _silentSafe(){
     try{ if(window._chatOpen && window._chatOpen()) return false; }catch(e){}
     // user is typing / interacting with a control -> skip (never steal focus or input)
     var ae=document.activeElement; if(ae){ var tg=(ae.tagName||'').toLowerCase(); if(tg==='input'||tg==='textarea'||tg==='select'||ae.isContentEditable) return false; }
+    // RECENT-INTERACTION GUARD: user ne abhi-abhi (≤5s) click/type/tap kiya ho to SKIP — "karte karte
+    // refresh ho gaya" wala disturbance khatam. Scroll ko count nahi karte (padhte waqt sync allowed,
+    // waise bhi ab bina real-change ke kuch visibly nahi badalta).
+    try{ if(window._lastUserAct && (Date.now()-window._lastUserAct)<5000) return false; }catch(e){}
     return true;
   }catch(e){ return false; }
 }
@@ -956,6 +964,11 @@ function _silentRerender(container, fn){
   try{ fn(); }catch(e){}
   setTimeout(function(){ try{ _applyOpenCards(container, m); if(sc){ sc.scrollTop=top; } else { window.scrollTo(0, top); } }catch(e){} }, 250);
 }
+// Track recent user interaction so the silent sync can defer while the user is actively working
+// (click / type / tap). Capture-phase + passive so it never interferes with the app's own handlers.
+try{ ['pointerdown','keydown','touchstart'].forEach(function(ev){
+  document.addEventListener(ev, function(){ window._lastUserAct=Date.now(); }, {capture:true, passive:true});
+}); }catch(e){ try{ document.addEventListener('mousedown',function(){ window._lastUserAct=Date.now(); },true); }catch(_e){} }
 // dedicated live-sync heartbeat (lighter than the 60s cache-bust) — ~30s
 setInterval(function(){ try{ window._silentAutoSync(); }catch(e){} }, 30000);
 // "Saving..." pe dead nahi dikhti; percent chalta rehta hai.
@@ -42405,9 +42418,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         var _cn=(t.collab_teacher_names||[]);
         var _nmHtml=_cn.length
           ? _cn.map(function(n){ return '<span class="gcb-nm">'+ic('user')+esc(n)+'</span>'; }).join('')
-          : '<span class="gcb-nm">'+ic('users')+(t.collab_total||2)+' teachers — tap to view</span>';
-        _gfxExtra+='<div class="gfx-cbox" onclick="event.stopPropagation();_collabPopup(\'graphics\','+t.id+')" title="Tap for collaborating teachers">'+
-          '<div class="gfx-cbox-h">'+ic('users')+' COLLAB VIDEO — in sabhi teachers ki photo thumbnail pe lagao</div>'+
+          : '<span class="gcb-nm">'+ic('users')+'View all teachers</span>';
+        var _ctN=(t.collab_total||_cn.length||0), _cvN=(t.collab_verified!=null?t.collab_verified:0);
+        var _vbadge=_ctN?('<span class="gfx-cbox-badge'+(_cvN>=_ctN?' ok':'')+'">'+ic(_cvN>=_ctN?'check':'clock')+(_cvN>=_ctN?('All '+_ctN+' confirmed'):(_cvN+'/'+_ctN+' confirmed'))+'</span>'):'';
+        _gfxExtra+='<div class="gfx-cbox" onclick="event.stopPropagation();_collabPopup(\'graphics\','+t.id+')" title="View collaborating teachers">'+
+          '<div class="gfx-cbox-h"><span class="gfx-cbox-hl">'+ic('users')+'<span>Collaboration video</span></span>'+_vbadge+'</div>'+
+          '<div class="gfx-cbox-sub">Feature every teacher below on the thumbnail.</div>'+
           '<div class="gfx-cbox-nm">'+_nmHtml+'</div></div>';
       }
       var _gi=((g.instructions||'')+'').trim();
@@ -42447,30 +42463,40 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(document.getElementById('gfx-cardx-css')) return;
     var s=document.createElement('style'); s.id='gfx-cardx-css';
     s.textContent=
-      '.gfx-cbox{margin:10px 0 0;padding:11px 13px;border-radius:13px;background:linear-gradient(135deg,rgba(124,79,192,.1),rgba(124,79,192,.03));border:1px solid rgba(124,79,192,.28);cursor:pointer;transition:border-color .15s,box-shadow .15s}'+
-      '.gfx-cbox:hover{border-color:rgba(124,79,192,.5);box-shadow:0 5px 16px rgba(124,79,192,.14)}'+
-      '.gfx-cbox-h{display:flex;align-items:center;gap:7px;font-size:.71rem;font-weight:900;letter-spacing:.02em;color:#6b3fb0;text-transform:uppercase;line-height:1.35}'+
-      '.gfx-cbox-h svg{width:15px;height:15px;flex:0 0 auto}'+
-      '.gfx-cbox-nm{display:flex;flex-wrap:wrap;gap:7px;margin-top:9px}'+
-      '.gcb-nm{display:inline-flex;align-items:center;gap:5px;background:#fff;border:1px solid rgba(124,79,192,.3);color:#5b32a0;font-weight:800;font-size:.8rem;padding:4px 11px;border-radius:999px}'+
-      '.gcb-nm svg{width:13px;height:13px;flex:0 0 auto}'+
-      '.gfx-bbox{margin:10px 0 0;padding:11px 13px;border-radius:13px;background:linear-gradient(135deg,rgba(201,138,46,.12),rgba(201,138,46,.03));border:1px solid rgba(201,138,46,.3)}'+
-      '.gfx-bbox-h{display:flex;align-items:center;gap:7px;font-size:.71rem;font-weight:900;letter-spacing:.02em;color:#9a6b12;text-transform:uppercase}'+
-      '.gfx-bbox-h svg{width:15px;height:15px;flex:0 0 auto}'+
-      '.gfx-bbox-n{margin-left:auto;background:rgba(201,138,46,.18);color:#8a5a12;font-size:.64rem;font-weight:800;padding:2px 9px;border-radius:999px;text-transform:none;letter-spacing:0}'+
-      '.gfx-bbox-t{margin-top:7px;font-size:.86rem;line-height:1.5;color:var(--text,#2a2313);font-weight:600;white-space:pre-wrap;word-break:break-word}'+
+      '.gfx-cbox{margin:11px 0 0;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(124,79,192,.13),rgba(124,79,192,.035));border:1px solid rgba(124,79,192,.3);cursor:pointer;transition:border-color .15s,box-shadow .15s;position:relative;overflow:hidden}'+
+      '.gfx-cbox::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg,#8a5cd0,#6b3fb0)}'+
+      '.gfx-cbox:hover{border-color:rgba(124,79,192,.52);box-shadow:0 6px 18px rgba(124,79,192,.16)}'+
+      '.gfx-cbox-h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-left:6px}'+
+      '.gfx-cbox-hl{display:inline-flex;align-items:center;gap:7px;font-size:.84rem;font-weight:900;letter-spacing:.01em;color:#6b3fb0}'+
+      '.gfx-cbox-hl svg{width:17px;height:17px;flex:0 0 auto}'+
+      '.gfx-cbox-badge{display:inline-flex;align-items:center;gap:4px;flex:0 0 auto;background:rgba(201,138,46,.16);color:#8a5a12;font-size:.66rem;font-weight:800;padding:3px 9px;border-radius:999px;white-space:nowrap}'+
+      '.gfx-cbox-badge svg{width:12px;height:12px}'+
+      '.gfx-cbox-badge.ok{background:rgba(46,158,107,.16);color:#1f7a44}'+
+      '.gfx-cbox-sub{margin:4px 0 0 6px;font-size:.78rem;font-weight:600;color:var(--muted,#8a7d5c)}'+
+      '.gfx-cbox-nm{display:flex;flex-wrap:wrap;gap:7px;margin:9px 0 0 6px}'+
+      '.gcb-nm{display:inline-flex;align-items:center;gap:5px;background:#fff;border:1px solid rgba(124,79,192,.32);color:#5b32a0;font-weight:800;font-size:.8rem;padding:5px 12px;border-radius:999px;box-shadow:0 1px 3px rgba(124,79,192,.1)}'+
+      '.gcb-nm svg{width:13px;height:13px;flex:0 0 auto;opacity:.75}'+
+      '.gfx-bbox{margin:11px 0 0;padding:12px 14px;border-radius:14px;background:linear-gradient(135deg,rgba(201,138,46,.16),rgba(201,138,46,.04));border:1px solid rgba(201,138,46,.34);position:relative;overflow:hidden}'+
+      '.gfx-bbox::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;background:linear-gradient(180deg,#e0a52e,#b8841f)}'+
+      '.gfx-bbox-h{display:flex;align-items:center;gap:7px;font-size:.78rem;font-weight:900;letter-spacing:.01em;color:#9a6b12;margin-left:6px}'+
+      '.gfx-bbox-h svg{width:16px;height:16px;flex:0 0 auto}'+
+      '.gfx-bbox-n{margin-left:auto;background:rgba(201,138,46,.2);color:#8a5a12;font-size:.64rem;font-weight:800;padding:2px 9px;border-radius:999px;letter-spacing:0;white-space:nowrap}'+
+      '.gfx-bbox-t{margin:8px 0 0 6px;font-size:.88rem;line-height:1.55;color:var(--text,#2a2313);font-weight:600;white-space:pre-wrap;word-break:break-word}'+
       '.gfx-bbox-mut{color:var(--muted,#8a7d5c);font-weight:600;font-style:italic}'+
-      '.gfx-bbox-refs{display:flex;flex-wrap:wrap;gap:8px;margin-top:9px}'+
-      '.gfx-bref{width:64px;height:40px;border-radius:8px;background-size:cover;background-position:center;border:1px solid rgba(201,138,46,.3);cursor:pointer;transition:transform .14s,box-shadow .14s}'+
-      '.gfx-bref:hover{transform:scale(1.06);box-shadow:0 4px 12px rgba(201,138,46,.22)}'+
-      '.gfx-bref-more{display:flex;align-items:center;justify-content:center;background:rgba(201,138,46,.14);color:#8a5a12;font-weight:900;font-size:.82rem}'+
-      'body.dark .gfx-cbox{background:linear-gradient(135deg,rgba(124,79,192,.24),rgba(124,79,192,.07));border-color:rgba(160,120,224,.42)}'+
-      'body.dark .gfx-cbox-h{color:#c3a7f0}'+
-      'body.dark .gcb-nm{background:#1b2440;color:#cbb6f2;border-color:rgba(160,120,224,.42)}'+
-      'body.dark .gfx-bbox{background:linear-gradient(135deg,rgba(224,165,46,.2),rgba(224,165,46,.05));border-color:rgba(224,165,46,.38)}'+
+      '.gfx-bbox-refs{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0 0 6px}'+
+      '.gfx-bref{width:66px;height:42px;border-radius:9px;background-size:cover;background-position:center;border:1px solid rgba(201,138,46,.32);cursor:pointer;transition:transform .14s,box-shadow .14s;box-shadow:0 1px 3px rgba(201,138,46,.12)}'+
+      '.gfx-bref:hover{transform:scale(1.06);box-shadow:0 5px 14px rgba(201,138,46,.24)}'+
+      '.gfx-bref-more{display:flex;align-items:center;justify-content:center;background:rgba(201,138,46,.16);color:#8a5a12;font-weight:900;font-size:.82rem}'+
+      'body.dark .gfx-cbox{background:linear-gradient(135deg,rgba(124,79,192,.26),rgba(124,79,192,.08));border-color:rgba(160,120,224,.44)}'+
+      'body.dark .gfx-cbox-hl{color:#c9b2f2}'+
+      'body.dark .gfx-cbox-sub{color:#a99ac4}'+
+      'body.dark .gcb-nm{background:#1b2440;color:#cbb6f2;border-color:rgba(160,120,224,.44)}'+
+      'body.dark .gfx-bbox{background:linear-gradient(135deg,rgba(224,165,46,.22),rgba(224,165,46,.06));border-color:rgba(224,165,46,.4)}'+
       'body.dark .gfx-bbox-h{color:#e8c070}'+
-      'body.dark .gfx-bbox-n{background:rgba(224,165,46,.22);color:#f0cf86}'+
-      'body.dark .gfx-bbox-t{color:#eae3d2}';
+      'body.dark .gfx-bbox-n{background:rgba(224,165,46,.24);color:#f0cf86}'+
+      'body.dark .gfx-bbox-t{color:#eae3d2}'+
+      'body.dark .gfx-cbox-badge{background:rgba(224,165,46,.2);color:#f0cf86}'+
+      'body.dark .gfx-cbox-badge.ok{background:rgba(46,158,107,.22);color:#6ee0a8}';
     document.head.appendChild(s);
   }
   function _ytCardCss(){
@@ -42623,6 +42649,8 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           '</button>'+
           '<div class="edt-dd-panel" id="gfx-dd-panel" role="listbox"><div class="edt-dd-ph">Filter thumbnails by stage</div>'+_opts+'</div>'+
         '</div>'+
+        '<select class="p-select pf-sel gfx-tsel" id="gfx-teacher" onchange="gfxTeacherPick(this.value)"><option value="">All Teachers</option>'+
+          ((window._gfxTeachers||[]).map(function(n){ return '<option value="'+_esc1(n)+'"'+((f.teacher||'')===n?' selected':'')+'>'+esc(n)+'</option>'; }).join(''))+'</select>'+
         '<button class="p-btn pf-clear edt-clear" onclick="gfxClearFilters()">Clear</button>'+
       '</div>';
     }
@@ -42741,22 +42769,48 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var pnl=document.getElementById('gfx-dd-panel'); if(pnl) pnl.querySelectorAll('.edt-dd-opt').forEach(function(b){ b.classList.toggle('on',(b.getAttribute('onclick')||'').indexOf("'"+preset+"'")>=0); });
     gfxSeg(preset);
   };
-  window.gfxSearch=function(v){ var f=_flt('graphics'); f.q=v||''; _gfxApplySearch(); };
-  function _gfxApplySearch(){
-    var f=_flt('graphics'); var q=(((f.q||'')+'').trim()).toLowerCase();
+  window.gfxSearch=function(v){ var f=_flt('graphics'); f.q=v||''; _gfxApplyFilters(); };
+  window.gfxTeacherPick=function(v){ _flt('graphics').teacher=v||''; _gfxApplyFilters(); };
+  // Build teacher index from the loaded tasks (primary creator + collab teachers) — client-side,
+  // koi backend change nahi. Isi se dropdown options + exact (text-free) teacher filter banta hai.
+  function _gfxIndexTeachers(arr){
+    var map={}, set={};
+    (arr||[]).forEach(function(t){
+      if(!t||t.id==null) return;
+      var names=[]; if(t.creator_name) names.push(t.creator_name);
+      (t.collab_teacher_names||[]).forEach(function(n){ if(n && names.indexOf(n)<0) names.push(n); });
+      map[String(t.id)]=names; names.forEach(function(n){ set[n]=1; });
+    });
+    window._gfxTaskTeachers=map; window._gfxTeachers=Object.keys(set).sort(function(a,b){ return a.localeCompare(b); });
+  }
+  function _gfxRefreshTeacherOpts(){
+    var sel=document.getElementById('gfx-teacher'); if(!sel) return;
+    var cur=_flt('graphics').teacher||''; var names=(window._gfxTeachers||[]);
+    // selected teacher list se gayab ho gaya (filter/preset change) to bhi option rakho taaki selection na toote
+    if(cur && names.indexOf(cur)<0) names=names.concat([cur]).sort(function(a,b){ return a.localeCompare(b); });
+    sel.innerHTML='<option value="">All Teachers</option>'+names.map(function(n){ return '<option value="'+_esc1(n)+'"'+(cur===n?' selected':'')+'>'+esc(n)+'</option>'; }).join('');
+  }
+  window._gfxRefreshTeacherOpts=_gfxRefreshTeacherOpts; window._gfxIndexTeachers=_gfxIndexTeachers;
+  function _gfxApplyFilters(){
+    var f=_flt('graphics'); var q=(((f.q||'')+'').trim()).toLowerCase(); var tch=(f.teacher||'');
     var res=document.getElementById('graphics-results'); if(!res) return;
+    var map=window._gfxTaskTeachers||{};
     var cards=res.querySelectorAll('.ptc'); var shown=0;
     Array.prototype.forEach.call(cards,function(c){
-      if(!q){ c.style.display=''; shown++; return; }
-      var ok=((c.textContent||'').toLowerCase().indexOf(q)>=0); c.style.display=ok?'':'none'; if(ok) shown++;
+      var okQ=(!q)||((c.textContent||'').toLowerCase().indexOf(q)>=0);
+      var okT=true; if(tch){ var id=c.getAttribute('data-ptc'); okT=((map[id]||[]).indexOf(tch)>=0); }
+      var vis=okQ&&okT; c.style.display=vis?'':'none'; if(vis) shown++;
     });
     var em=document.getElementById('gfx-search-empty');
-    if(q && !shown){ if(!em){ em=document.createElement('div'); em.id='gfx-search-empty'; em.className='p-empty'; em.style.padding='22px'; res.appendChild(em); } em.textContent='No thumbnails match “'+(f.q||'')+'”.'; }
+    if((q||tch) && !shown){ if(!em){ em=document.createElement('div'); em.id='gfx-search-empty'; em.className='p-empty'; em.style.padding='22px'; res.appendChild(em); }
+      em.textContent='No thumbnails match '+(q?('“'+(f.q||'')+'”'):'')+((q&&tch)?' for ':'')+(tch?('teacher “'+tch+'”'):'')+'.'; }
     else if(em){ em.remove(); }
   }
-  window._gfxApplySearch=_gfxApplySearch;
-  window.gfxClearFilters=function(){ var f=_flt('graphics'); f.q=''; f.gpreset='';
+  window._gfxApplyFilters=_gfxApplyFilters; window._gfxApplySearch=_gfxApplyFilters;   // alias (back-compat)
+  window.gfxClearFilters=function(){ var f=_flt('graphics'); f.q=''; f.teacher=''; f.gpreset='';
     var s=document.getElementById('gfx-search'); if(s) s.value='';
+    var ts=document.getElementById('gfx-teacher'); if(ts) ts.value='';
+    try{ _gfxApplyFilters(); }catch(e){}   // turant sab cards un-hide (reload ka wait na ho)
     gfxFilterPick('');
   };
   function _prodLoadFilterData(){
@@ -43931,7 +43985,15 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   }
   // cheap stable signature of a card's HTML -> jab tak card ka content same hai, uska DOM node
   // chhua hi nahi jaata (na re-render, na image dubara load) -> "khatarnak refresh" khatam.
-  function _prodHash(s){ var h=5381,i=s.length; while(i){ h=(h*33)^s.charCodeAt(--i); } return s.length+'_'+(h>>>0).toString(36); }
+  // Card signature for surgical silent-refresh. CRITICAL: live countdown text (pt-timer-txt) har
+  // reload par badalta hai (e.g. "2d 01h 06m 33s") — agar hash me rahe to HAR card har 30s rebuild
+  // hota tha (image reload + flash + "bahut jyada refresh" feel). Volatile live-bits ko hash se
+  // normalize kar do -> card sirf REAL data change (status/assignment/brief/etc.) par hi rebuild hoga.
+  // Live countdown toh _dlTick se pehle se hi smoothly in-place update hota hai (rebuild ki zaroorat nahi).
+  function _prodHash(s){
+    s=(''+s).replace(/(<b class="pt-timer-txt">)[^<]*(<\/b>)/g,'$1$2');   // strip live deadline countdown
+    var h=5381,i=s.length; while(i){ h=(h*33)^s.charCodeAt(--i); } return s.length+'_'+(h>>>0).toString(36);
+  }
   // SURGICAL grid update: sirf naye/badle hue cards ko replace karo, baaki sab waise ke waise
   // (same DOM node -> scroll, expanded state, loaded thumbnails sab preserve). Hataye gaye task
   // ke card nikal do, naye card sahi position pe daal do.
@@ -43992,7 +44054,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           try{ var _fth=document.getElementById(portal+'-listfoot'); if(_fth) _fth.innerHTML=foot; }catch(e){}
           try{ if(_openM) _applyOpenCards(res, _openM); }catch(e){}
           try{ _prodMarkOpenedCard(); }catch(e){}
-          if(portal==='graphics'){ try{ if((_flt('graphics').q||'')) _gfxApplySearch(); }catch(e){} }
+          if(portal==='graphics'){ try{ _gfxIndexTeachers(arr); _gfxRefreshTeacherOpts(); if((_flt('graphics').q||'')||(_flt('graphics').teacher||'')) _gfxApplyFilters(); }catch(e){} }
           if(_scEl){ try{ _scEl.scrollTop=_scTop; }catch(e){} }
           return;
         }
@@ -44005,7 +44067,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         try{ if(_openM) _applyOpenCards(res, _openM); }catch(e){}
         try{ _prodMarkOpenedCard(); }catch(e){}
         if(portal==='editor'){ try{ window._edtPauseReqPopup(arr); }catch(e){} try{ if((_flt('editor').q||'')) _edtApplySearch(); }catch(e){} }
-        if(portal==='graphics'){ try{ if((_flt('graphics').q||'')) _gfxApplySearch(); }catch(e){} }
+        if(portal==='graphics'){ try{ _gfxIndexTeachers(arr); _gfxRefreshTeacherOpts(); if((_flt('graphics').q||'')||(_flt('graphics').teacher||'')) _gfxApplyFilters(); }catch(e){} }
         if(silent && _scEl){ try{ _scEl.scrollTop=_scTop; }catch(e){} }
       };
       // Editor: assigned project CHAPTERS ko bhi same grid me premium cards ke roop me merge karo
@@ -46056,18 +46118,68 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // Portal-aware collab view. PM/Admin -> editable popup (verify teachers). Graphics/Editor ->
   // READ-ONLY list (apne portal ke /tasks/{id}/collab se) taaki unhe pata chale ki video kis-kis
   // teacher ka collab hai — single-teacher confusion khatam.
+  function _collabPopCss(){
+    if(document.getElementById('clp-css')) return;
+    var s=document.createElement('style'); s.id='clp-css';
+    s.textContent=
+      '.clp-card{width:100%;max-width:440px;max-height:86vh;overflow:auto;background:var(--card,#fff);border-radius:20px;box-shadow:0 24px 60px rgba(40,24,80,.28);animation:clpIn .16s ease}'+
+      '@keyframes clpIn{from{opacity:0;transform:translateY(10px) scale(.98)}to{opacity:1;transform:none}}'+
+      '.clp-head{display:flex;align-items:center;gap:12px;padding:18px 18px 14px;background:linear-gradient(135deg,rgba(124,79,192,.14),rgba(124,79,192,.04));border-bottom:1px solid rgba(124,79,192,.16);border-radius:20px 20px 0 0}'+
+      '.clp-head-ic{flex:0 0 auto;width:42px;height:42px;border-radius:12px;background:linear-gradient(135deg,#8a5cd0,#6b3fb0);color:#fff;display:flex;align-items:center;justify-content:center}'+
+      '.clp-head-ic svg{width:22px;height:22px}'+
+      '.clp-head-tx{flex:1;min-width:0}'+
+      '.clp-title{font-size:1.04rem;font-weight:900;color:var(--text,#2a2313);line-height:1.2}'+
+      '.clp-sub{font-size:.78rem;color:var(--muted,#8a7d5c);margin-top:2px}'+
+      '.clp-x{flex:0 0 auto;width:32px;height:32px;border:none;background:rgba(0,0,0,.05);border-radius:9px;font-size:1.3rem;line-height:1;color:var(--muted,#8a7d5c);cursor:pointer;transition:background .14s}'+
+      '.clp-x:hover{background:rgba(0,0,0,.1)}'+
+      '.clp-note{display:flex;align-items:flex-start;gap:9px;margin:14px 16px 0;padding:11px 13px;border-radius:12px;background:rgba(201,138,46,.12);border:1px solid rgba(201,138,46,.26);font-size:.84rem;line-height:1.5;color:#8a5a12;font-weight:600}'+
+      '.clp-note svg{width:17px;height:17px;flex:0 0 auto;margin-top:1px}'+
+      '.clp-note b{color:#6b4a0e}'+
+      '.clp-subby{margin:12px 16px 0;font-size:.82rem;color:var(--muted,#8a7d5c)}'+
+      '.clp-subby b{color:var(--text,#2a2313)}'+
+      '.clp-list{margin:12px 16px 0;display:flex;flex-direction:column;gap:8px}'+
+      '.clp-row{display:flex;align-items:center;gap:11px;padding:10px 12px;border-radius:12px;background:var(--surface-2,#f6f3ec);border:1px solid var(--border,#ece6d8)}'+
+      '.clp-av{flex:0 0 auto;width:34px;height:34px;border-radius:50%;background:linear-gradient(135deg,#8a5cd0,#6b3fb0);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:.9rem}'+
+      '.clp-nm{flex:1;min-width:0;font-weight:800;font-size:.92rem;color:var(--text,#2a2313);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'+
+      '.clp-st{flex:0 0 auto;display:inline-flex;align-items:center;gap:4px;font-size:.73rem;font-weight:800;padding:4px 10px;border-radius:999px;background:rgba(201,138,46,.16);color:#9a6b12}'+
+      '.clp-st svg{width:12px;height:12px}'+
+      '.clp-st.ok{background:rgba(46,158,107,.16);color:#1f7a44}'+
+      '.clp-empty{margin:12px 16px 0;padding:16px;text-align:center;color:var(--muted,#8a7d5c);font-size:.88rem}'+
+      '.clp-foot-note{margin:12px 16px 0;font-size:.76rem;color:var(--muted,#8a7d5c);text-align:center}'+
+      '.clp-got{margin:14px 16px 18px;width:calc(100% - 32px);padding:12px;border:none;border-radius:13px;background:linear-gradient(135deg,#8a5cd0,#6b3fb0);color:#fff;font-weight:900;font-size:.92rem;cursor:pointer;transition:filter .14s,transform .12s}'+
+      '.clp-got:hover{filter:brightness(1.06)}.clp-got:active{transform:scale(.98)}'+
+      'body.dark .clp-card{background:#141a2b}'+
+      'body.dark .clp-head{background:linear-gradient(135deg,rgba(138,92,208,.22),rgba(138,92,208,.06));border-bottom-color:rgba(138,92,208,.24)}'+
+      'body.dark .clp-title{color:#eef0fb}body.dark .clp-row{background:#1b2333;border-color:#2b3550}'+
+      'body.dark .clp-nm{color:#eef0fb}body.dark .clp-x{background:rgba(255,255,255,.08);color:#b9c2da}';
+    document.head.appendChild(s);
+  }
   window._collabPopup=function(portal,id){
     if(portal==='production'||portal==='admin'){ try{ prodCollabPopup(id); }catch(e){} return; }
     var base=(P[portal]&&P[portal].api)||('/api/'+portal);
     api(base+'/tasks/'+id+'/collab').then(function(r){
+      _collabPopCss();
       var cols=(r&&r.collaborators)||[];
-      var subBy=(r&&r.submitted_by_name)?'<div style="padding:4px 4px 10px;font-size:.84rem;color:var(--muted)">Submitted by <b style="color:var(--text)">'+esc(r.submitted_by_name)+'</b></div>':'';
-      var body=cols.length?cols.map(function(c){ return '<div style="display:flex;align-items:center;gap:10px;padding:9px 4px;border-bottom:1px solid var(--border)"><span style="flex:1;font-weight:600">'+esc(c.name)+'</span><span style="font-size:.8rem;color:'+(c.verified?'#2e9e6b':'#a9791f')+'">'+(c.verified?'Approved':'Pending')+'</span></div>'; }).join(''):'<div class="p-opt">No collaborators.</div>';
+      var subBy=(r&&r.submitted_by_name)||'';
+      var tot=cols.length, done=cols.filter(function(c){ return c.verified; }).length;
+      var rows=tot?cols.map(function(c){
+        var ini=(((c.name||'?').trim().charAt(0))||'?').toUpperCase();
+        return '<div class="clp-row"><span class="clp-av">'+esc(ini)+'</span><span class="clp-nm">'+esc(c.name||'Teacher')+'</span>'+
+          '<span class="clp-st '+(c.verified?'ok':'')+'">'+ic(c.verified?'check':'clock')+(c.verified?'Confirmed':'Pending')+'</span></div>';
+      }).join(''):'<div class="clp-empty">No collaborating teachers found.</div>';
       var old=document.getElementById('prod-modal2'); if(old) old.remove();
-      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal2'; dr.style.zIndex='130';
-      dr.innerHTML='<div class="p-modal" style="max-width:420px"><div class="pd-head"><div class="h-title">Collaborating Teachers</div><button class="pd-x" onclick="document.getElementById(\'prod-modal2\').remove()">&times;</button></div>'+
-        '<div class="p-modal-body"><div style="font-size:.82rem;color:var(--muted);margin:0 4px 11px;line-height:1.5">'+ic('users')+' Ye video in sabhi teachers ka <b>collab</b> hai — thumbnail me <b>sabhi</b> ko include karo.</div>'+subBy+body+'</div>'+
-        '<div class="pd-foot"><div class="p-acts"><button class="p-btn p-btn-primary" onclick="document.getElementById(\'prod-modal2\').remove()">Got it</button></div></div></div>';
+      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal2';
+      dr.style.cssText='position:fixed;inset:0;z-index:140;background:rgba(28,20,48,.5);display:flex;align-items:center;justify-content:center;padding:18px;backdrop-filter:blur(2px)';
+      dr.innerHTML='<div class="clp-card">'+
+        '<div class="clp-head"><div class="clp-head-ic">'+ic('users')+'</div>'+
+          '<div class="clp-head-tx"><div class="clp-title">Collaborating teachers</div><div class="clp-sub">'+(tot?(tot+' teacher'+(tot>1?'s':'')+' feature in this video'):'Collaboration video')+'</div></div>'+
+          '<button class="clp-x" aria-label="Close" onclick="document.getElementById(\'prod-modal2\').remove()">&times;</button></div>'+
+        '<div class="clp-note">'+ic('image')+'<span>This is a <b>collaboration video</b> — please include <b>all</b> of the teachers below on the thumbnail.</span></div>'+
+        (subBy?('<div class="clp-subby">Submitted by <b>'+esc(subBy)+'</b></div>'):'')+
+        '<div class="clp-list">'+rows+'</div>'+
+        (tot?('<div class="clp-foot-note">'+done+' of '+tot+' teachers confirmed</div>'):'')+
+        '<button class="clp-got" onclick="document.getElementById(\'prod-modal2\').remove()">Got it</button>'+
+      '</div>';
       dr.addEventListener('click',function(e){ if(e.target===dr) dr.remove(); });
       document.body.appendChild(dr);
     }).catch(function(e){ toast((e&&e.message)||'Could not load',true); });
