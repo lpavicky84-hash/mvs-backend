@@ -1975,12 +1975,22 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
     # dikhta tha aur wo single teacher ka thumbnail bana deta tha. Ab shared serializer me hai ->
     # collab chip har portal pe (parse-only, koi extra DB query nahi).
     try:
-        from video_tasks import _collab_all_ids as _cai, _collab_vmap as _cvm
+        from video_tasks import (_collab_all_ids as _cai, _collab_vmap as _cvm,
+                                  _teacher_name as _tn)
         _allids = _cai(t)
         _vmap = _cvm(t) or {}
         out["is_collab"] = len(_allids) > 1
         out["collab_total"] = len(_allids)
         out["collab_verified"] = sum(1 for i in _allids if _vmap.get(str(i)))
+        # Collab teacher NAMES inline (graphics designer ko card pe hi dikhein — kis-kis ki
+        # photo thumbnail pe lagani hai — bina popup khole). Sirf collab videos pe compute.
+        # NOTE: ye TEACHER ids hain (primary + collab) — isliye _teacher_name se resolve karo,
+        # _name_for_staff (ProductionStaffProfile) se nahi — warna naam blank aate.
+        if len(_allids) > 1:
+            out["collab_teacher_names"] = [(_tn(db, i) or ("Teacher #%s" % i)) for i in _allids]
+            out["collab_teacher_list"] = [
+                {"id": i, "name": (_tn(db, i) or ("Teacher #%s" % i)),
+                 "verified": bool(_vmap.get(str(i)))} for i in _allids]
     except Exception:
         pass
     # edited-link version history (Version 1 / Version 2 ...) — shown in every portal
