@@ -19622,7 +19622,7 @@ function _svgBars(items, highlightName){
     const w=Math.max(2,Math.round((d.views||0)/max*100));
     const me=(highlightName&&d.name===highlightName)?' vv-bar-me':'';
     const _cl=d.is_collab?` style="cursor:pointer;text-decoration:underline dotted" onclick="_vvCollab(this)" data-names="${esc(JSON.stringify(d.collab_names||[]))}"`:'';
-    return `<div class="vv-bar-row${me}"><span class="vv-bar-lbl"${_cl} title="${d.is_collab?'Tap to see collab teachers':esc(d.name||'')}">${d.is_collab?'Collab':esc(d.name||'\u2014')}${me?' <span class="vv-you">you</span>':''}${d.is_collab?' <span class="vv-you" style="background:#7c3aed">collab</span>':''}</span>
+    return `<div class="vv-bar-row${me}"><span class="vv-bar-lbl"${_cl} title="${d.is_collab?'Tap to see collab teachers':esc(d.name||'')}">${d.is_collab?'Collab':esc(d.name||'Unassigned')}${me?' <span class="vv-you">you</span>':''}${d.is_collab?' <span class="vv-you" style="background:#7c3aed">collab</span>':''}</span>
       <span class="vv-bar-track"><span class="vv-bar-fill" style="width:${w}%;background:${_VV_COL[i%_VV_COL.length]}"></span></span>
       <b class="vv-bar-val">${_vvFmt(d.views)}</b></div>`;
   }).join('');
@@ -19639,7 +19639,7 @@ function _svgPie(items){
     const large=frac>0.5?1:0; const col=_VV_COL[i%_VV_COL.length];
     segs.push(`<path d="M${cx},${cy} L${x0.toFixed(2)},${y0.toFixed(2)} A${R},${R} 0 ${large} 1 ${x1.toFixed(2)},${y1.toFixed(2)} Z" fill="${col}"/>`);
     const _pl=d.is_collab?` style="cursor:pointer;text-decoration:underline dotted" onclick="_vvCollab(this)" data-names="${esc(JSON.stringify(d.collab_names||[]))}"`:'';
-    leg.push(`<div class="vv-leg"${_pl}><span class="vv-leg-dot" style="background:${col}"></span>${d.is_collab?'Collab':esc(d.name||'\u2014')} <b>${Math.round(frac*100)}%</b></div>`);
+    leg.push(`<div class="vv-leg"${_pl}><span class="vv-leg-dot" style="background:${col}"></span>${d.is_collab?'Collab':esc(d.name||'Unassigned')} <b>${Math.round(frac*100)}%</b></div>`);
     a0=a1;
   });
   return `<div class="vv-pie-wrap"><svg viewBox="0 0 120 120" class="vv-pie">${segs.join('')}<circle cx="${cx}" cy="${cy}" r="26" fill="var(--bg)"/></svg><div class="vv-legs">${leg.join('')}</div></div>`;

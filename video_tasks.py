@@ -5744,7 +5744,14 @@ def _vt_views_stats(db, teacher_id=None, period_start=None, period_end=None):
         if _collab_extra_ids(t):
             nms = _cnames(t)
             return ("Collab: " + " + ".join(nms)) if nms else "Collab"
-        return tmap.get(t.teacher_id, "\u2014")
+        nm = tmap.get(t.teacher_id)
+        if nm:
+            return nm
+        # teacher resolve nahi hua (teacher_id None = koi teacher assign nahi, YA teacher delete ho
+        # gaya). Pehle yahan "\u2014" (dash) aata tha -> confusing aur #1 bar (30% share) kha jaata tha.
+        # Ab channel ka naam dikhao (zyada useful: ye kis channel ki videos hain), warna "Unassigned".
+        ch = (getattr(t, "channel_name", "") or "").strip()
+        return ch if ch else "Unassigned"
 
     def _vv(t):
         return _vt_task_period_views(db, t, period_start, period_end)
@@ -5798,7 +5805,7 @@ def _vt_views_stats(db, teacher_id=None, period_start=None, period_end=None):
                 "thumb": (t.thumbnail_b64 or t.thumbnail_link or ""),
                 "vtype": catk, "vtype_label": catl,
                 "subject": t.subject or "", "kind": (t.kind or "normal"),
-                "status": t.status or "", "primary": tmap.get(t.teacher_id, "\u2014"),
+                "status": t.status or "", "primary": (tmap.get(t.teacher_id) or (getattr(t, "channel_name", "") or "").strip() or "Unassigned"),
                 "at": t.yt_views_at.strftime("%d %b, %I:%M %p") if t.yt_views_at else ""}
         per_video.append(item)
         if highest is None or v > highest["views"]:
