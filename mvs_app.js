@@ -16112,6 +16112,7 @@ function openAdmin(){
   try{ _applyPushDeepLink('admin'); }catch(e){}   // notification tap -> SAHI section
   try{ initAdminDppTracker(); }catch(e){}
   try{ initAdminBatches(); }catch(e){}
+  try{ initAdminCloudStorage(); }catch(e){}
   try{ initAdminRequests(); }catch(e){}
   try{ initAdminChat(); }catch(e){}
   try{ initAdminCommunity(); }catch(e){}
@@ -21657,6 +21658,91 @@ function initAdminBatches(){
     pg.innerHTML='<div id="a-batches-content"><div class="spinner"></div></div>';
     main.appendChild(pg);
   }
+}
+// ===== CLOUD STORAGE (Cloudflare R2) — admin panel button: status / migrate / reclaim =====
+function initAdminCloudStorage(){
+  var app=document.getElementById('admin-app'); if(!app) return;
+  var nav=app.querySelector('.sidebar-nav'); if(!nav) return;
+  if(nav.querySelector('[onclick*="openR2Panel"]')) return;
+  var items=[].slice.call(nav.querySelectorAll('.nav-item'));
+  var anchor=items.filter(function(n){return (n.getAttribute('onclick')||'').indexOf("'admins'")>=0;})[0]
+          || items.filter(function(n){return (n.getAttribute('onclick')||'').indexOf("'batches'")>=0;})[0];
+  var d=document.createElement('div'); d.className='nav-item'; d.setAttribute('onclick',"openR2Panel()");
+  d.innerHTML=ic('folder')+'<span>Cloud Storage</span>';
+  if(anchor){ anchor.parentNode.insertBefore(d, anchor.nextSibling); } else { nav.appendChild(d); }
+}
+function _r2PanelCss(){
+  if(document.getElementById('r2-panel-css')) return;
+  var s=document.createElement('style'); s.id='r2-panel-css';
+  s.textContent=
+    '.r2-badge{display:flex;align-items:center;gap:9px;padding:12px 15px;border-radius:13px;font-weight:800;font-size:.92rem;margin-bottom:14px}'+
+    '.r2-badge svg{width:19px;height:19px;flex:0 0 auto}'+
+    '.r2-badge.ok{background:rgba(46,158,107,.14);color:#1f7a44;border:1px solid rgba(46,158,107,.3)}'+
+    '.r2-badge.warn{background:rgba(201,138,46,.14);color:#9a6b12;border:1px solid rgba(201,138,46,.32)}'+
+    '.r2-badge.err{background:rgba(193,68,58,.12);color:#c1443a;border:1px solid rgba(193,68,58,.3)}'+
+    '.r2-tiles{display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px}'+
+    '.r2-tile{flex:1;min-width:110px;background:var(--surface-2,#f6f3ec);border:1px solid var(--border,#ece6d8);border-radius:13px;padding:12px 14px}'+
+    '.r2-tile.ok{background:linear-gradient(135deg,rgba(46,158,107,.12),rgba(46,158,107,.03));border-color:rgba(46,158,107,.26)}'+
+    '.r2-tile.warn{background:linear-gradient(135deg,rgba(201,138,46,.12),rgba(201,138,46,.03));border-color:rgba(201,138,46,.3)}'+
+    '.r2-tl{display:block;font-size:.68rem;font-weight:800;letter-spacing:.03em;text-transform:uppercase;color:var(--text-muted,#8a7d5c);margin-bottom:4px}'+
+    '.r2-tv{display:block;font-size:1.5rem;font-weight:900;color:var(--text,#2a2313);line-height:1.05}'+
+    '.r2-host{display:flex;align-items:center;gap:7px;font-size:.8rem;color:var(--text-muted,#8a7d5c);margin-bottom:12px}'+
+    '.r2-host svg{width:15px;height:15px}.r2-host b{color:var(--text,#2a2313)}'+
+    '.r2-list-h{font-size:.72rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:var(--text-muted,#8a7d5c);margin:4px 0 7px}'+
+    '.r2-list{max-height:230px;overflow:auto;border:1px solid var(--border,#ece6d8);border-radius:12px}'+
+    '.r2-row{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:9px 13px;border-bottom:1px solid var(--border,#efe7d2);font-size:.84rem}'+
+    '.r2-row:last-child{border-bottom:none}'+
+    '.r2-rn{font-weight:700;color:var(--text,#2a2313)}'+
+    '.r2-rc{color:var(--text-muted,#8a7d5c);white-space:nowrap}'+
+    '.r2-rerr{color:#c1443a;font-size:.76rem}';
+  document.head.appendChild(s);
+}
+function openR2Panel(){
+  _r2PanelCss();
+  showModal('Cloud Storage — Cloudflare R2',
+    '<div id="r2-panel"><div class="spinner"></div></div>',
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>'+
+    '<button class="btn btn-ghost" id="r2-mig-btn" onclick="_r2MigrateNow()">'+ic('refresh')+' Migrate Now</button>'+
+    '<button class="btn btn-primary" id="r2-opt-btn" onclick="_r2Optimize()">'+ic('download')+' Reclaim Space</button>');
+  _r2PanelLoad();
+}
+function _r2PanelLoad(){
+  var box=document.getElementById('r2-panel'); if(!box) return;
+  box.innerHTML='<div class="spinner"></div>';
+  api('/api/admin/r2/status').then(function(d){ box.innerHTML=_r2PanelHtml(d); })
+    .catch(function(e){ box.innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load status')+'</div>'; });
+}
+function _r2PanelHtml(d){
+  d=d||{}; var t=d.totals||{}, pend=(t.base64_left||0), oth=(t.other_host||0);
+  var badge=d.all_good
+    ? '<div class="r2-badge ok">'+ic('check')+'<span>All media on Cloudflare — Railway egress free 🎉</span></div>'
+    : (d.configured
+        ? '<div class="r2-badge warn">'+ic('clock')+'<span>'+(pend+oth)+' file(s) pending — "Migrate Now" dabao</span></div>'
+        : '<div class="r2-badge err">'+ic('shield')+'<span>R2 not configured — env vars check karo</span></div>');
+  var tiles='<div class="r2-tiles">'+
+    '<div class="r2-tile ok"><span class="r2-tl">On Cloudflare</span><span class="r2-tv">'+Number(t.on_cloud||0).toLocaleString('en-IN')+'</span></div>'+
+    '<div class="r2-tile'+(pend?' warn':'')+'"><span class="r2-tl">Pending (in DB)</span><span class="r2-tv">'+Number(pend).toLocaleString('en-IN')+'</span></div>'+
+    '<div class="r2-tile'+(oth?' warn':'')+'"><span class="r2-tl">Other host</span><span class="r2-tv">'+Number(oth).toLocaleString('en-IN')+'</span></div>'+
+  '</div>';
+  var host=d.target_host?('<div class="r2-host">'+ic('shield')+'<span>Serving from <b>'+esc(d.target_host)+'</b></span></div>'):'';
+  var rows=(d.detail||[]).map(function(it){
+    if(it.error) return '<div class="r2-row"><span class="r2-rn">'+esc(it.item)+'</span><span class="r2-rerr">'+esc(it.error)+'</span></div>';
+    var p=(it.base64_left||0);
+    return '<div class="r2-row"><span class="r2-rn">'+esc(it.item)+'</span><span class="r2-rc">'+Number(it.on_cloud||0).toLocaleString('en-IN')+' on cloud'+(p?(' · <b style="color:#c1443a">'+p+' pending</b>'):'')+'</span></div>';
+  }).join('');
+  return badge+tiles+host+'<div class="r2-list-h">Breakdown by type</div><div class="r2-list">'+(rows||'<div class="r2-row"><span class="r2-rn" style="color:var(--text-muted)">No media yet.</span></div>')+'</div>';
+}
+function _r2Optimize(){
+  var b=document.getElementById('r2-opt-btn'); if(b){ b.disabled=true; b.textContent='Reclaiming…'; }
+  var done=function(){ if(b){ b.disabled=false; b.innerHTML=ic('download')+' Reclaim Space'; } };
+  api('/api/admin/r2/optimize','POST').then(function(d){ if(d&&d.error){ toast(d.error,true); } else { toast('DB space reclaimed ✓'); } done(); _r2PanelLoad(); })
+    .catch(function(e){ toast((e&&e.message)||'Failed',true); done(); });
+}
+function _r2MigrateNow(){
+  var b=document.getElementById('r2-mig-btn'); if(b){ b.disabled=true; b.textContent='Migrating…'; }
+  var done=function(){ if(b){ b.disabled=false; b.innerHTML=ic('refresh')+' Migrate Now'; } };
+  api('/api/admin/r2/migrate','POST').then(function(d){ if(d&&d.error){ toast(d.error,true); } else { toast('Migrated '+((d&&d.migrated)||0)+' file(s) to Cloudflare'); } done(); _r2PanelLoad(); })
+    .catch(function(e){ toast((e&&e.message)||'Failed',true); done(); });
 }
 async function loadABatches(){
   var el=document.getElementById('a-batches-content'); if(!el) return;

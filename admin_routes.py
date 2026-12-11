@@ -1518,6 +1518,39 @@ def admin_list_batches(db: Session = Depends(get_db), _=Depends(get_admin)):
     } for b in rows]}
 
 
+# ===== Cloud Storage (Cloudflare R2) — admin panel buttons (JWT-gated, koi key URL me nahi) =====
+@router.get("/r2/status")
+def admin_r2_status(db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Migration status: kitni media Cloudflare par, kitna abhi base64 (DB me)."""
+    try:
+        import r2_migrate as RM
+        return RM.status_summary(db)
+    except Exception as e:
+        return {"configured": False, "error": str(e)[:200], "target_host": "",
+                "totals": {"base64_left": 0, "on_cloud": 0, "other_host": 0},
+                "all_good": False, "detail": []}
+
+
+@router.post("/r2/migrate")
+def admin_r2_migrate(db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Abhi turant jo base64 bacha hai sab R2 par le jao (auto-loop ka wait na karo)."""
+    try:
+        import r2_migrate as RM
+        return RM.force_migrate_all(db)
+    except Exception as e:
+        return {"error": str(e)[:200], "migrated": 0}
+
+
+@router.post("/r2/optimize")
+def admin_r2_optimize(db: Session = Depends(get_db), _=Depends(get_admin)):
+    """MySQL space reclaim (OPTIMIZE TABLE) — migration ke baad DB chhoti + RAM halki."""
+    try:
+        import r2_migrate as RM
+        return {"optimized": RM.optimize_tables(db)}
+    except Exception as e:
+        return {"error": str(e)[:200], "optimized": {}}
+
+
 @router.post("/batches")
 def admin_add_batch(payload: dict = Body(...), db: Session = Depends(get_db), _=Depends(get_admin)):
     """Create a batch. Display name may repeat; a unique code is auto-derived."""

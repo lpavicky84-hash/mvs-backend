@@ -152,3 +152,114 @@ def migrate_batch(db, kind, after_id=0, limit=10):
     return {"kind": kind, "checked": len(rows), "migrated": migrated,
             "skipped": skipped, "last_id": last_id,
             "has_more": len(rows) == limit, "total": total}
+
+
+# ===== Admin-panel helpers (ek button se status / migrate / reclaim) =====
+_ALL_KINDS = ['photos_student', 'photos_teacher', 'materials', 'notes', 'lecture_pdf',
+              'lecture_dpp', 'thumbnails', 'doubt_img', 'doubt_audio', 'doubt_ans_audio',
+              'doubt_ans_file', 'dpp_answers', 'exam_q_img', 'exam_q_ans_img',
+              'exam_q_alt_img', 'dpp_q_pdf', 'dpp_s_pdf', 'exam_ans_img', 'lecture_q_img']
+
+# OPTIMIZE ke liye tables — jahan blob fields the (space reclaim post-migration)
+_OPT_TABLES = ["student_profiles", "teacher_profiles", "materials", "video_tasks",
+               "dpp_packs", "exam_questions", "doubts", "dpp_answers", "exam_attempts",
+               "class_reports", "lectures"]
+
+
+def _status_fields():
+    from models import (StudentProfile, TeacherProfile, Material, StudioReport,
+                        Lecture, VideoTask, Doubt, DppAnswer)
+    fields = [
+        (StudentProfile, "photo_b64", "Student photos"),
+        (TeacherProfile, "photo_b64", "Teacher photos"),
+        (Material, "content_b64", "Study material / notes / QB"),
+        (StudioReport, "notes_file_b64", "Class notes"),
+        (Lecture, "pdf_b64", "Lecture PDF"), (Lecture, "dpp_b64", "Lecture DPP"),
+        (VideoTask, "thumbnail_b64", "Video thumbnails"),
+        (Doubt, "image_b64", "Doubt images"), (Doubt, "audio_b64", "Doubt audio"),
+        (Doubt, "answer_audio_b64", "Doubt answer audio"),
+        (Doubt, "answer_attach_b64", "Doubt answer files"),
+        (DppAnswer, "answer_b64", "DPP answers"),
+    ]
+    try:
+        from models import ExamQuestion, DppPack, ExamAttempt, LectureQuestion
+        fields += [
+            (ExamQuestion, "image_b64", "Exam question figures"),
+            (ExamQuestion, "model_answer_image", "Exam answer figures"),
+            (ExamQuestion, "alt_image_b64", "Exam OR-alt figures"),
+            (DppPack, "q_pdf", "DPP question PDFs"), (DppPack, "s_pdf", "DPP solution PDFs"),
+            (ExamAttempt, "answer_image_b64", "Exam answer sheets"),
+            (LectureQuestion, "image_b64", "Lecture quiz images"),
+        ]
+    except Exception:
+        pass
+    return fields
+
+
+def status_summary(db):
+    """Per-field ginti: kitna base64 (DB me) vs kitna Cloudflare (R2) par. Admin panel ke liye."""
+    import r2_storage as R2
+    from sqlalchemy import func
+    configured = R2.is_configured()
+    try:
+        pub = (R2._cfg().get("public_url") or "").rstrip("/")
+    except Exception:
+        pub = ""
+    detail = []
+    t_b64 = t_ok = t_other = 0
+    for Model, field, label in _status_fields():
+        try:
+            col = getattr(Model, field)
+            b64 = db.query(func.count()).select_from(Model).filter(
+                col.isnot(None), ~col.like("http%")).scalar() or 0
+            http = db.query(func.count()).select_from(Model).filter(col.like("http%")).scalar() or 0
+            ok = 0
+            if pub:
+                ok = db.query(func.count()).select_from(Model).filter(col.like(pub + "/%")).scalar() or 0
+            other = int(http) - int(ok)
+            if (b64 or http):
+                detail.append({"item": label, "base64_left": int(b64),
+                               "on_cloud": int(ok), "other_host": int(other)})
+            t_b64 += int(b64); t_ok += int(ok); t_other += int(other)
+        except Exception as e:
+            detail.append({"item": label, "error": str(e)[:60]})
+    return {"configured": bool(configured), "target_host": pub,
+            "totals": {"base64_left": t_b64, "on_cloud": t_ok, "other_host": t_other},
+            "all_good": (bool(configured) and t_b64 == 0 and t_other == 0),
+            "detail": detail}
+
+
+def optimize_tables(db):
+    """MySQL OPTIMIZE TABLE — migration ke baad freed space reclaim."""
+    from sqlalchemy import text as _t
+    done = {}
+    for tb in _OPT_TABLES:
+        try:
+            db.execute(_t("OPTIMIZE TABLE %s" % tb)); done[tb] = "ok"
+        except Exception as e:
+            done[tb] = "skip (%s)" % str(e)[:60]
+    try:
+        db.commit()
+    except Exception:
+        pass
+    return done
+
+
+def force_migrate_all(db, cap=60):
+    """Abhi turant jitna base64 bacha hai sab R2 par le jao (auto-loop ka wait na karo)."""
+    import r2_storage as R2
+    if not R2.is_configured():
+        return {"error": "R2 not configured", "migrated": 0}
+    total = 0
+    for kind in _ALL_KINDS:
+        after = 0
+        for _ in range(cap):
+            res = migrate_batch(db, kind, after, 8)
+            if not res or res.get("error"):
+                break
+            total += int(res.get("migrated", 0) or 0)
+            if res.get("has_more"):
+                after = res.get("last_id", after)
+            else:
+                break
+    return {"migrated": total}
