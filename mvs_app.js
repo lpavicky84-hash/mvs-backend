@@ -22951,7 +22951,7 @@ async function loadSalesBatches(){
         '<td onclick="_slTxnByBatch(\''+kJs+'\')">'+_slInr(b.avg_paid)+'</td><td>'+b.share+'%</td><td>'+_slInr(b.prev_paid)+'</td><td>'+g+'</td></tr>';
     }).join('');
     var selbar='<div id="sl-batch-selbar" class="sl-selbar-wrap" style="display:none"></div>';
-    var inner=(rows?(selbar+'<table class="data-table sl-batch-tbl"><thead><tr><th class="sl-bchk-th"><input type="checkbox" class="sl-bchk-all" title="Select all on this page" onchange="_slBatchToggleAll(this)"></th><th>Batch</th><th>Orders</th><th>Paid</th><th>Avg</th><th>Share</th><th>Prev</th><th>Growth</th></tr></thead><tbody>'+rows+'</tbody></table>'+_slPager(_slBatchPage,pages,'_slBatchGo')):'<div class="empty-state"><p>No batch sales in this period.</p></div>');
+    var inner=(rows?(selbar+'<div class="sl-tblwrap"><table class="data-table sl-batch-tbl"><thead><tr><th class="sl-bchk-th"><input type="checkbox" class="sl-bchk-all" title="Select all on this page" onchange="_slBatchToggleAll(this)"></th><th>Batch</th><th>Orders</th><th>Paid</th><th>Avg</th><th>Share</th><th>Prev</th><th>Growth</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+_slPager(_slBatchPage,pages,'_slBatchGo')):'<div class="empty-state"><p>No batch sales in this period.</p></div>');
     el.innerHTML='<div class="sl-wrap">'+_slDateBar()+_slCard('Batch Performance',inner,'<span class="chip">'+all.length+' batches · '+_slInr(d.total_paid)+'</span>')+'</div>';
     try{ _slBatchSelRender(); _slBatchSyncAll(); }catch(e){}
   }catch(e){ el.innerHTML='<div class="sl-wrap">'+_slDateBar()+errHtml(e)+'</div>'; }
@@ -22991,7 +22991,7 @@ function _slBatchSelRender(){
   if(!keys.length){ box.style.display='none'; box.innerHTML=''; return; }
   var tp=0,to=0; keys.forEach(function(k){ var b=_slBatchSel[k]||{}; tp+=(b.paid||0); to+=(b.orders||0); });
   var avg=to?Math.round(tp/to):0;
-  var chips=keys.slice(0,8).map(function(k){ var b=_slBatchSel[k]||{}; return '<span class="sl-selchip" title="'+esc(b.name||k)+'">'+esc(b.name||k)+' · '+_slInr(b.paid||0)+'<button onclick="_slBatchUnpick(\''+esc(k).replace(/'/g,'')+'\')" aria-label="Remove">×</button></span>'; }).join('');
+  var chips=keys.slice(0,8).map(function(k){ var b=_slBatchSel[k]||{}; return '<span class="sl-selchip" title="'+esc(b.name||k)+'"><span class="sl-selchip-nm">'+esc(b.name||k)+'</span><span class="sl-selchip-amt">'+_slInr(b.paid||0)+'</span><button onclick="_slBatchUnpick(\''+esc(k).replace(/'/g,'')+'\')" aria-label="Remove">×</button></span>'; }).join('');
   var more=keys.length>8?('<span class="sl-selchip sl-selchip-more">+'+(keys.length-8)+' more</span>'):'';
   box.style.display='block';
   box.innerHTML='<div class="sl-selbar">'+
@@ -23024,12 +23024,19 @@ function _slSelBarCss(){
     '.sl-selbar-mv{display:block;font-size:1.32rem;font-weight:900;color:#4a3a06;line-height:1.08}'+
     '.sl-selbar-m-hero .sl-selbar-mv{color:#fff;font-size:1.52rem}'+
     '.sl-selbar-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:12px}'+
-    '.sl-selchip{display:inline-flex;align-items:center;gap:7px;max-width:260px;background:rgba(255,255,255,.78);border:1px solid rgba(184,148,31,.3);color:#6e5410;font-weight:700;font-size:.78rem;padding:4px 5px 4px 11px;border-radius:999px;white-space:nowrap;overflow:hidden}'+
+    '.sl-selchip{display:inline-flex;align-items:center;gap:7px;max-width:300px;background:rgba(255,255,255,.78);border:1px solid rgba(184,148,31,.3);color:#6e5410;font-weight:700;font-size:.78rem;padding:4px 6px 4px 12px;border-radius:999px;overflow:hidden}'+
+    '.sl-selchip-nm{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:0 1 auto}'+
+    '.sl-selchip-amt{flex:0 0 auto;font-weight:900;color:#8a6a12}'+
     '.sl-selchip button{flex:0 0 auto;border:none;background:rgba(184,148,31,.16);color:#8a6a12;width:18px;height:18px;border-radius:50%;cursor:pointer;font-size:.92rem;line-height:1;display:flex;align-items:center;justify-content:center;transition:.12s}'+
     '.sl-selchip button:hover{background:rgba(193,68,58,.18);color:#c1443a}'+
     '.sl-selchip-more{color:#9a7a26;background:transparent;border-style:dashed}'+
     '.sl-bchk-td,.sl-bchk-th{width:40px;text-align:center}'+
     '.sl-bchk,.sl-bchk-all{width:17px;height:17px;cursor:pointer;accent-color:#b8941f;vertical-align:middle}'+
+    // table: numbers / headers kabhi wrap na karein (₹26,44,59\n9 fix); batch naam hi wrap kar sakta hai
+    '.sl-batch-tbl{width:100%}'+
+    '.sl-batch-tbl th,.sl-batch-tbl td{white-space:nowrap}'+
+    '.sl-batch-tbl td:nth-child(2),.sl-batch-tbl th:nth-child(2){white-space:normal}'+
+    '.sl-tblwrap{overflow-x:auto;-webkit-overflow-scrolling:touch}'+
     '.sl-batch-tbl tbody tr.sl-row-sel{background:rgba(231,195,72,.16)}'+
     'body.dark .sl-selbar{background:linear-gradient(135deg,#2a2412,#201c0e);border-color:rgba(231,195,72,.3)}'+
     'body.dark .sl-selbar-title{color:#e8c86e}'+
@@ -23037,6 +23044,7 @@ function _slSelBarCss(){
     'body.dark .sl-selbar-mv{color:#f0e2b0}body.dark .sl-selbar-ml{color:#c2a558}'+
     'body.dark .sl-selbar-clr{background:rgba(255,255,255,.07);color:#e8c86e}'+
     'body.dark .sl-selchip{background:rgba(255,255,255,.06);color:#e8d9a8;border-color:rgba(231,195,72,.26)}'+
+    'body.dark .sl-selchip-amt{color:#e8c86e}'+
     'body.dark .sl-batch-tbl tbody tr.sl-row-sel{background:rgba(231,195,72,.1)}';
   document.head.appendChild(s);
 }
