@@ -715,17 +715,20 @@ def _auto_migrate_loop():
              'doubt_ans_file', 'dpp_answers',
              'exam_q_img', 'exam_q_ans_img', 'exam_q_alt_img', 'dpp_q_pdf', 'dpp_s_pdf',
              'exam_ans_img', 'lecture_q_img']
+    import gc
     time.sleep(25)  # app ko boot hone do
     while True:
         migrated_any = False
         try:
             for kind in kinds:
                 after_id = 0
-                for _ in range(3000):  # safety cap per kind
+                for _ in range(6000):  # safety cap per kind
                     db = SessionLocal()
                     try:
-                        # bigger batch (20) so base64 DB se jaldi khali ho -> MySQL RAM/cost gire
-                        res = RM.migrate_batch(db, kind, after_id, 20)
+                        # Batch 20 ek saath 20 bade base64 blob (PDF/image) RAM me load karta tha
+                        # -> RAM 11GB tak spike (Railway ka #1 cost Memory hai). Batch 8 rakho:
+                        # DB utni hi jaldi khali hoti hai (sleep kam), par peak RAM ~2.5x kam.
+                        res = RM.migrate_batch(db, kind, after_id, 8)
                         db.commit()
                     except Exception:
                         try: db.rollback()
@@ -733,12 +736,14 @@ def _auto_migrate_loop():
                         res = None
                     finally:
                         db.close()
+                        try: gc.collect()   # base64/decoded bytes turant free -> RAM neeche
+                        except Exception: pass
                     if not res or res.get("error"):
                         break
                     if res.get("has_more"):
                         migrated_any = True
                         after_id = res.get("last_id", after_id)
-                        time.sleep(0.6)   # gentle par tez — DB/R2 par load na aaye
+                        time.sleep(0.35)  # gentle par tez — DB/R2 par load na aaye
                     else:
                         break
         except Exception:
@@ -1204,9 +1209,15 @@ def _file_etag(path):
     except Exception:
         return None
 
-def _cached_file(request, path, media_type):
+def _cached_file(request, path, media_type, immutable=False):
     et = _file_etag(path)
-    cc = "public, max-age=0, must-revalidate"
+    # immutable=True sirf VERSIONED url (?v=<hash>) ke liye: har deploy par url badalta hai, isliye
+    # 1-saal immutable cache 100% safe hai -> CLOUDFLARE ise edge par cache kar leta hai -> har
+    # fresh load/deploy par ye 3MB JS Railway se NAHI, Cloudflare se aata hai -> Railway EGRESS ~0.
+    # (Pehle max-age=0,must-revalidate tha -> Cloudflare cache nahi karta tha -> har visitor/deploy
+    #  par poora JS Railway se jaata tha = bada egress bill.)
+    cc = ("public, max-age=31536000, immutable" if immutable
+          else "public, max-age=0, must-revalidate")
     if et and (request.headers.get("if-none-match") == et):
         return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc})
     headers = {"Cache-Control": cc}
@@ -1217,7 +1228,11 @@ def _cached_file(request, path, media_type):
 @app.get("/mvs_app.js")
 def _serve_app_js(request: _Request):
     if os.path.exists(_APP_JS_FILE):
-        return _cached_file(request, _APP_JS_FILE, "application/javascript")
+        # ?v=<version> ke saath aaya (HTML hamesha versioned src deta hai) -> immutable long-cache
+        # (Cloudflare cache -> egress ~0). Bina version wale bare hit par revalidate (safety: kabhi
+        # stale JS na serve ho).
+        _versioned = bool((request.query_params.get("v") or "").strip())
+        return _cached_file(request, _APP_JS_FILE, "application/javascript", immutable=_versioned)
     return JSONResponse(status_code=404, content={"detail": "mvs_app.js not found"})
 
 
