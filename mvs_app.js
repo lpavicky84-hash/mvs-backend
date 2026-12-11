@@ -22542,7 +22542,138 @@ function _slDateBar(){
     '<button class="sl-gro" onclick="_slGrowthOpen()">'+ic('chart')+' Growth</button>'+
     '<button class="sl-cmp" onclick="_slCompareOpen()">'+ic('target')+' Compare Batches</button>'+
     '<button class="sl-up" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button>'+
+    '<button class="sl-cmp" onclick="_slReportMenu()">'+ic('image')+' Report</button>'+
     '<button class="sl-cmp" onclick="_slExportMenu()">'+ic('download')+' Export</button></div>';
+}
+// ===== PREMIUM IMAGE REPORT (Batch Performance) — ek click daily, ya date select karke kabhi ka bhi =====
+function _slP2(n){ return (n<10?'0':'')+n; }
+function _slDstr(d){ return d.getFullYear()+'-'+_slP2(d.getMonth()+1)+'-'+_slP2(d.getDate()); }
+function _slTodayStr(){ return _slDstr(new Date()); }
+function _slYestStr(){ var d=new Date(); d.setDate(d.getDate()-1); return _slDstr(d); }
+function _slPretty(s){ try{ var p=(''+s).split('-'); return new Date(+p[0],+p[1]-1,+p[2]).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); }catch(e){ return s; } }
+function _slReportCss(){
+  if(document.getElementById('sl-rep-css')) return;
+  var s=document.createElement('style'); s.id='sl-rep-css';
+  s.textContent=
+    '.sl-rep-m{display:flex;flex-direction:column;gap:15px;min-width:300px}'+
+    '.sl-rep-quick{display:flex;gap:8px;flex-wrap:wrap}'+
+    '.sl-rep-q{border:1px solid rgba(184,148,31,.34);background:rgba(184,148,31,.08);color:#8a6a12;font-weight:800;font-size:.82rem;padding:8px 16px;border-radius:10px;cursor:pointer;transition:.14s}'+
+    '.sl-rep-q:hover{background:rgba(184,148,31,.16);border-color:rgba(184,148,31,.5)}'+
+    '.sl-rep-dates{display:flex;gap:12px;flex-wrap:wrap}'+
+    '.sl-rep-dates label{flex:1;min-width:130px;display:flex;flex-direction:column;gap:5px;font-size:.72rem;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:.03em}'+
+    '.sl-rep-dates input{padding:9px 11px;border:1px solid var(--border);border-radius:9px;font-size:.88rem;background:#fff;color:var(--text)}'+
+    '.sl-rep-dates input:focus{outline:none;border-color:#b8941f;box-shadow:0 0 0 3px rgba(184,148,31,.14)}'+
+    '.sl-rep-hint{font-size:.78rem;color:var(--text-muted);background:rgba(184,148,31,.07);border-radius:9px;padding:9px 12px}'+
+    'body.dark .sl-rep-dates input{background:#1b2333;color:#eee}';
+  document.head.appendChild(s);
+}
+function _slReportMenu(){
+  _slReportCss();
+  var today=_slTodayStr();
+  var body='<div class="sl-rep-m">'+
+    '<div class="sl-rep-quick">'+
+      '<button class="sl-rep-q" onclick="_slReportQuick(\'today\')">Today</button>'+
+      '<button class="sl-rep-q" onclick="_slReportQuick(\'yesterday\')">Yesterday</button>'+
+      '<button class="sl-rep-q" onclick="_slReportQuick(\'month\')">This Month</button>'+
+    '</div>'+
+    '<div class="sl-rep-dates">'+
+      '<label>From<input type="date" id="sl-rep-from" value="'+today+'" max="'+today+'"></label>'+
+      '<label>To<input type="date" id="sl-rep-to" value="'+today+'" max="'+today+'"></label>'+
+    '</div>'+
+    '<div class="sl-rep-hint">'+ic('info')+' Sirf ek din ka report chahiye to From/To dono same rakho (default = aaj). Premium image download hoga — WhatsApp pe seedha bhej do.</div>'+
+  '</div>';
+  showModal('Download Sales Report', body,
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+
+    '<button class="btn btn-primary" onclick="_slReportGo()">'+ic('download')+' Download Report Image</button>');
+}
+function _slReportQuick(kind){
+  var f=document.getElementById('sl-rep-from'), t=document.getElementById('sl-rep-to'); if(!f||!t) return;
+  if(kind==='today'){ var d=_slTodayStr(); f.value=d; t.value=d; }
+  else if(kind==='yesterday'){ var y=_slYestStr(); f.value=y; t.value=y; }
+  else if(kind==='month'){ var n=new Date(); f.value=_slDstr(new Date(n.getFullYear(),n.getMonth(),1)); t.value=_slTodayStr(); }
+}
+function _slReportGo(){
+  var f=(document.getElementById('sl-rep-from')||{}).value||_slTodayStr();
+  var t=(document.getElementById('sl-rep-to')||{}).value||f;
+  if(f>t){ var tmp=f; f=t; t=tmp; }
+  closeModal(); _slDownloadReportImg(f,t);
+}
+async function _slDownloadReportImg(start,end){
+  try{
+    if(typeof toast==='function') toast('Report image ban raha hai…');
+    var d=await api('/api/admin/sales/batches?start='+start+'&end='+end+'&currency=INR');
+    var batches=(d.batches||[]).slice();
+    if(!batches.length){ if(typeof toast==='function') toast('Is period mein koi sale nahi hui',true); return; }
+    var total=(d.total_paid!=null)?d.total_paid:batches.reduce(function(a,b){return a+(b.paid||0);},0);
+    var orders=batches.reduce(function(a,b){return a+(b.orders||0);},0);
+    var logo=await new Promise(function(res){ try{ if(typeof _repLogo==='function'){_repLogo(function(l){res(l||null);});} else res(null);}catch(e){res(null);} });
+    var SHOWN=batches.slice(0,18);
+    var S=2, W=860, M=30;
+    var headH=176, sy=headH+18, cardH=96, ty=sy+cardH+24, tblHdrH=46, rowH=52, footH=62;
+    var H=ty+tblHdrH+SHOWN.length*rowH+footH;
+    var cv=document.createElement('canvas'); cv.width=W*S; cv.height=H*S; var c=cv.getContext('2d'); c.scale(S,S);
+    var NAVY='#14213d', NAVY2='#243c66', GOLD='#e6ad4e', GOLD2='#b8941f', INK='#1f2433', MUT='#6b7280', BG='#fffdf6', GRN='#1f7a44', RED='#c0392b';
+    var SANS='Inter,-apple-system,"Segoe UI",Roboto,Arial,sans-serif';
+    function RR(x,y,w,h,r){ if(r>h/2)r=h/2; if(r>w/2)r=w/2; c.beginPath(); c.moveTo(x+r,y); c.arcTo(x+w,y,x+w,y+h,r); c.arcTo(x+w,y+h,x,y+h,r); c.arcTo(x,y+h,x,y,r); c.arcTo(x,y,x+w,y,r); c.closePath(); }
+    function ell(t,m){ t=String(t==null?'':t); if(c.measureText(t).width<=m) return t; while(t.length>1&&c.measureText(t+'…').width>m) t=t.slice(0,-1); return t+'…'; }
+    function inr(n){ return '₹'+Number(Math.round(n||0)).toLocaleString('en-IN'); }
+    function gfmt(p){ var a=Math.abs(p), s=(p>=0?'+':'−'); if(a>=1000) return s+(a/1000).toFixed(a>=10000?0:1)+'k'; return s+(Math.round(a*10)/10); }
+    // bg + header
+    c.fillStyle=BG; c.fillRect(0,0,W,H);
+    var g=c.createLinearGradient(0,0,W,headH); g.addColorStop(0,NAVY); g.addColorStop(1,NAVY2); c.fillStyle=g; c.fillRect(0,0,W,headH);
+    var gl=c.createRadialGradient(W-70,0,0,W-70,0,260); gl.addColorStop(0,'rgba(230,173,78,.22)'); gl.addColorStop(1,'rgba(230,173,78,0)'); c.fillStyle=gl; c.fillRect(W-360,0,360,260);
+    c.fillStyle=GOLD; c.fillRect(0,headH-4,W,4);
+    c.save(); c.beginPath(); c.arc(M+28,44+28,28,0,6.3); c.closePath(); c.clip();
+    if(logo){ var sc=Math.max(56/logo.width,56/logo.height),lw=logo.width*sc,lh=logo.height*sc; c.drawImage(logo,M+28-lw/2,44+28-lh/2,lw,lh); }
+    else { c.fillStyle='#223a66'; c.fillRect(M,44,56,56); c.fillStyle=GOLD; c.font='800 17px '+SANS; c.textAlign='center'; c.fillText('MVS',M+28,44+34); }
+    c.restore(); c.lineWidth=2; c.strokeStyle=GOLD; c.beginPath(); c.arc(M+28,44+28,28,0,6.3); c.stroke();
+    c.textAlign='left'; c.fillStyle='#fff'; c.font='800 27px '+SANS; c.fillText('MVS Foundation',M+76,62);
+    c.font='700 13px '+SANS; c.fillStyle=GOLD; c.fillText('BATCH PERFORMANCE REPORT',M+76,87);
+    c.fillStyle='rgba(255,255,255,.5)'; c.font='400 11px '+SANS; c.fillText('Generated '+new Date().toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}),M+76,110);
+    var dateLabel=(start===end)?_slPretty(start):(_slPretty(start)+'  –  '+_slPretty(end));
+    c.textAlign='right'; c.fillStyle='#fff'; c.font='800 18px '+SANS; c.fillText(dateLabel,W-M,66);
+    c.fillStyle='#c7d0e4'; c.font='400 12px '+SANS; c.fillText((start===end?'Daily report':'Period report')+'  ·  '+batches.length+' batches',W-M,89);
+    // summary cards
+    var gap=14, cw=(W-2*M-2*gap)/3;
+    function card(x,label,val,hero){ var y=sy;
+      if(hero){ var gg=c.createLinearGradient(x,y,x,y+cardH); gg.addColorStop(0,'#2e9e6b'); gg.addColorStop(1,'#1f7a44'); c.fillStyle=gg; RR(x,y,cw,cardH,16); c.fill(); }
+      else { c.fillStyle='#fff'; RR(x,y,cw,cardH,16); c.fill(); c.lineWidth=1; c.strokeStyle='#efe3c2'; RR(x,y,cw,cardH,16); c.stroke(); }
+      c.textAlign='left'; c.fillStyle=hero?'rgba(255,255,255,.85)':MUT; c.font='800 11px '+SANS; c.fillText(label.toUpperCase(),x+18,y+32);
+      c.fillStyle=hero?'#fff':INK; c.font='800 '+(hero?27:23)+'px '+SANS; c.fillText(ell(val,cw-34),x+18,y+68);
+    }
+    card(M,'Total collected',inr(total),true);
+    card(M+cw+gap,'Orders',Number(orders).toLocaleString('en-IN'),false);
+    card(M+2*(cw+gap),'Batches',String(batches.length),false);
+    // table header
+    var ORD=440, PD=582, SH=694, GR=W-M;
+    c.fillStyle='#faf3e0'; RR(M,ty,W-2*M,tblHdrH,12); c.fill();
+    c.fillStyle=MUT; c.font='800 11px '+SANS; c.textAlign='left'; c.fillText('#',M+16,ty+28); c.fillText('BATCH',M+52,ty+28);
+    c.textAlign='right'; c.fillText('ORDERS',ORD,ty+28); c.fillText('PAID',PD,ty+28); c.fillText('SHARE',SH,ty+28); c.fillText('GROWTH',GR,ty+28);
+    // rows
+    var medal=['#e6ad4e','#b9c0cc','#cc8a52'];
+    SHOWN.forEach(function(b,i){ var y=ty+tblHdrH+i*rowH, cy=y+rowH/2, top3=i<3;
+      if(i%2){ c.fillStyle='rgba(184,148,31,.05)'; c.fillRect(M,y,W-2*M,rowH); }
+      c.fillStyle='#efe7d2'; c.fillRect(M,y+rowH-1,W-2*M,1);
+      c.fillStyle=top3?medal[i]:'#eef0f4'; RR(M+8,cy-13,30,26,8); c.fill();
+      c.fillStyle=top3?'#241a05':MUT; c.font='800 13px '+SANS; c.textAlign='center'; c.fillText(String(i+1),M+23,cy+5);
+      c.textAlign='left'; c.fillStyle=INK; c.font='700 15px '+SANS; c.fillText(ell(b.name||'Batch',ORD-170),M+52,cy+5);
+      c.textAlign='right'; c.fillStyle=MUT; c.font='600 14px '+SANS; c.fillText(Number(b.orders||0).toLocaleString('en-IN'),ORD,cy+5);
+      c.fillStyle=INK; c.font='800 15px '+SANS; c.fillText(inr(b.paid),PD,cy+5);
+      c.fillStyle=MUT; c.font='600 13px '+SANS; c.fillText((b.share!=null?b.share+'%':'—'),SH,cy+5);
+      if(b.growth_pct==null){ c.fillStyle=MUT; c.font='600 13px '+SANS; c.textAlign='right'; c.fillText('—',GR,cy+5); }
+      else { var up=b.growth_pct>=0, txt=(up?'▲ ':'▼ ')+gfmt(b.growth_pct)+'%'; c.font='800 12px '+SANS; var tw=c.measureText(txt).width, pw=tw+22, px=GR-pw, py=cy-12;
+        c.fillStyle=up?'rgba(31,122,68,.12)':'rgba(192,57,43,.12)'; RR(px,py,pw,24,12); c.fill(); c.fillStyle=up?GRN:RED; c.textAlign='left'; c.fillText(txt,px+11,cy+5); }
+    });
+    // footer
+    var fy=H-footH; c.fillStyle='#faf3e0'; c.fillRect(0,fy,W,footH); c.fillStyle=GOLD2; c.fillRect(0,fy,W,3);
+    c.textAlign='left'; c.fillStyle=MUT; c.font='700 12px '+SANS; c.fillText('MVS Foundation · Sales Intelligence',M,fy+28);
+    c.textAlign='right'; c.fillStyle=MUT; c.font='400 11px '+SANS; c.fillText('Confidential · internal use only',W-M,fy+28);
+    c.textAlign='center'; c.fillStyle=MUT; c.font='600 11px '+SANS;
+    c.fillText(batches.length>SHOWN.length?('Top '+SHOWN.length+' of '+batches.length+' batches — full data via Export'):('All '+batches.length+' batches included'),W/2,fy+48);
+    var fn='MVS-Batch-Report-'+start+(start!==end?('_to_'+end):'')+'.png';
+    var a=document.createElement('a'); a.href=cv.toDataURL('image/png'); a.download=fn; document.body.appendChild(a); a.click(); a.remove();
+    if(typeof toast==='function') toast('Report image downloaded ✓');
+  }catch(e){ if(typeof toast==='function') toast((e&&e.message)||'Could not create report',true); }
 }
 // ---- Focus / comparison modal (KPI click) — "kahan mehnat karni hai" ----
 async function _slFocusModal(){
