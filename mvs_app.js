@@ -16683,7 +16683,7 @@ async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; }catc
           ${t.reject_count>0?`<span style="color:var(--text-muted);font-weight:700">Reshoot/Rejection count: ${t.reject_count}</span>`:''}
         </div>
         ${reviewBox}${_tExtras}${thumbBox}${rejNote}${subBox}${finalRejBox}${doneBox}`;
-      return `<div class="vt-card st-${t.status} vt-col vt-collapsed${_tAttn?' vt-attn':''}" data-tid-card="${t.id}" data-vttitle="${esc(t.title||'')}" data-treview="${_rev?(_revApproved?'done':'pending'):''}" data-fstatus="${esc(t.status||'')}" data-fsub="${t.submitted_at?'1':'0'}" data-fontime="${t.on_time===true?'1':(t.on_time===false?'0':'')}"${_tAttn?` style="--tatt:${_tAttnCol}"`:''}>${_vtThumb(t,'t')}<div class="vt-body">
+      return `<div class="vt-card st-${t.status} vt-col vt-collapsed${_tAttn?' vt-attn':''}" data-tid-card="${t.id}" data-vttitle="${esc(t.title||'')}" data-treview="${_rev?(_revApproved?'done':'pending'):''}" data-fstatus="${esc(t.status||'')}" data-fsub="${t.submitted_at?'1':'0'}" data-fontime="${t.on_time===true?'1':(t.on_time===false?'0':'')}" data-fdelayed="${((t.on_time===false)||(['assigned','reshoot','rejected'].includes(t.status)&&t.seconds_left!=null&&t.seconds_left<0))?'1':'0'}"${_tAttn?` style="--tatt:${_tAttnCol}"`:''}>${_vtThumb(t,'t')}<div class="vt-body">
         <div class="vt-chips">${propNote}${t.is_collab?_vtCollabChip(t,'t'):''}${t.kind==='urgent'?`<span class="vt-pill" style="background:rgba(220,38,38,.15);color:#dc2626;font-weight:800">${ic('alert')} URGENT</span>`:''}${reviewNote}${_vtTypeBadge(t)}${t.channel?`<span class="vt-pill editing_soon">${ic('play')} ${esc(t.channel)}</span>`:''}</div>
         <div class="vt-title">${esc(t.title)}</div>
         <button type="button" class="vt-viewdet" onclick="event.stopPropagation();tCardToggle(this)">${ic('chev-down')}<span>View Details</span></button>
@@ -16774,14 +16774,18 @@ function _applyTvtStatFilter(){
   document.querySelectorAll('.vt-grid > .vt-card').forEach(c=>{
     let show=true;
     if(b){
-      const st=(c.dataset.fstatus||''), sub=(c.dataset.fsub==='1'), ot=c.dataset.fontime, rev=(c.dataset.treview||'');
+      // Har bucket ka filter ab backend stats ki EXACT definition se match karta hai — isliye tile
+      // ka number aur click ke baad dikhne wale cards ab barabar honge (pehle DELAYED 10 dikhta tha
+      // par click par sirf 3, kyunki overdue-but-not-submitted tasks filter se chhoot jaate the).
+      const COMP={approved:1,editing_soon:1,editing_done:1,uploaded:1,completed:1};
+      const st=(c.dataset.fstatus||''), ot=c.dataset.fontime, rev=(c.dataset.treview||'');
       if(b==='review') show=!!rev;
-      else if(b==='assigned') show=(st==='assigned'||st==='reshoot'||st==='rejected');
-      else if(b==='completed') show=(st==='uploaded'||st==='completed'||(sub&&st!=='assigned'&&st!=='submitted'));
-      else if(b==='underreview') show=(st==='submitted');
-      else if(b==='pending') show=(st==='assigned'&&!sub);
+      else if(b==='assigned') show=true;                       // Total assigned = saare tasks
+      else if(b==='completed') show=!!COMP[st];                // approved/editing_soon/editing_done/uploaded
+      else if(b==='underreview') show=(st==='submitted');      // submitted, approval pending
+      else if(b==='pending') show=(!COMP[st] && st!=='submitted'); // assigned+reshoot+rejected+not_completed
       else if(b==='ontime') show=(ot==='1');
-      else if(b==='delayed') show=(ot==='0');
+      else if(b==='delayed') show=(c.dataset.fdelayed==='1');  // late-submitted OR open+overdue
     }
     c.style.display=show?'':'none';
   });
