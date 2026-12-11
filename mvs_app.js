@@ -19614,8 +19614,17 @@ function _vvCollab(el){
   const rows=names.length?names.map(function(n){ return `<div style="background:var(--card-soft,#f7f2e6);border:1px solid var(--border);border-radius:13px;padding:11px 15px;display:flex;align-items:center;gap:12px"><span style="width:32px;height:32px;border-radius:50%;background:linear-gradient(135deg,#7c3aed,#5b21b6);color:#fff;display:inline-flex;align-items:center;justify-content:center;font-size:.82rem;font-weight:800;flex:0 0 32px">${esc((n||'?').slice(0,1).toUpperCase())}</span><span style="font-weight:700;font-size:.92rem">${esc(n)}</span></div>`; }).join(''):'';
   showModal('Collab Teachers', names.length?`<p style="font-size:.84rem;color:var(--text-muted);margin-bottom:14px">All these teachers worked on this video together \u2014 the views belong to all of them:</p><div style="display:flex;flex-direction:column;gap:9px;max-height:56vh;overflow-y:auto">${rows}</div>`:'<div style="color:var(--text-muted);padding:18px;text-align:center">No teachers found.</div>', `<button class="btn btn-primary" onclick="closeModal()">Close</button>`);
 }
+// Leaderboard list banao: top N (views ke hisaab se), PAR Collab bucket(s) aur khud dekhne wale
+// teacher ("you") ko HAMESHA include karo — chahe wo top N se bahar ho. (Pehle sirf top 10 slice
+// hota tha, isliye naye channel buckets aane par Collab/you list se gayab ho jaate the.)
+function _vvPickList(items, me, n){
+  const all=(items||[]).filter(d=>(d.views||0)>0);
+  const top=all.slice(0, n||12);
+  const extra=all.filter(d=> top.indexOf(d)<0 && (d.is_collab || (me && d.name===me)));
+  return top.concat(extra);
+}
 function _svgBars(items, highlightName){
-  const data=(items||[]).slice(0,10);
+  const data=_vvPickList(items, highlightName, 12);
   if(!data.length) return '<div class="vv-empty">No views yet. Post YouTube links and hit Refresh.</div>';
   const max=Math.max(1,...data.map(d=>d.views||0));
   const rows=data.map((d,i)=>{
@@ -19628,8 +19637,8 @@ function _svgBars(items, highlightName){
   }).join('');
   return `<div class="vv-bars">${rows}</div>`;
 }
-function _svgPie(items){
-  const data=(items||[]).filter(d=>(d.views||0)>0).slice(0,10);
+function _svgPie(items, me){
+  const data=_vvPickList(items, me, 12);
   const total=data.reduce((a,d)=>a+(d.views||0),0);
   if(!total) return '';
   const R=54,C=60,cx=C,cy=C; let a0=-Math.PI/2; const segs=[]; const leg=[];
@@ -19673,7 +19682,7 @@ async function renderVideoViews(wrapId, base, isAdmin, rangeKey, frm, to){
       <div class="vv-tile hi"><div class="vv-t-n">${d.highest?_vvFmt(d.highest.views):'\u2014'}</div><div class="vv-t-l">Highest: ${d.highest?esc((d.highest.title||'').slice(0,22)):'\u2014'}</div></div></div>${typeBreak}`;
     const comp=d.leaderboard||d.by_teacher||[];
     const bar=`<div class="vv-panel"><div class="vv-panel-h">Views by teacher${rangeKey!=='all'?' · '+esc(periodLbl):''}</div>${_svgBars(comp,d.me)}</div>`;
-    const pie=(comp.length>1)?`<div class="vv-panel"><div class="vv-panel-h">Share of views (all teachers)</div>${_svgPie(comp)}</div>`:'';
+    const pie=(comp.length>1)?`<div class="vv-panel"><div class="vv-panel-h">Share of views (all teachers)</div>${_svgPie(comp,d.me)}</div>`:'';
     window._vvMeta={}; window._vvList=window._vvList||{};
     (d.per_video||[]).forEach(v=>{ window._vvMeta[v.id]={thumb:v.thumb||'',title:v.title||'',url:v.url||'',views:v.views||0,at:v.at||'',subject:v.subject||'',kind:v.kind||'',status:v.status||'',primary:v.primary||'',is_collab:!!v.is_collab,collab_names:v.collab_names||[],vtype_label:v.vtype_label||''}; });
     window._vvList[wrapId]={base:base, all:(d.per_video||[])};
@@ -22698,7 +22707,7 @@ async function _slDownloadReportImg(start,end){
     var orders=batches.reduce(function(a,b){return a+(b.orders||0);},0);
     var logo=await new Promise(function(res){ try{ if(typeof _repLogo==='function'){_repLogo(function(l){res(l||null);});} else res(null);}catch(e){res(null);} });
     var SHOWN=batches.slice(0,18);
-    var S=2, W=860, M=30;
+    var S=2, W=1060, M=30;
     var headH=176, sy=headH+18, cardH=96, ty=sy+cardH+24, tblHdrH=46, rowH=52, footH=62;
     var H=ty+tblHdrH+SHOWN.length*rowH+footH;
     var cv=document.createElement('canvas'); cv.width=W*S; cv.height=H*S; var c=cv.getContext('2d'); c.scale(S,S);
@@ -22735,7 +22744,7 @@ async function _slDownloadReportImg(start,end){
     card(M+cw+gap,'Orders',Number(orders).toLocaleString('en-IN'),false);
     card(M+2*(cw+gap),'Batches',String(batches.length),false);
     // table header
-    var ORD=440, PD=582, SH=694, GR=W-M;
+    var ORD=680, PD=835, SH=915, GR=W-M;
     c.fillStyle='#faf3e0'; RR(M,ty,W-2*M,tblHdrH,12); c.fill();
     c.fillStyle=MUT; c.font='800 11px '+SANS; c.textAlign='left'; c.fillText('#',M+16,ty+28); c.fillText('BATCH',M+52,ty+28);
     c.textAlign='right'; c.fillText('ORDERS',ORD,ty+28); c.fillText('PAID',PD,ty+28); c.fillText('SHARE',SH,ty+28); c.fillText('GROWTH',GR,ty+28);
@@ -22746,7 +22755,7 @@ async function _slDownloadReportImg(start,end){
       c.fillStyle='#efe7d2'; c.fillRect(M,y+rowH-1,W-2*M,1);
       c.fillStyle=top3?medal[i]:'#eef0f4'; RR(M+8,cy-13,30,26,8); c.fill();
       c.fillStyle=top3?'#241a05':MUT; c.font='800 13px '+SANS; c.textAlign='center'; c.fillText(String(i+1),M+23,cy+5);
-      c.textAlign='left'; c.fillStyle=INK; c.font='700 15px '+SANS; c.fillText(ell(b.name||'Batch',ORD-170),M+52,cy+5);
+      c.textAlign='left'; c.fillStyle=INK; c.font='700 15px '+SANS; c.fillText(ell(b.name||'Batch',ORD-160),M+52,cy+5);
       c.textAlign='right'; c.fillStyle=MUT; c.font='600 14px '+SANS; c.fillText(Number(b.orders||0).toLocaleString('en-IN'),ORD,cy+5);
       c.fillStyle=INK; c.font='800 15px '+SANS; c.fillText(inr(b.paid),PD,cy+5);
       c.fillStyle=MUT; c.font='600 13px '+SANS; c.fillText((b.share!=null?b.share+'%':'—'),SH,cy+5);
