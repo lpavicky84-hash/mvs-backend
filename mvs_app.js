@@ -23855,6 +23855,7 @@ async function deleteTeacher(pid,name){
 }
 async function openEditStudent(sid,data){
   await ensureSubjects();
+  try{ await _loadBatchMaster(); }catch(e){}   // LIVE batches (MIX STREAM + naye sab) dropdown me aayenge
   window._esData=data;
   const cls=data.class_level||'';
   showModal('Edit Student',
@@ -24511,7 +24512,7 @@ function dlScope(){
   if(sc==='global'){ wrap.style.display='none'; return; }
   wrap.style.display='block';
   document.getElementById('dl-key-lbl').textContent=(sc==='batch')?'Batch':'Subject';
-  const list=(sc==='batch')?BATCH_MASTER.map(b=>b.name):(window._dlSubs||[]);
+  const list=(sc==='batch')?((window._batchMaster&&window._batchMaster.length?window._batchMaster:BATCH_MASTER).map(b=>b.name)):(window._dlSubs||[]);
   sel.innerHTML=list.map(x=>`<option>${esc(x)}</option>`).join('');
 }
 async function dlSave(){
@@ -24601,10 +24602,34 @@ const BATCH_MASTER=[
   {name:'Aarambh Batch',cls:'10',mode:'rec'},
   {name:'Jeet Batch',cls:'10',mode:'rec'}
 ];
+// LIVE batch list \u2014 admin ne Batches section me jo banaye (MIX STREAM + koi bhi naya batch)
+// wahi dropdown me aayenge. Hardcoded BATCH_MASTER sirf fallback (jab tak live load na ho / fail ho).
+window._batchMaster=null;
+function _loadBatchMaster(){
+  return api('/api/admin/batches').then(function(d){
+    var seen={}, out=[];
+    (d.batches||[]).forEach(function(b){
+      if(b && b.active===false) return;                 // sirf ACTIVE batches
+      var nm=((b&&b.name)||'').trim(); if(!nm) return;
+      var key=nm.toLowerCase(); if(seen[key]) return; seen[key]=1;  // name-wise dedupe (session cards same name)
+      out.push({
+        name:nm,
+        cls:String((b&&b.class_level)||'').replace(/[^0-9]/g,''),
+        mode:((((b&&b.mode)||'live')+'').toLowerCase()==='live'?'live':'rec'),
+        session:((b&&b.session)||'')
+      });
+    });
+    if(out.length) window._batchMaster=out;             // khaali aaye to purana/ fallback rakho
+    return window._batchMaster||BATCH_MASTER;
+  }).catch(function(){ return window._batchMaster||BATCH_MASTER; });
+}
 function batchOptions(sel,cls){
-  const list=BATCH_MASTER.filter(b=>!cls||b.cls===cls);
-  const extra=(sel&&!BATCH_MASTER.some(b=>b.name===sel))?`<option value="${esc(sel)}" selected>${esc(sel)} (legacy)</option>`:'';
-  return `<option value="">\u2014 Select batch \u2014</option>${extra}`+list.map(b=>`<option value="${esc(b.name)}"${b.name===sel?' selected':''}>${esc(b.name)} \u00b7 Class ${b.cls} \u00b7 ${b.mode==='live'?'LIVE':'REC.'}</option>`).join('');
+  const master=(window._batchMaster&&window._batchMaster.length)?window._batchMaster:BATCH_MASTER;
+  const c=String(cls||'').replace(/[^0-9]/g,'');
+  // class match karo; par jis batch ka class set hi nahi (mix-stream) use HAMESHA dikhao (chhoot na jaye)
+  const list=master.filter(b=>!c||!b.cls||b.cls===c);
+  const extra=(sel&&!master.some(b=>b.name===sel))?`<option value="${esc(sel)}" selected>${esc(sel)} (legacy)</option>`:'';
+  return `<option value="">\u2014 Select batch \u2014</option>${extra}`+list.map(b=>`<option value="${esc(b.name)}"${b.name===sel?' selected':''}>${esc(b.name)}${b.cls?(' \u00b7 Class '+b.cls):''} \u00b7 ${b.mode==='live'?'LIVE':'REC.'}${b.session?(' \u00b7 '+esc(b.session)):''}</option>`).join('');
 }
 async function ensureSubjects(){
   const a=window._allSubjects;
@@ -24959,6 +24984,7 @@ async function _spActivateDo(sid){
 }
 async function openAddStudent(){
   await ensureSubjects();
+  try{ await _loadBatchMaster(); }catch(e){}   // LIVE batches (MIX STREAM + naye sab) dropdown me aayenge
   showModal('Add Student',
  `<div class="alert alert-info">Enter the name and phone. <strong>User ID and password are generated automatically.</strong></div><div class="form-group"><label>Student Name</label><input class="form-control" id="as-name" placeholder="Arjun Verma"></div><div class="form-group"><label>Phone</label><input class="form-control" id="as-phone" placeholder="9876543210"></div><div class="form-group"><label>Class</label><select class="form-control" id="as-class" onchange="asClassChange()"><option value="">\u2014 Select class \u2014</option><option value="10">Class 10</option><option value="12">Class 12</option></select></div><div class="form-group"><label>Batch</label><select class="form-control" id="as-batch">${batchOptions('','')}</select></div><div class="form-group"><label>Medium</label><select class="form-control" id="as-medium"><option value="">\u2014 Select medium \u2014</option><option>Hindi</option><option>English</option></select></div><div class="form-group"><label>Subjects</label><div id="as-subj-wrap"><span style="color:var(--text-muted);font-size:.82rem">Select a class to see its subjects.</span></div></div>`,
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="submitAddStudent()">Add Student</button>`);
