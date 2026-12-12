@@ -17655,8 +17655,12 @@ function _vtThumbUrl(t){
   if(!t) return '';
   var th=t.thumbnail;
   if(th && typeof th==='object'){
+    var _u=_absThumb(th.url||th.link||th.thumbnail_url||th.image||th.src||'');
+    // Final/approved thumbnail jiska asli image URL hai -> HAMESHA dikhao (approve/upload ke baad
+    // bhi gायब na ho). Sirf WIP (approve se pehle, abhi ban raha) ko hi chhupao.
+    if(th.approved===true && _u) return _u;
     if(th.approved===false || th.pending===true) return '';   // graphics abhi pending -> approve ke baad hi
-    return _absThumb(th.url||th.link||th.thumbnail_url||th.image||th.src||'');
+    return _u;
   }
   if(typeof th==='string' && th) return _absThumb(th);
   return _absThumb(t.thumbnail_link||t.thumb_url||t.thumbnail_url||(typeof t.thumb==='string'?t.thumb:'')||'');

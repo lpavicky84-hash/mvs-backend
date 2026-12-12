@@ -3509,6 +3509,13 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
         out["graphics_name"] = _staff_nm(out["graphics_id"]) if out["graphics_id"] else ""
     except Exception:
         out["editor_name"] = ""; out["graphics_name"] = ""
+    # A graphics thumbnail is "final" (deliverable -> show it) once it is approved OR has moved
+    # forward past approval. Earlier only "approved" counted, so the instant a video was approved
+    # and its GraphicsTask advanced (done/credited) — OR a fresh next-stage GraphicsTask row was
+    # spawned — the serializer reported pending=True and the already-delivered thumbnail vanished.
+    _FINAL_G = ("approved", "done", "credited", "completed", "uploaded", "finalized")
+    def _gfx_url(gg):
+        return (getattr(gg, "thumbnail_url", "") or getattr(gg, "drive_link", "") or "") if gg else ""
     try:
         if out["thumbnail_required"] or getattr(t, "graphics_id", None):
             # gt_map (task_id -> latest GraphicsTask) diya ho to per-task query SKIP
@@ -3517,18 +3524,38 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
             else:
                 from models import GraphicsTask as _GTt
                 g = db.query(_GTt).filter(_GTt.task_id == t.id).order_by(_GTt.id.desc()).first()
+                # The NEWEST row may be a pending next-stage task that has no image yet. Never let
+                # it hide a thumbnail that was already delivered: if the latest row isn't a final
+                # one WITH a usable image, fall back to the most recent FINAL graphics row that has
+                # one. (Only the non-gt_map path can do this extra lookup cheaply.)
+                if (not g) or ((g.status or "") not in _FINAL_G) or (not _gfx_url(g)):
+                    _gf = (db.query(_GTt)
+                           .filter(_GTt.task_id == t.id, _GTt.status.in_(_FINAL_G))
+                           .order_by(_GTt.id.desc()).all())
+                    for _cand in _gf:
+                        if _gfx_url(_cand):
+                            g = _cand
+                            break
             if g:
                 designer = _staff_nm(getattr(g, "graphics_id", None))
                 _tsecs = int((g.deadline - _now_ist()).total_seconds()) if g.deadline else None
+                _gstatus = g.status or "pending"
+                _gfinal = _gstatus in _FINAL_G
+                _gurl = _gfx_url(g)
+                # Final thumbnail but the graphics row itself stored no image (e.g. a prepared
+                # thumbnail credited onto the task) -> use the task's own final thumbnail so an
+                # approved thumbnail is never dropped.
+                if _gfinal and not _gurl:
+                    _gurl = ("/api/vt-thumb/%d" % t.id) if (t.thumbnail_b64 or "") else (t.thumbnail_link or "")
                 out["thumbnail"] = {
-                    "status": g.status or "pending",
+                    "status": _gstatus,
                     "designer": designer,
                     "deadline": g.deadline.strftime("%d %b %Y, %I:%M %p") if g.deadline else "",
                     "seconds_left": _tsecs,
-                    "overdue": bool(_tsecs is not None and _tsecs < 0 and (g.status or "") not in ("approved", "submitted")),
-                    "url": g.thumbnail_url or g.drive_link or "",
-                    "approved": (g.status or "") == "approved",
-                    "pending": (g.status or "pending") not in ("approved",),
+                    "overdue": bool(_tsecs is not None and _tsecs < 0 and not _gfinal),
+                    "url": _gurl,
+                    "approved": _gfinal,
+                    "pending": not _gfinal,
                 }
     except Exception:
         pass
