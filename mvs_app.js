@@ -22714,6 +22714,9 @@ function _slDateBarCss(){
       '.sl-seg{flex:1 1 100%;min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}'+
       '.sl-seg::-webkit-scrollbar{display:none}'+
       '.sl-bar>span[style*="flex:1"]{display:none}'+                               // spacer hat jaye taaki buttons wrap karein
+      '.sl-chip{flex-wrap:wrap;width:100%;box-sizing:border-box;row-gap:9px}'+     // date-range chip wrap kare
+      '.sl-chip input[type=date]{flex:1 1 42%;min-width:116px;width:auto}'+        // dono date inputs 2-up
+      '.sl-mini{white-space:nowrap;flex:0 0 auto;margin-left:auto}'+               // Apply kabhi vertical na toote
       '.sl-dtbl{min-width:540px}'+
     '}';
   document.head.appendChild(s);
