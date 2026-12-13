@@ -5302,14 +5302,19 @@ async function loadTeacherToday(wrapId){
  const dt=parseClassDT(e.date,e.time);
  const over=dt && now>new Date(dt.getTime()+0);
  const isEvent=e.type==='event';
+ const isTest=(typeof _isTestEntry==='function')?_isTestEntry(e):isEvent;
  const bareTopic=!isEvent && /^part\s*\d+$/i.test((e.part||'').trim());
  const ch=encodeURIComponent(e.chapter||''); const sub=encodeURIComponent(e.subject); const cln=encodeURIComponent(e.class_name||'');
  // status / actions
  let right='';
  if(bareTopic){
  right=`<span class="tstatus" style="background:rgba(239,68,68,.15);color:var(--danger)"> Topic Pending</span><button class="btn btn-ghost btn-sm" onclick="openEditTopic(${e.id},'${encodeURIComponent(e.part||'')}')"> Add Topic</button>`;
- } else if(isEvent){
- right=`<span class="tchip">${esc(e.time||'')}</span>`;
+ } else if(isTest){
+ // Test test-system se done hota hai (connect/upload) — koi class report nahi. Connected/done test
+ // ko dashboard pe bhi "Completed" dikhao (Time Table ke saath consistent); baaki "Upcoming".
+ right=(e.completed||e.linked_test_id)
+   ? `<span class="tstatus done">${(typeof ic==='function'?ic('check'):'')} Completed</span>`
+   : `<span class="tstatus upcoming">Upcoming</span>`;
  } else if(e.notes && e.completed){
  right=`<span class="tstatus done"> Lecture Done · Material Done</span>`;
  } else {
@@ -30877,7 +30882,12 @@ function renderTimetableFlow(entries, containerId, opts={}){
   const active=(opts.activeSubject&&tl[opts.activeSubject])?opts.activeSubject:subjects[0];
   const tabs=`<div class="fbar"><div class="fbar-l">${ic('book')}<span>Subject</span></div><select class="fbar-sel" onchange="${opts.onTab}(encodeURIComponent(this.value))">${subjects.map(s=>`<option value="${esc(s)}"${s===active?' selected':''}>${esc(s)} \u00b7 ${tl[s].length}</option>`).join('')}</select></div>`;
   const list=tl[active];
-  const sts=list.map(it=> it.kind==='event'?_statusOf([it.data.date]):_statusOf(it.parts.map(p=>p.date)));
+  // Event (test/DPP) ka status DATE se nahi — completion se. Connected/uploaded test (completed ya
+  // linked_test_id) ko hamesha DONE dikhao, chahe uski date aaj/aage ho. (Admin + teacher dono —
+  // pehle date-based 'current' ki wajah se done test "IN PROGRESS"/"LIVE" dikh raha tha.)
+  const sts=list.map(it=> it.kind==='event'
+    ? ((it.data && (it.data.completed || it.data.linked_test_id)) ? 'done' : _statusOf([it.data.date]))
+    : _statusOf(it.parts.map(p=>p.date)));
   let tip=-1;
   for(let i=0;i<sts.length;i++){ if(sts[i]==='current'){ tip=i; break; } }
   if(tip<0){ for(let i=0;i<sts.length;i++){ if(sts[i]==='upcoming'){ tip=i; break; } } }
@@ -31296,7 +31306,12 @@ function renderStudentChapters(list, subject, opts){
     syl=0; // crash bar syllabus-total aane par update hoti hai
   }
   const summary=`<div class="card stt-summary"><div class="stt-sum-row"><div><div class="stt-sum-title">${esc(subject)}</div>${tmap.name?`<div class="stt-sum-teacher">${tav}${esc(tmap.name)}</div>`:''}</div><div class="stt-sum-right"><div class="stt-sum-big">${_chDoneD}/${_chTotD}</div><div class="stt-sum-lbl">Chapters done</div></div></div><div class="stt-sbar"><div class="stt-sfill" style="width:${syl}%"></div></div><div class="stt-syl">${syl}% syllabus completed</div></div>`;
-  const sts=list.map(it=> it.kind==='event'?_statusOf([it.data.date]):_statusOf(it.parts.map(p=>p.date)));
+  // Event (test/DPP) ka status DATE se nahi — completion se. Connected/uploaded test (completed ya
+  // linked_test_id) ko hamesha DONE dikhao, chahe uski date aaj/aage ho. (Admin + teacher dono —
+  // pehle date-based 'current' ki wajah se done test "IN PROGRESS"/"LIVE" dikh raha tha.)
+  const sts=list.map(it=> it.kind==='event'
+    ? ((it.data && (it.data.completed || it.data.linked_test_id)) ? 'done' : _statusOf([it.data.date]))
+    : _statusOf(it.parts.map(p=>p.date)));
   // ONGOING = sirf EK chapter (jahan teacher abhi hai). Baaki overlapping chapters
   // "In Progress" dikhte hain — do jagah CURRENT wala confusion khatam.
   let cur=-1;
