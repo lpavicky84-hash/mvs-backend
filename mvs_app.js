@@ -4039,11 +4039,18 @@ function _ensureMissedCss(){
 function _missedCard(c){
   var dnice; try{ dnice=fmtNice(c.date); }catch(_){ dnice=c.date||''; }
   var over=0; try{ over=Math.max(0, Math.round((new Date(istDateKey())-new Date(c.date))/86400000)); }catch(_){}
+  // A TEST has no class report — it is "done" by conducting/uploading the test. So a missed test
+  // offers "Create Test", never "Submit Report".
+  var _isT=_isTestEntry(c);
+  var actBtn=_isT
+    ? '<button class="btn btn-primary btn-sm" onclick="_missedCreateTest('+c.id+')">'+(ic('edit')||'')+' Create Test</button>'
+    : '<button class="btn btn-success btn-sm" onclick="_missedReport('+c.id+')">Submit Report</button>';
   return '<div class="mc-item"><div class="mc-when">'+esc(dnice)+(c.time?('<span>'+esc(c.time)+'</span>'):'')+(over>0?('<span>'+over+'d ago</span>'):'')+'</div>'
     +'<div class="mc-mid"><div class="mc-sub">'+esc(c.subject||'')+(c.class_name?('<span class="mc-cls">'+esc(c.class_name)+'</span>'):'')+'</div>'
     +(c.chapter?('<div class="mc-ch">'+esc(c.chapter)+(c.part?(' - '+esc(c.part)):'')+'</div>'):'')+'</div>'
-    +'<button class="btn btn-success btn-sm" onclick="_missedReport('+c.id+')">Submit Report</button></div>';
+    +actBtn+'</div>';
 }
+function _missedCreateTest(id){ try{ _closeMissed(); }catch(e){} try{ tTestFromTimetable(id); }catch(e){} }
 async function openMissedClasses(){
   _ensureMissedCss();
   showModal('Missed Classes','<div class="spinner" style="margin:34px auto"></div>','<button class="btn btn-ghost" onclick="_closeMissed()">Close</button>');
@@ -4055,7 +4062,7 @@ async function openMissedClasses(){
     missed.sort(function(a,b){ return a.date<b.date?1:(a.date>b.date?-1:0); });
     var body=document.getElementById('modal-body'); if(!body) return;
     if(!missed.length){ body.innerHTML='<div class="empty-state" style="padding:34px;text-align:center"><p>'+(ic('check')||'')+' Koi missed class nahi — sab reports submitted! 🎉</p></div>'; return; }
-    var head='<div style="font-size:.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.5"><b style="color:#b91c1c">'+missed.length+'</b> missed class'+(missed.length>1?'es':'')+' — report abhi tak submit nahi hui. Neeche "Submit Report" se abhi submit kar sakte ho.</div>';
+    var head='<div style="font-size:.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.5"><b style="color:#b91c1c">'+missed.length+'</b> missed item'+(missed.length>1?'s':'')+' — abhi tak complete nahi hue. Class ke liye neeche "Submit Report", aur test ke liye "Create Test" se complete kar sakte ho.</div>';
     body.innerHTML=head+missed.map(_missedCard).join('');
   }catch(e){ var b=document.getElementById('modal-body'); if(b) b.innerHTML=errHtml(e); }
 }
@@ -31312,7 +31319,9 @@ function renderStudentNode(item, st, tmap, opts, ongoing){
   if(item.kind==='event'){
     const e=item.data; const isT=_isTest(e.chapter);
     const lbl=st==='current'?'Live':st==='done'?'Done':st==='progress'?'In Progress':'Upcoming';
-    const edel=`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${e.id})">${ic('edit')}</button>`:''}${opts.onDelete?`<button class="btn btn-danger btn-sm stl-act" onclick="${opts.onDelete}(${e.id})">${ic('trash')}</button>`:''}${opts.onReport?_crChipHTML(e):''}`;
+    // A TEST event has no class report, so the report chip (Pending/Done) must NOT appear on it —
+    // it is "done" via the test workflow (connect / upload), shown by its own status badge.
+    const edel=`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${e.id})">${ic('edit')}</button>`:''}${opts.onDelete?`<button class="btn btn-danger btn-sm stl-act" onclick="${opts.onDelete}(${e.id})">${ic('trash')}</button>`:''}${(opts.onReport && !isT)?_crChipHTML(e):''}`;
     return `<div class="stl-node ${st}${ongoing?' ongoing':''}">${dot}<div class="stl-card event ${isT?'test':''}${ongoing?' ongoing':''}"><div class="stl-chead"><div class="stl-cname">${esc(e.chapter)}</div><div class="stl-cmeta">${e.date?`<span class="stl-date">${fmtNice(e.date)}${e.day?' · '+esc(e.day):''}</span>`:''}<span class="stl-badge ${st}">${lbl}</span>${edel}</div></div></div></div>`;
   }
   const parts=item.parts, open=(st==='current'||ongoing), id='stl-'+Math.random().toString(36).slice(2,8);
@@ -31407,7 +31416,7 @@ function renderStudentWeekly(tl, subjects, opts){
       const _rpct=_tot?Math.round(_pos/_tot*100):0;
       const tav=tmap.name?(tmap.url?`<span class="wkc-tav" style="background-image:url(${tmap.url});cursor:zoom-in" onclick="photoZoom('${tmap.url}','${esc((tmap.name||'').replace(/'/g,''))}')" title="Click to view photo"></span>`:`<span class="wkc-tav">${esc(initials(tmap.name))}</span>`):'';
       const stb=x.st==='current'?`<span class="wkc-status live">Live</span>`:x.st==='done'?`<span class="wkc-status done">Completed</span>`:`<span class="wkc-status up">Upcoming</span>`;
-      return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'—')}${_wkDurSpan(x)}${x.date?`<span class="wkc-date">${esc(fmtNice(x.date))}</span>`:''}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)} <span class="wkc-cls">${esc(opts.classLevel?('Class '+opts.classLevel+'th'):'Class 12th')}</span></div>${tmap.name?`<div class="wkc-teacher">${tav}${esc(tmap.name)}</div>`:''}<div class="wkc-bar"><div class="wkc-fill" style="width:${_rpct}%"></div></div><div class="wkc-cnt">${_pos}/${_tot} classes</div></div><div class="wkc-right">${stb}<div class="wkc-pct">${_rpct}%</div>${opts.onReport&&x.id?_crChipHTML(x):''}</div></div>`;
+      return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'—')}${_wkDurSpan(x)}${x.date?`<span class="wkc-date">${esc(fmtNice(x.date))}</span>`:''}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)} <span class="wkc-cls">${esc(opts.classLevel?('Class '+opts.classLevel+'th'):'Class 12th')}</span></div>${tmap.name?`<div class="wkc-teacher">${tav}${esc(tmap.name)}</div>`:''}<div class="wkc-bar"><div class="wkc-fill" style="width:${_rpct}%"></div></div><div class="wkc-cnt">${_pos}/${_tot} classes</div></div><div class="wkc-right">${stb}<div class="wkc-pct">${_rpct}%</div>${opts.onReport&&x.id&&!_isTestEntry(x)?_crChipHTML(x):''}</div></div>`;
     }).join('');
     const n=list.length;
     const _isTodayW=byDay[d].some(x=>x.date===_todayKW);
@@ -31425,7 +31434,7 @@ function wkDayDetail(day){
   const rows=list.map(x=>{
     const tmap=_ttTeacherFor(opts.tipTeacherMap, x.subject, (opts.classLevel||String(x.class_name||'').replace(/\D/g,'').slice(-2)))||{};
     const stb=x.st==='current'?'<span class="wkc-status live">Live</span>':x.st==='done'?'<span class="wkc-status done">Completed</span>':'<span class="wkc-status up">Upcoming</span>';
-    return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'\u2014')}${_wkDurSpan(x)}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)}</div>${x.chapter?`<div class="wkc-teacher">${esc(x.chapter)}${x.part?' \u2014 '+esc(x.part):''}</div>`:''}${tmap.name?`<div class="wkc-teacher">${esc(tmap.name)}</div>`:''}</div><div class="wkc-right">${stb}${opts.onReport&&x.id?_crChipHTML(x):''}</div></div>`;
+    return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'\u2014')}${_wkDurSpan(x)}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)}</div>${x.chapter?`<div class="wkc-teacher">${esc(x.chapter)}${x.part?' \u2014 '+esc(x.part):''}</div>`:''}${tmap.name?`<div class="wkc-teacher">${esc(tmap.name)}</div>`:''}</div><div class="wkc-right">${stb}${opts.onReport&&x.id&&!_isTestEntry(x)?_crChipHTML(x):''}</div></div>`;
   }).join('');
   showModal(`${day} \u2014 ${list.length} class${list.length>1?'es':''}`,
     (opts.onReport?`<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:10px"><b>Done</b> = report submitted &nbsp;\u00b7&nbsp; <b>Pending</b> (blinking) = class ho chuki, report abhi baaki (click karke upload karo).</div>`:'')+(rows||'<div class="empty-state"><p>No classes this day.</p></div>'),'');
