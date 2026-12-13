@@ -7781,6 +7781,7 @@ async function submitUploadDpp(){
 }
 async function openUploadMission75Pdf(){
   await _dppTtData(); await _ensureTBatches();
+  _m75TtcReset('m75u');
   const subs=_dppAllSubjects();
   showModal('Upload Mission 75 PDF',
     `<div class="alert alert-info">Upload a ready-made Mission 75 test — <b>Question PDF</b> and <b>Answer PDF</b> are both required. Students see the question paper first; the answer paper unlocks automatically when the time ends.</div>
@@ -7791,11 +7792,14 @@ async function openUploadMission75Pdf(){
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Medium</label><select class="form-control" id="m75-medium"><option>English</option><option>Hindi</option><option>Bilingual</option></select></div><div class="form-group"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="m75-sched"></div></div>
      <div class="form-group"><label>Title</label><input class="form-control" id="m75-title" placeholder="e.g. Mission 75 — Laws of Motion"></div>
      ${_multiBatchField()}
+     ${_m75TtcHtml('m75u')}
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Question PDF *</label><input type="file" class="form-control" id="m75-qpdf" accept="application/pdf"></div><div class="form-group"><label>Answer PDF *</label><input type="file" class="form-control" id="m75-spdf" accept="application/pdf"></div></div>
      <div class="ex-prog" id="m75-prog"><div class="ex-prog-top"><span class="ex-prog-label" id="m75-plabel">Uploading\u2026</span><span class="ex-prog-pct" id="m75-ppct">0%</span></div><div class="ex-prog-track"><div class="ex-prog-fill" id="m75-pfill"></div></div></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="m75-btn" onclick="submitUploadMission75Pdf()">Create Test</button>`);
-  const fill=()=>{ const sub=val('m75-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option>${esc(c)}</option>`).join(''); if(cls.length===1)cs.value=cls[0]; } };
-  const se=document.getElementById('m75-sub'); if(se) se.addEventListener('change',fill); fill();
+  const fill=()=>{ const sub=val('m75-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option>${esc(c)}</option>`).join(''); if(cls.length===1)cs.value=cls[0]; } _m75TtcBind('m75u','m75-sub','m75-cls'); };
+  const se=document.getElementById('m75-sub'); if(se) se.addEventListener('change',fill);
+  const ce=document.getElementById('m75-cls'); if(ce) ce.addEventListener('change',function(){ _m75TtcBind('m75u','m75-sub','m75-cls'); });
+  fill();
 }
 async function submitUploadMission75Pdf(){
   const qf=(document.getElementById('m75-qpdf')||{}).files||[]; const sf=(document.getElementById('m75-spdf')||{}).files||[];
@@ -7808,6 +7812,7 @@ async function submitUploadMission75Pdf(){
   fd.append('title',title); fd.append('medium',val('m75-medium')||'English');
   fd.append('duration_min',val('m75-dur')||'0'); fd.append('scheduled_at',val('m75-sched')||''); fd.append('marks',val('m75-marks')||'100'); fd.append('total_questions',val('m75-qcount')||'0');
   fd.append('batch_ids',_multiBatchIds().join(','));
+  var _tt=_m75TtcRead('m75u'); fd.append('tt_connect',_tt.connect?'1':'0'); if(_tt.connect) fd.append('tt_slot_id',String(_tt.slot));
   fd.append('q_pdf',qf[0]); fd.append('s_pdf',sf[0]);
   const btn=document.getElementById('m75-btn'); if(btn){btn.disabled=true;btn.textContent='Uploading...';}
   const prog=document.getElementById('m75-prog'); if(prog)prog.classList.add('show');
@@ -7828,6 +7833,7 @@ async function submitUploadMission75Pdf(){
 }
 async function openEditMission75Pdf(id, ex){
   await _dppTtData(); await _ensureTBatches();
+  _m75TtcReset('m75e');
   const subs=_dppAllSubjects();
   const _subOpts=(subs.length?subs:[ex.subject||'General']).map(x=>`<option ${x===ex.subject?'selected':''}>${esc(x)}</option>`).join('');
   let _schedLocal=''; try{ if(ex.scheduled_at) _schedLocal=spSchedLocal(new Date(ex.scheduled_at)); }catch(e){}
@@ -7840,12 +7846,15 @@ async function openEditMission75Pdf(id, ex){
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Medium</label><select class="form-control" id="m75e-medium"><option ${ex.medium==='English'?'selected':''}>English</option><option ${ex.medium==='Hindi'?'selected':''}>Hindi</option><option ${ex.medium==='Bilingual'?'selected':''}>Bilingual</option></select></div><div class="form-group"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="m75e-sched" value="${_schedLocal}"></div></div>
      <div class="form-group"><label>Title</label><input class="form-control" id="m75e-title" value="${esc(ex.title||'')}"></div>
      ${_singleBatchField(ex.batch_id)}
+     ${_m75TtcHtml('m75e')}
      <div style="background:rgba(184,148,31,.06);border:1px solid var(--border,#e8e0cf);border-radius:12px;padding:11px 13px;margin-bottom:10px;font-size:.82rem"><b>Current files:</b> <a href="#" onclick="_m75View(${id},'teacher','q');return false" style="color:#2563eb;font-weight:700">View Question PDF</a> &nbsp;·&nbsp; <a href="#" onclick="_m75View(${id},'teacher','a');return false" style="color:#2563eb;font-weight:700">View Answer PDF</a><div style="color:var(--text-muted);margin-top:4px">These stay as-is. Only choose a file below if you want to replace one.</div></div>
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Replace Question PDF (optional)</label><input type="file" class="form-control" id="m75e-qpdf" accept="application/pdf"></div><div class="form-group"><label>Replace Answer PDF (optional)</label><input type="file" class="form-control" id="m75e-spdf" accept="application/pdf"></div></div>
      <div class="ex-prog" id="m75e-prog"><div class="ex-prog-top"><span class="ex-prog-label" id="m75e-plabel">Saving\u2026</span><span class="ex-prog-pct" id="m75e-ppct">0%</span></div><div class="ex-prog-track"><div class="ex-prog-fill" id="m75e-pfill"></div></div></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="m75e-btn" onclick="submitEditMission75Pdf(${id})">Save Changes</button>`);
-  const fill=()=>{ const sub=val('m75e-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75e-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option ${c===ex.class_name?'selected':''}>${esc(c)}</option>`).join(''); if(ex.class_name && cls.includes(ex.class_name)) cs.value=ex.class_name; else if(cls.length===1) cs.value=cls[0]; } };
-  const se=document.getElementById('m75e-sub'); if(se) se.addEventListener('change',fill); fill();
+  const fill=()=>{ const sub=val('m75e-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75e-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option ${c===ex.class_name?'selected':''}>${esc(c)}</option>`).join(''); if(ex.class_name && cls.includes(ex.class_name)) cs.value=ex.class_name; else if(cls.length===1) cs.value=cls[0]; } _m75TtcBind('m75e','m75e-sub','m75e-cls',id); };
+  const se=document.getElementById('m75e-sub'); if(se) se.addEventListener('change',fill);
+  const ce=document.getElementById('m75e-cls'); if(ce) ce.addEventListener('change',function(){ _m75TtcBind('m75e','m75e-sub','m75e-cls',id); });
+  fill();
 }
 async function submitEditMission75Pdf(id){
   const title=(val('m75e-title')||'').trim(); if(!title){ toast('Please enter a title.',true); return; }
@@ -7854,6 +7863,7 @@ async function submitEditMission75Pdf(id){
   fd.append('title',title); fd.append('medium',val('m75e-medium')||'English');
   fd.append('duration_min',val('m75e-dur')||'0'); fd.append('scheduled_at',val('m75e-sched')||'');
   fd.append('marks',val('m75e-marks')||'100'); fd.append('total_questions',val('m75e-qcount')||'0');
+  var _tt=_m75TtcRead('m75e'); fd.append('tt_connect',_tt.connect?'1':'0'); if(_tt.connect) fd.append('tt_slot_id',String(_tt.slot));
   var _sb=(typeof _singleBatchId==='function')?_singleBatchId():undefined;
   fd.append('batch_id',(_sb!==undefined&&_sb!==null)?String(_sb):'');
   const qf=(document.getElementById('m75e-qpdf')||{}).files||[]; const sf=(document.getElementById('m75e-spdf')||{}).files||[];
@@ -9683,7 +9693,7 @@ async function openCreateExam(type,editData){
     +(editData&&editData.attempts>0?'<div class="alert alert-info">This test is live — <b>'+editData.attempts+' submission(s)</b> have already been received. You may add new questions; previous submissions and their marks will remain safe.</div>':'')+`<div style="display:flex;gap:12px;flex-wrap:wrap"><div class="form-group" style="flex:1;min-width:160px"><label>Subject</label><select class="form-control" id="ex-sub" onchange="examSubjectChange()">${subOpts}</select></div><div class="form-group" style="width:128px" id="ex-cls-test-wrap"><label>Class</label><select class="form-control" id="ex-cls-test" title="Sirf is class ke students ko test dikhega" onchange="_examRefreshTtSlots()"></select></div><div class="form-group" style="width:150px"><label>Duration (min)</label><input type="number" min="0" class="form-control" id="ex-dur" placeholder="No limit" title="Blank or 0 = no time limit. The student can take the test anytime; once they press Start, they must complete it."></div><div class="form-group" style="width:140px"><label>Medium</label><select class="form-control" id="ex-medium" onchange="examMediumChange()"><option>English</option><option>Hindi</option><option>Bilingual</option></select></div><div class="form-group" style="min-width:210px;flex:1"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="ex-sched" title="Students can start only after this date & time"></div></div>`
     +`<div class="form-group"><label>${window._dppMode?'DPP Title':'Test Title'}</label><input class="form-control" id="ex-title" placeholder="e.g. Physics Chapter Test - Electric Charges"></div>`
     +`<div class="form-group"><label>Chapter (optional)</label><input class="form-control" id="ex-ch" placeholder="e.g. Electric Charges"></div>`
-    +(window._dppMode?'':`<div class="ex-ttc" id="ex-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${(typeof ic==='function'?ic('calendar'):'📅')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Timetable se jodein</div><div class="ex-ttc-s">Kya aap timetable ke according ye test de rahe ho? <b>Yes</b> karoge to us din ka slot sabhi batches me apne-aap <b>Done</b> ho jayega — report submit karne ki zaroorat nahi, aur student ko <b>Open Test</b> dikhega.</div></div></div><div class="ex-ttc-seg"><button type="button" class="ex-ttc-opt" id="ex-ttc-yes" onclick="examTtToggle(true)">Yes</button><button type="button" class="ex-ttc-opt" id="ex-ttc-no" onclick="examTtToggle(false)">No</button></div><div class="ex-ttc-body" id="ex-ttc-body"><label class="ex-ttc-lbl">Kaunsa timetable slot?</label><select class="form-control" id="ex-ttslot"></select><div class="ex-ttc-empty" id="ex-ttc-empty">Is subject/class ka koi pending test slot timetable me nahi mila — aap bina jode bhi test bana sakte ho.</div></div></div>`)
+    +(window._dppMode?'':`<div class="ex-ttc" id="ex-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${(typeof ic==='function'?ic('calendar'):'📅')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Link to timetable</div><div class="ex-ttc-s">Are you giving this test as per your timetable? Choose <b>Yes</b> and that day's slot is marked <b>Done</b> automatically across all batches — no need to submit a report — and students see it as an <b>Open Test</b>.</div></div></div><div class="ex-ttc-seg"><button type="button" class="ex-ttc-opt" id="ex-ttc-yes" onclick="examTtToggle(true)">Yes</button><button type="button" class="ex-ttc-opt" id="ex-ttc-no" onclick="examTtToggle(false)">No</button></div><div class="ex-ttc-body" id="ex-ttc-body"><label class="ex-ttc-lbl">Which timetable slot?</label><select class="form-control" id="ex-ttslot"></select><div class="ex-ttc-empty" id="ex-ttc-empty">No pending test slot was found in the timetable for this subject/class — you can still create the test without linking it.</div></div></div>`)
     +`<div id="mbf-slot"></div>`
     +`<div class="ex-prog" id="ex-prog"><div class="ex-prog-top"><span class="ex-prog-label" id="ex-prog-label">Uploading\u2026</span><span class="ex-prog-pct" id="ex-prog-pct">0%</span></div><div class="ex-prog-track"><div class="ex-prog-fill" id="ex-prog-fill"></div></div></div>`
     +((type==='mcq'&&!editData)?`<div class="ex-bulk"><div class="ex-bulk-h">Bulk upload from Excel</div><div class="ex-bulk-p">Fill the template (one row per question — English, with optional Hindi) and upload. <b>Images too:</b> insert a picture on a question's row in the <b>Question Image</b> column and it uploads automatically. Every question loads into the editor below, where you can review &amp; edit each one before pressing <b>Create Test</b>.</div><div class="ex-bulk-row"><button type="button" class="btn btn-ghost btn-sm" onclick="_mcqBulkTemplate()">${(typeof ic==='function'?ic('download'):'')} Download template</button><label class="btn btn-ghost btn-sm" style="cursor:pointer;margin:0">${(typeof ic==='function'?ic('folder'):'')} Choose Excel<input type="file" id="ex-bulk-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="_mcqBulkPick()"></label><button type="button" class="btn btn-primary btn-sm" id="ex-bulk-import" onclick="_mcqBulkImport()" style="display:none">Load into editor</button></div><div id="ex-bulk-out" style="margin-top:8px"></div></div>`:'')
@@ -13356,8 +13366,8 @@ function _examTtCss(){
   .ex-ttc-opt{appearance:none;border:0;background:transparent;padding:8px 24px;font-weight:800;font-size:.86rem;color:var(--text-muted);cursor:pointer;transition:background .16s,color .16s}
   .ex-ttc-opt+.ex-ttc-opt{border-left:1.5px solid var(--border)}
   .ex-ttc-opt.on{color:#fff}
-  #ex-ttc-yes.on{background:linear-gradient(135deg,#1e9e63,#15854f)}
-  #ex-ttc-no.on{background:linear-gradient(135deg,#b4823a,#9a6c2c)}
+  #ex-ttc-yes.on,#m75u-ttc-yes.on,#m75e-ttc-yes.on{background:linear-gradient(135deg,#1e9e63,#15854f)}
+  #ex-ttc-no.on,#m75u-ttc-no.on,#m75e-ttc-no.on{background:linear-gradient(135deg,#b4823a,#9a6c2c)}
   .ex-ttc-body{display:none;margin-top:13px;animation:exttcIn .22s ease}
   .ex-ttc.on .ex-ttc-body{display:block}
   @keyframes exttcIn{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
@@ -13437,6 +13447,66 @@ function examTtToggle(on,_silent){
   _examTtPaint();
   if(on){ var slots=window._examTtSlotData||[]; var empty=document.getElementById('ex-ttc-empty');
     if(empty) empty.style.display=slots.length?'none':''; }
+}
+// ===== Mission 75 PDF forms (upload + edit): timetable-connect =====
+// Parallel to the exam-create ex-ttc component. Own prefixed IDs so both can coexist safely;
+// reuses the same CSS (_examTtCss) and the same window._dppTt slot data. pfx = 'm75u' | 'm75e'.
+function _m75TtcHtml(pfx){
+  return `<div class="ex-ttc" id="${pfx}-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${(typeof ic==='function'?ic('calendar'):'📅')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Link to timetable</div><div class="ex-ttc-s">Are you giving this test as per your timetable? Choose <b>Yes</b> and that day's slot is marked <b>Done</b> automatically across all batches — no need to submit a report — and students see it as an <b>Open Test</b>.</div></div></div><div class="ex-ttc-seg"><button type="button" class="ex-ttc-opt" id="${pfx}-ttc-yes" onclick="_m75TtcToggle('${pfx}',true)">Yes</button><button type="button" class="ex-ttc-opt" id="${pfx}-ttc-no" onclick="_m75TtcToggle('${pfx}',false)">No</button></div><div class="ex-ttc-body" id="${pfx}-ttc-body"><label class="ex-ttc-lbl">Which timetable slot?</label><select class="form-control" id="${pfx}-ttslot"></select><div class="ex-ttc-empty" id="${pfx}-ttc-empty">No pending test slot was found in the timetable for this subject/class — you can still create the test without linking it.</div></div></div>`;
+}
+function _m75TtcSlots(subV, clsV, editId){
+  var tt=window._dppTt||[]; var subN=_ttNormS(subV||''); var clsD=_clsDigS(clsV||'');
+  var byKey={}, order=[];
+  for(var i=0;i<tt.length;i++){ var e=tt[i];
+    if(_ttNormS(e.subject||'')!==subN) continue;
+    if(clsD && _clsDigS(e.class_name||'') && _clsDigS(e.class_name||'')!==clsD) continue;
+    if(!_ttIsTestE(e)) continue;
+    var linkedHere=!!(editId && e.linked_test_id && String(e.linked_test_id)===String(editId));
+    if(e.completed && !linkedHere) continue;   // already done -> chhipao (apne linked ko chhod ke)
+    var key=(e.date||'')+'|'+(e.time||'')+'|'+_ttNormS(e.chapter||'');
+    if(byKey[key]){ byKey[key].batches++; if(linkedHere) byKey[key]._linked=true; continue; }
+    byKey[key]={id:e.id,date:e.date||'',time:e.time||'',chapter:e.chapter||'',batches:1,_linked:linkedHere,key:key};
+    order.push(key);
+  }
+  var arr=order.map(function(k){ return byKey[k]; });
+  arr.sort(function(a,b){ return (b.date||'').localeCompare(a.date||''); });  // recent pehle
+  return arr;
+}
+function _m75TtcPaint(pfx){
+  var box=document.getElementById(pfx+'-ttc'); if(!box) return;
+  var yes=document.getElementById(pfx+'-ttc-yes'); var no=document.getElementById(pfx+'-ttc-no');
+  var on=(window['_m75TtcOn_'+pfx]===true);
+  box.classList.toggle('on',on);
+  if(yes) yes.classList.toggle('on',on);
+  if(no) no.classList.toggle('on',window['_m75TtcOn_'+pfx]===false);
+}
+function _m75TtcToggle(pfx,on,_silent){
+  window['_m75TtcOn_'+pfx]=!!on; _m75TtcPaint(pfx);
+  if(on){ var slots=window['_m75TtcData_'+pfx]||[]; var empty=document.getElementById(pfx+'-ttc-empty');
+    if(empty) empty.style.display=slots.length?'none':''; }
+}
+function _m75TtcBind(pfx, subId, clsId, editId){
+  try{ _examTtCss(); }catch(e){}
+  var box=document.getElementById(pfx+'-ttc'); if(!box) return;
+  var sel=document.getElementById(pfx+'-ttslot'); var empty=document.getElementById(pfx+'-ttc-empty');
+  var slots=_m75TtcSlots(val(subId), val(clsId), editId||null);
+  window['_m75TtcData_'+pfx]=slots;
+  if(sel){ sel.innerHTML=slots.map(function(s){
+      var lbl=_ttDateLabel(s.date)+(s.time?(' · '+s.time):'')+' · '+(s.chapter||'Test')+(s.batches>1?(' ('+s.batches+' batches)'):'');
+      return '<option value="'+s.id+'">'+esc(lbl)+'</option>'; }).join(''); }
+  if(empty) empty.style.display=slots.length?'none':'';
+  if(window['_m75TtcOn_'+pfx]==null){
+    var linked=null; for(var i=0;i<slots.length;i++){ if(slots[i]._linked){ linked=slots[i]; break; } }
+    if(linked){ if(sel) sel.value=linked.id; _m75TtcToggle(pfx,true,true); }
+    else if(slots.length){ if(sel) sel.value=slots[0].id; _m75TtcToggle(pfx,true,true); }
+    else { _m75TtcToggle(pfx,false,true); }
+  } else { _m75TtcPaint(pfx); }
+}
+function _m75TtcReset(pfx){ window['_m75TtcOn_'+pfx]=null; window['_m75TtcData_'+pfx]=null; }
+function _m75TtcRead(pfx){
+  if(window['_m75TtcOn_'+pfx]!==true) return {connect:false, slot:0};
+  var id=parseInt((val(pfx+'-ttslot')||'').trim())||0;
+  return id?{connect:true, slot:id}:{connect:false, slot:0};
 }
 async function submitExam(){
   // ---- DPP mode: editor se DPP banao (answers already mandatory) ----

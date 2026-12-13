@@ -6230,6 +6230,7 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
                                   medium: str = Form("English"), batch_ids: str = Form(""),
                                   duration_min: str = Form("60"), scheduled_at: str = Form(""),
                                   marks: str = Form("100"), total_questions: str = Form("0"),
+                                  tt_connect: str = Form(""), tt_slot_id: str = Form(""),
                                   q_pdf: UploadFile = File(...), s_pdf: UploadFile = File(...),
                                   db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     """Mission 75 PDF test: Question PDF + Answer(solution) PDF. Ye ek NORMAL subjective test
@@ -6271,8 +6272,30 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
                question_text="Attempt the full question paper attached above, then upload a clear photo (or PDF) of your complete answer sheet."))
         made.append((ex.id, _tb))
     db.commit()
-    # Mission 75 PDF test bhi create hote hi us subject ki due TEST timetable-entry auto 'Done'.
-    _auto_complete_test_tt(db, tp, (subject or "").strip(), (class_name or "").strip(), (chapter or "").strip())
+    # Timetable connection (mirrors the structured-exam create flow):
+    #   tt_connect = Yes + tt_slot_id -> explicitly link THIS slot (all its batch-copies Done + linked)
+    #   tt_connect = No               -> teacher opted out: don't touch the timetable at all
+    #   neither (legacy/absent)       -> auto-complete the due TEST slot (previous behaviour)
+    _ttc_raw = (tt_connect or "").strip().lower()
+    _ttc_yes = _ttc_raw in ("1", "true", "yes", "on")
+    _ttc_no = _ttc_raw in ("0", "false", "no", "off")
+    try:
+        _ttc_slot = int(float(tt_slot_id or "0"))
+    except Exception:
+        _ttc_slot = 0
+    if _ttc_yes and _ttc_slot and made:
+        try:
+            _connect_test_to_tt(db, tp, ex, _ttc_slot)
+        except Exception:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    elif _ttc_no:
+        pass   # explicit No -> koi auto-mark nahi
+    else:
+        # Mission 75 PDF test bhi create hote hi us subject ki due TEST timetable-entry auto 'Done'.
+        _auto_complete_test_tt(db, tp, (subject or "").strip(), (class_name or "").strip(), (chapter or "").strip())
     for _eid, _tb in made:
         try:
             _notify_new_content(db, _tb, (subject or "").strip(), current_user.name, "test", exam_id=_eid, gender=tp.gender)
@@ -6301,6 +6324,7 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
                                 medium: str = Form("English"), batch_id: str = Form(""),
                                 duration_min: str = Form("60"), scheduled_at: str = Form(""),
                                 marks: str = Form("100"), total_questions: str = Form("0"),
+                                tt_connect: str = Form(""), tt_slot_id: str = Form(""),
                                 q_pdf: Optional[UploadFile] = File(None), s_pdf: Optional[UploadFile] = File(None),
                                 db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     """Edit a Mission 75 PDF test — details/marks/total-questions/batch, and optionally replace
@@ -6353,6 +6377,21 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
     if q:
         q.max_marks = ex.total_marks
     db.commit()
+    # Timetable connection (same semantics as create): Yes + slot -> link that slot; No -> leave as-is.
+    _ttc_raw = (tt_connect or "").strip().lower()
+    if _ttc_raw in ("1", "true", "yes", "on"):
+        try:
+            _slot = int(float(tt_slot_id or "0"))
+        except Exception:
+            _slot = 0
+        if _slot:
+            try:
+                _connect_test_to_tt(db, tp, ex, _slot)
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
     return {"ok": True, "id": ex.id}
 
 
@@ -6524,7 +6563,12 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
     out = []
     for e in rows:
         _sl = subs_map.get(e.id, [])
-        nq = nq_map.get(e.id, 0)
+        _is_pdf = bool(getattr(e, "q_pdf", None))
+        _qc = int(getattr(e, "q_count", 0) or 0)
+        # PDF / Mission 75 tests store the WHOLE paper as one gradeable placeholder row (manual
+        # grading), so counting ExamQuestion rows shows "1". The real question count the teacher
+        # entered lives in q_count -> report that for PDF tests.
+        nq = _qc if (_is_pdf and _qc > 0) else nq_map.get(e.id, 0)
         na = len(_sl)
         ng = sum(1 for s in _sl if s["g"])
         out.append({"subs": _sl,
@@ -6532,8 +6576,8 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
                     "class_name": getattr(e, "class_name", "") or "",
                     "group_key": _exam_sig(e),
                     "test_type": e.test_type, "total_marks": e.total_marks, "duration_min": e.duration_min,
-                    "is_pdf": bool(getattr(e, "q_pdf", None)),
-                    "medium": e.medium, "questions": nq, "attempts": na, "graded": ng,
+                    "is_pdf": _is_pdf,
+                    "medium": e.medium, "questions": nq, "q_count": _qc, "attempts": na, "graded": ng,
                     "views": len(views.get(e.id, ())), "downloads": len(downloads.get(e.id, ())),
                     "scheduled_at": e.scheduled_at.isoformat() if getattr(e, "scheduled_at", None) else None,
                     "batch_id": getattr(e, "batch_id", None),
