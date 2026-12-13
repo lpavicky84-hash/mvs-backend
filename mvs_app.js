@@ -4001,7 +4001,9 @@ async function _renderTodayClasses(targetId){
     const cls=all.filter(c=>c.date===todayStr);
     // cards ab list ke SAME data se (pehle compliance.stats se alag count aata tha)
     const _tN=cls.length, _cN=cls.filter(c=>c.completed).length, _pN=cls.filter(c=>!c.completed).length;
-    const _mN=all.filter(c=>!c.completed && c.date && c.date<todayStr).length;
+    // Tests are NOT "missed classes" — a test is tracked by the test system (upload/connect), not
+    // by a class report. (Backend admin compliance already counts only entry_type=='chapter'.)
+    const _mN=all.filter(c=>!c.completed && !_isTestEntry(c) && c.date && c.date<todayStr).length;
     const cards=`<div class="stats-grid">${statCard("Today's Classes",_tN,'calendar','indigo',"navTo('teacher-app','today')")}${statCard('Completed',_cN,'check','green',"navTo('teacher-app','today')")}${statCard('Pending',_pN,'clipboard','amber',"navTo('teacher-app','today')")}${statCard('Missed',_mN,'help','red',"openMissedClasses()",_mN>0)}</div>`;
     const rows=cls.length?cls.map(tClassRow).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No classes scheduled today.</td></tr>`;
     const doneAll=all.filter(c=>c.completed).reverse();
@@ -4058,11 +4060,11 @@ async function openMissedClasses(){
     var all=await api('/api/teacher/my-classes');
     window._tClasses=all;
     var todayStr=istDateKey();
-    var missed=all.filter(function(c){ return !c.completed && c.date && c.date<todayStr; });
+    var missed=all.filter(function(c){ return !c.completed && !_isTestEntry(c) && c.date && c.date<todayStr; });
     missed.sort(function(a,b){ return a.date<b.date?1:(a.date>b.date?-1:0); });
     var body=document.getElementById('modal-body'); if(!body) return;
     if(!missed.length){ body.innerHTML='<div class="empty-state" style="padding:34px;text-align:center"><p>'+(ic('check')||'')+' Koi missed class nahi — sab reports submitted! 🎉</p></div>'; return; }
-    var head='<div style="font-size:.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.5"><b style="color:#b91c1c">'+missed.length+'</b> missed item'+(missed.length>1?'s':'')+' — abhi tak complete nahi hue. Class ke liye neeche "Submit Report", aur test ke liye "Create Test" se complete kar sakte ho.</div>';
+    var head='<div style="font-size:.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.5"><b style="color:#b91c1c">'+missed.length+'</b> missed class'+(missed.length>1?'es':'')+' — report abhi tak submit nahi hui. Neeche "Submit Report" se abhi submit kar sakte ho. <span style="color:var(--text-muted)">(Tests yahan nahi aate — unhe Time Table / Tests se manage karo.)</span></div>';
     body.innerHTML=head+missed.map(_missedCard).join('');
   }catch(e){ var b=document.getElementById('modal-body'); if(b) b.innerHTML=errHtml(e); }
 }
