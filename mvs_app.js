@@ -22703,7 +22703,19 @@ function _slDateBarCss(){
     '.sl-pick{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--border);border-radius:11px;margin-bottom:8px;cursor:pointer;transition:.14s}'+
     '.sl-pick:hover{border-color:rgba(184,148,31,.5);background:rgba(184,148,31,.05)}'+
     '.sl-pick.sel{border-color:rgba(184,148,31,.7);background:rgba(184,148,31,.1)}'+
-    '.sl-pick input{width:17px;height:17px;accent-color:#b8941f}';
+    '.sl-pick input{width:17px;height:17px;accent-color:#b8941f}'+
+    // ===== Data tables: phone pe crush/char-wrap ki jagah horizontal-scroll (premium) =====
+    '.sl-dtbl{min-width:600px}'+
+    '.sl-dtbl th,.sl-dtbl td{white-space:nowrap;vertical-align:middle}'+          // numbers/dates/headers kabhi tootein nahi
+    '.sl-dtbl td.wn,.sl-dtbl th.wn{white-space:normal;min-width:150px;max-width:240px;line-height:1.32}'+  // sirf naam/file column wrap (reasonable width)
+    // ===== Phone: period chips (All Time tak) ab scroll hote hain + action buttons sahi fit =====
+    '@media(max-width:640px){'+
+      '.sl-bar{gap:9px;margin-bottom:16px}'+
+      '.sl-seg{flex:1 1 100%;min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}'+
+      '.sl-seg::-webkit-scrollbar{display:none}'+
+      '.sl-bar>span[style*="flex:1"]{display:none}'+                               // spacer hat jaye taaki buttons wrap karein
+      '.sl-dtbl{min-width:540px}'+
+    '}';
   document.head.appendChild(s);
 }
 function _slDateBar(){
@@ -23236,8 +23248,8 @@ async function loadSalesDaily(){
     var SIZE=31, pages=Math.max(1,Math.ceil(all.length/SIZE));
     if(_slDailyPage>pages) _slDailyPage=1;
     var slice=all.slice((_slDailyPage-1)*SIZE,_slDailyPage*SIZE);
-    var rows=slice.map(function(x){ return '<tr onclick="aPage(\'sales_txns\',null)" style="cursor:pointer"><td>'+esc(x.date)+'</td><td style="font-weight:700">'+_slInr(x.paid)+'</td><td>'+x.orders+'</td><td>'+x.unique_invoices+'</td><td>'+esc(x.leading_batch||'—')+'</td><td>'+_slInr(x.leading_batch_paid)+'</td><td>'+x.batch_count+'</td><td>'+(x.unmapped_rows?('<span style="color:#c1443a">'+x.unmapped_rows+'</span>'):'0')+'</td></tr>'; }).join('');
-    var inner=(rows?('<table class="data-table"><thead><tr><th>Date</th><th>Paid</th><th>Orders</th><th>Invoices</th><th>Leading Batch</th><th>Leader Paid</th><th>Batches</th><th>Unmapped</th></tr></thead><tbody>'+rows+'</tbody></table>'+_slPager(_slDailyPage,pages,'_slDailyGo')):'<div class="empty-state"><p>No sales in this period.</p></div>');
+    var rows=slice.map(function(x){ return '<tr onclick="aPage(\'sales_txns\',null)" style="cursor:pointer"><td>'+esc(x.date)+'</td><td style="font-weight:700">'+_slInr(x.paid)+'</td><td>'+x.orders+'</td><td>'+x.unique_invoices+'</td><td class="wn">'+esc(x.leading_batch||'—')+'</td><td>'+_slInr(x.leading_batch_paid)+'</td><td>'+x.batch_count+'</td><td>'+(x.unmapped_rows?('<span style="color:#c1443a">'+x.unmapped_rows+'</span>'):'0')+'</td></tr>'; }).join('');
+    var inner=(rows?('<table class="data-table sl-dtbl"><thead><tr><th>Date</th><th>Paid</th><th>Orders</th><th>Invoices</th><th class="wn">Leading Batch</th><th>Leader Paid</th><th>Batches</th><th>Unmapped</th></tr></thead><tbody>'+rows+'</tbody></table>'+_slPager(_slDailyPage,pages,'_slDailyGo')):'<div class="empty-state"><p>No sales in this period.</p></div>');
     el.innerHTML='<div class="sl-wrap">'+_slDateBar()+_slCard('Daily Sales',inner,'<span class="chip">'+all.length+' days</span>')+'</div>';
   }catch(e){ el.innerHTML='<div class="sl-wrap">'+_slDateBar()+errHtml(e)+'</div>'; }
 }
@@ -23379,10 +23391,10 @@ async function loadSalesTxns(){
   try{
     var qs=_slQS()+'&page='+_slTxnPage+'&size=50'+(_slTxnQ?('&q='+encodeURIComponent(_slTxnQ)):'')+(_slTxnBatch?('&batch_key='+encodeURIComponent(_slTxnBatch)):'');
     var d=await api('/api/admin/sales/transactions?'+qs);
-    var rows=(d.transactions||[]).map(function(t){ return '<tr onclick="_slTxnDetail('+t.id+')" style="cursor:pointer"><td>'+esc(t.invoice)+'</td><td>'+esc(t.batch)+(t.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</td><td style="font-weight:700">'+_slInr(t.paid)+'</td><td>'+esc(t.purchase_at)+'</td><td>'+(t.validation_status==='valid'?'<span style="color:#2e9e6b">valid</span>':'<span style="color:#c1443a">'+esc(t.validation_status)+'</span>')+'</td></tr>'; }).join('');
+    var rows=(d.transactions||[]).map(function(t){ return '<tr onclick="_slTxnDetail('+t.id+')" style="cursor:pointer"><td>'+esc(t.invoice)+'</td><td class="wn">'+esc(t.batch)+(t.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</td><td style="font-weight:700">'+_slInr(t.paid)+'</td><td>'+esc(t.purchase_at)+'</td><td>'+(t.validation_status==='valid'?'<span style="color:#2e9e6b">valid</span>':'<span style="color:#c1443a">'+esc(t.validation_status)+'</span>')+'</td></tr>'; }).join('');
     var pg=''; if((d.pages||1)>1){ pg='<div style="display:flex;gap:8px;justify-content:center;margin-top:14px">'+(d.page>1?'<button class="btn btn-ghost btn-sm" onclick="_slTxnGo('+(d.page-1)+')">Prev</button>':'')+'<span style="align-self:center;font-size:.82rem">Page '+d.page+' / '+d.pages+' · '+d.total+' records</span>'+(d.page<d.pages?'<button class="btn btn-ghost btn-sm" onclick="_slTxnGo('+(d.page+1)+')">Next</button>':'')+'</div>'; }
     var bf=_slTxnBatch?('<div style="margin-bottom:10px"><span class="chip">Filtered by batch <button onclick="_slTxnBatch=\'\';loadSalesTxns()" style="border:none;background:none;cursor:pointer;color:#c1443a;font-weight:700">×</button></span></div>'):'';
-    box.innerHTML=bf+(rows?('<div style="overflow-x:auto"><table class="data-table"><thead><tr><th>Invoice</th><th>Batch</th><th>Paid</th><th>Purchase</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pg):'<div class="empty-state"><p>No transactions match.</p></div>');
+    box.innerHTML=bf+(rows?('<div style="overflow-x:auto;-webkit-overflow-scrolling:touch"><table class="data-table sl-dtbl"><thead><tr><th>Invoice</th><th class="wn">Batch</th><th>Paid</th><th>Purchase</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pg):'<div class="empty-state"><p>No transactions match.</p></div>');
   }catch(e){ if(box) box.innerHTML=errHtml(e); }
 }
 async function _slTxnDetail(id){
@@ -23415,10 +23427,10 @@ async function loadSalesImports(){
   try{
     var d=await api('/api/admin/sales/imports');
     var stale=(d.stale_days!=null&&d.stale_days>2)?('<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:.85rem">⚠ Latest import is '+d.stale_days+' days old — dashboard data may be stale.</div>'):'';
-    var rows=(d.imports||[]).map(function(r){ return '<tr><td>'+esc(r.filename||'—')+'</td><td>'+esc(r.uploaded_at)+'</td><td>'+esc(r.uploaded_by)+'</td><td>'+esc(r.period_start)+' – '+esc(r.period_end)+'</td><td>'+r.total_rows+'</td><td style="color:#2e9e6b;font-weight:700">'+r.imported_rows+'</td><td>'+r.duplicate_rows+'</td><td>'+(r.rejected_rows?('<span style="color:#c1443a">'+r.rejected_rows+'</span>'):'0')+'</td><td>'+esc(r.encoding)+'/'+esc(r.delimiter)+'</td><td>'+esc(r.status)+'</td></tr>'; }).join('');
+    var rows=(d.imports||[]).map(function(r){ return '<tr><td class="wn">'+esc(r.filename||'—')+'</td><td>'+esc(r.uploaded_at)+'</td><td class="wn">'+esc(r.uploaded_by)+'</td><td class="wn">'+esc(r.period_start)+' – '+esc(r.period_end)+'</td><td>'+r.total_rows+'</td><td style="color:#2e9e6b;font-weight:700">'+r.imported_rows+'</td><td>'+r.duplicate_rows+'</td><td>'+(r.rejected_rows?('<span style="color:#c1443a">'+r.rejected_rows+'</span>'):'0')+'</td><td>'+esc(r.encoding)+'/'+esc(r.delimiter)+'</td><td>'+esc(r.status)+'</td></tr>'; }).join('');
     el.innerHTML='<div style="margin-bottom:14px"><button class="btn btn-primary btn-sm" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>'+stale+
       '<div class="card"><div class="card-header"><h3>Imports &amp; History</h3></div><div class="card-body" style="overflow-x:auto">'+
-      (rows?('<table class="data-table"><thead><tr><th>File</th><th>When</th><th>By</th><th>Period</th><th>Rows</th><th>Imported</th><th>Dup</th><th>Rejected</th><th>Format</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>'):'<div class="empty-state"><p>No imports yet. Upload your sales export to begin.</p></div>')+
+      (rows?('<table class="data-table sl-dtbl"><thead><tr><th class="wn">File</th><th>When</th><th class="wn">By</th><th class="wn">Period</th><th>Rows</th><th>Imported</th><th>Dup</th><th>Rejected</th><th>Format</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table>'):'<div class="empty-state"><p>No imports yet. Upload your sales export to begin.</p></div>')+
       '</div></div>';
   }catch(e){ el.innerHTML=errHtml(e); }
 }
