@@ -22578,8 +22578,9 @@ function _slDateBarCss(){
     '@keyframes slFadeUp{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}'+
     '.sl-wrap{animation:slRise .35s cubic-bezier(.2,.8,.25,1)}'+
     // premium bar-trend chart
-    '.sl-bc rect.bar{transform-box:fill-box;transform-origin:bottom;animation:slBarGrow .75s cubic-bezier(.2,.9,.25,1) both}'+
-    '.sl-bc .bl{cursor:default}.sl-bc .bl:hover rect.bar{filter:brightness(1.07)}'+
+    '.sl-bc rect.sl-bar{transform-box:fill-box;transform-origin:bottom;animation:slBarGrow .75s cubic-bezier(.2,.9,.25,1) both}'+
+    '.sl-bc .bl{cursor:default}.sl-bc .bl:hover rect.sl-bar{filter:brightness(1.07)}'+
+    '#sl-hv-g{transition:opacity .12s ease}#sl-hv-bg{filter:drop-shadow(0 4px 10px rgba(0,0,0,.25))}'+
     '.sl-bc .vlab{animation:slFadeUp .5s ease both}'+
     '.sl-donut-svg{animation:slPop .55s cubic-bezier(.2,.8,.25,1)}'+
     // premium sales card chrome (sales-only, no global impact)
@@ -22943,7 +22944,7 @@ function _slTrendChart(daily){
       var rx=Math.min(7,bw/2), dly=(i*0.045).toFixed(2);
       var lab=showLab?('<text class="vlab" x="'+(x+bw/2).toFixed(1)+'" y="'+(y-7).toFixed(1)+'" text-anchor="middle" font-size="11" font-weight="700" fill="var(--text,#2a2416)" style="animation-delay:'+dly+'s">'+esc(_slInrShort(d.paid))+'</text>'):'';
       var xl=(n<=16||i%Math.ceil(n/12)===0)?('<text x="'+(x+bw/2).toFixed(1)+'" y="'+(H-12)+'" text-anchor="middle" font-size="10" fill="var(--text-muted,#8a7d5c)">'+esc((d.date||'').slice(5))+'</text>'):'';
-      return '<g class="bl"><rect class="bar" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="'+rx+'" fill="url(#slbarg)" style="animation-delay:'+dly+'s"><title>'+esc(d.date)+' — '+_slInr(d.paid)+' ('+(d.orders||0)+' orders)</title></rect>'+lab+xl+'</g>';
+      return '<g class="bl"><rect class="sl-bar" x="'+x.toFixed(1)+'" y="'+y.toFixed(1)+'" width="'+bw.toFixed(1)+'" height="'+h.toFixed(1)+'" rx="'+rx+'" fill="url(#slbarg)" style="animation-delay:'+dly+'s"><title>'+esc(d.date)+' — '+_slInr(d.paid)+' ('+(d.orders||0)+' orders)</title></rect>'+lab+xl+'</g>';
     }).join('');
     return '<svg class="sl-bc" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+defs+grid+bars+'</svg>';
   }
@@ -22952,10 +22953,42 @@ function _slTrendChart(daily){
   var pts=daily.map(function(d,i){ return [padL+i*stepX, padT+innerH-(d.paid/max)*innerH, d]; });
   var line=pts.map(function(p){return p[0].toFixed(1)+','+p[1].toFixed(1);}).join(' ');
   var area='M'+padL.toFixed(1)+','+(padT+innerH).toFixed(1)+' L'+line.replace(/ /g,' L')+' L'+(padL+(n-1)*stepX).toFixed(1)+','+(padT+innerH).toFixed(1)+' Z';
-  var dots=pts.map(function(p,i){ return (i%Math.ceil(n/20)===0)?('<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.2" fill="#b8941f"><title>'+esc(p[2].date)+' — '+_slInr(p[2].paid)+'</title></circle>'):''; }).join('');
+  var dots=pts.map(function(p,i){ return (i%Math.ceil(n/20)===0)?('<circle cx="'+p[0].toFixed(1)+'" cy="'+p[1].toFixed(1)+'" r="3.2" fill="#b8941f"/>'):''; }).join('');
   var xlabs=pts.map(function(p,i){ return (i%Math.ceil(n/10)===0)?('<text x="'+p[0].toFixed(1)+'" y="'+(H-12)+'" text-anchor="middle" font-size="10" fill="var(--text-muted,#8a7d5c)">'+esc((p[2].date||'').slice(5))+'</text>'):''; }).join('');
-  return '<svg class="sl-bc" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+defs+grid+'<path d="'+area+'" fill="url(#slareag)"/><polyline points="'+line+'" fill="none" stroke="#b8941f" stroke-width="2.5" stroke-linejoin="round"/>'+dots+xlabs+'</svg>';
+  // hover ke liye geometry + data global me store (cursor -> nearest point -> amount)
+  window._slTrendHP={ pts:pts.map(function(p){return {x:p[0],y:p[1],date:p[2].date,paid:p[2].paid,orders:p[2].orders||0};}),
+                      padL:padL, padT:padT, innerW:innerW, innerH:innerH, stepX:stepX };
+  var hoverLayer='<g id="sl-hv-g" style="opacity:0;pointer-events:none">'
+    +'<line id="sl-hv-line" x1="'+padL+'" y1="'+padT+'" x2="'+padL+'" y2="'+(padT+innerH)+'" stroke="#b8941f" stroke-width="1" stroke-dasharray="3 3"/>'
+    +'<circle id="sl-hv-dot" cx="'+padL+'" cy="'+padT+'" r="4.6" fill="#fff" stroke="#b8941f" stroke-width="2.6"/>'
+    +'<g id="sl-hv-tip"><rect id="sl-hv-bg" x="0" y="0" width="10" height="34" rx="7" fill="#2a2416"/>'
+      +'<text id="sl-hv-d" x="0" y="0" text-anchor="middle" fill="rgba(255,255,255,.75)" font-size="9.5" font-weight="600"></text>'
+      +'<text id="sl-hv-v" x="0" y="0" text-anchor="middle" fill="#f0d793" font-size="12.5" font-weight="800"></text></g></g>';
+  var hit='<rect x="'+padL+'" y="'+padT+'" width="'+innerW+'" height="'+innerH+'" fill="transparent" style="cursor:crosshair" onmousemove="_slTrendHover(event)" onmouseleave="_slTrendHide()" ontouchstart="_slTrendHover(event)" ontouchmove="_slTrendHover(event)" ontouchend="_slTrendHide()"/>';
+  return '<svg id="sl-trend-svg" class="sl-bc" viewBox="0 0 '+W+' '+H+'" style="width:100%;height:auto">'+defs+grid+'<path d="'+area+'" fill="url(#slareag)"/><polyline points="'+line+'" fill="none" stroke="#b8941f" stroke-width="2.5" stroke-linejoin="round"/>'+dots+xlabs+hoverLayer+hit+'</svg>';
 }
+// Cursor jahan ho wahan ki nearest-day ki amount + date dikhao (line/area chart)
+function _slTrendHover(e){
+  var g=window._slTrendHP, svg=document.getElementById('sl-trend-svg'); if(!g||!svg) return;
+  var t=(e.touches&&e.touches[0])?e.touches[0]:e; var cx=t.clientX, cy=t.clientY;
+  var ctm=svg.getScreenCTM(); if(!ctm) return;
+  var sp=svg.createSVGPoint(); sp.x=cx; sp.y=cy; var loc=sp.matrixTransform(ctm.inverse());
+  var i=Math.round((loc.x-g.padL)/(g.stepX||1)); if(i<0)i=0; if(i>g.pts.length-1)i=g.pts.length-1;
+  var p=g.pts[i]; if(!p) return;
+  var ln=document.getElementById('sl-hv-line'); ln.setAttribute('x1',p.x.toFixed(1)); ln.setAttribute('x2',p.x.toFixed(1));
+  var dot=document.getElementById('sl-hv-dot'); dot.setAttribute('cx',p.x.toFixed(1)); dot.setAttribute('cy',p.y.toFixed(1));
+  var dEl=document.getElementById('sl-hv-d'), vEl=document.getElementById('sl-hv-v'), bg=document.getElementById('sl-hv-bg');
+  dEl.textContent=(p.date||'').slice(5)+((p.orders)?('  ·  '+p.orders+' orders'):''); vEl.textContent=_slInr(p.paid);
+  var dw=0,vw=0; try{ dw=dEl.getComputedTextLength(); vw=vEl.getComputedTextLength(); }catch(_){}
+  var bw=Math.max(dw,vw,42)+18, bh=34;
+  var bx=p.x-bw/2; if(bx<g.padL)bx=g.padL; if(bx>g.padL+g.innerW-bw)bx=g.padL+g.innerW-bw;
+  var by=p.y-bh-11; if(by<g.padT)by=p.y+13;
+  bg.setAttribute('x',bx.toFixed(1)); bg.setAttribute('y',by.toFixed(1)); bg.setAttribute('width',bw.toFixed(1)); bg.setAttribute('height',bh);
+  dEl.setAttribute('x',(bx+bw/2).toFixed(1)); dEl.setAttribute('y',(by+13).toFixed(1));
+  vEl.setAttribute('x',(bx+bw/2).toFixed(1)); vEl.setAttribute('y',(by+28).toFixed(1));
+  document.getElementById('sl-hv-g').style.opacity='1';
+}
+function _slTrendHide(){ var g=document.getElementById('sl-hv-g'); if(g) g.style.opacity='0'; }
 function _slBars(batches){
   if(!batches||!batches.length) return '<div class="empty-state"><p>No batch sales in this period.</p></div>';
   var top=batches.slice(0,8); var max=Math.max.apply(null,top.map(function(b){return b.minor;}))||1;
