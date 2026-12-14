@@ -381,16 +381,33 @@ def _aggregate(db, start_s, end_s, currency=None):
     }
 
 
+def _shift_month(d, n=-1):
+    """Same day-of-month, n months away; short-month pe day clamp (31 Mar -> 28/29 Feb)."""
+    import calendar
+    m0 = (d.month - 1) + n
+    y = d.year + (m0 // 12)
+    m = (m0 % 12) + 1
+    last = calendar.monthrange(y, m)[1]
+    return d.replace(year=y, month=m, day=min(d.day, last))
+
+
 def _prev_range(start_s, end_s):
-    """Equal-length period immediately before [start,end]."""
+    """Comparison baseline.
+    - Up to ~1 month span: SAME day-of-month range one month earlier (month-over-month).
+      e.g. 01 Dec–13 Dec  ->  01 Nov–13 Nov  (yahi "last month" comparison user expect karta hai).
+    - Longer span (quarter/custom >1 month): equal-length window immediately before (overlap na ho)."""
     try:
         s = datetime.strptime(start_s, "%Y-%m-%d").date()
         e = datetime.strptime(end_s, "%Y-%m-%d").date()
     except Exception:
         return None, None
     span = (e - s).days
-    pe = s - timedelta(days=1)
-    ps = pe - timedelta(days=span)
+    if span <= 31:
+        ps = _shift_month(s, -1)
+        pe = _shift_month(e, -1)
+    else:
+        pe = s - timedelta(days=1)
+        ps = pe - timedelta(days=span)
     return ps.isoformat(), pe.isoformat()
 
 
