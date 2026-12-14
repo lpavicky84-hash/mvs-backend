@@ -391,23 +391,33 @@ def _shift_month(d, n=-1):
     return d.replace(year=y, month=m, day=min(d.day, last))
 
 
-def _prev_range(start_s, end_s):
-    """Comparison baseline.
-    - Up to ~1 month span: SAME day-of-month range one month earlier (month-over-month).
-      e.g. 01 Dec–13 Dec  ->  01 Nov–13 Nov  (yahi "last month" comparison user expect karta hai).
-    - Longer span (quarter/custom >1 month): equal-length window immediately before (overlap na ho)."""
+def _prev_range(start_s, end_s, months=1):
+    """Comparison baseline, `months` back (1/3/6/9/12...).
+    - Up to ~1 month span: SAME day-of-month range `months` months earlier (month-over-month).
+      e.g. 01 Dec–13 Dec, months=1 -> 01 Nov–13 Nov; months=3 -> 01 Sep–13 Sep.
+    - Longer span (quarter etc.): equal-length window shifted `months` blocks before (overlap na ho)."""
     try:
         s = datetime.strptime(start_s, "%Y-%m-%d").date()
         e = datetime.strptime(end_s, "%Y-%m-%d").date()
     except Exception:
         return None, None
+    try:
+        months = int(months)
+    except Exception:
+        months = 1
+    if months < 1:
+        months = 1
     span = (e - s).days
     if span <= 31:
-        ps = _shift_month(s, -1)
-        pe = _shift_month(e, -1)
+        ps = _shift_month(s, -months)
+        pe = _shift_month(e, -months)
     else:
         pe = s - timedelta(days=1)
         ps = pe - timedelta(days=span)
+        if months > 1:
+            extra = (span + 1) * (months - 1)
+            ps -= timedelta(days=extra)
+            pe -= timedelta(days=extra)
     return ps.isoformat(), pe.isoformat()
 
 
@@ -466,11 +476,12 @@ def sales_growth(start: str = Query(""), end: str = Query(""), currency: str = Q
 
 @router.get("/overview")
 def sales_overview(start: str = Query(""), end: str = Query(""), currency: str = Query("INR"),
-                   compare: str = Query("prev"), db: Session = Depends(get_db), _=Depends(get_admin)):
+                   compare: str = Query("prev"), months: int = Query(1),
+                   db: Session = Depends(get_db), _=Depends(get_admin)):
     cur = _aggregate(db, start, end, currency or None)
     comp = None; comp_status = "none"
     if compare == "prev":
-        ps, pe = _prev_range(start, end)
+        ps, pe = _prev_range(start, end, months)
         if ps:
             prev = _aggregate(db, ps, pe, currency or None)
             has = prev["orders"] > 0

@@ -22500,7 +22500,7 @@ async function delAppReview(id,btn){
    Transactions / Imports & History / Alerts. One backend aggregation service feeds
    all of it (/api/admin/sales/*). Charts are hand-drawn SVG (app convention).
    ============================================================================ */
-var _salesState={start:'',end:'',label:'This Month',currency:'INR',compare:'prev',year:null};
+var _salesState={start:'',end:'',label:'This Month',currency:'INR',compare:'prev',compareMonths:1,year:null};
 var _slInited=false;              // v: flag-based init so All Time (empty range) survives
 var _slOvExtra=null;              // overview side-panels data (daily + imports), fetched in parallel
 function _slPad(n){ return (n<10?'0':'')+n; }
@@ -22531,6 +22531,7 @@ function _slCustom(which,val){ _salesState[which]=val; _salesState.label='Custom
 function _slJumpTo(s,e){ _salesState.start=s; _salesState.end=e; _salesState.label='Custom'; _salesState.year=null; if(typeof _slCurPage==='function') _slRun(); else loadSalesOverview(); }
 function _slApplyCustom(){ _slRun(); }
 function _slSetCompare(v){ _salesState.compare=v; _slRun(); }
+function _slSetCompareMonths(n){ _salesState.compareMonths=parseInt(n)||1; _salesState.compare='prev'; _slRun(); }
 // v: distinct years that actually have sales -> year dropdown. Cached; fetched once.
 function _slEnsureYears(cb){
   if(window._slYears){ if(cb) cb(); return; }
@@ -22581,6 +22582,11 @@ function _slDateBarCss(){
     '.sl-bc rect.sl-bar{transform-box:fill-box;transform-origin:bottom;animation:slBarGrow .75s cubic-bezier(.2,.9,.25,1) both}'+
     '.sl-bc .bl{cursor:default}.sl-bc .bl:hover rect.sl-bar{filter:brightness(1.07)}'+
     '#sl-hv-g{transition:opacity .12s ease}#sl-hv-bg{filter:drop-shadow(0 4px 10px rgba(0,0,0,.25))}'+
+    '.sl-cmpbar{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-bottom:15px}'+
+    '.sl-cmpbar-l{font-size:.78rem;color:var(--text-muted);font-weight:700;margin-right:3px}'+
+    '.sl-cmpm{appearance:none;border:1.5px solid var(--border);background:var(--card);color:var(--text-muted);font-weight:800;font-size:.8rem;padding:6px 14px;border-radius:9px;cursor:pointer;transition:.15s}'+
+    '.sl-cmpm:hover{border-color:rgba(184,148,31,.55);color:var(--text)}'+
+    '.sl-cmpm.on{background:linear-gradient(135deg,#eccb52,#b8941f);border-color:transparent;color:#3a2e07;box-shadow:0 5px 14px -7px rgba(184,148,31,.9)}'+
     '.sl-bc .vlab{animation:slFadeUp .5s ease both}'+
     '.sl-donut-svg{animation:slPop .55s cubic-bezier(.2,.8,.25,1)}'+
     // premium sales card chrome (sales-only, no global impact)
@@ -23192,7 +23198,7 @@ async function loadSalesOverview(){
   try{
     var _qs=_slQS();
     var _res=await Promise.all([
-      api('/api/admin/sales/overview?'+_qs+'&compare='+_salesState.compare),
+      api('/api/admin/sales/overview?'+_qs+'&compare='+_salesState.compare+'&months='+(_salesState.compareMonths||1)),
       api('/api/admin/sales/daily?'+_qs).catch(function(){return null;}),
       api('/api/admin/sales/imports').catch(function(){return null;})
     ]);
@@ -23224,20 +23230,30 @@ async function loadSalesOverview(){
         '<span style="font-size:.9rem;flex:1;min-width:200px">Selected period mein koi sales nahi. Aapka imported data <b>'+esc(ds)+'</b> se <b>'+esc(de)+'</b> tak hai.</span>'+
         '<button class="btn btn-primary btn-sm" onclick="_slJumpTo(\''+esc(ds)+'\',\''+esc(de)+'\')">'+ic('calendar')+' Us period ko dekho</button></div>';
     }
-    // Period Comparison panel (matches mockup)
+    // Period Comparison panel — with N-months-back selector (1/3/6/9/12) + profit/loss
     var pcmp='';
-    if(d.comparison_status==='ok'&&cmp){ var pu=(cmp.delta_minor>=0);
-      var _pmax=Math.max(cmp.total_minor||0,k.total_minor||0)||1;
-      var _pPrev=Math.round((cmp.total_minor||0)*100/_pmax), _pCur=Math.round((k.total_minor||0)*100/_pmax);
-      pcmp=_slCard('Period Comparison',
-        '<div style="display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:14px">'+
-          '<div class="sl-pc-blk" style="background:var(--surface-2,#f7f3e9)"><div class="pt">Previous</div><div style="font-size:.71rem;color:var(--text-muted)">'+esc(cmp.range?cmp.range.start:'')+' → '+esc(cmp.range?cmp.range.end:'')+'</div><div class="pn">'+_slInr(cmp.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(cmp.orders||0)+' orders</div></div>'+
+    if(_salesState.compare!=='none' && (d.comparison_status==='ok' || d.comparison_status==='no_baseline')){
+      var _cm=_salesState.compareMonths||1;
+      var _cmLabel=function(m){ return m===1?'last month':(m+' months ago'); };
+      var _mbar='<div class="sl-cmpbar"><span class="sl-cmpbar-l">Compare with</span>'+
+        [1,3,6,9,12].map(function(m){ return '<button class="sl-cmpm'+(_cm===m?' on':'')+'" onclick="_slSetCompareMonths('+m+')">'+m+'M</button>'; }).join('')+'</div>';
+      var inner;
+      if(d.comparison_status==='ok'&&cmp){
+        var pu=(cmp.delta_minor>=0);
+        var _pmax=Math.max(cmp.total_minor||0,k.total_minor||0)||1;
+        var _pPrev=Math.round((cmp.total_minor||0)*100/_pmax), _pCur=Math.round((k.total_minor||0)*100/_pmax);
+        inner='<div style="display:flex;gap:12px;align-items:stretch;flex-wrap:wrap;margin-bottom:14px">'+
+          '<div class="sl-pc-blk" style="background:var(--surface-2,#f7f3e9)"><div class="pt">Previous · '+esc(_cmLabel(_cm))+'</div><div style="font-size:.71rem;color:var(--text-muted)">'+esc(cmp.range?cmp.range.start:'')+' → '+esc(cmp.range?cmp.range.end:'')+'</div><div class="pn">'+_slInr(cmp.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(cmp.orders||0)+' orders</div></div>'+
           '<div class="sl-pc-arrow">→</div>'+
           '<div class="sl-pc-blk" style="background:'+(pu?'rgba(46,158,107,.09)':'rgba(193,68,58,.08)')+';border:1px solid '+(pu?'rgba(46,158,107,.3)':'rgba(193,68,58,.25)')+'"><div class="pt">Current</div><div style="font-size:.71rem;color:var(--text-muted)">'+esc(_salesState.start||'')+' → '+esc(_salesState.end||'')+'</div><div class="pn">'+_slInr(k.total_paid)+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+(k.orders||0)+' orders</div></div>'+
         '</div>'+
         '<div class="sl-pcrow"><span class="pl">Previous</span><div class="pbar"><i style="width:'+_pPrev+'%;background:linear-gradient(90deg,#c9b88a,#8a7d5c)"></i></div><span class="pv">'+_slInr(cmp.total_paid)+'</span></div>'+
         '<div class="sl-pcrow"><span class="pl">Current</span><div class="pbar"><i style="width:'+_pCur+'%;background:linear-gradient(90deg,#e7c348,#b8941f)"></i></div><span class="pv">'+_slInr(k.total_paid)+'</span></div>'+
-        '<div style="margin-top:12px"><span class="sl-badge '+(pu?'up':'down')+'" style="font-size:.88rem">'+(pu?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(pu?'+':'')+cmp.growth_pct+'%)'):'')+' vs previous</span></div>');
+        '<div style="margin-top:12px"><span class="sl-badge '+(pu?'up':'down')+'" style="font-size:.88rem">'+(pu?'▲':'▼')+' '+_slInr(Math.abs(cmp.delta_paid))+(cmp.growth_pct!=null?(' ('+(pu?'+':'')+cmp.growth_pct+'%)'):'')+' '+(pu?'profit':'loss')+' vs '+esc(_cmLabel(_cm))+'</span></div>';
+      } else {
+        inner='<div class="empty-state" style="padding:22px 14px"><p>'+esc(_cmLabel(_cm).replace(/^last month$/,'1 month ago'))+' is duration ka koi sales data nahi mila. Upar se doosra period chuno, ya us samay ka sheet upload karo.</p></div>';
+      }
+      pcmp=_slCard('Period Comparison', _mbar+inner);
     }
     // Key Metrics — premium stat tiles (icon chip + colored edge, animated)
     var bl=_slBestLow(d.daily); var km='';
@@ -53821,7 +53837,7 @@ function _afListHTML(l){
       +(f.review?'<div style="font-size:.9rem;margin-top:6px;word-break:break-word;line-height:1.5">'+esc(f.review)+'</div>':'')
       +'<div class="sup-meta">'+esc(f.created_at)+'</div>'
       // Testimonial toggle: sirf review wale feedback app home pe testimonial ban sakte hain.
-      +(f.review?('<div style="margin-top:9px"><button class="btn btn-sm af-testi'+(f.testimonial?' on':'')+'" onclick="afTestimonial('+f.id+','+(f.testimonial?'false':'true')+')">'+(typeof ic==='function'?ic('star'):'\u2605')+' '+(f.testimonial?'Showing on app home':'Show on app home')+'</button></div>'):'')
+      +(f.review?('<div style="margin-top:9px"><button class="btn btn-sm af-testi'+(f.testimonial?' on':'')+'" onclick="afTestimonial(this,'+f.id+','+(f.testimonial?'false':'true')+')">'+(typeof ic==='function'?ic('star'):'\u2605')+' '+(f.testimonial?'Showing on app home':'Show on app home')+'</button></div>'):'')
       +'</div>'
       +'<button class="btn btn-ghost btn-sm af-del" onclick="afDelete('+f.id+')">Delete</button></div></div>';
   }).join(''):'<div class="sup-empty">No feedback received yet.</div>';
