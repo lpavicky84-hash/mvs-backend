@@ -529,6 +529,37 @@ def sales_overview(start: str = Query(""), end: str = Query(""), currency: str =
             "insights": insights}
 
 
+@router.get("/month-compare")
+def sales_month_compare(start: str = Query(""), end: str = Query(""), months: int = Query(3),
+                        currency: str = Query("INR"), db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Month-by-month: current window + previous N months ka SAME day-of-month window — har mahine
+    ka apna revenue/orders/top-batch (total-vs-total nahi). months=3 -> Dec1-14, Nov1-14, Oct1-14,
+    Sep1-14 (current + 3 previous)."""
+    try:
+        s = datetime.strptime(start, "%Y-%m-%d").date()
+        e = datetime.strptime(end, "%Y-%m-%d").date()
+    except Exception:
+        return {"months": []}
+    try:
+        months = int(months)
+    except Exception:
+        months = 3
+    months = max(1, min(12, months))
+    out = []
+    for i in range(months + 1):   # 0 = current, 1..months = previous
+        ws = _shift_month(s, -i)
+        we = _shift_month(e, -i)
+        agg = _aggregate(db, ws.isoformat(), we.isoformat(), currency or None)
+        tb = agg.get("top_batch")
+        out.append({"offset": i,
+                    "label": ws.strftime("%b %Y"),
+                    "start": ws.isoformat(), "end": we.isoformat(),
+                    "total_paid": agg["total_paid"], "total_minor": agg["total_minor"],
+                    "orders": agg["orders"],
+                    "top_batch": ({"name": tb["name"], "paid": _rupees(tb["minor"]), "orders": tb["orders"]} if tb else None)})
+    return {"months": out, "window_days": (e - s).days + 1, "currency": currency}
+
+
 # ---------------------------------------------------------------- CSV export
 def _csv_cell(v):
     """Formula-injection safe CSV cell: neutralise leading =,+,-,@ (and tab/CR) with a quote,
