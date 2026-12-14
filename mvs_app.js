@@ -22527,7 +22527,17 @@ var _slCurPage=null;
 function _slRun(){ if(typeof _slCurPage==='function') _slCurPage(); }
 function _slSetRange(label){ var r=_slRange(label); _salesState.start=r.start; _salesState.end=r.end; _salesState.label=label; _salesState.year=null; _slRun(); }
 function _slSetYear(y){ y=parseInt(y,10); if(!y){ return; } _salesState.start=y+'-01-01'; _salesState.end=y+'-12-31'; _salesState.label='Year '+y; _salesState.year=y; _slRun(); }
-function _slCustom(which,val){ _salesState[which]=val; _salesState.label='Custom'; _salesState.year=null; }
+function _slCustom(which,val){ _salesState[which]=val; _salesState.label='Custom'; _salesState.year=null;
+  // AUTO-APPLY: date choose karte hi result — alag "Apply" button ki zaroorat nahi. Debounced taaki
+  // start+end dono badalne par ek hi baar chale, aur reversed range apne-aap sahi ho jaye.
+  if(window._slCustomT) clearTimeout(window._slCustomT);
+  window._slCustomT=setTimeout(function(){
+    if(_salesState.start && _salesState.end){
+      if(_salesState.start>_salesState.end){ var t=_salesState.start; _salesState.start=_salesState.end; _salesState.end=t; }
+      _slRun();
+    }
+  }, 420);
+}
 function _slJumpTo(s,e){ _salesState.start=s; _salesState.end=e; _salesState.label='Custom'; _salesState.year=null; if(typeof _slCurPage==='function') _slRun(); else loadSalesOverview(); }
 function _slApplyCustom(){ _slRun(); }
 function _slSetCompare(v){ _salesState.compare=v; _slRun(); }
@@ -22624,9 +22634,17 @@ function _slDateBarCss(){
     '.sl-pill.on::after{content:"";position:absolute;inset:0;border-radius:11px;background:linear-gradient(110deg,transparent 30%,rgba(255,255,255,.55) 50%,transparent 70%);background-size:220% 100%;animation:slShine 2.6s ease-in-out infinite;pointer-events:none}'+
     '.sl-pill svg{width:15px;height:15px;position:relative;z-index:1}'+
     '.sl-pill span,.sl-pill{z-index:1}'+
-    '.sl-chip{display:inline-flex;align-items:center;gap:7px;background:var(--surface-2,#f4f1e9);border:1px solid var(--border,#e8e2d4);border-radius:13px;padding:5px 8px 5px 13px;transition:.15s}'+
-    '.sl-chip:focus-within{border-color:rgba(184,148,31,.55);box-shadow:0 0 0 3px rgba(184,148,31,.12)}'+
-    '.sl-chip input[type=date]{border:none;background:transparent;font-size:.82rem;color:var(--text,#2a2416);outline:none;font-weight:600}'+
+    '.sl-chip{display:inline-flex;align-items:center;gap:10px;background:linear-gradient(180deg,var(--card,#fffdf7),var(--surface-2,#f4f1e9));border:1.5px solid var(--border,#e8e2d4);border-radius:14px;padding:6px 10px 6px 13px;transition:.18s;box-shadow:0 1px 0 rgba(0,0,0,.02)}'+
+    '.sl-chip:hover{border-color:rgba(184,148,31,.42)}'+
+    '.sl-chip:focus-within{border-color:rgba(184,148,31,.6);box-shadow:0 0 0 3px rgba(184,148,31,.14)}'+
+    '.sl-chip-ic{display:inline-flex;color:#b8941f;opacity:.9}'+
+    '.sl-din-wrap{display:inline-flex;flex-direction:column;gap:1px;cursor:pointer}'+
+    '.sl-din-l{font-size:.6rem;font-weight:800;text-transform:uppercase;letter-spacing:.06em;color:var(--text-muted,#8a7d5c);line-height:1}'+
+    '.sl-din{border:none;background:transparent;font-size:.84rem;color:var(--text,#2a2416);outline:none;font-weight:700;padding:0;cursor:pointer;min-width:112px}'+
+    '.sl-chip input[type=date]{border:none;background:transparent;font-size:.84rem;color:var(--text,#2a2416);outline:none;font-weight:700}'+
+    '.sl-chip-sep{color:#b8941f;font-weight:800;font-size:.95rem;opacity:.7}'+
+    '.sl-chip-auto{display:inline-flex;align-items:center;gap:4px;font-size:.64rem;font-weight:800;text-transform:uppercase;letter-spacing:.04em;color:#1f8a54;background:rgba(46,158,107,.12);padding:4px 9px;border-radius:99px;margin-left:2px}'+
+    '.sl-chip-auto svg{width:11px;height:11px}'+
     '.sl-mini{border:none;cursor:pointer;font-size:.78rem;font-weight:700;padding:8px 13px;border-radius:10px;background:rgba(184,148,31,.15);color:#8a6d1a;transition:.15s}'+
     '.sl-mini:hover{background:rgba(184,148,31,.28)}'+
     '.sl-sel{border:1px solid var(--border,#e8e2d4);background:var(--surface-2,#f4f1e9);border-radius:12px;padding:9px 12px;font-size:.8rem;font-weight:700;color:var(--text,#2a2416);cursor:pointer;outline:none;transition:.15s}'+
@@ -22743,9 +22761,10 @@ function _slDateBarCss(){
       '.sl-seg{flex:1 1 100%;min-width:0;max-width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch;scrollbar-width:none}'+
       '.sl-seg::-webkit-scrollbar{display:none}'+
       '.sl-bar>span[style*="flex:1"]{display:none}'+                               // spacer hat jaye taaki buttons wrap karein
-      '.sl-chip{flex-wrap:wrap;width:100%;box-sizing:border-box;row-gap:9px}'+     // date-range chip wrap kare
-      '.sl-chip input[type=date]{flex:1 1 42%;min-width:116px;width:auto}'+        // dono date inputs 2-up
-      '.sl-mini{white-space:nowrap;flex:0 0 auto;margin-left:auto}'+               // Apply kabhi vertical na toote
+      '.sl-chip{flex-wrap:wrap;width:100%;box-sizing:border-box;row-gap:10px}'+    // date-range chip wrap kare
+      '.sl-din-wrap{flex:1 1 40%;min-width:120px}'+                                // dono date groups 2-up
+      '.sl-din{min-width:0;width:100%}'+
+      '.sl-chip-auto{flex:0 0 auto;margin-left:auto}'+
       '.sl-dtbl{min-width:540px}'+
     '}';
   document.head.appendChild(s);
@@ -22763,11 +22782,11 @@ function _slDateBar(){
   return '<div class="sl-bar">'+
     '<div class="sl-seg">'+pills+'</div>'+
     yrSel+
-    '<div class="sl-chip">'+ic('calendar')+
-      '<input type="date" value="'+_salesState.start+'" onchange="_slCustom(\'start\',this.value)">'+
-      '<span style="color:var(--text-muted);font-size:.8rem">to</span>'+
-      '<input type="date" value="'+_salesState.end+'" onchange="_slCustom(\'end\',this.value)">'+
-      '<button class="sl-mini" onclick="_slApplyCustom()">Apply</button></div>'+
+    '<div class="sl-chip" title="Date choose karte hi result aa jata hai — alag Apply ki zaroorat nahi">'+
+      '<span class="sl-chip-ic">'+ic('calendar')+'</span>'+
+      '<label class="sl-din-wrap"><span class="sl-din-l">From</span><input type="date" class="sl-din" value="'+_salesState.start+'" onchange="_slCustom(\'start\',this.value)"></label>'+
+      '<span class="sl-chip-sep">→</span>'+
+      '<label class="sl-din-wrap"><span class="sl-din-l">To</span><input type="date" class="sl-din" value="'+_salesState.end+'" onchange="_slCustom(\'end\',this.value)"></label></div>'+
     '<select class="sl-sel" onchange="_slSetCompare(this.value)"><option value="prev"'+(cmp==='prev'?' selected':'')+'>vs Previous period</option><option value="none"'+(cmp==='none'?' selected':'')+'>No comparison</option></select>'+
     '<span style="flex:1"></span>'+
     '<button class="sl-gro" onclick="_slGrowthOpen()">'+ic('chart')+' Growth</button>'+
