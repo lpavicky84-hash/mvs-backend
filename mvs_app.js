@@ -6273,9 +6273,9 @@ async function openUploadHub(prefill){
   const subOpts=subs.map(s=>`<option ${prefill.subject===s?'selected':''}>${esc(s)}</option>`).join('');
   const _uhBL=(window._mtBatchList||[]);
   const _uhReq=(window._REQUIRE_BATCH!==false);
-  const _uhFirstOpt=_uhReq?`<option value="">Select a course / batch</option>`:`<option value="">All courses (global)</option>`;
-  const _uhHint=_uhReq?`Select at least one course / batch to upload.`:`Upload for a single course, or "All courses" = visible to everyone.`;
-  const _uhBatOpts=_uhBL.length?`<div style="max-width:280px"><label class="ex-lbl">Course / Batch${_uhReq?' <span style="color:var(--danger,#e11)">*</span>':''}</label><select class="form-control" id="uh-batch">${_uhFirstOpt}${_uhBL.map(b=>`<option value="${b.id}"${String(window._mtBatch)===String(b.id)?' selected':''}>${esc(b.name)}</option>`).join('')}</select><div class="ex-hint" style="font-size:.72rem;color:var(--text-muted);margin-top:3px">${_uhHint}</div></div>`:'';
+  // Multi-select batch dropdown (session ke saath) — ek saath kai batches me upload (_multiBatchDD
+  // har option me name + session dikhata hai, jisse same-naam wale batches alag pehchaane jaayein).
+  const _uhBatOpts=_uhBL.length?_multiBatchDD('Course / Batch', _uhBL):'';
   showModal('Upload Material',
     `<div class="alert alert-info">One place for every upload. Students get a bell notification as soon as you publish.</div>
      <div class="ex-grid2">
@@ -6293,6 +6293,8 @@ async function openUploadHub(prefill){
      <label class="ex-lbl">PDF File</label>${fileDropHTML('uh-file','uh-label')}
      <div id="uh-status"></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="uh-btn" onclick="submitUploadHub()">Upload</button>`);
+  // current batch pehle se tick (jab teacher kisi batch ke andar se upload kar raha ho)
+  if(window._mtBatch){ var _pc=document.querySelector('.mbf-chk[value="'+window._mtBatch+'"]'); if(_pc){ _pc.checked=true; if(typeof _mbdSync==='function') _mbdSync(); } }
   uhFillCh(); uhTypeChange();
 }
 function uhFillCh(){
@@ -6313,38 +6315,50 @@ function uhTypeChange(){
 async function submitUploadHub(){
   const fi=document.getElementById('uh-file');
   if(!fi.files.length){ toast('Please select a PDF.',true); return; }
-  // batch compulsory: agar selector maujood hai aur koi course select nahi -> rok do
-  var _uhSel=document.getElementById('uh-batch');
-  if(window._REQUIRE_BATCH!==false && _uhSel && !(_uhSel.value||'').trim()){ toast('Please select at least one batch to continue.',true); return; }
+  // ab multi-batch: ek ya kai batches select ho sakte hain
+  var _ids=(typeof _multiBatchIds==='function')?_multiBatchIds():[];
+  if(window._REQUIRE_BATCH!==false && !_ids.length){ toast('Please select at least one batch to continue.',true); return; }
   const t=UPLOAD_TYPES[val('uh-type')]||{mt:'notes'};
   if(t.mt==='other'&&!val('uh-cat').trim()){ toast('Please enter a category.',true); return; }
   let f=fi.files[0];
   if(f.size>MAXB||(f.type&&f.type.startsWith('image/'))){ toast('Compressing the file, please wait...'); const r=await smartCompress(f,m=>toast(m)); f=r.file; if(!r.ok){ toast('The file is still too large after compression. Please try a smaller file.',true); return; } }
   const btn=document.getElementById('uh-btn'); btn.disabled=true; btn.textContent='Uploading...';
   const st=document.getElementById('uh-status');
-  const fd=new FormData();
-  fd.append('file',f); fd.append('subject',val('uh-sub')); fd.append('chapter',val('uh-ch'));
-  fd.append('material_type',t.mt); fd.append('title',val('uh-title'));
-  fd.append('category',t.mt==='other'?val('uh-cat'):'');
-  const _uhClsV=val('uh-cls'); if(_uhClsV) fd.append('class_name','Class '+_uhClsV); // v123: blank -> backend subject ke official class se resolve karega
-  const _uhBat=(document.getElementById('uh-batch')||{}).value||''; if(_uhBat) fd.append('batch_id',_uhBat);
-  if(t.mt==='test') fd.append('duration_min',val('uh-dur')||60);
-  try{
-    await new Promise((resolve,reject)=>{
+  const _uhClsV=val('uh-cls');
+  // har selected batch ke liye ek FormData (file reuse). Koi batch nahi + global allowed -> ek global upload.
+  var targets=_ids.length?_ids.slice():[''];
+  function _uhMkFd(bid){
+    const fd=new FormData();
+    fd.append('file',f); fd.append('subject',val('uh-sub')); fd.append('chapter',val('uh-ch'));
+    fd.append('material_type',t.mt); fd.append('title',val('uh-title'));
+    fd.append('category',t.mt==='other'?val('uh-cat'):'');
+    if(_uhClsV) fd.append('class_name','Class '+_uhClsV);
+    if(bid) fd.append('batch_id',bid);
+    if(t.mt==='test') fd.append('duration_min',val('uh-dur')||60);
+    return fd;
+  }
+  function _uhPost(fd,label){ return new Promise((resolve,reject)=>{
       const x=new XMLHttpRequest();
       x.open('POST',API+'/api/teacher/material');
       x.setRequestHeader('Authorization','Bearer '+TOKEN);
-      x.upload.onprogress=e=>{ if(e.lengthComputable){ const p=Math.round(e.loaded/e.total*100); btn.textContent='Uploading '+p+'%'; if(st) st.innerHTML=`<div class="ex-prog on"><div class="ex-prog-track"><div class="ex-prog-fill" style="width:${p}%"></div></div></div>`; } };
+      x.upload.onprogress=e=>{ if(e.lengthComputable){ const p=Math.round(e.loaded/e.total*100); btn.textContent=label+' '+p+'%'; if(st) st.innerHTML=`<div class="ex-prog on"><div class="ex-prog-track"><div class="ex-prog-fill" style="width:${p}%"></div></div></div>`; } };
       x.onload=()=>{ let j=null; try{ j=JSON.parse(x.responseText); }catch{} if(x.status>=200&&x.status<300) resolve(j); else reject(new Error((j&&j.detail)||('Error '+x.status))); };
       x.onerror=()=>reject(new Error('Network error')); x.timeout=180000; x.ontimeout=()=>reject(new Error('Upload timed out'));
       x.send(fd);
-    });
-    st.innerHTML=`<div class="alert alert-success">Uploaded successfully. Students have been notified.</div>`;
-    toast('Uploaded successfully.');
+  }); }
+  try{
+    var okN=0;
+    for(var i=0;i<targets.length;i++){
+      var lab=(targets.length>1)?('Batch '+(i+1)+'/'+targets.length):'Uploading';
+      await _uhPost(_uhMkFd(targets[i]), lab);
+      okN++;
+    }
+    st.innerHTML=`<div class="alert alert-success">Uploaded to <b>${okN}</b> ${okN===1?'batch':'batches'}. Students have been notified.</div>`;
+    toast('Uploaded to '+okN+' '+(okN===1?'batch':'batches')+'.');
     btn.textContent='Done'; btn.setAttribute('onclick','closeModal()'); btn.disabled=false;
     const act=document.querySelector('#teacher-app .page.active');
     if(act){ if(act.id==='t-page-material') loadTMaterial(); else if(act.id==='t-page-dpp') loadTDpp(); else if(act.id==='t-page-dashboard') loadTDashboard(); }
-  }catch(e){ st.innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Upload'; }
+  }catch(e){ st.innerHTML=`<div class="alert alert-danger">${esc(e.message)} (${okN} uploaded)</div>`; btn.disabled=false; btn.textContent='Upload'; }
 }
 function matAnalyticsCardHTML(types){
   let a=_matAnalytics||[];
