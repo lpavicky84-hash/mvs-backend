@@ -3736,6 +3736,90 @@ def admin_notify_targets(db: Session = Depends(get_db), _=Depends(get_admin)):
             "subjects_by_class": _subs_by_class}
 
 
+def _admin_broadcast_worker(targets, raw_title, raw_message, link, notif_type,
+                            img_b64, label, batch, sender_id, sender_role):
+    """Background delivery for admin broadcast (10k+ recipients).
+
+    Request thread se alag chalta hai taaki 'Send Notification' modal CLICK karte hi band ho.
+    Apni ALAG DB session use karti hai (request wali tab tak band ho chuki hoti hai).
+      1) optional image -> R2 (ab yaha, response ko block nahi karta)
+      2) in-app notifications: chunked ORM insert (single notify() jaisa hi behaviour)
+      3) phone push: PORTAL-wise group (pehle per-user enqueue tha -> ab per-portal)
+    """
+    try:
+        from database import SessionLocal
+        from models import Notification, _notif_clean
+    except Exception:
+        return
+    # title/message wahi clean form jo single notify() ka validator deta hai (emoji strip)
+    try:
+        db_title = _notif_clean("\U0001f4e2 " + (raw_title or ""))
+    except Exception:
+        db_title = raw_title
+    try:
+        db_msg = _notif_clean(raw_message or "")
+    except Exception:
+        db_msg = raw_message
+
+    # (1) optional image attachment -> R2 -> serve URL
+    image_url = None
+    if img_b64:
+        try:
+            import base64 as _b64
+            raw = _b64.b64decode(img_b64.split(",", 1)[-1])
+            if raw and len(raw) <= 8 * 1024 * 1024:
+                _ref = __import__("r2_storage").store_file_value(
+                    __import__("r2_storage").new_key("notif-img", "notif.jpg"), raw, "image/jpeg")
+                if _ref:
+                    import urllib.parse as _up
+                    image_url = "/api/notif-image?k=" + _up.quote(str(_ref), safe="")
+        except Exception:
+            image_url = None
+
+    # (2) in-app notifications — chunked insert + commit (bulk, par chhote chunks me)
+    db = SessionLocal()
+    try:
+        _CH = 1000
+        for i in range(0, len(targets), _CH):
+            objs = []
+            for uid, _p in targets[i:i + _CH]:
+                n = Notification(user_id=uid, title=db_title, message=db_msg,
+                                 notif_type=notif_type, link=link, image_url=image_url,
+                                 is_read=False, sender_id=sender_id, sender_role=sender_role,
+                                 batch_key=batch, batch_label=label)
+                n._mvs_pushed = True
+                objs.append(n)
+            try:
+                db.add_all(objs)
+                db.commit()
+            except Exception:
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+    finally:
+        try:
+            db.close()
+        except Exception:
+            pass
+
+    # (3) phone push — ek enqueue PER PORTAL (10k individual enqueue ki jagah)
+    try:
+        import push_service
+        by_portal = {}
+        for uid, p in targets:
+            by_portal.setdefault(p or "", []).append(uid)
+        _http = (link or "").startswith("http://") or (link or "").startswith("https://")
+        _ptitle = _push_title("\U0001f4e2 " + (raw_title or ""))
+        for p, ids in by_portal.items():
+            if not ids:
+                continue
+            _url = link if _http else push_service.deeplink_url(p, notif_type)
+            push_service.enqueue(ids, _ptitle, raw_message, url=_url, portal=p)
+    except Exception:
+        pass
+
+
 @router.post("/notify")
 def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_admin)):
     from models import StudentProfile
@@ -3749,21 +3833,9 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
         link = "https://" + link
     if not title or not message:
         raise HTTPException(status_code=400, detail="Title and message are required")
-    # optional image attachment -> R2 -> serve URL
-    image_url = None
+    # optional image attachment: R2 upload ab BACKGROUND worker me hota hai (neeche) taaki
+    # response block na ho. Yaha sirf raw base64 capture karte hain.
     img_b64 = payload.get("image_b64") or ""
-    if img_b64:
-        try:
-            import base64 as _b64
-            raw = _b64.b64decode(img_b64.split(",", 1)[-1])
-            if raw and len(raw) <= 8 * 1024 * 1024:
-                _ref = __import__("r2_storage").store_file_value(
-                    __import__("r2_storage").new_key("notif-img", "notif.jpg"), raw, "image/jpeg")
-                if _ref:
-                    import urllib.parse as _up
-                    image_url = "/api/notif-image?k=" + _up.quote(str(_ref), safe="")
-        except Exception:
-            image_url = None
     batch_id = payload.get("batch_id")
     try:
         batch_id = int(batch_id) if batch_id not in (None, "", "0", 0) else None
@@ -3829,15 +3901,32 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
     else:
         label = "Everyone (Teachers + Students)"
     _sid = getattr(me, "id", None)
-    for u in users:
-        notify(db, u.id, "\U0001f4e2 " + title, message, "admin_broadcast",
-               link=link, image_url=image_url,
-               batch_key=batch, batch_label=label, sender_id=_sid, sender_role="admin")
-    db.commit()
-    # (Phone push har notify() se already queue ho jaata hai — payload-wise coalesced.)
+    # SPEED FIX: pehle har recipient pe ek alag portal_for_user() DB query (10k+ queries) +
+    # 10k ORM insert + image upload SAB request thread me chalta tha -> modal 1-2 min hang.
+    # Ab: recipient ka portal role se IN-MEMORY nikaalo (role pehle se loaded -> zero extra query),
+    # aur poora delivery (rows + phone push + image) ek background thread me -> response TURANT.
+    try:
+        from push_service import portal_for_role as _pfr
+    except Exception:
+        def _pfr(_r):
+            return ""
+    targets = [(u.id, _pfr(getattr(u, "role", ""))) for u in users]
     _scope = target if target != "students" else (
         "students" + (" · " + cls if cls else "") + (" · " + subject if subject else ""))
-    return {"message": "Notification sent to %d people!" % len(users), "count": len(users),
+    try:
+        import threading as _th
+        _th.Thread(target=_admin_broadcast_worker,
+                   args=(targets, title, message, link, "admin_broadcast",
+                         img_b64, label, batch, _sid, "admin"),
+                   daemon=True).start()
+    except Exception:
+        # thread na ban paaye to purana inline tarika (kam se kam deliver to ho jaaye)
+        for uid, _p in targets:
+            notify(db, uid, "\U0001f4e2 " + title, message, "admin_broadcast",
+                   link=link, batch_key=batch, batch_label=label,
+                   sender_id=_sid, sender_role="admin")
+        db.commit()
+    return {"message": "Notification sent to %d people!" % len(targets), "count": len(targets),
             "scope": _scope}
 
 
