@@ -1839,7 +1839,116 @@ def _task_is_short(t):
         return ("short" in _v) or ("reel" in _v)
 
 
-def prefetch_task_cards(db, rows):
+def pm_card_query(query, *, light=True):
+    """Return task entities with only a URL or a presence flag for inline thumbnails."""
+    from sqlalchemy import case
+    from sqlalchemy.orm import defer
+    t = VideoTask
+    query = query.options(defer(t.thumbnail_b64), defer(t.description),
+                          defer(t.chapter_excludes), defer(t.collab_not_completed),
+                          defer(t.review_remarks))
+    if light:
+        query = query.options(defer(t.status_history))
+    image = case((t.thumbnail_b64.like("http%"), t.thumbnail_b64),
+                 (t.thumbnail_b64 != "", "#b64"), else_="")
+    return query.add_columns(image)
+
+
+def pm_card_rows(pairs):
+    """Keep the same precedence as thumb_map_for without rereading the page."""
+    import r2_storage
+    rows, urls = [], {}
+    for t, image in pairs:
+        rows.append(t)
+        if image == "#b64":
+            urls[t.id] = "/api/vt-thumb/%d" % t.id
+        elif image:
+            urls[t.id] = r2_storage.to_custom_domain(image)
+    return rows, urls
+
+
+def pm_comment_counts(db, ids, uid):
+    """Group comments and unread markers in SQL instead of copying every message ID."""
+    from sqlalchemy import and_, or_, case, func
+    from models import VideoTaskComment as C, VideoTaskChatRead as R
+    counts, unread = {}, {}
+    if not ids:
+        return counts, unread
+    if not uid:
+        return comment_count_map(db, ids), unread
+    def audience(col):
+        return func.coalesce(func.nullif(col, ""), "creator")
+    read_audience = audience(R.audience)
+    reads = (db.query(R.task_id, read_audience.label("aud"),
+                      func.max(R.last_read_id).label("last_id"))
+             .filter(R.user_id == uid, R.task_id.in_(ids))
+             .group_by(R.task_id, read_audience).subquery())
+    aud = audience(C.audience)
+    is_new = and_(C.id > func.coalesce(reads.c.last_id, 0),
+                  or_(C.user_id.is_(None), C.user_id != uid))
+    rows = (db.query(C.task_id, aud, func.count(C.id), func.count(case((is_new, 1))))
+            .outerjoin(reads, and_(C.task_id == reads.c.task_id, aud == reads.c.aud))
+            .filter(C.task_id.in_(ids)).group_by(C.task_id, aud))
+    categories = {"creator": "teacher", "internal": "graphics", "editor": "editor",
+                  "review": "review", "te_ed": "te_ed", "te_gf": "te_gf", "ed_gf": "ed_gf"}
+    for tid, key, total, n in rows:
+        counts[tid] = counts.get(tid, 0) + total
+        if n and key in categories:
+            unread.setdefault(tid, {})[categories[key]] = n
+    return counts, unread
+
+
+def pm_list_cards(db, rows, urls, *, viewer_id=None):
+    """Reuse one batch of metadata per 400 rows, also for uncapped queues."""
+    out = []
+    for offset in range(0, len(rows), 400):
+        batch = rows[offset:offset+400]
+        cards = prefetch_task_cards(db, batch)
+        counts, unread = pm_comment_counts(db, [t.id for t in batch], viewer_id)
+        for t in batch:
+            item = task_out(db, t, light=True, comment_count=counts.get(t.id, 0),
+                            thumb_map=urls, prefetch=cards)
+            if viewer_id is not None:
+                item["unread"] = unread.get(t.id, {})
+                item["unread_total"] = sum(item["unread"].values())
+            out.append(item)
+    return out
+
+
+def pm_creator_query(query):
+    """Attach display names for teacher, YouTuber or editor without loading portraits."""
+    from sqlalchemy import case, func
+    from sqlalchemy.orm import aliased
+    teacher, creator, editor = aliased(User), aliased(User), aliased(User)
+    t, sp, yp, tp = VideoTask, ProductionStaffProfile, YouTuberProfile, TeacherProfile
+    name = case((t.creator_type == "editor", editor.name),
+                (t.creator_type == "youtuber", creator.name), else_=teacher.name)
+    return (query.outerjoin(tp, t.teacher_id == tp.id).outerjoin(teacher, teacher.id == tp.user_id)
+            .outerjoin(yp, t.youtuber_id == yp.id).outerjoin(creator, creator.id == yp.user_id)
+            .outerjoin(sp, t.editor_id == sp.id).outerjoin(editor, editor.id == sp.user_id)
+            .add_columns(func.coalesce(name, "").label("creator_name")))
+
+
+def pm_deadline_filter(state, now):
+    """SQL twin of deadline_state_ids. Avoid sending all active tasks to Python and back."""
+    from sqlalchemy import case, func, and_, or_
+    t = VideoTask
+    blank = or_(t.lifecycle.is_(None), t.lifecycle == "")
+    scope = and_(t.cancelled == False, t.is_old == False,
+                 or_(t.kind.is_(None), t.kind.in_(["", "normal"])),
+                 or_(blank, t.lifecycle.in_(_ACTIVE_PIPELINE)))
+    legacy = case((func.lower(t.status).in_(["assigned", "reshoot", "rejected"]), t.deadline))
+    due = case((blank, legacy), (t.lifecycle.in_(sorted(_STAGE_UPLOAD)), t.upload_date),
+               (t.lifecycle.in_(sorted(_STAGE_NO_COUNTDOWN)), None),
+               (t.lifecycle.in_(sorted(_STAGE_EDITOR_ACTIVE)), t.editor_deadline), else_=t.deadline)
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    conditions = {"overdue": due < now, "none": due.is_(None),
+                  "today": and_(due >= now, due < start + timedelta(days=1)),
+                  "week": and_(due >= start, due < start + timedelta(days=7))}
+    return and_(scope, conditions[state])
+
+
+def prefetch_task_cards(db, rows, *, detail=False):
     """Batch metadata for an already-authorised list. Never cache data across requests."""
     from sqlalchemy import func
     from models import CreativeEditingBrief as Brief
@@ -1874,7 +1983,14 @@ def prefetch_task_cards(db, rows):
                                .filter(EditingSession.task_id.in_(active), EditingSession.ended_at == None)
                                .group_by(EditingSession.task_id).all())
     edited = [t.id for t in rows if t.edited_link]
-    if edited:
+    if detail:
+        data["events"] = {}
+        for event in (db.query(ProductionEvent).filter(ProductionEvent.task_id.in_(ids))
+                      .order_by(ProductionEvent.created_at, ProductionEvent.id)):
+            data["events"].setdefault(event.task_id, []).append(event)
+            if event.event in ("edited_video_submitted", "revision_submitted"):
+                data["versions"].setdefault(event.task_id, []).append(event)
+    elif edited:
         for event in (db.query(ProductionEvent.task_id, ProductionEvent.meta, ProductionEvent.created_at)
                       .filter(ProductionEvent.task_id.in_(edited),
                               ProductionEvent.event.in_(["edited_video_submitted", "revision_submitted"]))
@@ -2081,9 +2197,10 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
             out["remarks"] = t.remarks or ""
         out["remarks_audience"] = _aud
     if timeline:
-        out["timeline"] = timeline_out(db, t)
+        history = (prefetch["events"].get(t.id, []) if prefetch and "events" in prefetch else None)
+        out["timeline"] = timeline_out(db, t, history)
         out["attachments"] = attachments_out(db, t)
-        out["submissions"] = submissions_out(db, t)
+        out["submissions"] = submissions_out(db, t, history)
         out["review_history"] = review_history_out(db, t)
         # Editor -> Teacher recording feedback (full + compact summary). Only ever set when real
         # feedback exists, so legacy videos show "no feedback" rather than a fake zero rating.
@@ -2097,7 +2214,8 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
             out["recording_feedback_summary"] = None
         # OPTIONAL creative editing brief (source submitter -> editor). Distinct from editor_instructions.
         try:
-            _cb = get_active_creative_brief(db, video_task_id=t.id)
+            _cb = (prefetch["briefs"].get(t.id) if prefetch is not None else
+                   get_active_creative_brief(db, video_task_id=t.id))
             out["creative_brief"] = creative_brief_out(db, _cb)
         except Exception:
             out["creative_brief"] = None
@@ -2111,13 +2229,16 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
     return out
 
 
-def submissions_out(db, t):
+def submissions_out(db, t, events=None):
     """Previous video submissions (append-only) from the teacher/youtuber, newest first.
     Reconstructed from the immutable timeline so nothing is ever overwritten."""
-    rows = (db.query(ProductionEvent)
-            .filter(ProductionEvent.task_id == t.id,
-                    ProductionEvent.event.in_(["teacher_submitted", "youtuber_submitted"]))
-            .order_by(ProductionEvent.created_at.desc(), ProductionEvent.id.desc()).all())
+    if events is not None:
+        rows = [e for e in reversed(events) if e.event in ("teacher_submitted", "youtuber_submitted")]
+    else:
+        rows = (db.query(ProductionEvent)
+                .filter(ProductionEvent.task_id == t.id,
+                        ProductionEvent.event.in_(["teacher_submitted", "youtuber_submitted"]))
+                .order_by(ProductionEvent.created_at.desc(), ProductionEvent.id.desc()).all())
     out = []
     for e in rows:
         link = ""
@@ -2826,7 +2947,7 @@ def _tt_admin_batch(db, now, month_start, done, queued):
     sort_time = case((V.lifecycle == "editing", V.editing_started_at),
                      (V.lifecycle.in_(queued), None), else_=V.updated_at)
     rank = func.row_number().over(partition_by=[V.editor_id, bucket], order_by=[
-        case((V.lifecycle.in_(queued), V.editor_deadline)).asc(), sort_time.desc(), V.id])
+        case((V.lifecycle.in_(queued), V.editor_deadline)).asc(), sort_time.desc(), V.lifecycle, V.id])
     rows = db.query(V.id, V.editor_id, V.lifecycle, V.title, V.ref_code, V.priority,
         V.editing_progress, V.editor_deadline, V.editing_started_at, V.editing_seconds,
         bucket.label("bucket"), rank.label("pos")).filter(

@@ -191,7 +191,90 @@ def _mk_item(**k):
     return it
 
 
-def get_editor_work_items(db, staff_id, now=None):
+def pm_work_batch(db, *, staff_id=None, role=None):
+    """One request's inputs for PM rankings and drill-down. No cross-user cache."""
+    from collections import defaultdict
+    from sqlalchemy import or_
+    import production_core as pc
+    from models import (VideoTask as V, VideoTaskChapter as C, GraphicsTask as G,
+                        ProductionStaffProfile as S, User)
+    staff = db.query(S.id, S.staff_role, S.is_active, S.editor_specialization, S.skills,
+                     S.target_short, S.target_long, S.target_thumbnails, S.compensation_type,
+                     User.name).outerjoin(User, User.id == S.user_id)
+    included = (S.staff_role == role if role else S.staff_role.in_(["editor", "graphics"]))
+    included = included & (S.is_active == True)
+    if staff_id is not None:
+        included = or_(included, S.id == staff_id)
+    people = {sp.id: sp for sp in staff.filter(included)}
+    if staff_id is not None and staff_id not in people:
+        return {"people": people}
+    own_work = staff_id is not None and pc.is_project_based_editor(people[staff_id])
+    if own_work:
+        # Project-based editors get operational figures only, including if the
+        # client requested graphics. No other editor's work is required.
+        people = {staff_id: people[staff_id]}
+        role = "editor"
+    tasks, designs = defaultdict(list), defaultdict(list)
+    editor_chapters, graphic_chapters = defaultdict(list), defaultdict(list)
+    parents = {}
+    if role != "graphics":
+        rows = db.query(V.id, V.editor_id, V.collab_editor_ids, V.title, V.subject, V.kind,
+                        V.video_type, V.content_format, V.lifecycle, V.editing_done_at, V.qc_status,
+                        V.published_at, V.editor_deadline, V.deadline, V.editing_started_at,
+                        V.quality_rating, V.teacher_review_rating, V.revision_count).filter(
+            V.cancelled == False, or_(V.editor_id != None, V.collab_editor_ids != ""))
+        if own_work:
+            rows = rows.filter(or_(V.editor_id == staff_id,
+                                   V.collab_editor_ids.like(f"%{staff_id}%")))
+        for task in rows:
+            for eid in pc.all_editor_ids(task):
+                if eid in people:
+                    tasks[eid].append(task)
+    if role != "editor":
+        for g, p in (db.query(G, V)
+                     .options(*_pm_graphics_columns(G, V))
+                     .outerjoin(V, V.id == G.task_id).filter(G.graphics_id != None)):
+            if g.graphics_id in people:
+                designs[g.graphics_id].append(g)
+                if p:
+                    parents[p.id] = p
+    # Project containers only supply format and cancellation. Lifecycle reads
+    # need the gate fields, but not the chapter timeline, notes or past images.
+    from sqlalchemy.orm import load_only
+    chapters = db.query(C, V).options(
+        load_only(C.id, C.task_id, C.editor_id, C.graphics_id, C.title, C.lifecycle, C.link,
+                  C.review_status, C.edit_state, C.edit_status, C.edited_at, C.qc_status,
+                  C.youtube_url, C.published_at, C.editor_deadline, C.deadline, C.editing_started_at,
+                  C.edit_review_rating, C.qc_revision, C.thumbnail_link, C.thumb_refs,
+                  C.thumb_instructions, C.thumb_candidates, C.gfx_state, C.thumb_direct,
+                  C.thumb_credited_by, C.thumb_approved_at, C.thumb_revision, C.thumb_quality),
+        load_only(V.id, V.video_type, V.kind, V.content_format, V.cancelled)
+    ).outerjoin(V, V.id == C.task_id).filter(or_(C.editor_id != None, C.graphics_id != None))
+    if own_work:
+        chapters = chapters.filter(C.editor_id == staff_id)
+    elif role == "editor":
+        chapters = chapters.filter(C.editor_id != None)
+    elif role == "graphics":
+        chapters = chapters.filter(C.graphics_id != None)
+    for ch, p in chapters:
+        if p:
+            parents[p.id] = p
+        if ch.editor_id in people:
+            editor_chapters[ch.editor_id].append(ch)
+        if ch.graphics_id in people:
+            graphic_chapters[ch.graphics_id].append(ch)
+    return dict(people=people, tasks=tasks, designs=designs, parents=parents, items={},
+                editor_chapters=editor_chapters, graphic_chapters=graphic_chapters)
+
+
+def _pm_graphics_columns(G, V):
+    from sqlalchemy.orm import load_only
+    return (load_only(G.id, G.task_id, G.graphics_id, G.status, G.submitted_at, G.started_at,
+                      G.approved_at, G.deadline, G.revision_count, G.quality_rating),
+            load_only(V.id, V.video_type, V.kind, V.content_format, V.cancelled))
+
+
+def get_editor_work_items(db, staff_id, now=None, *, batch=None):
     """Every production item an editor actually works on, normalized & de-duplicated.
 
     - Normal work: VideoTask.editor_id == staff_id AND kind NOT a project container.
@@ -202,16 +285,22 @@ def get_editor_work_items(db, staff_id, now=None):
     from sqlalchemy import or_ as _or
     import production_core as _pc
     now = now or datetime.utcnow()
+    key = ("editor", staff_id)
+    if batch is not None and key in batch["items"]:
+        return batch["items"][key]
     items = []
 
     # ---- normal VideoTask (exclude project containers) ----
     # COLLAB FIX: ek video par primary editor ke alawa collab editor (collab_editor_ids) bhi ho
     # sakta hai. Pehle sirf editor_id match hota tha -> collab editor ki video uske performance,
     # published aur rating se gायब thi. Ab primary OR collab dono — LIKE se candidates, fir exact.
-    vts = (db.query(VideoTask)
-           .filter(VideoTask.cancelled == False,  # noqa: E712
-                   _or(VideoTask.editor_id == staff_id,
-                       VideoTask.collab_editor_ids.like('%' + str(staff_id) + '%'))).all())
+    if batch is None:
+        vts = (db.query(VideoTask)
+               .filter(VideoTask.cancelled == False,  # noqa: E712
+                       _or(VideoTask.editor_id == staff_id,
+                           VideoTask.collab_editor_ids.like('%' + str(staff_id) + '%'))).all())
+    else:
+        vts = batch["tasks"][staff_id]
     for t in vts:
         if not _pc.editor_can_access(t, staff_id):
             continue  # LIKE substring over-match guard (7 vs 17/70) — exact membership only
@@ -243,13 +332,16 @@ def get_editor_work_items(db, staff_id, now=None):
             quality=(int(q) if q else None), completed_at=done_at, deadline=dl, lifecycle=lc))
 
     # ---- project chapters (parent video_type/kind inherited) ----
-    chs = (db.query(VideoTaskChapter)
-           .filter(VideoTaskChapter.editor_id == staff_id).all())
-    pids = {c.task_id for c in chs}
-    pmap = {}
-    if pids:
-        for p in db.query(VideoTask).filter(VideoTask.id.in_(list(pids))).all():
-            pmap[p.id] = p
+    if batch is None:
+        chs = (db.query(VideoTaskChapter)
+               .filter(VideoTaskChapter.editor_id == staff_id).all())
+        pids = {c.task_id for c in chs}
+        pmap = {}
+        if pids:
+            for p in db.query(VideoTask).filter(VideoTask.id.in_(list(pids))).all():
+                pmap[p.id] = p
+    else:
+        chs, pmap = batch["editor_chapters"][staff_id], batch["parents"]
     import video_tasks as _vt
     for c in chs:
         p = pmap.get(c.task_id)
@@ -285,24 +377,32 @@ def get_editor_work_items(db, staff_id, now=None):
             turnaround_hours=round(ta, 1) if ta is not None else None,
             on_time=on_time, has_deadline=bool(dl),
             quality=(int(q) if q else None), completed_at=done_at, deadline=dl, lifecycle=lc))
+    if batch is not None:
+        batch["items"][key] = items
     return items
 
 
-def get_graphics_work_items(db, staff_id, now=None):
+def get_graphics_work_items(db, staff_id, now=None, *, batch=None):
     """Normal GraphicsTask + project chapter thumbnails, normalized & de-duplicated."""
     from models import GraphicsTask, VideoTask, VideoTaskChapter
     now = now or datetime.utcnow()
+    key = ("graphics", staff_id)
+    if batch is not None and key in batch["items"]:
+        return batch["items"][key]
     items = []
 
-    gts = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == staff_id).all()
-    # N+1 fix: pehle har GraphicsTask ke liye parent VideoTask alag-alag query hoti thi (ek-ek).
-    # Ab saare parent tasks ek hi IN() query me prefetch -> neeche dict lookup. Output bilkul same,
-    # bas queries N se 1 (chapter-loop ke pmap pattern jaisa hi, jo pehle se optimized hai).
-    _gpids = {g.task_id for g in gts if getattr(g, "task_id", None)}
-    _gpmap = {}
-    if _gpids:
-        for _p in db.query(VideoTask).filter(VideoTask.id.in_(list(_gpids))).all():
-            _gpmap[_p.id] = _p
+    if batch is None:
+        gts = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == staff_id).all()
+        # N+1 fix: pehle har GraphicsTask ke liye parent VideoTask alag-alag query hoti thi (ek-ek).
+        # Ab saare parent tasks ek hi IN() query me prefetch -> neeche dict lookup. Output bilkul same,
+        # bas queries N se 1 (chapter-loop ke pmap pattern jaisa hi, jo pehle se optimized hai).
+        _gpids = {g.task_id for g in gts if getattr(g, "task_id", None)}
+        _gpmap = {}
+        if _gpids:
+            for _p in db.query(VideoTask).filter(VideoTask.id.in_(list(_gpids))).all():
+                _gpmap[_p.id] = _p
+    else:
+        gts, _gpmap = batch["designs"][staff_id], batch["parents"]
     for g in gts:
         status = (g.status or "")
         approved = (status == "approved")
@@ -336,13 +436,16 @@ def get_graphics_work_items(db, staff_id, now=None):
             completed_at=done_at, deadline=dl, lifecycle=status))
 
     # project chapter thumbnails
-    chs = (db.query(VideoTaskChapter)
-           .filter(VideoTaskChapter.graphics_id == staff_id).all())
-    pids = {c.task_id for c in chs}
-    pmap = {}
-    if pids:
-        for p in db.query(VideoTask).filter(VideoTask.id.in_(list(pids))).all():
-            pmap[p.id] = p
+    if batch is None:
+        chs = (db.query(VideoTaskChapter)
+               .filter(VideoTaskChapter.graphics_id == staff_id).all())
+        pids = {c.task_id for c in chs}
+        pmap = {}
+        if pids:
+            for p in db.query(VideoTask).filter(VideoTask.id.in_(list(pids))).all():
+                pmap[p.id] = p
+    else:
+        chs, pmap = batch["graphic_chapters"][staff_id], batch["parents"]
     for c in chs:
         p = pmap.get(c.task_id)
         if p is not None and getattr(p, "cancelled", False):
@@ -369,6 +472,8 @@ def get_graphics_work_items(db, staff_id, now=None):
             turnaround_hours=None, on_time=on_time, has_deadline=bool(dl),
             quality=(int(getattr(c, "thumb_quality", 0)) if getattr(c, "thumb_quality", None) else None),
             completed_at=done_at, deadline=dl, lifecycle=(getattr(c, "gfx_state", "") or "")))
+    if batch is not None:
+        batch["items"][key] = items
     return items
 
 
@@ -544,14 +649,17 @@ def _tiebreak_key(row):
             -(row["first_pass_pct"] or 0), -(row["edited"] or 0), row["staff_id"])
 
 
-def compute_editor_leaderboard(db, category, period="month", ref=None):
+def compute_editor_leaderboard(db, category, period="month", ref=None, *, batch=None):
     """One category's leaderboard (long OR short). Long editors + hybrids appear in long;
     short editors + hybrids appear in short. Fair, deterministic tie-break."""
     from models import ProductionStaffProfile
     start, end, _ = period_bounds(period, ref)
-    eds = db.query(ProductionStaffProfile).filter(
-        ProductionStaffProfile.staff_role == "editor",
-        ProductionStaffProfile.is_active == True).all()  # noqa: E712
+    if batch is None:
+        eds = db.query(ProductionStaffProfile).filter(
+            ProductionStaffProfile.staff_role == "editor",
+            ProductionStaffProfile.is_active == True).all()  # noqa: E712
+    else:
+        eds = [sp for sp in batch["people"].values() if sp.is_active and sp.staff_role == "editor"]
     # PROJECT_BASED editors salary comparison/leaderboard me nahi aate (project-payout spec §5/§18)
     eds = [e for e in eds if (getattr(e, "compensation_type", None) or "SALARIED").strip().upper() != "PROJECT_BASED"]
     rows = []
@@ -561,9 +669,9 @@ def compute_editor_leaderboard(db, category, period="month", ref=None):
             continue
         if category == CAT_SHORT and spec == SPEC_LONG:
             continue
-        items = get_editor_work_items(db, e.id)
+        items = get_editor_work_items(db, e.id, batch=batch)
         p = compute_category_perf(items, category, start, end, _target_for(e, category))
-        rows.append({"staff_id": e.id, "name": (e.user.name if e.user else ""),
+        rows.append({"staff_id": e.id, "name": ((e.name or "") if batch is not None else (e.user.name if e.user else "")),
                      "score": p["score"], "edited": p["edited"], "approved": p["approved"],
                      "avg_quality": p["avg_quality"], "on_time_pct": p["on_time_pct"],
                      "first_pass_pct": p["first_pass_pct"], "provisional": p["provisional"],
@@ -574,17 +682,20 @@ def compute_editor_leaderboard(db, category, period="month", ref=None):
     return rows
 
 
-def compute_graphics_leaderboard(db, period="month", ref=None):
+def compute_graphics_leaderboard(db, period="month", ref=None, *, batch=None):
     from models import ProductionStaffProfile
     _ = period_bounds(period, ref)
-    gfx = db.query(ProductionStaffProfile).filter(
-        ProductionStaffProfile.staff_role == "graphics",
-        ProductionStaffProfile.is_active == True).all()  # noqa: E712
+    if batch is None:
+        gfx = db.query(ProductionStaffProfile).filter(
+            ProductionStaffProfile.staff_role == "graphics",
+            ProductionStaffProfile.is_active == True).all()  # noqa: E712
+    else:
+        gfx = [sp for sp in batch["people"].values() if sp.is_active and sp.staff_role == "graphics"]
     rows = []
     for d in gfx:
-        items = get_graphics_work_items(db, d.id)
+        items = get_graphics_work_items(db, d.id, batch=batch)
         p = compute_graphics_performance(d, items, period, ref)
-        rows.append({"staff_id": d.id, "name": (d.user.name if d.user else ""),
+        rows.append({"staff_id": d.id, "name": ((d.name or "") if batch is not None else (d.user.name if d.user else "")),
                      "score": p["score"], "edited": p["thumbnails"], "approved": p["approved"],
                      "avg_quality": p["avg_quality"], "on_time_pct": p["on_time_pct"],
                      "first_pass_pct": p["first_pass_pct"], "provisional": p["provisional"],

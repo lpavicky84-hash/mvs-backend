@@ -701,6 +701,10 @@ try{
 // callers SHARE that one network call instead of firing their own. This kills the "same
 // endpoint hit 2× on page load" duplicate bursts seen across every portal — universally.
 const _apiInflight=Object.create(null);
+function _pmCurrentRead(path){
+  return ROLE==='production_manager' && (/^\/api\/production\/(?:chat\/inbox|notifications|live-team)(?:\?|$)/.test(path)
+    || /^\/api\/production\/.+[?&]badge=1(?:&|$)/.test(path));
+}
 function _adminRealtimeRead(path){
   return ROLE==='admin' && (/^\/api\/admin\/(?:service-chats?(?:\/|\?|$)|material-submissions\/\d+\/messages|chat\/inbox)/.test(path) || /[?&]badge=1(?:&|$)/.test(path));
 }
@@ -734,6 +738,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   var _prog=!/notifications|heartbeat|\/badge|\/dot|auth\/ping|refresh-views|nav-badge|\/live\b|prodNotif/i.test(path);
   if(ROLE==='admin' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|[?&]since=/.test(path)
      || path===window._adminWarmPath)) _prog=false;
+  if(ROLE==='production_manager' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|\/chat-ping\b/.test(path))) _prog=false;
   if(_prog) _progStart();
   const _t0=Date.now();
   try{
@@ -790,7 +795,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   }
   if(typeof _auth401!=='undefined') _auth401=0;   // koi bhi success -> 401-streak reset
   if(method==='GET'){
-    if(ticket && _apiInflight[_ck]===ticket && !_API_NOCACHE.test(path) && !_adminRealtimeRead(path)) _apiRemember(_ck,data);
+    if(ticket && _apiInflight[_ck]===ticket && !_API_NOCACHE.test(path) && !_adminRealtimeRead(path) && !_pmCurrentRead(path)) _apiRemember(_ck,data);
   } else if(!_presenceWrite(path)) _apiBust();
   return data;
   } finally { if(_prog) _progDone(); try{ _perfRec(path, method, Date.now()-_t0); }catch(e){} }
@@ -991,6 +996,8 @@ function _authReset(){
   ++_sessionEpoch;
   ++_adminNavSeq;
   window._avtResetUI?.();
+  window._pmResetTasks?.();
+  window._pmResetShell?.();
   clearInterval(window._svcBadgeInt); window._svcBadgeInt=null;
   if(window._CM?.portal==='admin') window._CM=null;
   if(window._mcChatCtx?.role==='admin'){
@@ -12040,9 +12047,9 @@ async function loadAYtTasks(hostId, silent, requestedPage){
   var HOST=window._ytHost||'a-ytasks-content';
   var el=document.getElementById(HOST); if(!el) return;
   var seq=el._ytSeq=(el._ytSeq||0)+1;
-  const admin=HOST==='a-ytasks-content';
+  const progressive=HOST==='a-ytasks-content'||HOST==='pyt-content';
   const epoch=typeof _sessionEpoch==='number'?_sessionEpoch:0;
-  function current(owner=el._ytSeq){ return (!admin || typeof _sessionEpoch!=='number' || epoch===_sessionEpoch) && seq===owner && document.getElementById(HOST)===el && (window._ytHost||'a-ytasks-content')===HOST; }
+  function current(owner=el._ytSeq){ return (typeof _sessionEpoch!=='number' || epoch===_sessionEpoch) && seq===owner && document.getElementById(HOST)===el && (window._ytHost||'a-ytasks-content')===HOST; }
   el.classList.add('yt-scope');
   // SURGICAL refresh: agar page pehle se mounted hai to spinner/blank mat dikhao — background me
   // data laao aur sirf badle hue cards update karo (koi action karne pe pura page refresh na ho).
@@ -12062,8 +12069,8 @@ async function loadAYtTasks(hostId, silent, requestedPage){
       api('/api/production/video-types').catch(function(){return{types:[]};}),
       api('/api/production/people?role=youtuber').catch(function(){return{youtubers:[]};})
     ];
-    // Admin cards only depend on the first response. Fill dropdowns separately.
-    var res=admin?[await jobs[0]]:await Promise.all(jobs);
+    // Both managers can use the task grid before assignment choices arrive.
+    var res=progressive?[await jobs[0]]:await Promise.all(jobs);
     if(!current()) return;
     if(managerQuery!==_ytManagerQuery()) return;
     el._ytMeta=(res[0]&&res[0].yt_manager)||null;
@@ -12077,7 +12084,7 @@ async function loadAYtTasks(hostId, silent, requestedPage){
       window._ytTypes=(data[2]&&data[2].types)||[];
       window._ytPeople=((data[3]&&data[3].youtubers)||[]).map(function(y){return {profile_id:y.id, name:y.name};});
     }
-    if(!admin){
+    if(!progressive){
       applyOptions(res);
       if(_canSilent && _ytSilentRepaint()) return;
       _renderAYtTasks();
@@ -12850,11 +12857,31 @@ function _ytRankPick(i){
 }
 // ---- Monthly targets (per-youtuber) ----
 async function openYtTargets(){
-  var d;
-  try{ d=await api('/api/production/youtuber-targets'); }catch(e){ toast('Could not load targets',true); return; }
+  var pm=typeof ROLE!=='undefined' && ROLE==='production_manager';
+  var root=pm?document.getElementById('pyt-content'):null;
+  var loading, d;
+  if(pm){
+    showModal('Monthly Targets','<div class="p-load" id="pm-targets-loading">Loading targets…</div>');
+    loading=document.getElementById('pm-targets-loading');
+  }
+  function current(){
+    if(!pm) return true;
+    if(!loading.isConnected || !loading.closest('#modal.open')) return false;
+    if(!root || !root.isConnected){ closeModal(); return false; }
+    return true;
+  }
+  try{ d=await api('/api/production/youtuber-targets'); }
+  catch(e){ if(current()){ if(pm) closeModal(); toast('Could not load targets',true); } return; }
+  if(!current()) return;
   var yts=(d&&d.youtubers)||[];
-  if(!yts.length){ toast('No active youtubers yet.',true); return; }
-  var rows=yts.map(function(y){
+  if(!yts.length){ if(pm) closeModal(); toast('No active youtubers yet.',true); return; }
+  var rows=yts.map(_ytTargetRow).join('');
+  showModal('Monthly Targets — '+esc(d.month||''),
+    '<p style="font-size:.76rem;color:var(--text-muted);margin-bottom:6px">Har youtuber ka is mahine ka video target set karein. Progress published videos se count hota hai aur har mahine reset ho jata hai.</p>'+rows,
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  if(pm) yts.forEach(function(y){document.getElementById('ytt-'+y.id)._pmTarget=y;});
+}
+function _ytTargetRow(y){
     var pct=Math.min(100,y.pct||0);
     var barColor=y.met?'#059669':(pct>=60?'#c99a2e':'#0891b2');
     return '<div style="display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border,#eee)">'
@@ -12863,14 +12890,29 @@ async function openYtTargets(){
         +'<div style="font-size:.68rem;color:var(--text-muted);margin-top:3px">'+y.done_this_month+' / '+(y.target||'—')+' this month'+(y.active?' \u00b7 '+y.active+' in progress':'')+'</div></div>'
       +'<input type="number" min="0" max="500" class="input" style="width:74px" value="'+(y.target||0)+'" id="ytt-'+y.id+'">'
       +'<button class="btn btn-primary btn-sm" onclick="saveYtTarget('+y.id+')">Set</button></div>';
-  }).join('');
-  showModal('Monthly Targets \u2014 '+esc(d.month||''),
-    '<p style="font-size:.76rem;color:var(--text-muted);margin-bottom:6px">Har youtuber ka is mahine ka video target set karein. Progress published videos se count hota hai aur har mahine reset ho jata hai.</p>'+rows,
-    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
 }
 async function saveYtTarget(yid){
   var inp=document.getElementById('ytt-'+yid); if(!inp) return;
   var tgt=Math.max(0,parseInt(inp.value||'0',10)||0);
+  if(inp._pmTarget){
+    if(inp.disabled) return;
+    var btn=inp.nextElementSibling;
+    inp.disabled=btn.disabled=true;
+    btn.textContent='Saving…';
+    try{
+      var saved=await api('/api/production/youtuber-target','POST',{youtuber_id:yid,target:tgt});
+      if(!inp.isConnected || !inp.closest('#modal.open')) return;
+      var y=inp._pmTarget;
+      y.target=Number(saved.target);
+      y.pct=y.target?Math.round(100*y.done_this_month/y.target):0;
+      y.met=y.target>0 && y.done_this_month>=y.target;
+      // Preserve changes in other inputs and avoid reopening a dismissed modal.
+      inp.parentNode.outerHTML=_ytTargetRow(y);
+      document.getElementById('ytt-'+yid)._pmTarget=y;
+      toast('Target saved.');
+    }catch(e){ inp.disabled=btn.disabled=false; btn.textContent='Set'; toast((e&&e.message)||'Could not save',true); }
+    return;
+  }
   try{ await api('/api/production/youtuber-target','POST',{youtuber_id:yid,target:tgt}); toast('Target saved.'); openYtTargets(); }
   catch(e){ toast((e&&e.message)||'Could not save',true); }
 }
@@ -38522,6 +38564,22 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
 
   // --- build the app shell for a portal (once) ---
   function ensureShell(portal){
+    if(portal==='production' && !document.getElementById('pm-fast-css')){
+      const css=document.createElement('style'); css.id='pm-fast-css';
+      css.textContent=[
+        '#pm-refresh-section{cursor:pointer;flex-shrink:0}',
+        '#pm-refresh-section:focus-visible{outline:2px solid currentColor;outline-offset:2px}',
+        '#pm-refresh-section[disabled]{cursor:progress;opacity:.62}',
+        '@media(prefers-reduced-motion:no-preference){#pm-refresh-section[disabled] svg{animation:pm-spin .9s linear infinite}}',
+        '@keyframes pm-spin{to{transform:rotate(360deg)}}',
+        '#production-app .prodhead>div:first-child{min-width:0}',
+        '#production-app .prodhead .ph-hi{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:26vw}',
+        '@media(max-width:1180px){#production-app .ph-badge{display:none}#production-app .prodhead>div:last-child{gap:6px!important}}',
+        '@media(max-width:560px){#production-app .prodhead>div:last-child{gap:5px!important}#production-app .prodhead .ph-bell{width:34px!important;height:34px!important}#production-app .prodhead .ph-live{padding:6px 8px}}',
+        '@media(max-width:350px){#production-app .prodhead{padding-left:6px;padding-right:6px;gap:4px}#production-app .prodhead>div:last-child{gap:3px!important}}'
+      ].join('');
+      document.head.appendChild(css);
+    }
     var id=portal+'-app';
     var el=document.getElementById(id);
     if(el) return el;
@@ -38559,6 +38617,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
               '<div><div class="ph-hi" id="'+portal+'-hi">Welcome</div><div class="ph-date" id="'+portal+'-date"></div></div>'+
             '</div>'+
             '<div style="display:flex;align-items:center;gap:12px">'+
+              (portal==='production'?'<button type="button" class="ph-bell" id="pm-refresh-section" aria-label="Refresh current section" title="Refresh current section" onclick="pmRefreshSection()"><svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 5v6h-6M4 19v-6h6M20 11a8 8 0 0 0-14-4M4 13a8 8 0 0 0 14 4"/></svg></button>':'')+
               (portal==='production'?'<div class="ph-search"><input id="prod-gsearch" placeholder="Search tasks, creators, editors..." oninput="prodGSearch(this.value)" autocomplete="off"></div>':'')+
               (portal==='production'?'<button class="ph-live" id="prod-live-pill" onclick="prodNav(\'production\',\'liveteam\')" title="Production team live — tap to view"><span class="ph-live-dot"></span><b id="prod-live-n">0</b> live</button>':'')+
               '<button class="ph-bell ph-pushbtn off" id="'+portal+'-pushbtn" onclick="prodEnablePush(\''+portal+'\')" title="Phone pe notifications on karein">'+icon('bell')+'<b class="ph-push-lbl" id="'+portal+'-push-lbl">Enable Alerts</b></button>'+
@@ -38628,8 +38687,14 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // Live Users + PM ke live-team me editors/graphics/PM/YouTuber dikhein (pehle sirf chat
     // presence touch hoti thi -> kabhi live nahi dikhte the). Turant + har 40s (_hbTimer).
     try{ window._hbUrl='/api/'+portal+'/heartbeat'; _startPortalHeartbeat(); api(window._hbUrl,'POST',{page:window._hbPage||'Dashboard',active:true}).catch(function(){}); }catch(e){}
-    if(portal==='production'){ _prodNavBadges(); if(window._prodBadgeInt) clearInterval(window._prodBadgeInt); window._prodBadgeInt=setInterval(function(){ var pa=document.getElementById('production-app'); if(pa&&pa.classList.contains('active')&&!document.hidden) _prodNavBadges(); },20000);
-      try{ _prodLivePoll(); if(window._prodLiveInt) clearInterval(window._prodLiveInt); window._prodLiveInt=setInterval(function(){ var pa=document.getElementById('production-app'); if(pa&&pa.classList.contains('active')&&!document.hidden) _prodLivePoll(); },20000); }catch(e){} }
+    if(portal==='production'){
+      clearInterval(window._prodBadgeInt);
+      clearInterval(window._prodLiveInt);
+      if(_stale(portal,'dashboard')) _prodNavBadges(true);
+      else if(_stale(portal,'liveteam')) _prodLivePoll();
+      // Both counters share a request. A hidden tab never refreshes the page.
+      window._prodBadgeInt=setInterval(()=>_prodNavBadges(true),20000);
+    }
     return Promise.resolve();
   };
 
@@ -38709,14 +38774,24 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       .then(function(){ toast(onLeave?'Marked on leave for today':'Thanks — marked present for today'); })
       .catch(function(err){ toast((err&&err.message)||'Could not save',true); });
   };
-  function _prodNavBadges(){
-    api(P.production.api+'/dashboard').then(function(r){
-      var k=r.kpis||{};
-      document.querySelectorAll('#production-app .ps-badge[data-nav-badge]').forEach(function(b){
-        var key=b.getAttribute('data-nav-badge'); var n=(key==='urgent')?(k.urgent||0):(k[key]||0);
-        if(n>0){ b.textContent=n>99?'99+':n; b.style.display='inline-block'; } else { b.style.display='none'; }
-      });
-    }).catch(function(){});
+  function pmPaintBadges(k){
+    document.querySelectorAll('#production-app .ps-badge[data-nav-badge]').forEach(b=>{
+      const n=k[b.dataset.navBadge]||0;
+      const label=n>99?'99+':String(n);
+      if(n>0 && b.textContent!==label) b.textContent=label;
+      const display=n>0?'inline-block':'none';
+      if(b.style.display!==display) b.style.display=display;
+    });
+  }
+  function _prodNavBadges(withPresence=false){
+    if(!pmActive() || document.hidden) return;
+    const seq=++pmBadgeSeq;
+    const live=withPresence ? ++pmLiveSeq : null;
+    return api(P.production.api+'/dashboard?badge=1'+(withPresence?'&with_presence=1':'')).then(r=>{
+      if(!pmActive()) return;
+      if(seq===pmBadgeSeq) pmPaintBadges(r.kpis||{});
+      if(live===pmLiveSeq && Number.isFinite(r.online)) _setProdLivePill(r.online);
+    }).catch(()=>{});
   }
 
   // --- notifications (bell + deep-link) ---
@@ -38735,15 +38810,17 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }
   };
   window.prodNotifRefreshDot=function(portal){
-    api(P[portal].api+'/notifications').then(function(r){
+    const pm=portal==='production', seq=pm?++pmNotifySeq:0;
+    return api(P[portal].api+'/notifications').then(function(r){
+      if(pm && (seq!==pmNotifySeq || !pmActive())) return;
       var _list=r.notifications||[];
       window._prodNotifCache=_list;
       var u=r.unread||0;
       // new activity (a video got assigned / status changed) -> refresh the open list silently, now
       try{ window._prodLastUnread=window._prodLastUnread||{}; var _pv=window._prodLastUnread[portal];
-        if(_pv!=null && u>_pv){ try{ window._silentAutoSync(); }catch(e){} }
+        if(!pm && _pv!=null && u>_pv){ try{ window._silentAutoSync(); }catch(e){} }
         window._prodLastUnread[portal]=u; }catch(e){}
-      var dot=document.getElementById(portal+'-bell-dot'); if(dot){ dot.textContent=u>99?'99+':u; dot.style.display=u>0?'flex':'none'; }
+      var dot=document.getElementById(portal+'-bell-dot'); if(dot){ const text=u>99?'99+':String(u); if(text!==dot.textContent) dot.textContent=text; dot.style.display=u>0?'flex':'none'; }
       // sidebar Notifications counter (red)
       var app=document.getElementById(portal+'-app');
       if(app){ var nb=app.querySelector('.ps-notif-badge'); if(nb){ nb.textContent=u>99?'99+':u; nb.style.display=u>0?'flex':'none'; }
@@ -38786,7 +38863,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     api(P[portal].api+'/notifications').then(function(r){
       window._prodNotifCache=r.notifications||[];
       _prodRenderNotifs(portal, r.notifications||[]);
-      var dot=document.getElementById(portal+'-bell-dot'); var u=r.unread||0; if(dot){ dot.textContent=u>99?'99+':u; dot.style.display=u>0?'flex':'none'; }
+      var dot=document.getElementById(portal+'-bell-dot'); var u=r.unread||0; if(dot){ const text=u>99?'99+':String(u); if(text!==dot.textContent) dot.textContent=text; dot.style.display=u>0?'flex':'none'; }
       // viewing the bell = read: clear the counter immediately, then persist
       if(u>0){ try{ api(P[portal].api+'/notifications/read-all','POST').then(function(){ prodNotifRefreshDot(portal); }); }catch(e){} }
     }).catch(function(e){ var l=document.getElementById('pn-list'); if(l) l.innerHTML='<div class="pn-empty">Could not load.</div>'; });
@@ -38883,11 +38960,13 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // --- global production search ---
   window.prodGSearch=function(v){
     v=(v||'').trim(); clearTimeout(window._prodGSt);
+    const seq=++pmSearchSeq;
     var box=document.querySelector('#production-app .ph-search'); if(!box) return;
     var ex=document.getElementById('prod-gs-panel');
     if(v.length<2){ if(ex) ex.remove(); return; }
     window._prodGSt=setTimeout(function(){
-      api(P.production.api+'/search?q='+encodeURIComponent(v)).then(function(r){
+      api(P.production.api+'/search?compact=1&q='+encodeURIComponent(v)).then(function(r){
+        if(seq!==pmSearchSeq || !pmActive() || document.getElementById('prod-gsearch')?.value.trim()!==v) return;
         var box=document.querySelector('#production-app .ph-search'); if(!box) return;
         var old=document.getElementById('prod-gs-panel'); if(old) old.remove();
         var p=document.createElement('div'); p.className='gs-panel'; p.id='prod-gs-panel';
@@ -38901,7 +38980,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _prodGSOutside(e){
     var p=document.getElementById('prod-gs-panel'); if(!p){ document.removeEventListener('click',_prodGSOutside); return; }
     if(p.contains(e.target)) return; if(e.target.closest&&e.target.closest('.ph-search')) return;
-    p.remove(); document.removeEventListener('click',_prodGSOutside);
+    ++pmSearchSeq; p.remove(); document.removeEventListener('click',_prodGSOutside);
   }
   window.prodGSOpen=function(id){ var p=document.getElementById('prod-gs-panel'); if(p) p.remove(); document.removeEventListener('click',_prodGSOutside); var s=document.getElementById('prod-gsearch'); if(s) s.value=''; prodOpenTask('production',id); };
 
@@ -38943,8 +39022,61 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // loader. Editor and Graphics additionally have local text/teacher filters.
     return JSON.stringify([portal,page,_prodQuery(portal),f.q||'',f.teacher||'']);
   }
+  // A refresh belongs to its section. Late completions cannot unlock a newer request.
+  let pmRefreshSeq=0, pmSearchSeq=0, pmDashboardSeq=0, pmQueueSeq=0, pmBadgeSeq=0, pmLiveSeq=0, pmNotifySeq=0;
+  function pmActive(){
+    return ROLE==='production_manager' && !!TOKEN && document.getElementById('production-app')?.classList.contains('active');
+  }
+  function pmRefreshBusy(busy){
+    const button=document.getElementById('pm-refresh-section');
+    if(!button) return;
+    button.disabled=busy;
+    if(busy) button.setAttribute('aria-busy','true'); else button.removeAttribute('aria-busy');
+  }
+  window._pmResetShell=function(){
+    ++pmRefreshSeq; ++pmSearchSeq; ++pmDashboardSeq; ++pmQueueSeq; ++pmBadgeSeq; ++pmLiveSeq; ++pmNotifySeq;
+    clearTimeout(window._prodGSt); clearInterval(window._ytpPoll); clearInterval(window._pltInt);
+    if(window._CM?.portal==='production'){
+      clearInterval(window._cmTimer); clearInterval(window._chatPollTimer);
+      window._CM=window._chatRefetch=null;
+    }
+    window._prodLastUnread={}; window._prodNpopDismissed=null;
+    window._pqCache=null; window._pqFilter=''; window._ytpList=[]; window._ytpIdx=0;
+    window._upSchedTasks=[]; window._upSched={mode:'week',q:'',ch:''};
+    window._crData=window._ppPerson=null;
+    window._pmtUsers=[]; window._pmtPhoto={}; window._pmtStats=null;
+    window._pmtCredPw=window._pmtCredUid=''; window._pmtTab='editor';
+    if(window._REP?.pm) window._REP=null;
+    document.getElementById('perf-ov')?.remove();
+    window._ytTasks=[]; window._ytHost=null;
+    window._ytF={q:'',creator:'',channel:'',video_type:'',status:'',bucket:''};
+    document.getElementById('production-app')?.remove();
+    document.getElementById('prod-npop')?.remove();
+  };
+  window.pmRefreshSection=async function(){
+    const btn=document.getElementById('pm-refresh-section');
+    if(!pmActive() || !btn || btn.disabled) return;
+    const page=window._prodCurPage?.production||'dashboard';
+    const seq=++pmRefreshSeq;
+    pmRefreshBusy(true);
+    try{
+      _apiForget('/api/production/');
+      if(page==='chatmgr' && window._CM?.portal==='production') await _cmLoad(false);
+      else if(page==='announce') await _prodLoadEvents();
+      else if(page==='ytasks') await loadAYtTasks('pyt-content',true);
+      else if(page==='reports' && window._REP?.pm && document.getElementById('rep-preview')) await _repLoad(true);
+      else if(page==='dashboard') await renderDashboard('production',document.getElementById('production-body'));
+      else if(['tasks','projects','urgent','board','videos','thumbboard'].includes(page) || page.startsWith('q:')){
+        await window._pmRefreshTaskArea(true);
+      }else await prodNav('production',page,true);
+    }catch(e){
+      if(seq===pmRefreshSeq && pmActive()) toast(e.message||'Could not refresh this section',true);
+    }finally{
+      if(seq===pmRefreshSeq) pmRefreshBusy(false);
+    }
+  };
   // --- nav dispatch ---
-  window.prodNav=function(portal,page){
+  window.prodNav=function(portal,page,manual=false){
     try{ if(portal){ window._hbUrl='/api/'+portal+'/heartbeat'; window._hbPage=(String(page||'dashboard').replace(/^[a-z]+:/,'').replace(/[_-]+/g,' ').replace(/\b\w/g,function(c){return c.toUpperCase();})); } }catch(e){}
     var el=document.getElementById(portal+'-app'); if(!el) return;
     // Jo section chhod rahe hain uska poora rendered DOM cache karo -> wapas aane par
@@ -38953,7 +39085,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // ye har baar fresh mount hone chahiye (warna live-poll/two-pane/canvas toot sakta hai).
     // A snapshot is safe only if this screen will also mount fresh data. Never
     // restore forms, uploads, reports, pay screens or an inactive chat as HTML.
-    const canSnapshot=p=>['tasks','videos','dashboard'].includes(p);
+    // PM lists keep only lightweight per-page state. Serialising a full card grid
+    // and rebuilding it twice on return blocks input and loses field state.
+    const canSnapshot=p=>portal!=='production' && ['tasks','videos','dashboard'].includes(p);
     _prodSeqNext(portal);
     var _prevPage=(window._prodCurPage=window._prodCurPage||{})[portal];
     try{
@@ -38968,6 +39102,16 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         }
       }
     }catch(e){}
+    if(portal==='production'){
+      if(!manual){ ++pmRefreshSeq; pmRefreshBusy(false); }
+      ++pmSearchSeq;
+      clearTimeout(window._prodGSt);
+      document.getElementById('prod-gs-panel')?.remove();
+      if(_prevPage) window._pmLeaveTasks?.(_prevPage);
+      if(page!==_prevPage && _prevPage==='chatmgr' && window._CM?.portal==='production'){
+        clearInterval(window._chatPollTimer); window._chatRefetch=null; window._CM=null;
+      }
+    }
     window._prodCurPage[portal]=page;
     // FILTER ISOLATION: is section ka filter yahin set kar do (cache-restore/silent-refresh se pehle),
     // taaki "Ready for YouTube" jaisa filter "Tasks" me kabhi leak na ho.
@@ -38983,7 +39127,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // cached section ho to TURANT restore karo (spinner nahi), warna Loading dikhao
     // Old renderers may still resolve after fast navigation. Give them only a
     // detached section to write to, leaving the new screen untouched.
-    if(!window._prodSilent && _prevPage && _prevPage!==page){
+    if(!window._prodSilent && _prevPage && (_prevPage!==page || (portal==='production' && !manual))){
       const fresh=body.cloneNode(false);
       fresh.style.overflowY='';
       body.replaceWith(fresh); body=fresh;
@@ -38992,7 +39136,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // NOTE: silent refresh (_prodSilent) ke dauraan cache restore NAHI karna (warna _refresh ->
     // prodNav fallback -> phir cache restore -> infinite loop). Tab seedha fresh render ho.
     if(!window._prodSilent && _cc && _cc.html && (Date.now()-_cc.ts)<25000){ body.innerHTML=_cc.html; _restored=true; }
-    else if(!window._prodSilent){ body.innerHTML='<div class="p-load">Loading...</div>'; }
+    else if(!window._prodSilent && !manual){
+      if(portal==='production'){
+        const item=el.querySelector('.ps-item.on > span');
+        body.innerHTML='<div class="p-load" role="status">Loading '+esc(item?.textContent||'section')+'…</div>';
+      }else body.innerHTML='<div class="p-load">Loading...</div>';
+    }
     // Browser back/forward support: har section ek history entry banata hai (teacher/admin jaisa).
     // _navGuard true ho (popstate/restore) to sirf state sync karo, naya entry nahi.
     try{
@@ -39062,7 +39211,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(page==='projectvideos') return renderEditorProjectVideos(portal,body);
     if(page==='prodteam') return renderPmTeam(portal,body);
     if(page==='projectthumbs') return renderGfxProjectThumbs(portal,body);
-    if(page==='ytasks'){ body.innerHTML='<div id="pyt-content" class="yt-scope"></div>'; try{ loadAYtTasks('pyt-content'); }catch(e){ body.innerHTML='<div class="p-empty">Could not load.</div>'; } return; }
+    if(page==='ytasks'){ body.innerHTML='<div id="pyt-content" class="yt-scope"></div>'; try{ return loadAYtTasks('pyt-content'); }catch(e){ body.innerHTML='<div class="p-empty">Could not load.</div>'; } return; }
     if(page==='announce') return renderAnnounce(portal,body);
     if(page==='liveteam') return renderPmLiveTeamPage(portal,body);
     if(page==='tracker') return renderTracker(portal,body);
@@ -39075,6 +39224,34 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(page==='tasks'||page==='videos') return renderList(portal,body);
     body.innerHTML='<div class="p-empty">This section is coming soon.</div>';
   };
+
+  // PM section callbacks own the body they started on, even on same-page retries.
+  function _pmReportOwner(body,page){
+    var key=body._pmReportKey={};
+    var epoch=typeof _sessionEpoch==='number'?_sessionEpoch:0;
+    return function(){
+      return body.isConnected && body._pmReportKey===key && !_stale('production',page)
+        && (typeof _sessionEpoch!=='number' || _sessionEpoch===epoch);
+    };
+  }
+  // Large PM lists keep all records available without creating every card at once.
+  function _pmReportRows(host,rows,makeRow,size){
+    if(!host) return;
+    var start=0, more=document.createElement('button');
+    more.className='p-btn pm-more'; more.type='button';
+    more.style.cssText='align-self:center;justify-self:start;margin:10px 0';
+    more.onclick=function(){
+      more.remove();
+      var end=Math.min(rows.length,start+(size||40)), html='';
+      for(;start<end;start++) html+=makeRow(rows[start],start);
+      host.insertAdjacentHTML('beforeend',html);
+      if(end<rows.length){
+        more.textContent='Show more ('+end+' of '+rows.length+')';
+        host.appendChild(more);
+      }
+    };
+    more.onclick();
+  }
 
   // ===== Upload Schedule (premium weekly / monthly — like YouTuber Weekly) =====
   window._upSched={mode:'week',q:'',ch:''};
@@ -39097,18 +39274,59 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   }
   function _upKey(t){ return (t.work_type==='project_chapter'?'c':'t')+(t.chapter_id||t.id); }
   function _upChans(tasks){ var m={}; tasks.forEach(function(t){ var c=(t.channel_name||'').trim(); if(c)m[c]=1; }); return Object.keys(m).sort(); }
-  function _upFilter(tasks){ var st=window._upSched; var q=(st.q||'').toLowerCase(), ch=st.ch||'';
+  function _upFilter(tasks,portal){ var st=window._upSched; var q=(st.q||'').toLowerCase(), ch=st.ch||'';
     return tasks.filter(function(t){
-      if(ch && (t.channel_name||'')!==ch) return false;
+      var channel=t.channel_name||'';
+      if(ch && (portal==='production'?channel.trim():channel)!==ch) return false;
       if(q){ var hay=((t.title||'')+' '+(t.channel_name||'')+' '+(t.creator_name||'')+' '+(t.video_type||'')).toLowerCase(); if(hay.indexOf(q)<0) return false; }
       return true;
     });
   }
   window.upSchedMode=function(portal,m){ window._upSched.mode=m; _upSchedApply(portal); };
   window.upSchedFilter=function(portal){ var q=document.getElementById('usch-q'), c=document.getElementById('usch-ch'); window._upSched.q=q?q.value:''; window._upSched.ch=c?c.value:''; _upSchedApply(portal); };
+  function _pmSchedule(wrap,tasks,mode){
+    var today=new Date(), days=mode==='week'?7:30;
+    var dates=[], groups=[], overdue=[], undated=[];
+    today.setHours(0,0,0,0);
+    var index=new Map(), timestamps=new Map();
+    for(var i=0;i<days;i++){
+      var d=new Date(today); d.setDate(d.getDate()+i);
+      dates.push(d); index.set(+d,i); groups.push([]);
+    }
+    // One pass, indexed by local midnight. Dates stay correct across DST changes.
+    for(var t of tasks){
+      if(!t.upload_date_iso){ undated.push(t); continue; }
+      var at=new Date(t.upload_date_iso);
+      if(at<today){ if(!t.youtube_url) overdue.push(t); continue; }
+      var stamp=+at, day=index.get(at.setHours(0,0,0,0));
+      if(day!==undefined){ groups[day].push(t); timestamps.set(t,stamp); }
+    }
+    var cols=dates.map(function(d,i){
+      var rows=groups[i];
+      rows.sort(function(a,b){return timestamps.get(a)-timestamps.get(b);});
+      var label=i===0?'Today':d.toLocaleDateString('en-US',{weekday:'short'});
+      var date=d.toLocaleDateString('en-US',{day:'numeric',month:'short'});
+      return '<div class="ytw-day'+(i===0?' today':'')+'"><div class="ytw-dh"><b>'+label+'</b><span>'+date+(rows.length?' · '+rows.length:'')+'</span></div>'+
+        (rows.length?'':'<div class="ytw-empty">No uploads</div>')+'</div>';
+    }).join('');
+    function extra(rows,label){
+      if(!rows.length) return '';
+      groups.push(rows);
+      return '<div class="p-sec" style="margin-top:20px">'+label+' · '+rows.length+'</div><div class="usch-tbd"></div>';
+    }
+    wrap.innerHTML=tasks.length?'<div class="ytw">'+cols+'</div>'+
+      extra(overdue,ic('alert')+' Upload date passed — YT link pending')+extra(undated,'No fixed date yet'):
+      '<div class="p-empty" style="padding:30px">No videos match. Set an upload date from a Ready-for-YouTube task.</div>';
+    wrap.querySelectorAll('.ytw-day,.usch-tbd').forEach(function(host,i){
+      if(groups[i].length) _pmReportRows(host,groups[i],function(t){return _upItem('production',t);},i<days?10:36);
+    });
+    var buttons=wrap.parentNode.querySelectorAll('.usch-modes button');
+    buttons.forEach(function(btn,i){ btn.classList.toggle('p-btn-primary',i===(mode==='week'?0:1)); });
+  }
   function _upSchedApply(portal){
     var wrap=document.getElementById('usch-wrap'); if(!wrap) return;
-    var tasks=_upFilter(window._upSchedTasks||[]); var mode=window._upSched.mode||'week';
+    var tasks=_upFilter(window._upSchedTasks||[],portal); var mode=window._upSched.mode||'week';
+    if(portal==='production') return _pmSchedule(wrap,tasks,mode);
     function dOf(t){ if(!t.upload_date_iso) return null; var d=new Date(t.upload_date_iso); return isNaN(d.getTime())?null:d; }
     var t0=new Date(); t0.setHours(0,0,0,0); var days=(mode==='week')?7:30; var cols=''; var used={};
     for(var i=0;i<days;i++){
@@ -39128,10 +39346,13 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function renderUploadSchedule(portal, body){
     if(typeof _ytCss==='function'){ try{ _ytCss(); }catch(e){} }
     body.innerHTML='<div class="p-load">Loading upload schedule...</div>';
-    api(P[portal].api+'/upload-schedule').then(function(r){
+    var current=portal==='production'?_pmReportOwner(body,'upsched'):function(){return true;};
+    return api(P[portal].api+'/upload-schedule'+(portal==='production'?'?compact=1':'')).then(function(r){
+      if(!current()) return;
       if(typeof _stale==='function' && _stale(portal,'upsched')) return;
       window._upSchedTasks=(r&&r.tasks)||[];
       var chans=_upChans(window._upSchedTasks); var st=window._upSched;
+      if(portal==='production' && st.ch && !chans.includes(st.ch)) st.ch='';
       var bar='<div class="usch-bar">'+
         '<div class="usch-srch">'+ic('search')+'<input id="usch-q" placeholder="Search title, channel, creator..." value="'+esc(st.q||'')+'" oninput="upSchedFilter(\''+portal+'\')"></div>'+
         '<select id="usch-ch" class="usch-sel" onchange="upSchedFilter(\''+portal+'\')"><option value="">All channels</option>'+chans.map(function(c){ return '<option value="'+esc(c)+'"'+(st.ch===c?' selected':'')+'>'+esc(c)+'</option>'; }).join('')+'</select>'+
@@ -39139,7 +39360,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       '</div>';
       body.innerHTML='<div class="p-sec" style="margin-bottom:6px">'+ic('calendar')+' Upload Schedule</div>'+bar+'<div id="usch-wrap"></div>';
       _upSchedApply(portal);
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(current()) body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   }
 
   function esc(s){ return String(s==null?'':s).replace(/[&<>"]/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c];}); }
@@ -39350,7 +39571,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   }
   window._reviewAlertPopup=function(portal){
     var d=P[portal]; if(!d) return;
+    const owner=document.getElementById(portal+'-body'), dashboard=pmDashboardSeq;
     api(d.api+'/review-alerts').then(function(r){
+      if(portal==='production' && (!pmActive() || !owner?.isConnected || dashboard!==pmDashboardSeq || _stale(portal,'dashboard'))) return;
       var list=(r&&r.alerts)||[]; if(!list.length) return;
       var t=null; for(var i=0;i<list.length;i++){ if(!window._revAlertSeen[portal+':'+list[i].id]){ t=list[i]; break; } }
       if(!t) return;
@@ -40480,7 +40703,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var _emptyMsg=(comments&&comments.length)?'No messages in this view yet.':'No messages yet.';
     var nearBottom=(th.scrollHeight-th.scrollTop-th.clientHeight)<70;
     var typing=presence&&presence.typing;
-    if(ROLE==='admin'){
+    if(ROLE==='admin' || ROLE==='production_manager'){
       // Polls with identical messages must not reset selection, media or scroll.
       const signature=JSON.stringify([_fc,mineRole,!!typing,_emptyMsg]);
       if(th._adminChatSignature===signature){ _chatPresenceBar(presence); return; }
@@ -40500,7 +40723,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     window._chatRefetch=refetchFn;
     if(window._chatPollTimer){ clearInterval(window._chatPollTimer); }
     window._chatPollTimer=setInterval(function(){
-      if(ROLE==='admin'){
+      if(ROLE==='admin' || ROLE==='production_manager'){
         const thread=document.getElementById('chat-thread')||document.getElementById('chat-scroll');
         if(document.hidden || (thread && !thread.getClientRects().length)) return;
       }
@@ -41023,8 +41246,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function renderDashboard(portal,body){
     var d=P[portal];
     if(!window._prodSilent) body.innerHTML=_pSkelGrid(8);
-    return api(d.api+'/dashboard').then(function(r){
-      if(_stale(portal,'dashboard')) return;
+    const pm=portal==='production', seq=pm?++pmDashboardSeq:0;
+    const current=()=>!pm || (seq===pmDashboardSeq && body.isConnected && pmActive() && !_stale(portal,'dashboard'));
+    return api(d.api+'/dashboard'+(pm?'?compact=1':'')).then(function(r){
+      if(_stale(portal,'dashboard') || !current()) return;
+      if(pm){ ++pmBadgeSeq; pmPaintBadges(r.kpis||{}); }
       var hi=document.getElementById(portal+'-hi'); if(hi&&r.greeting_name) hi.textContent=_greet()+', '+r.greeting_name;
       var kpis=r.kpis||{}; var html='';
       if(portal==='youtuber'){ window._ytApprovalReq=!!r.approval_required;
@@ -41101,26 +41327,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       }
       body.innerHTML=(html||'<div class="p-empty">No data yet.</div>')+(portal==='production'?'<div id="production-queues"></div>':'')+'<div id="'+portal+'-work"></div>';
       if(portal!=='production') _loadWork(portal);   // production dashboard pe "Needs Your Attention" nahi — sab sidebar sections me
-      if(portal==='production'){ try{ _loadQueues(); }catch(e){} try{ _ytpStartPoll(); }catch(e){} try{ _reviewAlertPopup('production'); }catch(e){} }
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load dashboard. '+esc(e&&e.message||'')+'</div>'; });
+      if(pm){ _loadQueues(); _reviewAlertPopup('production'); }
+    }).catch(function(e){ if(!current()) return; body.innerHTML='<div class="p-empty">Could not load dashboard. '+esc(e&&e.message||'')+'</div>'; });
   }
-  // Keep the pending-YT banner live: a video crossing its upload time appears without a manual
-  // reload; a posted link disappears. Auto-stops when the dashboard leaves the DOM.
-  function _ytpStartPoll(){
-    if(window._ytpPoll){ clearInterval(window._ytpPoll); window._ytpPoll=null; }
-    window._ytpPoll=setInterval(function(){
-      if(!document.getElementById('ytpend-wrap')){ clearInterval(window._ytpPoll); window._ytpPoll=null; return; }
-      if(document.getElementById('prod-modal')) return;   // don't churn while a modal is open
-      api(P.production.api+'/dashboard').then(function(r){
-        if(!document.getElementById('ytpend-wrap')) return;
-        var newList=(r&&r.pending_yt)||[];
-        var curId=((window._ytpList||[])[window._ytpIdx||0]||{}).id, ni=0;
-        for(var k=0;k<newList.length;k++){ if(newList[k].id===curId){ ni=k; break; } }
-        window._ytpList=newList; window._ytpIdx=ni; _ytpRerender();
-      }).catch(function(){});
-    },60000);
-  }
-
+  // The pending banner changes on dashboard load, explicit refresh and successful posts.
   // ===== Pending YouTube-link banner (blinks until the PM posts the link) =====
   function _ytpInjectCss(){
     if(document.getElementById('ytp-css')) return;
@@ -41251,9 +41461,13 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   };
 
   // --- PM header live pill ---
-  function _setProdLivePill(n){ var b=document.getElementById('prod-live-n'); if(b) b.textContent=(n||0); }
+  function _setProdLivePill(n){ var b=document.getElementById('prod-live-n'); if(b && b.textContent!==String(n||0)) b.textContent=(n||0); }
   function _prodLivePoll(){
-    api(P.production.api+'/live-team').then(function(r){ _setProdLivePill((r&&r.counts&&r.counts.total)||0); }).catch(function(){});
+    if(!pmActive() || document.hidden) return;
+    const seq=++pmLiveSeq;
+    return api(P.production.api+'/live-team?badge=1').then(r=>{
+      if(seq===pmLiveSeq && pmActive()) _setProdLivePill(r?.counts?.total||0);
+    }).catch(()=>{});
   }
   // --- PM portal: Live Users page (dedicated section, like admin's Live Users) ---
   function _pmLiveCss(){
@@ -41281,20 +41495,20 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function renderPmLiveTeamPage(portal,body){
     _pmLiveCss();
     if(!body.querySelector('#plt-page')){
-      body.innerHTML='<div id="plt-page"><div class="sm-head" style="border:none;padding:0 2px 14px"><div><h2 style="margin:0">Live Users</h2><p style="color:var(--muted);font-size:.85rem;margin:3px 0 0">Your production team — who is online, what they are doing, right now.</p></div><span class="pager-info" style="color:var(--muted);font-size:.74rem">Auto-refreshes every 20s</span></div><div id="plt-tiles"></div><div id="plt-list"></div></div>';
+      body.innerHTML='<div id="plt-page"><div class="sm-head" style="border:none;padding:0 2px 14px"><div><h2 style="margin:0">Live Users</h2><p style="color:var(--muted);font-size:.85rem;margin:3px 0 0">Production team members active in the last three minutes.</p></div><span class="pager-info" style="color:var(--muted);font-size:.74rem"><span id="plt-updated">Loading…</span> <button class="p-btn" onclick="pmRefreshSection()">Refresh</button></span></div><div id="plt-tiles"></div><div id="plt-list"></div></div>';
     }
-    _pmLivePaint();
-    try{ if(window._pltInt) clearInterval(window._pltInt); window._pltInt=setInterval(function(){
-      var pg=(window._prodCurPage||{}).production;
-      var vis=document.getElementById('production-app'); vis=vis&&vis.classList.contains('active');
-      if(pg==='liveteam' && vis && !document.hidden && document.getElementById('plt-page')) _pmLivePaint();
-    },20000); }catch(e){}
+    return _pmLivePaint(body);
   }
-  function _pmLivePaint(){
-    var tbox=document.getElementById('plt-tiles'), lbox=document.getElementById('plt-list');
-    if(!tbox||!lbox) return;
-    api(P.production.api+'/live-team').then(function(r){
-      if(!document.getElementById('plt-page')) return;
+  function _pmLivePaint(body){
+    const root=body.querySelector('#plt-page'), epoch=_sessionEpoch;
+    const seq=root._seq=(root._seq||0)+1;
+    const current=()=>root.isConnected && seq===root._seq && epoch===_sessionEpoch && !_stale('production','liveteam');
+    const tbox=root.querySelector('#plt-tiles'), lbox=root.querySelector('#plt-list'), label=root.querySelector('#plt-updated');
+    return api(P.production.api+'/live-team').then(function(r){
+      if(!current()) return;
+      label.textContent='Updated '+new Date().toLocaleTimeString();
+      const key=JSON.stringify(r);
+      if(root._key===key) return;
       var lc=(r&&r.counts)||{}; var lp=(r&&r.people)||[];
       var role={editor:['Editor','#7c3aed'],graphics:['Graphics','#c2410c'],youtuber:['YouTuber','#be123c'],production_manager:['Manager','#0369a1']};
       function tile(lbl,n,col){ return '<div class="plt-tile"><div class="plt-n" style="color:'+col+'">'+(n||0)+'</div><div class="plt-l">'+lbl+'</div></div>'; }
@@ -41303,21 +41517,34 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         return '<div class="plt-row"><span class="plt-av" style="background:'+rb[1]+'">'+esc(ini)+'</span><div class="plt-who"><div class="plt-nm">'+esc(p.name||'')+' <span class="plt-badge" style="background:'+rb[1]+'1a;color:'+rb[1]+'">'+rb[0]+'</span></div><div class="plt-meta">'+esc(p.code||'')+'</div></div><div class="plt-r"><span class="plt-page">'+esc(p.page||'')+'</span><span class="plt-dur">'+(p.duration_min||0)+'m</span></div></div>';
       }).join(''):'<div class="plt-empty">No production team online right now.</div>';
       lbox.innerHTML='<div class="plt-wrap">'+rows+'</div>';
+      root._key=key;
       try{ _setProdLivePill(lc.total||0); }catch(e){}
-    }).catch(function(){ if(lbox) lbox.innerHTML='<div class="plt-empty">Could not load live users.</div>'; });
+    }).catch(function(){
+      if(!current()) return;
+      label.textContent=root._key?'Refresh failed · previous snapshot':'Load failed';
+      if(!root._key) lbox.innerHTML='<div class="plt-empty">Could not load live users.</div>';
+    });
   }
   // --- dashboard "current work" cards with a primary action on the card ---
   function _workTitle(portal){ return portal==='production'?'Needs Your Attention':'Your Current Work'; }
   function _loadQueues(){
-    var box=document.getElementById('production-queues'); if(!box) return;
-    Promise.all([
-      api(P.production.api+'/queues').catch(function(){return {};}),
-      api(P.production.api+'/deadline-requests').catch(function(){return {};})
-    ]).then(function(res){
-      var r=res[0]||{}, dr=res[1]||{};
-      window._pqCache={props:(r.proposals||[]), dreqs:(dr.requests||[])};
-      _renderQueues();
-    }).catch(function(){ box.innerHTML=''; });
+    const box=document.getElementById('production-queues'); if(!box) return;
+    const seq=++pmQueueSeq;
+    const cache=window._pqCache={props:[],dreqs:[],pending:2,errors:[]};
+    _renderQueues();
+    async function read(url,field,key,label){
+      try{
+        const data=await api(P.production.api+url);
+        if(!Array.isArray(data?.[field])) throw new Error('Missing list');
+        cache[key]=data[field];
+      }catch(e){ cache.errors.push(label); }
+      finally{
+        --cache.pending;
+        if(box.isConnected && pmActive() && seq===pmQueueSeq && window._pqCache===cache) _renderQueues();
+      }
+    }
+    return Promise.all([read('/queues?compact=1','proposals','props','proposals'),
+                        read('/deadline-requests?compact=1','requests','dreqs','deadline requests')]);
   }
   window._pqSetFilter=function(k){ window._pqFilter=(window._pqFilter===k?'':k); _renderQueues(); };
   function _dreqCardHtml(t){
@@ -41354,7 +41581,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var box=document.getElementById('production-queues'); if(!box) return;
     var c=window._pqCache||{props:[],dreqs:[]}; var props=c.props||[], dreqs=c.dreqs||[];
     var f=window._pqFilter||'';
-    if((f==='dreq'&&!dreqs.length)||(f==='prop'&&!props.length)){ f=''; window._pqFilter=''; }  // auto-clear when the filtered list empties
+    if(!c.pending && ((f==='dreq'&&!dreqs.length)||(f==='prop'&&!props.length))){ f=''; window._pqFilter=''; }  // auto-clear when the filtered list empties
     var html='';
     if(f){ html+='<div class="pq-clear" onclick="_pqSetFilter(\''+f+'\')">'+ic('check')+' Showing '+(f==='dreq'?'deadline requests':'proposals')+' only \u00b7 Show all</div>'; }
     if(dreqs.length && f!=='prop'){
@@ -41382,6 +41609,8 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           '<button class="btn btn-ghost btn-sm" onclick="event.stopPropagation();prodDeclineProposal('+t.id+')">Decline</button></div></div></div>';
       }).join('')+'</div>';
     }
+    if(c.pending) html+='<div class="p-load" role="status">Loading pending requests…</div>';
+    if(c.errors?.length) html+='<div role="alert" class="p-empty">Could not load '+esc(c.errors.join(', '))+'. <button class="p-btn" onclick="pmRefreshSection()">Retry</button></div>';
     box.innerHTML=html;
   }
   window.prodDeadlineDecision=function(id,decision){
@@ -41659,8 +41888,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _ytId(url){ if(!url) return ''; var m=String(url).match(/(?:v=|\/embed\/|youtu\.be\/|\/shorts\/)([A-Za-z0-9_-]{6,})/); return m?m[1]:''; }
   function renderViews(portal,body){
     if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading views...</div>';
+    var current=_pmReportOwner(body,'views');
     return api(P.production.api+'/views').then(function(r){
-      if(_stale(portal,'views')) return;
+      if(!current()) return;
       var comp=(r.by_creator||[]).map(function(c){ var col=c.is_collab||/collab/i.test(c.name||''); return {name:c.name,views:c.views,videos:c.videos,share:c.share,creator_type:c.creator_type,is_collab:col,collab_names:c.collab_names||[]}; });
       var kpis=[['Total Views',_num(r.total_views)],['Videos Uploaded',r.uploaded||0],['Pending Upload',r.pending_upload||0],['Highest Viewed',r.highest?_num(r.highest.views):'0']];
       var html='<div class="p-toolbar" style="display:flex;justify-content:flex-end;margin-bottom:12px"><button class="p-btn p-btn-primary" id="pv-refresh" onclick="prodRefreshViews()">Refresh live views</button></div>';
@@ -41672,17 +41902,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       // every video with thumbnails
       var vs=r.videos||[];
       html+='<div class="vv-panel" style="margin-top:16px"><div class="vv-panel-h">Every Video</div><div style="max-height:420px;overflow-y:auto">';
-      html+=vs.length?vs.map(function(v){
+      function videoRow(v){
         var yid=_ytId(v.youtube_url); var thumb=yid?('https://img.youtube.com/vi/'+yid+'/mqdefault.jpg'):'';
         var meta=[esc(v.creator||'')]; if(v.video_type) meta.push(esc(v.video_type)); if(v.published_at) meta.push(esc(v.published_at));
-        return '<div class="vv-vrow"'+(v.youtube_url?' style="cursor:pointer" onclick="window.open(\''+esc(v.youtube_url)+'\',\'_blank\')"':'')+'>'+
+        return '<div class="vv-vrow"'+(v.youtube_url?' style="cursor:pointer" data-url="'+esc(v.youtube_url)+'" onclick="window.open(this.dataset.url, &quot;_blank&quot;, &quot;noopener&quot;)"':'')+'>'+
           (thumb?'<img class="vv-vthumb" src="'+thumb+'" alt="" loading="lazy">':'<div class="vv-vthumb"></div>')+
           '<div style="flex:1;min-width:0"><div class="vv-vtitle">'+esc(v.title||'Untitled')+'</div><div class="vv-vmeta">'+meta.join(' \u00b7 ')+'</div></div>'+
           '<div style="text-align:right"><div class="vv-vviews">'+_num(v.views)+'</div>'+(v.youtube_url?'<div class="pw-vlink" style="border:0;padding:0;color:#a9791f">Open</div>':'')+'</div></div>';
-      }).join(''):'<div class="p-empty">No uploaded videos yet.</div>';
-      html+='</div></div>';
+      }
+      html+='<div class="pm-videos">'+(vs.length?'':'<div class="p-empty">No uploaded videos yet.</div>')+'</div></div></div>';
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load views. '+esc(e&&e.message||'')+'</div>'; });
+      _pmReportRows(body.querySelector('.pm-videos'),vs,videoRow);
+    }).catch(function(e){ if(current()) body.innerHTML='<div class="p-empty">Could not load views. '+esc(e&&e.message||'')+'</div>'; });
   }
 
   // --- youtuber realtime views (own videos only) ---
@@ -42604,7 +42835,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   };
   var _PMT_ROLES=[['production_manager','Production Managers','Production Manager'],['editor','Editors','Editor'],['graphics','Graphics Team','Graphics Member'],['youtuber','YouTubers','YouTuber']];
   function _pmtMeta(k){ for(var i=0;i<_PMT_ROLES.length;i++) if(_PMT_ROLES[i][0]===k) return _PMT_ROLES[i]; return [k,k,k]; }
-  function _pmtStat(role,pid){ var s=window._pmtStats||{}; var arr=(role==='editor')?s.editors:(role==='graphics')?s.graphics:(role==='youtuber')?s.youtubers:null; if(!arr) return null; for(var i=0;i<arr.length;i++){ if(arr[i].id===pid) return arr[i]; } return null; }
+  function _pmtStat(role,pid){ return window._pmtStats && window._pmtStats.get(role+'-'+pid); }
   function _pmtCss(){
     if(document.getElementById('pmt-css')) return;
     var s=document.createElement('style'); s.id='pmt-css';
@@ -42638,15 +42869,37 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   }
   function renderPmTeam(portal,body){
     if(!window._pmtTab) window._pmtTab='editor';
-    body.innerHTML='<div class="p-load">Loading production team...</div>';
-    return Promise.all([
-      api(P.production.api+'/team-users').catch(function(){return [];}),
-      api(P.production.api+'/team').catch(function(){return {};})
-    ]).then(function(res){
-      window._pmtUsers=Array.isArray(res[0])?res[0]:[];
-      window._pmtStats=res[1]||{};
+    const epoch=_sessionEpoch, seq=body._pmtSeq=(body._pmtSeq||0)+1;
+    const current=()=>body.isConnected && epoch===_sessionEpoch && seq===body._pmtSeq && !_stale(portal,'prodteam');
+    if(body._pmtObserver) body._pmtObserver.disconnect();
+    if(window._pmtEpoch!==epoch){
+      window._pmtEpoch=epoch; window._pmtPhoto={}; window._pmtUsers=[];
+    }
+    if(!body.querySelector('.pmt-tabs')) body.innerHTML='<div class="p-load">Loading production team...</div>';
+    const roster=api(P.production.api+'/team-users');
+    const workload=api(P.production.api+'/team?pm_compact=true').catch(()=>null);
+    return roster.then(function(users){
+      if(!current()) return;
+      if(!Array.isArray(users)) throw Error('Invalid team response');
+      window._pmtUsers=users;
+      window._pmtStats=null;
       _pmtRender(body);
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load production team. '+esc((e&&e.message)||'')+'</div>'; });
+      workload.then(function(data){
+        if(!current()) return;
+        const index=window._pmtStats=new Map();
+        if(!data) index.failed=true;
+        else for(const [kind,rows] of [['editor',data.editors],['graphics',data.graphics],['youtuber',data.youtubers]]){
+          for(const row of rows||[]) index.set(kind+'-'+row.id,row);
+        }
+        const byId=new Map(users.map(u=>[String(u.id),u]));
+        body.querySelectorAll('[data-pmt-user]').forEach(box=>{
+          const u=byId.get(box.dataset.pmtUser);
+          if(u) box.innerHTML=_pmtStatsHtml(u);
+        });
+      });
+    }).catch(function(e){
+      if(current()) body.innerHTML='<div class="p-empty">Could not load production team. '+esc((e&&e.message)||'')+' <button class="p-btn" onclick="pmRefreshSection()">Retry</button></div>';
+    });
   }
   function _pmtRender(body){
     _pmtCss();
@@ -42658,10 +42911,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var head='<div class="pmt-tabs">'+tabs+'</div><div class="pmt-head"><div class="pmt-hint">'+hint+'</div><button class="pmt-add" onclick="pmtAdd(\''+tab+'\')">Add '+esc(meta[2])+'</button></div>';
     var grid=mine.length?'<div class="pmt-grid">'+mine.map(_pmtCard).join('')+'</div>':'<div class="p-empty">None yet. Use "Add '+esc(meta[2])+'" to create one.</div>';
     body.innerHTML=head+grid;
-    _pmtAvatars();
+    _pmtAvatars(body);
   }
-  function _pmtCard(u){
-    var active=u.is_active!==false;
+  function _pmtStatsHtml(u){
+    if(!window._pmtStats) return '<small>Loading workload…</small>';
+    if(window._pmtStats.failed) return '<small>Workload unavailable. Use Refresh to retry.</small>';
     var st=_pmtStat(u.role,u.profile_id);
     var stats='';
     if(u.role==='editor'||u.role==='graphics'){
@@ -42675,8 +42929,14 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<div class="pmt-stat"><div class="n">'+(st?st.in_production||0:0)+'</div><div class="l">In Production</div></div>'+
         '<div class="pmt-stat"><div class="n">'+(st?st.published||0:0)+'</div><div class="l">Published</div></div></div>';
     }
+    return stats;
+  }
+  function _pmtCard(u){
+    var active=u.is_active!==false;
+    const stats=u.role==='production_manager'?'':'<div data-pmt-user="'+u.id+'">'+_pmtStatsHtml(u)+'</div>';
     var pill=(u.role==='youtuber')?'<span class="pmt-pill">Approval '+(u.approval_required?'ON':'OFF')+'</span>':'';
     var apprBtn=(u.role==='youtuber')?'<button class="pmt-btn" onclick="pmtApproval('+u.id+','+(u.approval_required?'false':'true')+')">Approval '+(u.approval_required?'OFF':'ON')+'</button>':'';
+    const managed=String(u.compensation_type||'').toUpperCase()==='PROJECT_BASED';
     var key=u.role+'-'+u.profile_id;
     var ini=(String(u.name||'').trim().split(/\s+/).slice(0,2).map(function(p){return p[0]||'';}).join('')||'?').toUpperCase();
     return '<div class="pmt-card">'+
@@ -42684,24 +42944,59 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       '<span class="pmt-badge '+(active?'on':'off')+'">'+(active?'ACTIVE':'DEACTIVATED')+'</span>'+pill+
       stats+
       '<div class="pmt-acts">'+
+        (managed?'<span class="pmt-pill">Managed by Admin</span>':
         '<button class="pmt-btn" onclick="pmtReset('+u.id+')">Reset Password</button>'+
         (u.password?'<button class="pmt-btn" onclick="pmtShow('+u.id+')">Show Password</button>':'')+
         apprBtn+
         '<button class="pmt-btn" onclick="pmtToggle('+u.id+','+(active?'false':'true')+')">'+(active?'Deactivate':'Activate')+'</button>'+
-        '<button class="pmt-btn del" onclick="pmtDelete('+u.id+',\''+esc(u.name||'').replace(/["\x27\\]/g,'')+'\')">Delete</button>'+
+        '<button class="pmt-btn del" onclick="pmtDelete('+u.id+',\''+esc(u.name||'').replace(/["\x27\\]/g,'')+'\')">Delete</button>')+
       '</div></div>';
   }
-  function _pmtAvatars(){
-    var tab=window._pmtTab||'editor'; var users=(window._pmtUsers||[]).filter(function(u){return u.role===tab;});
-    window._pmtPhoto=window._pmtPhoto||{};
-    users.forEach(function(u){ var key=u.role+'-'+u.profile_id; var el=document.getElementById('pmtav-'+key); if(!el) return;
-      var c=window._pmtPhoto[key];
-      if(c!==undefined){ if(c){ el.style.backgroundImage='url('+c+')'; el.textContent=''; } return; }
-      api(P.production.api+'/member-photo?role='+encodeURIComponent(u.role)+'&profile_id='+u.profile_id).then(function(r){ var p=(r&&r.photo)||''; window._pmtPhoto[key]=p; var e2=document.getElementById('pmtav-'+key); if(e2&&p){ e2.style.backgroundImage='url('+p+')'; e2.textContent=''; } }).catch(function(){ window._pmtPhoto[key]=''; });
-    });
+  function _pmtAvatars(body){
+    if(body._pmtObserver) body._pmtObserver.disconnect();
+    const epoch=_sessionEpoch, cache=window._pmtPhoto||{}, pending=[];
+    const current=node=>epoch===_sessionEpoch && node.isConnected && !_stale('production','prodteam');
+    let busy=0;
+    function apply(node,photo){
+      if(current(node)&&photo){node.style.backgroundImage='url('+photo+')'; node.textContent='';}
+    }
+    function drain(){
+      while(busy<3 && pending.length){
+        const node=pending.shift();
+        if(!current(node)) continue;
+        const key=node.id.slice(6), split=key.lastIndexOf('-');
+        if(split<0 || !Number(key.slice(split+1))) continue;
+        if(Object.prototype.hasOwnProperty.call(cache,key)){ apply(node,cache[key]); continue; }
+        busy++;
+        api(P.production.api+'/member-photo?role='+encodeURIComponent(key.slice(0,split))+'&profile_id='+key.slice(split+1))
+          .then(r=>{
+            if(epoch!==_sessionEpoch) return;
+            const photo=r&&r.photo||'';
+            cache[key]=photo;
+            apply(node,photo);
+          }).catch(()=>{}).finally(()=>{busy--;drain();});
+      }
+    }
+    const nodes=body.querySelectorAll('.pmt-av[id^="pmtav-"]');
+    if(!window.IntersectionObserver){ pending.push(...nodes);drain();return; }
+    const observer=body._pmtObserver=new IntersectionObserver(entries=>{
+      for(const entry of entries) if(entry.isIntersecting){
+        observer.unobserve(entry.target); pending.push(entry.target);
+      }
+      drain();
+    },{rootMargin:'100px'});
+    nodes.forEach(node=>observer.observe(node));
   }
-  window.pmtTab=function(role){ window._pmtTab=role; var body=document.getElementById('production-body'); if(body) _pmtRender(body); };
-  function _pmtReload(){ var body=document.getElementById('production-body'); if(body) renderPmTeam('production',body); }
+  window.pmtTab=function(role){
+    if(_stale('production','prodteam') || window._pmtEpoch!==_sessionEpoch) return;
+    window._pmtTab=role;
+    const body=document.getElementById('production-body');
+    if(body) _pmtRender(body);
+  };
+  function _pmtReload(){
+    const body=document.getElementById('production-body');
+    if(body && !_stale('production','prodteam') && window._pmtEpoch===_sessionEpoch) return renderPmTeam('production',body);
+  }
   window.pmtReset=function(id){ var uu=(window._pmtUsers||[]).filter(function(x){return x.id===id;})[0]||{}; api(P.production.api+'/team-users/'+id+'/reset-password','POST',{}).then(function(r){ _pmtCred('Password Reset',r,(uu.name||r.name||''),(uu.role||'')); }).catch(function(e){ toast((e&&e.message)||'Failed',true); }); };
   window.pmtShow=function(id){ var u=(window._pmtUsers||[]).filter(function(x){return x.id===id;})[0]; if(!u){ toast('Not found',true); return; } if(!u.password){ toast('Is member ka password available nahi (Admin-managed).',true); return; } _pmtCred('Login Credentials',{user_id:u.user_id,password:u.password},(u.name||''),(u.role||'')); };
   window.pmtApproval=function(id,val){ api(P.production.api+'/team-users/'+id,'PATCH',{approval_required:(val===true||val==='true')}).then(function(){ toast('Approval mode updated'); _pmtReload(); }).catch(function(e){ toast((e&&e.message)||'Failed',true); }); };
@@ -43517,18 +43812,33 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function renderCreators(portal,body){
     if(!window._crTab) window._crTab='teachers';
     if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading creator performance...</div>';
+    var current=_pmReportOwner(body,'creators');
     return api(P.production.api+'/creators').then(function(r){
-      if(_stale(portal,'creators')) return;
+      if(!current()) return;
       window._crData=r; _renderCreators();
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(current()) body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   }
   window.crTab=function(t){ window._crTab=t; _renderCreators(); };
   window.crDrill=function(tid,cat,name){
     var catLbl={completed:'Completed',pending:'Pending',overdue:'Delayed'}[cat]||cat;
-    api(P.production.api+'/creator-videos?teacher_id='+tid+'&cat='+encodeURIComponent(cat)).then(function(r){
+    var old=document.getElementById('prod-modal'); if(old) old.remove();
+    var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
+    dr.innerHTML='<div class="p-modal" style="max-width:620px"><div class="pd-head"><div class="h-title">'+esc(name||'Videos')+' — '+esc(catLbl)+' <span></span></div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
+      '<div class="p-modal-body" style="max-height:62vh;overflow-y:auto"><div class="p-load">Loading videos…</div></div>'+
+      '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Close</button></div></div></div>';
+    dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
+    document.body.appendChild(dr);
+    var owner=document.getElementById('production-body'), box=dr.querySelector('.p-modal-body');
+    function current(){
+      if(!dr.isConnected) return false;
+      if(!owner.isConnected || _stale('production','creators')){ dr.remove(); return false; }
+      return true;
+    }
+    return api(P.production.api+'/creator-videos?teacher_id='+tid+'&cat='+encodeURIComponent(cat)).then(function(r){
+      if(!current()) return;
       var vs=(r&&r.videos)||[];
       var stCol={completed:'#16a34a',pending:'#d97706',overdue:'#dc2626'};
-      var rows=vs.length?vs.map(function(v){
+      function videoRow(v){
         var sc=stCol[v.state]||'#8a7d5c';
         return '<div style="display:flex;align-items:center;gap:12px;padding:11px 4px;border-bottom:1px solid var(--border)">'+
           '<span style="width:8px;height:8px;border-radius:50%;background:'+sc+';flex:0 0 8px"></span>'+
@@ -43537,15 +43847,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           (v.on_youtube?('<div style="font-size:.82rem;font-weight:700;white-space:nowrap">'+_num(v.views)+' <span style="font-weight:400;color:var(--muted);font-size:.72rem">views</span></div>'):('<div style="font-size:.72rem;color:var(--muted);white-space:nowrap;font-style:italic">Not on YouTube yet</div>'))+
           (v.youtube_url?'<a class="pj-btn pj-primary" style="flex:0 0 auto" href="'+esc(v.youtube_url)+'" target="_blank" rel="noopener">'+ic('play')+' Open</a>':'')+
         '</div>';
-      }).join(''):'<div style="color:var(--muted);padding:26px;text-align:center">No videos in this category.</div>';
-      var old=document.getElementById('prod-modal'); if(old) old.remove();
-      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-      dr.innerHTML='<div class="p-modal" style="max-width:620px"><div class="pd-head"><div class="h-title">'+esc(name||'Videos')+' \u2014 '+catLbl+' ('+vs.length+')</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-        '<div class="p-modal-body" style="max-height:62vh;overflow-y:auto">'+rows+'</div>'+
-        '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Close</button></div></div></div>';
-      dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-      document.body.appendChild(dr);
-    }).catch(function(e){ toast((e&&e.message)||'Could not load videos',true); });
+      }
+      dr.querySelector('.h-title span').textContent='('+vs.length+')';
+      box.innerHTML=vs.length?'':'<div class="p-empty">No videos in this category.</div>';
+      _pmReportRows(box,vs,videoRow);
+    }).catch(function(e){ if(current()) box.textContent=(e&&e.message)||'Could not load videos'; });
   };
   function _renderCreators(){
     var body=document.getElementById('production-body'); if(!body) return;
@@ -43592,10 +43898,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '</div>'+
       '</div>';
     }
-    var cards=collabList.map(function(c){ return _crCard(c,-1); }).join('')+
-              list.map(function(c,idx){ return _crCard(c,idx); }).join('');
-    html+='<div class="crp-grid">'+cards+'</div>';
-    body.innerHTML=html;
+    body.innerHTML=html+'<div class="crp-grid"></div>';
+    _pmReportRows(body.querySelector('.crp-grid'),collabList.concat(list),function(c,i){
+      return _crCard(c,i<collabList.length?-1:i-collabList.length);
+    },30);
   }
 
   // --- generic task/video list ---
@@ -44148,23 +44454,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     graphics:[['','All'],['new','New'],['in_progress','In Progress'],['changes','Changes']]
   };
   function _flt(portal){ return (window._prodFilter=window._prodFilter||{})[portal]=(window._prodFilter[portal]||{}); }
-  // Date-wise master filter -> production portal (Tasks list, Production Board, Thumbnail Board).
-  // Pehle sirf _prodAutoRefresh() call hota tha jo CACHE bust + nav badges hi karta tha, view ko
-  // dobara render NAHI karta tha. Is wajah se "Today"/"Yesterday"/koi bhi date chunne par board
-  // turant filter nahi hota tha — sirf tab lagta tha jab user section change karke wapas aata (jis
-  // par page dobara render hota aur saved date-state padh leta). Ab date chunte hi production portal
-  // ka CURRENT page (Board / Thumbnail Board / Tasks-Videos list) CHUPCHAAP dobara render hota hai:
-  // cache busted hone se fresh (date-filtered) data aata hai, aur silent re-render me scroll +
-  // khuli hui cards preserve rehti hain, koi skeleton flash nahi (board fetch resolve hone ke baad
-  // hi innerHTML swap karta hai). Sirf tabhi re-render jab production body actually visible ho —
-  // warna koi side-effect/mount nahi.
-  try{ window._pdfApplyFns=window._pdfApplyFns||{}; window._pdfApplyFns['prod']=function(){
-    try{ window._prodAutoRefresh(); }catch(e){}
-    try{
-      var _pb=document.getElementById('production-body');
-      if(_pb && _pb.offsetParent!==null && typeof _refresh==='function'){ _refresh('production'); }
-    }catch(e){}
-  }; }catch(e){}
+  // The date picker is an explicit filter change, not a portal-wide refresh.
+  window._pdfApplyFns=window._pdfApplyFns||{};
+  window._pdfApplyFns.prod=function(){
+    var f=_flt('production'); f._page=1;
+    return window._pmRefreshTaskArea();
+  };
   function _prodQuery(portal){
     var f=_flt(portal); var p=[];
     if(f.status) p.push('status='+encodeURIComponent(f.status));
@@ -44185,9 +44480,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(f.priority) p.push('priority='+encodeURIComponent(f.priority));
       if(f.q) p.push('q='+encodeURIComponent(f.q));
       try{ var _dq=(typeof window._pdfQS==='function')?window._pdfQS('prod'):''; if(_dq) p.push(_dq); }catch(e){}
-      // Grow the initial page to 100, then use ordinary bounded pages.
+      // Bounded server pages keep the DOM and request size stable.
       p.push('size='+(f._size||40));
-      p.push('page='+(f._size===100 && f._page ? f._page : 1));
+      p.push('page='+(f._page||1));
     }
     return p.length?('?'+p.join('&')):'';
   }
@@ -44220,7 +44515,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<button class="p-btn" onclick="prodDownloadReport()">Download Report</button>'+
         '<button class="p-btn p-btn-primary" onclick="prodNewTask()">+ New Task</button>'+
         '</div>';
-      if(!window._prodFD) _prodLoadFilterData();
+
       return html;
     }
     if(portal==='graphics'){
@@ -44408,18 +44703,46 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     try{ _gfxApplyFilters(); }catch(e){}   // turant sab cards un-hide (reload ka wait na ho)
     gfxFilterPick('');
   };
-  function _prodLoadFilterData(){
-    Promise.all([
-      api(P.production.api+'/people').catch(function(){return {};}),
-      api(P.production.api+'/channels').catch(function(){return {};}),
-      api(P.production.api+'/video-types').catch(function(){return {};})
-    ]).then(function(res){
-      window._prodFD={teachers:(res[0].teachers)||[],channels:(res[1].channels)||[],types:(res[2].types)||[],editors:(res[0].editors)||[]};
-      // re-render the filter bar area if we're on a list page
-      var bar=document.querySelector('#production-body .p-filter');
-      if(bar){ var wrap=document.createElement('div'); wrap.innerHTML=_filterBar('production'); bar.parentNode.replaceChild(wrap.firstChild,bar); }
-    }).catch(function(){});
+  // Populate only the affected selects. Replacing the entire bar here used to
+  // destroy the search input, including its caret, as soon as metadata arrived.
+  var pmFiltersRequest=0, pmFiltersLoaded=0;
+  function _prodLoadFilterData(force){
+    if(!force && window._prodFD && Date.now()-pmFiltersLoaded<60000)return;
+    var seq=++pmFiltersRequest, epoch=_sessionEpoch;
+    var fd=window._prodFD=window._prodFD||{}, errors=[];
+    var active=function(){return seq===pmFiltersRequest && epoch===_sessionEpoch;};
+    var load=async function(path,keys){
+      try{
+        var data=await api(P.production.api+'/'+path);
+        if(!active())return;
+        Object.keys(keys).forEach(function(key){
+          var name=keys[key], rows=fd[name]=data[name]||[];
+          var selector='select[onchange*="'+key+'"]';
+          var selects=document.querySelectorAll('#production-body .p-filter '+selector+',#prod-fdrawer '+selector);
+          selects.forEach(function(sel){
+            var opts=rows.map(function(t){
+              var label=t.name||'';
+              if(name==='editors')label+=' · '+(t.done??t.total??0)+' edits';
+              return new Option(label,t.id);
+            });
+            sel.replaceChildren(sel.options[0],...opts);
+            sel.value=_flt('production')[key]||'';
+          });
+        });
+        var chips=document.getElementById('production-active');
+        if(chips)chips.innerHTML=_activeChips('production');
+      }catch(e){
+        if(active())errors.push(path);
+      }
+      if(!active())return;
+      var out=document.getElementById('pm-filter-errors');
+      if(out)out.innerHTML=errors.length?'Unavailable filters · '+esc(errors.join(', '))+' <button class="p-btn" onclick="window.pmRetryFilters()">Retry</button>':'';
+    };
+    return Promise.all([load('people',{teacher_id:'teachers',editor_id:'editors'}),load('channels',{channel_id:'channels'}),load('video-types',{video_type_id:'types'})]).then(function(){
+      if(active())pmFiltersLoaded=errors.length?0:Date.now();
+    });
   }
+  window.pmRetryFilters=function(){return _prodLoadFilterData(true);};
   window.prodFilterDrawer=function(){
     var f=_flt('production'); var fd=window._prodFD||{};
     var teachers=(fd.teachers||[]), channels=(fd.channels||[]), types=(fd.types||[]), editors=(fd.editors||[]);
@@ -44447,26 +44770,85 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     setTimeout(function(){ dr.classList.add('open'); },10);
   };
   window.prodCloseDrawer=function(){ var dr=document.getElementById('prod-fdrawer'); if(dr){ dr.classList.remove('open'); setTimeout(function(){ dr.remove(); },240); } };
-  window.prodClearFilters=function(){ var f=_flt('production'); f._locked=false; ['q','teacher_id','editor_id','channel','channel_id','video_type','video_type_id','thumb','status','priority','deadline','creator_type'].forEach(function(k){ delete f[k]; }); f._page=1; try{ var _ds=window._pdfGet('prod'); _ds.range='';_ds.from='';_ds.to='';_ds.field=''; }catch(e){} var body=document.getElementById('production-body'); if(body) renderList('production',body); };
+  window.prodClearFilters=function(){ return window.prodClearAll('production'); };
+  var pmViews=new Map(), pmSearchTimer=0;
+  function _pmPage(){return (window._prodCurPage||{}).production||'';}
+  window._pmLeaveTasks=function(page){
+    clearTimeout(pmSearchTimer);
+    var host=document.getElementById('production-results');
+    if(!host || !page)return;
+    var sc=_prodScrollEl('production');
+    var state={filter:{..._flt('production')},open:_collectOpenCards(host),
+      scroll:sc?sc.scrollTop:0, date:window._pdfQS?.('prod')||''};
+    pmViews.delete(page); pmViews.set(page,state);
+    if(pmViews.size>10)pmViews.delete(pmViews.keys().next().value);
+  };
+  window._pmResetTasks=function(){
+    clearTimeout(pmSearchTimer);
+    ++pmFiltersRequest; pmFiltersLoaded=0;
+    _prodSeqNext('production'); pmViews.clear();
+    window._prodFD=null; window._prodProjData=null; window._prodProjFlt={};
+    window._boardChaps={}; window._pjChapsCache={}; window._pjChapFilter={};
+    window._pjChapCache={}; window._prodTaskInfo={};
+    window._prodLastTask=null;
+    document.getElementById('prod-fdrawer')?.remove();
+    if(window._lp?.portal==='production'){window._lp=null; document.getElementById('prod-live')?.remove();}
+  };
+  window._pmRefreshTaskArea=function(refreshFilters){
+    var page=_pmPage(), body=document.getElementById('production-body');
+    if(!body)return;
+    if(page==='projects')return document.getElementById('prod-projects')?_prodLoadProjects():renderProjects('production',body);
+    if(page==='board')return renderBoard('production',body);
+    if(page==='thumbboard')return renderThumbBoard('production',body);
+    if(!['tasks','videos','urgent'].includes(page) && !page.startsWith('q:'))return;
+    if(!document.getElementById('production-results'))return renderList('production',body);
+    var pending=_prodLoadList('production',true);
+    if(refreshFilters)return Promise.all([pending,_prodLoadFilterData(true)]);
+    return pending;
+  };
   function renderList(portal,body){
-    body.innerHTML=_filterBar(portal)+'<div id="'+portal+'-active"></div><div id="'+portal+'-results">'+_pSkelRows(5)+'</div>';
-    return _prodLoadList(portal);
+    var pm=portal==='production', previous=pm&&pmViews.get(_pmPage());
+    if(pm){
+      // Isolate searches and per-page filters from other sidebar presets.
+      var f=_flt(portal);
+      if(previous){
+        window._prodFilter[portal]=f={...previous.filter};
+        if(previous.date!==(window._pdfQS?.('prod')||'')){f._page=1;previous=null;}
+      }else{
+        for(var key of ['q','teacher_id','editor_id','channel','channel_id','video_type','video_type_id','thumb'])delete f[key];
+        f._page=1; f._size=40;
+      }
+    }
+    body.innerHTML=_filterBar(portal)+(pm?'<div id="pm-filter-errors" role="status"></div>':'')+
+      '<div id="'+portal+'-active"></div><div id="'+portal+'-results">'+_pSkelRows(5)+'</div>';
+    var pending=_prodLoadList(portal,!!previous);
+    if(pm){
+      var host=document.getElementById('production-results'), seq=_prodSeqCur('production');
+      _prodLoadFilterData();
+      if(previous)pending.then(function(){
+        if(host!==document.getElementById('production-results')||seq!==_prodSeqCur('production'))return;
+        _applyOpenCards(host,previous.open);
+        var sc=_prodScrollEl('production'); if(sc && !sc.scrollTop)sc.scrollTop=previous.scroll;
+      });
+    }
+    return pending;
   }
   function renderProjects(portal,body){
     body.innerHTML='<div class="pj-head"><div><div class="pj-h-title">Projects</div><div class="pj-h-sub">One Shot \u00b7 Rapid Revision \u00b7 Projects \u2014 syllabus-connected</div></div><button class="p-btn p-btn-primary" onclick="prodNewProject()">+ Assign Project</button></div><div id="prod-projects"><div class="p-load">Loading projects...</div></div>';
-    window._prodProjData=null; _prodLoadProjects();
+    window._prodProjData=null; return _prodLoadProjects();
   }
   window.prodNewProject=function(){ prodNewTask(); setTimeout(function(){ if(window.prodAwMode) prodAwMode('project'); },60); };
   function renderAnnounce(portal,body){
-    var aud='<option value="all">All (everyone)</option><option value="teachers">All Teachers</option><option value="editors">All Editors</option><option value="graphics">All Graphics</option><option value="youtubers">All YouTubers</option><option value="individual">Individual person...</option>';
+    var aud='<option value="all">All (everyone)</option><option value="teachers">All Teachers</option><option value="editors">All Editors</option><option value="graphics">All Graphics</option><option value="youtubers">All YouTubers</option>';
+    const individual='<option value="individual">Individual person...</option>';
     body.innerHTML='<div class="an-wrap">'+
       '<div class="an-col"><div class="an-card"><div class="an-h">Send Announcement</div>'+
-        '<div class="p-field"><label>Audience</label><select class="p-select" id="an-aud" onchange="_anAudChange()">'+aud+'</select></div>'+
+        '<div class="p-field"><label>Audience</label><select class="p-select" id="an-aud" onchange="_anAudChange()">'+aud+individual+'</select></div>'+
         '<div class="p-field" id="an-person-wrap" style="display:none"><label>Choose person</label><select class="p-select" id="an-person"><option value="">Loading...</option></select></div>'+
         '<div class="p-field"><label>Title</label><input class="p-input" id="an-title" placeholder="Short title"></div>'+
         '<div class="p-field"><label>Message</label><textarea class="p-area" id="an-msg" placeholder="Your message to the team"></textarea></div>'+
         '<div class="p-field"><label>Image link (optional)</label><input class="p-input" id="an-img" placeholder="https://..."></div>'+
-        '<button class="p-btn p-btn-primary" onclick="prodSendAnnounce()">Send Announcement</button></div></div>'+
+        '<button class="p-btn p-btn-primary" id="pm-an-send" onclick="prodSendAnnounce()">Send Announcement</button></div></div>'+
       '<div class="an-col"><div class="an-card"><div class="an-h">Create Event</div>'+
         '<div class="p-field"><label>Event title</label><input class="p-input" id="ev-title" placeholder="e.g. Lakshya Batch Launch"></div>'+
         '<div class="p-field"><label>Date & time</label><input class="p-input" id="ev-at" type="datetime-local"></div>'+
@@ -44474,19 +44856,21 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<div class="p-field"><label>Description</label><textarea class="p-area" id="ev-desc" placeholder="Details shown on dashboards"></textarea></div>'+
         '<div class="p-field"><label>Image link (optional)</label><input class="p-input" id="ev-img" placeholder="https://..."></div>'+
         '<label class="an-chk"><input type="checkbox" id="ev-notify"> Also send a notification now</label>'+
-        '<button class="p-btn p-btn-primary" onclick="prodCreateEvent()">Create Event</button></div>'+
+        '<button class="p-btn p-btn-primary" id="pm-ev-save" onclick="prodCreateEvent()">Create Event</button></div>'+
         '<div class="an-card"><div class="an-h">Active Events</div><div id="an-events"><div class="p-load">Loading...</div></div></div></div>'+
       '</div>';
-    _prodLoadEvents();
+    return _prodLoadEvents();
   }
   function _prodLoadEvents(){
     var box=document.getElementById('an-events'); if(!box) return;
-    api(P.production.api+'/events').then(function(r){
+    const seq=box._seq=(box._seq||0)+1;
+    return api(P.production.api+'/events').then(function(r){
+      if(!box.isConnected || box._seq!==seq) return;
       var evs=r.events||[];
       box.innerHTML=evs.length?evs.map(function(e){
         return '<div class="an-ev"><div class="an-ev-main"><div class="an-ev-t">'+esc(e.title)+'</div><div class="an-ev-m">'+esc(e.at||'No date')+' \u00b7 '+esc(e.audience)+(e.description?' \u00b7 '+esc(e.description):'')+'</div></div><button class="p-btn pj-del" onclick="prodDeleteEvent('+e.id+')">Delete</button></div>';
       }).join(''):'<div class="p-empty">No active events.</div>';
-    }).catch(function(){ box.innerHTML='<div class="p-empty">Could not load events.</div>'; });
+    }).catch(function(){ if(box.isConnected && box._seq===seq) box.innerHTML='<div class="p-empty">Could not load events.</div>'; });
   }
   window._anAudChange=function(){
     var aud=(document.getElementById('an-aud')||{}).value||''; var w=document.getElementById('an-person-wrap');
@@ -44497,8 +44881,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         [['teachers','Teacher'],['editors','Editor'],['graphics','Graphics'],['youtubers','YouTuber']].forEach(function(gr){
           (r[gr[0]]||[]).forEach(function(p){ opts+='<option value="'+p.user_id+'">'+esc(p.name||'')+' ('+gr[1]+')</option>'; });
         });
-        sel.innerHTML=opts;
-      }).catch(function(){}); }
+        if(sel.isConnected) sel.innerHTML=opts;
+      }).catch(function(){
+        if(sel.isConnected){ sel.innerHTML='<option value="">Could not load people</option>'; toast('Could not load people. Choose Individual again to retry.', true); }
+      }); }
     } else { w.style.display='none'; }
   };
   window.prodSendAnnounce=function(){
@@ -44508,19 +44894,39 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var aud=g('an-aud'); var body={title:title,message:msg,image_url:g('an-img').trim()};
     if(aud==='individual'){ var uid=g('an-person'); if(!uid){ toast('Choose a person',true); return; } body.user_id=uid; }
     else { body.audience=aud; }
-    _pBusy(true);
-    api(P.production.api+'/announce','POST',body)
-      .then(function(r){ _pBusy(false); toast('Sent to '+(r.sent||0)+' people'); document.getElementById('an-title').value=''; document.getElementById('an-msg').value=''; document.getElementById('an-img').value=''; })
-      .catch(function(e){ _pBusy(false); toast((e&&e.message)||'Failed',true); });
+    return pmSubmitOnce('pm-an-send','/announce',body,['an-title','an-msg','an-img'],r=>'Sent to '+(r.sent||0)+' people');
   };
+  async function pmSubmitOnce(id,path,data,fields,notice){
+    const button=document.getElementById(id);
+    if(!button || button.disabled) return;
+    const capture=fields.map(key=>document.getElementById(key)).map(node=>[node,node.value]);
+    const notify=document.getElementById('ev-notify'), epoch=_sessionEpoch;
+    const text=button.textContent;
+    button.disabled=true; button.textContent='Saving…';
+    try{
+      const result=await api(P.production.api+path,'POST',data);
+      if(epoch!==_sessionEpoch || !button.isConnected) return;
+      toast(notice(result));
+      // A response must not clear a newer draft.
+      if(capture.every(([node,value])=>node.value===value)){
+        for(const [node] of capture) node.value='';
+        if(path==='/events' && notify.checked===data.notify) notify.checked=false;
+      }
+      if(path==='/events') _prodLoadEvents();
+    }catch(e){
+      if(epoch===_sessionEpoch && button.isConnected) toast(e.message||'Could not save',true);
+    }finally{
+      if(button.isConnected){button.disabled=false; button.textContent=text;}
+    }
+  }
   window.prodCreateEvent=function(){
-    var g=function(x){return (document.getElementById(x)||{}).value||'';};
-    var title=g('ev-title').trim();
+    const value=id=>document.getElementById(id)?.value||'';
+    const title=value('ev-title').trim();
     if(!title){ toast('Event title required',true); return; }
-    _pBusy(true);
-    api(P.production.api+'/events','POST',{title:title,event_at:g('ev-at'),audience:g('ev-aud'),description:g('ev-desc').trim(),image_url:g('ev-img').trim(),notify:document.getElementById('ev-notify').checked})
-      .then(function(){ _pBusy(false); toast('Event created'); ['ev-title','ev-at','ev-desc','ev-img'].forEach(function(id){var el=document.getElementById(id); if(el)el.value='';}); _prodLoadEvents(); })
-      .catch(function(e){ _pBusy(false); toast((e&&e.message)||'Failed',true); });
+    return pmSubmitOnce('pm-ev-save','/events',{
+      title,event_at:value('ev-at'),audience:value('ev-aud'),description:value('ev-desc').trim(),
+      image_url:value('ev-img').trim(),notify:document.getElementById('ev-notify').checked
+    },['ev-title','ev-at','ev-desc','ev-img'],()=> 'Event created');
   };
   window.prodDeleteEvent=function(id){ if(!confirm('Delete this event?')) return; api(P.production.api+'/events/'+id,'DELETE').then(function(){ toast('Deleted'); _prodLoadEvents(); }).catch(function(){ toast('Failed',true); }); };
   var _PJ_PAL=[['#1e4d6b','#2a6b8f'],['#1f5c3a','#2e7d4f'],['#6b2f4d','#8f3d66'],['#5a4a1e','#7a6528'],['#3a3a6b','#4f4f8f'],['#6b3a1e','#8f5228'],['#1e6b5a','#28907a'],['#5a1e4d','#7a2868'],['#4d5a1e','#687a28'],['#1e3a6b','#28528f']];
@@ -44601,11 +45007,28 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // taaki status 2 baar na dikhe)
     return '<div class="pj-stages" id="pjstg-'+(p.id||0)+'">'+pubChip+chips+'</div>';
   }
+  var PM_PROJECT_SIZE=24;
+  function _pmProjectPager(page,count,id){
+    var pages=Math.ceil(count/PM_PROJECT_SIZE);
+    if(pages<2)return '';
+    function go(n,label){return '<button class="p-btn" onclick="pmProjectPage('+n+','+(id||0)+')">'+label+'</button>';}
+    return '<div class="p-toolbar">'+(page>1?go(page-1,'Previous'):'')+
+      '<span>Page '+page+' of '+pages+' · '+count+(id?' chapters':' projects')+'</span>'+
+      (page<pages?go(page+1,'Next'):'')+'</div>';
+  }
+  window.pmProjectPage=function(page,id){
+    var host=document.getElementById(id?'pjch-'+id:'prod-projects');
+    if(!host)return;
+    if(id){host._page=page;_pjDashRender(id);}
+    else{(window._prodProjFlt=window._prodProjFlt||{})._page=page;_prodLoadProjects(null,true);}
+    if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'});
+  };
   function _prodLoadProjects(pr,fromFilter){
     var box=document.getElementById('prod-projects'); if(!box) return; _pjCss();
     var render=function(data){
       window._prodProjData=data;
-      var projs=data.projects||[]; var flt=window._prodProjFlt||{};
+      var projs=data.projects||[]; var flt=window._prodProjFlt=window._prodProjFlt||{};
+      var open=Array.from(box.querySelectorAll('.pj-chapters')).filter(function(el){return el.style.display!=='none';});
       var teachers=data.teachers||[];
       var kinds=[['','All Types'],['one_shot','One Shot'],['rapid_revision','Rapid Revision'],['project','Project']];
       var classes=[['','All Classes'],['12','Class 12'],['10','Class 10']];
@@ -44639,7 +45062,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<span class="pjf-l">STATUS</span><select class="p-select pjf-sel" onchange="prodProjFlt(\'status\',this.value)">'+_PJ_STATUS_OPTS.map(function(o){return '<option value="'+o[0]+'"'+(flt.status===o[0]?' selected':'')+'>'+o[1]+'</option>';}).join('')+'</select>'+
         (sk?'<button class="p-btn" style="font-size:.74rem;padding:5px 12px" onclick="prodProjStat(\''+sk+'\')">Clear ✕</button>':'')+
         '<span style="color:#8a7d5c;font-size:.8rem;margin-left:auto">Showing '+listShown.length+' of '+projs.length+(sk?' · filter: '+sk:'')+'</span></div>';
-      shown=listShown;
+      flt._page=Math.max(1,Math.min(flt._page||1,Math.ceil(listShown.length/PM_PROJECT_SIZE)));
+      var start=(flt._page-1)*PM_PROJECT_SIZE;
+      var pager=_pmProjectPager(flt._page,listShown.length);
+      shown=listShown.slice(start,start+PM_PROJECT_SIZE);
       var cards=shown.length?shown.map(function(p,i){
         var col=_PJ_PAL[i%_PJ_PAL.length];
         var klbl={one_shot:'ONE SHOT',rapid_revision:'RAPID REVISION',project:'PROJECT'}[p.kind]||'PROJECT';
@@ -44659,11 +45085,30 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           '<div class="pj-chapters" id="pjch-'+p.id+'" style="display:none"></div>'+
           '</div>';
       }).join(''):'<div class="p-empty">No projects match these filters. Use "+ Assign Project" above.</div>';
-      box.innerHTML=bar+stats+cards;
+      box.innerHTML=bar+stats+pager+cards+pager;
+      open.forEach(function(prev){
+        var el=document.getElementById(prev.id); if(!el)return;
+        var id=Number(el.id.slice(5));
+        el.replaceWith(prev);
+        var chev=document.getElementById('pjchev-'+id), stage=document.getElementById('pjstg-'+id);
+        if(chev)chev.style.transform='rotate(180deg)';
+        if(stage)stage.style.display='none';
+        if(fromFilter){if(window._pjChapsCache[id])_pjDashRender(id);}
+        else window._prodProjChaps(id);
+      });
     };
-    if(pr && pr.projects){ render(pr); }
-    else if(fromFilter && window._prodProjData){ render(window._prodProjData); }   // filter re-render = instant, no refetch
-    else api(P.production.api+'/projects').then(render).catch(function(){ box.innerHTML='<div class="p-empty">Could not load projects.</div>'; });  // actions = always refetch fresh
+    if(pr && pr.projects)return render(pr);
+    if(fromFilter && window._prodProjData)return render(window._prodProjData);
+    var seq=box._request=(box._request||0)+1,epoch=_sessionEpoch;
+    function active(){return epoch===_sessionEpoch && seq===box._request && box===document.getElementById('prod-projects');}
+    box.setAttribute('aria-busy','true');
+    return api(P.production.api+'/projects').then(function(data){
+      if(active())return render(data);
+    }).catch(function(){
+      if(!active())return;
+      box.querySelector('.p-load')?.remove(); box.querySelector('.pm-project-error')?.remove();
+      box.insertAdjacentHTML('afterbegin','<div class="pm-project-error" role="alert">Could not update projects. <button class="p-btn" onclick="window._pmRefreshTaskArea()">Retry</button></div>');
+    }).finally(function(){if(active())box.removeAttribute('aria-busy');});
   }
   // ============================================================================
   // PROJECT LIVE PROGRESS — premium operational command center (one endpoint).
@@ -44786,15 +45231,28 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     setTimeout(function(){ w.classList.add('open'); },10);
     _lpLoad();
     try{ clearInterval(window._lpTimer); }catch(e){}
-    window._lpTimer=setInterval(function(){ if(document.getElementById('prod-live') && !document.hidden) _lpLoad(true); },25000);
+    if(window._lp.portal!=='production')window._lpTimer=setInterval(function(){ if(document.getElementById('prod-live') && !document.hidden) _lpLoad(true); },25000);
   };
   window._lpClose=function(){ try{ clearInterval(window._lpTimer); }catch(e){} var w=document.getElementById('prod-live'); if(w){ w.classList.remove('open'); setTimeout(function(){ w.remove(); },220); } };
+  window.pmRefreshProgress=function(){
+    var ctx=window._lp;
+    if(!ctx||ctx.portal!=='production')return;
+    _apiForget(P.production.api+'/projects/'+ctx.pid+'/live-progress');
+    return _lpLoad();
+  };
   function _lpLoad(silent){
-    var pid=(window._lp||{}).pid; if(!pid) return;
-    api(P.production.api+'/projects/'+pid+'/live-progress').then(function(d){
-      if(!document.getElementById('prod-live')) return;
-      window._lp.data=d; _lpRender();
-    }).catch(function(e){ if(!silent){ var b=document.querySelector('#prod-live .lp-body'); if(b) b.innerHTML='<div class="lp-empty">Could not load live progress.</div>'; } });
+    var ctx=window._lp, host=document.getElementById('prod-live');
+    if(!ctx||!host)return;
+    var seq=ctx.seq=(ctx.seq||0)+1;
+    function active(){return ctx===window._lp && ctx.seq===seq && host===document.getElementById('prod-live');}
+    return api(P.production.api+'/projects/'+ctx.pid+'/live-progress').then(function(d){
+      if(!active())return;
+      ctx.data=d; _lpRender();
+    }).catch(function(){
+      if(!active()||silent)return;
+      if(ctx.data){toast('Could not update progress',true);return;}
+      host.querySelector('.lp-body').innerHTML='<div class="lp-empty">Could not load live progress.</div>';
+    });
   }
   function _lpRender(){
     var d=(window._lp||{}).data; if(!d) return;
@@ -44806,6 +45264,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     head.innerHTML='<div><div class="t">'+esc(pr.title||'Project')+(pr.subject?' <span style="opacity:.7;font-weight:600">· '+esc(pr.subject)+'</span>':'')+'</div>'+
       '<div class="s">'+(pr.total_chapters||0)+' chapters · '+(pr.completed||0)+' published'+((pr.overdue||0)?' · '+pr.overdue+' overdue':'')+'</div>'+
       '<span class="lp-hchip '+(pr.health||'in_production')+'">'+(phmap[pr.health]||'In Production')+'</span></div>'+
+      (window._lp.portal==='production'?'<button class="p-btn" onclick="pmRefreshProgress()">Refresh</button>':'')+
       '<button class="lp-x" onclick="_lpClose()">×</button>';
     // ring
     var pct=pr.overall_progress||0, off=(326*(1-pct/100)).toFixed(1);
@@ -44874,8 +45333,17 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _lpRenderRows(){
     var box=document.getElementById('lp-rows'); if(!box) return;
     var rows=((window._lp.data||{}).chapters||[]).filter(_lpMatch);
+    var pager='';
+    if(window._lp.portal==='production'){
+      var pages=Math.ceil(rows.length/PM_PROJECT_SIZE);
+      var page=window._lp.page=Math.max(1,Math.min(window._lp.page||1,pages));
+      function go(n,label){return '<button class="p-btn" onclick="pmProgressPage('+n+')">'+label+'</button>';}
+      if(pages>1)pager='<div class="p-toolbar">'+(page>1?go(page-1,'Previous'):'')+
+        ' Page '+page+' of '+pages+' · '+rows.length+' chapters '+(page<pages?go(page+1,'Next'):'')+'</div>';
+      rows=rows.slice((page-1)*PM_PROJECT_SIZE,page*PM_PROJECT_SIZE);
+    }
     if(!rows.length){ box.innerHTML='<div class="lp-empty">No chapters match this filter.</div>'; return; }
-    box.innerHTML=rows.map(function(r){
+    box.innerHTML=pager+rows.map(function(r){
       var hc=_LP_HEALTH[r.health]||['',''];
       var pill='<span class="pill" style="background:'+(_LP_PILLCOL[r.lifecycle]||'#8a7d5c')+'">'+esc(r.lifecycle_label||'')+'</span>';
       var meta=[]; if(r.teacher) meta.push('Teacher: '+esc(r.teacher)); if(r.editor) meta.push('Editor: '+esc(r.editor)); if(r.graphics) meta.push('Graphics: '+esc(r.graphics)); if(r.deadline) meta.push((r.health==='overdue'?'Overdue · ':'Due ')+esc(r.deadline));
@@ -44885,12 +45353,15 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<div class="pbar"><i style="width:'+(r.production_progress||0)+'%"></i></div><div class="pp">'+(r.production_progress||0)+'%</div></div>';
     }).join('');
   }
-  window._lpFilter=function(type,val){ var f=window._lp.filter||{}; if(f.type===type&&f.val===val){ window._lp.filter={type:'all',val:''}; } else { window._lp.filter={type:type,val:val}; } _lpRender(); };
-  window._lpSearchInput=function(v){ window._lp.q=v; _lpRenderRows(); };
+  window.pmProgressPage=function(n){window._lp.page=n; _lpRenderRows();};
+  window._lpFilter=function(type,val){ window._lp.page=1; var f=window._lp.filter||{}; if(f.type===type&&f.val===val){ window._lp.filter={type:'all',val:''}; } else { window._lp.filter={type:type,val:val}; } _lpRender(); };
+  window._lpSearchInput=function(v){ window._lp.page=1;window._lp.q=v; _lpRenderRows(); };
   window._lpOpenChapter=function(cid){
     // load the project's full chapters into the existing drawer cache, then open the chapter drawer
-    var pid=(window._lp||{}).pid;
+    var ctx=window._lp, pid=ctx?.pid;
+    if(!pid)return;
     api(P.production.api+'/tasks/'+pid+'/chapters').then(function(r){
+      if(ctx!==window._lp||!document.getElementById('prod-live')?.classList.contains('open'))return;
       var list=(r&&r.chapters)||[]; window._pjChapCache=window._pjChapCache||{};
       list.forEach(function(c){ window._pjChapCache[c.id]=c; });
       if(typeof window.prodOpenChapter==='function') window.prodOpenChapter(((window._lp||{}).portal||'production'),cid);
@@ -44902,16 +45373,16 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(k==='class_level'){ window._prodProjFlt.subject=''; }
     // STATUS badalte hi har project ki chapter-filter choice reset -> sab naye status ko follow karein
     if(k==='status'){ window._pjChapFilter={}; }
-    window._prodProjFlt[k]=v; _prodLoadProjects(null,true); };
+    window._prodProjFlt._page=1; window._prodProjFlt[k]=v; _prodLoadProjects(null,true); };
   window.prodProjStat=function(k){ window._prodProjFlt=window._prodProjFlt||{};
-    window._prodProjFlt.stat=(window._prodProjFlt.stat===k?'':k); _prodLoadProjects(null,true); };
+    window._prodProjFlt._page=1; window._prodProjFlt.stat=(window._prodProjFlt.stat===k?'':k); _prodLoadProjects(null,true); };
   window.prodProjExpand=function(id){
     var box=document.getElementById('pjch-'+id), chev=document.getElementById('pjchev-'+id);
     var stg=document.getElementById('pjstg-'+id); if(!box) return;
     if(box.style.display!=='none'){ box.style.display='none'; if(chev)chev.style.transform=''; if(stg)stg.style.display=''; return; }
     // open: static (non-clickable) status chips chupao -> niche sirf clickable dash-bar wala status dikhe (1 hi baar)
     box.style.display='block'; if(chev)chev.style.transform='rotate(180deg)'; if(stg)stg.style.display='none';
-    window._prodProjChaps(id);
+    if(!box.querySelector('.pj-dash-bar'))return window._prodProjChaps(id);
   };
   // ===== PROJECT DETAIL DASHBOARD (expand view) — stage counters (clickable filter) + chapter cards
   window._pjChapsCache=window._pjChapsCache||{};
@@ -44926,13 +45397,19 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _pjStageOf(ch){ try{ return _PJ_STAGE_OF[_chapLc(ch)]||'recording_pending'; }catch(e){ return 'recording_pending'; } }
   window._prodProjChaps=function(id){
     var box=document.getElementById('pjch-'+id); if(!box) return;
-    box.innerHTML='<div class="p-load" style="color:#fff">Loading chapters...</div>';
-    var _subj='', _teacher='';
-    try{ var _pd=(window._prodProjData&&window._prodProjData.projects)||[]; var _pp=_pd.filter(function(x){return x.id===id;})[0]; if(_pp){ _subj=_pp.subject||''; _teacher=_pp.creator||''; } }catch(e){}
-    api(P.production.api+'/tasks/'+id+'/chapters').then(function(r){
-      window._pjChapsCache[id]={chs:(r.chapters||[]), subject:_subj, teacher:_teacher};
+    var seq=box._request=(box._request||0)+1, epoch=_sessionEpoch;
+    function active(){return epoch===_sessionEpoch && seq===box._request && box===document.getElementById('pjch-'+id);}
+    if(!box.querySelector('.pj-dash-bar'))box.innerHTML='<div class="p-load">Loading chapters…</div>';
+    var project=(window._prodProjData?.projects||[]).find(function(t){return t.id===id;})||{};
+    return api(P.production.api+'/tasks/'+id+'/chapters').then(function(r){
+      if(!active())return;
+      window._pjChapsCache[id]={chs:r.chapters||[],subject:project.subject||'',teacher:project.creator||''};
       _pjDashRender(id);
-    }).catch(function(){ box.innerHTML='<div style="color:#fff;opacity:.8;padding:8px">Could not load chapters.</div>'; });
+    }).catch(function(){
+      if(!active())return;
+      box.querySelector('.p-load')?.remove(); box.querySelector('.pm-chapter-error')?.remove();
+      box.insertAdjacentHTML('afterbegin','<div class="pm-chapter-error" role="alert">Could not update chapters. <button class="p-btn" onclick="_prodProjChaps('+id+')">Retry</button></div>');
+    });
   };
   function _pjDashRender(id){
     var box=document.getElementById('pjch-'+id); if(!box) return;
@@ -44948,12 +45425,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       chips+='<button class="pj-dchip'+(cur===s[0]?' on':'')+'" style="--c:'+s[2]+'" onclick="prodProjChapFilter('+id+',\''+s[0]+'\')"><span class="pj-dc-dot"></span><b>'+n+'</b> '+s[1]+'</button>';
     });
     var shown=cur?chs.filter(function(ch){return _pjStageOf(ch)===cur;}):chs;
-    var grid=shown.length?('<div class="ptc-grid">'+shown.map(function(ch,ci){
-      return _prodChapCard('production', ch, ci, {taskId:id, subject:c.subject, teacher:c.teacher});
+    var open=_collectOpenCards(box);
+    box._page=Math.max(1,Math.min(box._page||1,Math.ceil(shown.length/PM_PROJECT_SIZE)));
+    var pager=_pmProjectPager(box._page,shown.length,id);
+    var start=(box._page-1)*PM_PROJECT_SIZE;
+    var grid=shown.length?('<div class="ptc-grid">'+shown.slice(start,start+PM_PROJECT_SIZE).map(function(ch,ci){
+      return _prodChapCard('production', ch, start+ci, {taskId:id, subject:c.subject, teacher:c.teacher});
     }).join('')+'</div>'):'<div style="color:#fff;opacity:.8;padding:10px">No chapters in this stage.</div>';
-    box.innerHTML='<div class="pj-dash-bar">'+chips+'</div>'+grid;
+    box.innerHTML='<div class="pj-dash-bar">'+chips+'</div>'+pager+grid+pager;
+    _applyOpenCards(box,open);
   }
   window.prodProjChapFilter=function(id,stage){
+    var host=document.getElementById('pjch-'+id);if(host)host._page=1;
     window._pjChapFilter[id]=(window._pjChapFilter[id]===stage?'':stage);
     _pjDashRender(id);
   };
@@ -45530,33 +46013,22 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       '<div class="ptc-acts">'+acts+'</div></div></div>';
   }
   window._edtChapCard=_edtChapCard; window._edtChapLc=_edtChapLc; window._edtChapState=_edtChapState; window._edtChapMatch=_edtChapMatch;
-  // Footer under the task grid: "Showing X of N" + Load More (production only).
+  // A new page retrieves just that slice. Avoid downloading rows 1–40 again.
   function _prodListFooter(portal,shown,total){
-    if(portal!=='production') return '';
-    if(!total) return '';
-    var f=_flt(portal); var lim=(f._size||40);
-    if(lim===100 && (total>100 || f._page>1)){
-      var page=f._page||1, count=Math.ceil(total/100);
-      function jump(n,label){return '<button class="p-btn" onclick="prodTaskPage('+n+')">'+label+'</button>';}
-      return '<div class="pl-foot">'+(page>1?jump(page-1,'Previous'):'')+
-        '<span>Page '+page+' of '+count+' · '+total+' tasks</span>'+(page<count?jump(page+1,'Next'):'')+'</div>';
-    }
-    var capped=(lim>=100);
-    var hasMore=(shown<total) && !capped;
-    var right='';
-    if(hasMore) right='<button class="p-btn pl-more" onclick="prodLoadMore(\'production\')">Load more</button>';
-    else if(capped && shown<total) right='<span class="pl-hint">Refine filters to see more</span>';
-    return '<div class="pl-foot"><span class="pl-count">Showing <b>'+shown+'</b> of <b>'+total+'</b></span>'+right+'</div>';
+    if(portal!=='production'||!total)return '';
+    var f=_flt(portal), page=f._page||1, size=f._size||40, count=Math.ceil(total/size);
+    function jump(n,label){return '<button class="p-btn" onclick="prodTaskPage('+n+')">'+label+'</button>';}
+    return '<div class="pl-foot">'+(page>1?jump(page-1,'Previous'):'')+
+      '<span>Page '+page+' of '+count+' · '+total+' tasks</span>'+(page<count?jump(page+1,'Next'):'')+'</div>';
   }
   window.prodTaskPage=function(n){
-    var f=_flt('production'); f._page=Math.max(1,n); f._size=100;
-    var el=_prodScrollEl('production'); if(el) el.scrollTop=0;
+    var f=_flt('production'); f._page=Math.max(1,n); f._size=f._size||40;
+    var el=_prodScrollEl('production'); if(el)el.scrollTop=0;
     return _prodLoadList('production',true);
   };
   window.prodLoadMore=function(portal){
-    var f=_flt(portal); f._size=Math.min(100,(f._size||40)+40);
-    var btn=document.querySelector('#'+portal+'-results .pl-more'); if(btn){ btn.disabled=true; btn.textContent='Loading…'; }
-    _prodLoadList(portal,true);   // silent -> no skeleton blank; replaces with the larger set
+    if(portal==='production')return window.prodTaskPage((_flt(portal)._page||1)+1);
+    return _prodLoadList(portal,true);
   };
   // latest-wins request guard: every load gets a sequence number; a response is applied only
   // if it is still the newest request for this portal (stale/overtaken responses are dropped).
@@ -45630,9 +46102,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _prodLoadList(portal,silent){
     var d=P[portal]; var key=(portal==='youtuber')?'videos':'tasks';
     var f=_flt(portal);
-    // Growing-limit pagination: a FRESH (non-silent) load resets the limit to 40. Load More and
-    // silent background refreshes keep the current limit so an expanded view is not shrunk.
-    if(portal==='production' && !silent){ f._size=40; f._page=1; }
+    var pm=portal==='production', epoch=typeof _sessionEpoch==='number'?_sessionEpoch:0;
+    if(pm){
+      if(typeof pmSearchTimer!=='undefined')clearTimeout(pmSearchTimer);
+      if(!document.getElementById('production-results'))return Promise.resolve();
+      if(!silent){f._size=40;f._page=1;}
+    }
     var act=document.getElementById(portal+'-active'); if(act) act.innerHTML=_activeChips(portal);
     // date-filter button ko bhi active-chips ke saath sync rakho (silent reload par label stale na ho)
     if(portal==='production'){ try{ window._pdfResync('prod'); }catch(e){} }
@@ -45641,21 +46116,30 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(bar){ var chips=bar.querySelectorAll('.p-chip'); var views=SAVED[portal]||[];
       chips.forEach(function(c,i){ var v=views[i]?views[i][0]:''; var on=(v.indexOf('__')===0)?(f.deadline==='overdue'):((f.status||'')===v && !f.deadline); c.classList.toggle('on',on); }); }
     var res=document.getElementById(portal+'-results');
-    var hasRows=res && res.children.length && res.textContent.indexOf('Loading')<0;
+    var hasRows=pm?!!res.querySelector('.ptc-grid,.p-empty2'):res && res.children.length && res.textContent.indexOf('Loading')<0;
+    if(pm){
+      silent=!!hasRows;
+      res.setAttribute('aria-busy','true');
+      res.querySelector('.pm-list-error')?.remove();
+      if(hasRows&&!res.querySelector('.pm-list-update'))res.insertAdjacentHTML('afterbegin','<div class="pm-list-update" role="status">Loading tasks…</div>');
+    }
     // silent reload par scroll position yaad rakho -> background refresh se page upar nahi jaayega
     var _scEl=_prodScrollEl(portal); var _scTop=(silent&&_scEl)?_scEl.scrollTop:0;
     // Non-blanking: skeleton only on a FRESH, non-silent load with nothing already shown.
-    if(res && !(silent && hasRows)) res.innerHTML=_pSkelRows(4);
+    if(res && !(silent && hasRows) && !(pm&&res.querySelector('.p-skel')))res.innerHTML=_pSkelRows(4);
     var myseq=_prodSeqNext(portal);
     var projectRequest=portal==='editor'?api(P.editor.api+'/project-videos').catch(function(){ return null; }):null;
-    function current(){ return myseq===_prodSeqCur(portal) && res && res===document.getElementById(portal+'-results'); }
+    function current(){
+      return myseq===_prodSeqCur(portal) && res && res===document.getElementById(portal+'-results')
+        && (!pm||typeof _sessionEpoch==='undefined'||epoch===_sessionEpoch);
+    }
     return api(d.api+'/'+key+_prodQuery(portal)).then(function(r){
       if(!current()) return;
       var arr=r[key]||r.tasks||r.videos||[];
       if(!res) return;
       var backendTotal=(r && typeof r.total==='number')?r.total:null;
-      if(portal==='production' && !arr.length && backendTotal!==null && r.page>Math.max(1,Math.ceil(backendTotal/100))){
-        return window.prodTaskPage(Math.max(1,Math.ceil(backendTotal/100)));
+      if(portal==='production' && !arr.length && backendTotal!==null && r.page>Math.max(1,Math.ceil(backendTotal/(f._size||40)))){
+        return window.prodTaskPage(Math.max(1,Math.ceil(backendTotal/(f._size||40))));
       }
       var _finish=function(extraCards){
         if(!current()) return;
@@ -45724,6 +46208,13 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }).catch(function(e){
       if(!current()) return;
       if(!res) return;
+      if(pm){
+        if(!hasRows)res.replaceChildren();
+        res.insertAdjacentHTML('afterbegin','<div class="pm-list-error" role="alert">'+
+          (hasRows?'Could not update. Previous results are still shown.':'Could not load tasks.')+
+          ' <button class="p-btn" onclick="window._pmRefreshTaskArea()">Retry</button></div>');
+        return;
+      }
       // BUG FIX: pehle yahan `append` ko refer kiya jaata tha jo is function me declare hi nahi hai
       // -> har FAILED list-load par ReferenceError -> "Could not load" UI kabhi nahi dikhti aur
       // skeleton hamesha ke liye atak jaati thi. Ab `silent`+`hasRows` se sahi branch:
@@ -45734,6 +46225,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         // fresh load fail -> saaf error dikhao (atki hui skeleton ki jagah), retry allowed
         res.innerHTML=_pEmpty('alert','Could not load',(e&&e.message)||'Please try again.',true);
       }
+    }).finally(function(){
+      if(pm && current()){
+        res.removeAttribute('aria-busy');
+        res.querySelector('.pm-list-update')?.remove();
+      }
     });
   }
   window.edtRetryProjects=function(){ return _prodLoadList('editor',true); };
@@ -45741,6 +46237,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // existing scroll-preserving, skeleton-less reload paths; never runs while a modal/chat is open
   // (the global _silentSafe gate guarantees that before this is called).
   window._prodLiveSync=function(portal){
+    if(portal==='production')return;
     try{
       if(portal==='youtuber'){ var g=document.getElementById('yt-my-grid'); if(g && typeof window._ytMyLiveSync==='function'){ _apiForget('/api/youtuber/videos'); window._ytMyLiveSync(); return; } }
       var res=document.getElementById(portal+'-results');
@@ -45782,7 +46279,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     window._prodFilter[portal]={};
     try{ if(portal==='production'){ var ds=window._pdfGet('prod'); ds.range='';ds.from='';ds.to='';ds.field=''; } }catch(e){}
     var s=document.getElementById('prod-search'); if(s) s.value='';
-    var s2=document.getElementById('edt-search'); if(s2) s2.value='';
+    var s2=document.getElementById('edt-search'); if(portal==='editor'&&s2)s2.value='';
     var body=document.getElementById(portal+'-body');
     if(body && portal==='production'){ var pf=body.querySelector('.p-filter'); if(pf){ var w=document.createElement('div'); w.innerHTML=_filterBar(portal); pf.parentNode.replaceChild(w.firstChild,pf); } }
     _prodLoadList(portal);
@@ -45857,8 +46354,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if((kind==='editor'||kind==='graphics') && typeof window.prodPerfPerson==='function'){
       try{ return window.prodPerfPerson(kind,pid,name); }catch(e){}
     }
-    api(P.production.api+'/person/'+kind+'/'+pid).then(function(r){ _prodPersonRender(kind,name,r||{}); })
-      .catch(function(e){ toast((e&&e.message)||'Could not load',true); });
+    const pm=ROLE==='production_manager', epoch=_sessionEpoch;
+    const host=document.getElementById('production-body');
+    const seq=window._pmPersonSeq=(window._pmPersonSeq||0)+1;
+    const current=()=>!pm || (epoch===_sessionEpoch && host?.isConnected && seq===window._pmPersonSeq);
+    return api(P.production.api+'/person/'+kind+'/'+pid).then(function(r){ if(current()) _prodPersonRender(kind,name,r||{}); })
+      .catch(function(e){ if(current()) toast((e&&e.message)||'Could not load',true); });
   };
   function _prodPersonRender(kind,name,r){
     var s=r.stats||{}; var cards=[];
@@ -45946,8 +46447,19 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // new set loads (silent = no skeleton flash). Fresh first load still shows the skeleton.
     _prodLoadList(portal, !!document.getElementById(portal+'-results'));
   };
-  window.prodSearch=function(portal,v){ var f=_flt(portal); f.q=v; f._page=1; clearTimeout(window._prodSearchT); window._prodSearchT=setTimeout(function(){ _prodLoadList(portal); },300); };
-
+  window.prodSearch=function(portal,v){
+    var f=_flt(portal); f.q=v; f._page=1;
+    if(portal!=='production'){
+      clearTimeout(window._prodSearchT);
+      window._prodSearchT=setTimeout(function(){_prodLoadList(portal);},300);
+      return;
+    }
+    clearTimeout(pmSearchTimer);
+    var host=document.getElementById('production-results'), seq=_prodSeqNext(portal);
+    pmSearchTimer=setTimeout(function(){
+      if(host && host===document.getElementById('production-results') && seq===_prodSeqCur(portal))_prodLoadList(portal,true);
+    },150);
+  };
   // --- PM production board (grouped by lifecycle) ---
   var BOARD_COLS=[['creator_submitted,pm_review','PM Review'],['approved,editor_assigned','Editor Assignment'],
     ['editing,editing_paused','Editing'],['qc_pending','QC'],['qc_changes,changes_required','Changes'],
@@ -45957,9 +46469,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var key=kind+'|'+dateQuery;
     var page=requested || (body._boardKey===key && body._boardPage) || 1;
     var url=P[portal].api+(portal==='youtuber'?'/videos?size=200':'/tasks?size=100&page='+page);
-    var seq=_prodSeqNext(portal);
-    return {url:url+(dateQuery?'&'+dateQuery:''),
-      current:function(){ return seq===_prodSeqCur(portal) && !_stale(portal,kind); },
+    if(portal==='production')url+='&board=1';
+    var seq=_prodSeqNext(portal), epoch=typeof _sessionEpoch==='number'?_sessionEpoch:0;
+    return {url:url+(dateQuery?'&'+dateQuery:''), dateQuery:dateQuery, page:page,
+      current:function(){ return seq===_prodSeqCur(portal) && !_stale(portal,kind)
+        && (portal!=='production'||(document.getElementById('production-body')===body &&
+          (typeof _sessionEpoch==='undefined'||epoch===_sessionEpoch))); },
       pager:function(result){
         if(portal!=='production') return '';
         body._boardKey=key; body._boardPage=page;
@@ -45978,33 +46493,123 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       return (kind==='board'?renderBoard:renderThumbBoard)('production',body,page);
     }
   };
-  function renderBoard(portal,body,page){
-    var request=_boardRequest(portal,body,'board',page);
-    var _url=request.url;
-    // Phase 2b: also pull project CHAPTERS so they appear in the board columns (PM/admin only).
-    var _chP=(portal==='production')?api(P[portal].api+'/board-chapters').then(function(r){return r.chapters||[];}).catch(function(){return [];}):Promise.resolve([]);
-    return Promise.all([api(_url), _chP]).then(function(res){
-      if(!request.current()) return;
-      var r=res[0]||{}; var chaps=res[1]||[];
-      window._boardChaps={}; chaps.forEach(function(c){ window._boardChaps[c.cid]=c; });
-      var _dfBar=(portal==='production'&&typeof window.premDateFilter==='function')?('<div class="pb-datebar">'+window.premDateFilter('prod')+'</div>'):'';
-      var tasks=r.tasks||r.videos||[]; var html=_dfBar+request.pager(r)+(portal==='youtuber'?'':'<div class="p-toolbar"><button class="p-btn p-btn-primary" onclick="prodNewTask()">+ New Task</button><span style="font-size:.76rem;color:#8a7d5c;margin-left:10px">Purple = project chapters</span></div>')+'<div class="pb-cols">';
-      BOARD_COLS.forEach(function(col){
-        var states=col[0].split(',');
-        var items=tasks.filter(function(t){return states.indexOf(t.lifecycle)>=0;});
-        var citems=chaps.filter(function(c){return states.indexOf(c.lifecycle)>=0;});
-        html+='<div class="pb-col"><h4><span>'+esc(col[1])+'</span><span>'+(items.length+citems.length)+'</span></h4>'+
-          ((items.length+citems.length)?(items.map(function(t){
+  function _pmBoardMini(portal,t){
             var _th=_finalThumb(t);
             if(!_th && t.youtube_url){ var _yi=_ytId(t.youtube_url); if(_yi) _th='https://img.youtube.com/vi/'+_yi+'/hqdefault.jpg'; }
             var _thh=_th?'<div class="pbm-thumb" style="background-image:url('+esc(_th)+')" onclick="event.stopPropagation();prodThumbView(\''+esc(_th)+'\')" title="Tap to view full size"><span class="pbm-view">'+ic('expand')+'</span></div>':'';
             return '<div class="pb-mini" onclick="prodOpenTask(\''+portal+'\','+t.id+')">'+_thh+'<div class="pbm-b"><div class="pbm-t">'+esc(t.title||'')+'</div><div class="pt-ref" style="margin-top:4px">'+esc(t.ref_code||'')+'</div></div></div>';
-          }).join('')+citems.map(function(c){
+  }
+  function _pmBoardChapter(c){
             return '<div class="pb-mini" style="border-left:4px solid #8f3d66" onclick="prodBoardChap('+c.cid+')"><div class="pbm-b"><div class="pbm-t">'+esc(c.title||'')+'</div><div class="pt-ref" style="margin-top:4px;color:#8f3d66;font-weight:700">PROJECT'+(c.subject?' · '+esc(c.subject):'')+'</div>'+(c.editor_name?'<div class="pt-ref" style="margin-top:2px">'+esc(c.editor_name)+'</div>':'')+'</div></div>';
-          }).join('')):'<div style="color:#9c8f6e;font-size:.78rem;padding:6px 4px">Empty</div>')+'</div>';
+  }
+  // The task page and the all-project chapter list have independent lifetimes.
+  // Only replace the column fragment whose data arrived.
+  function _pmBoardGroup(section,items,draw){
+    var html=items.map(draw).join('');
+    if(section._html!==html){section.innerHTML=html;section._html=html;}
+    section._count=items.length;
+  }
+  function _pmBoardCounts(board){
+    board.querySelectorAll('.pb-col').forEach(function(col){
+      var count=(col.querySelector('.pm-task-set')._count||0)+(col.querySelector('.pm-chapter-set')._count||0);
+      col.querySelector('h4 span:last-child').textContent=count;
+      col.querySelector('.pm-empty-col').hidden=!!count || !!board.querySelector('[aria-busy=true]');
+    });
+  }
+  window.pmBoardChapterPage=function(index,page){
+    var board=document.getElementById('pm-board');
+    if(!board||!board._chapters)return;
+    var col=board.querySelectorAll('.pb-col')[index], rows=board._chapters[index], size=20;
+    var pages=Math.max(1,Math.ceil(rows.length/size));
+    page=Math.min(pages,Math.max(page,1));
+    col._page=page;
+    var host=col.querySelector('.pm-chapter-set');
+    _pmBoardGroup(host,rows.slice((page-1)*size,page*size),_pmBoardChapter);
+    host._count=rows.length;
+    function go(n,label){return '<button class="p-btn" onclick="pmBoardChapterPage('+index+','+n+')">'+label+'</button>';}
+    col.querySelector('.pm-chapter-pager').innerHTML=pages===1?'':(page>1?go(page-1,'Previous'):'')+
+      ' Chapters '+page+'/'+pages+' '+(page<pages?go(page+1,'Next'):'');
+  };
+  // PM must account for every returned item. Legacy rows with no canonical
+  // lifecycle still need a route to their task details.
+  var PM_BOARD_COLUMNS=[
+    BOARD_COLS[0],['approved,editor_assigned,editing_soon','Editor Assignment'],
+    BOARD_COLS[2],['qc_pending,editing_done','QC'],
+    ['qc_changes,changes_required,reshoot_required,rejected','Changes'],
+    ['ready_for_youtube,qc_approved','Ready for YouTube'],['uploaded,completed','Uploaded'],
+    ['created,creator_assigned,creator_working,awaiting_creator','Shooting'],
+    ['thumbnail_pending,thumbnail_in_progress,thumbnail_submitted,thumbnail_approved','Thumbnail'],
+    ['','Other stages']
+  ];
+  function _pmBoardGroups(rows){
+    var groups=PM_BOARD_COLUMNS.map(function(){return [];});
+    var byState=Object.create(null);
+    PM_BOARD_COLUMNS.forEach(function(col,i){
+      col[0].split(',').forEach(function(status){byState[status]=groups[i];});
+    });
+    rows.forEach(function(row){(byState[row.lifecycle]||groups[groups.length-1]).push(row);});
+    return groups;
+  }
+  function _pmTaskBoard(portal,body,request,page){
+    var board=body.querySelector('#pm-board');
+    if(!board){
+      var date=typeof window.premDateFilter==='function'?'<div class="pb-datebar">'+window.premDateFilter('prod')+'</div>':'';
+      body.innerHTML=date+'<section id="pm-board"><div class="p-toolbar"><button class="p-btn p-btn-primary" onclick="prodNewTask()">+ New Task</button> Purple = project chapters</div>'+
+        '<div class="pm-task-pages"></div><div class="pm-task-notice" role="status"></div><div class="pm-chapter-notice" role="status"></div>'+
+        '<div class="pb-cols">'+PM_BOARD_COLUMNS.map(function(col){
+          return '<div class="pb-col"><h4><span>'+esc(col[1])+'</span><span>…</span></h4><div class="pm-task-set"></div>'+
+            '<div class="pm-chapter-pager"></div><div class="pm-chapter-set"></div><small hidden class="pm-empty-col">Empty</small></div>';
+        }).join('')+'</div></section>';
+      board=body.querySelector('#pm-board');
+    }
+    function load(section,label,url,draw){
+      var msg=board.querySelector('.pm-'+section+'-notice');
+      msg.textContent='Loading '+label+'…';msg.setAttribute('aria-busy','true');
+      return api(url).then(function(r){
+        if(!request.current())return;
+        draw(r);
+        msg.replaceChildren();
+      }).catch(function(){
+        if(!request.current())return;
+        msg.innerHTML='Could not update '+label+'. Any previous results may be outdated. <button class="p-btn" onclick="window._pmRefreshTaskArea()">Retry</button>';
+      }).finally(function(){
+        if(!request.current())return;
+        msg.removeAttribute('aria-busy'); _pmBoardCounts(board);
       });
-      html+='</div>';
-      body.innerHTML=html;
+    }
+    var dq=request.dateQuery;
+    if(!page||!board._chapters||board._date!==dq||board.querySelector('.pm-chapter-notice[aria-busy=true]')){
+      load('chapter','project chapters',P.production.api+'/board-chapters'+(dq?'?'+dq:''),function(data){
+        var rows=data.chapters||[];
+        window._boardChaps={};
+        rows.forEach(function(c){window._boardChaps[c.cid]=c;});
+        board._chapters=_pmBoardGroups(rows);
+        board.querySelectorAll('.pb-col').forEach(function(col,i){
+          window.pmBoardChapterPage(i,board._date===dq?col._page||1:1);
+        });
+        board._date=dq;
+      });
+    }
+    return load('task','tasks',request.url,function(data){
+      var rows=data.tasks||[];
+      board.querySelector('.pm-task-pages').innerHTML=request.pager(data);
+      var groups=_pmBoardGroups(rows);
+      board.querySelectorAll('.pm-task-set').forEach(function(el,i){
+        _pmBoardGroup(el,groups[i],function(t){return _pmBoardMini(portal,t);});
+      });
+    });
+  }
+  function renderBoard(portal,body,page){
+    var request=_boardRequest(portal,body,'board',page);
+    if(portal==='production')return _pmTaskBoard(portal,body,request,page);
+    return api(request.url).then(function(r){
+      if(!request.current())return;
+      var rows=r.tasks||r.videos||[];
+      body.innerHTML='<div class="pb-cols">'+BOARD_COLS.map(function(col){
+        var states=col[0].split(','), tasks=rows.filter(function(t){return states.includes(t.lifecycle);});
+        return '<div class="pb-col"><h4><span>'+esc(col[1])+'</span><span>'+tasks.length+'</span></h4>'+
+          (tasks.length?tasks.map(function(t){return _pmBoardMini(portal,t);}).join(''):'<div style="color:#9c8f6e;font-size:.78rem;padding:6px 4px">Empty</div>')+'</div>';
+      }).join('')+'</div>';
     }).catch(function(e){ if(request.current()) body.innerHTML='<div class="p-empty">Could not load board. '+esc(e&&e.message||'')+'</div>'; });
   }
   window.prodBoardChap=function(cid){
@@ -47140,7 +47745,14 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
 
   var THUMB_COLS=[['new','Assigned'],['in_progress','In Progress'],['submitted','Submitted \u00b7 Review'],['changes','Changes'],['approved','Done']];
   function renderThumbBoard(portal,body,page){
-    if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading thumbnail board...</div>';
+    var pm=portal==='production';
+    if(pm){
+      if(!body.querySelector('.pm-thumb-notice')){
+        body.innerHTML=(typeof window.premDateFilter==='function'?'<div class="pb-datebar">'+window.premDateFilter('prod')+'</div>':'')+
+          '<div class="pm-thumb-notice" role="status"></div><div class="pm-thumb-results"></div>';
+      }
+      body.querySelector('.pm-thumb-notice').textContent='Loading thumbnail board…';
+    }else if(!window._prodSilent)body.innerHTML='<div class="p-load">Loading thumbnail board...</div>';
     var request=_boardRequest(portal,body,'thumbboard',page);
     var _url=request.url;
     return api(_url).then(function(r){
@@ -47148,7 +47760,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       // only tasks that actually have a graphics/thumbnail task
       var withG=(r.tasks||r.videos||[]).filter(function(t){ var g=t.graphics; return g && (g.graphics_id || g.thumbnail_url || g.reference_image || (g.thumbnail_candidates&&g.thumbnail_candidates.length) || (g.status&&g.status!=='new')) && (t.creator_type!=='teacher' || true); });
       var _dfBar=(portal==='production'&&typeof window.premDateFilter==='function')?('<div class="pb-datebar">'+window.premDateFilter('prod')+'</div>'):'';
-      var html=_dfBar+request.pager(r)+'<div class="p-sec">Thumbnail Board</div><div class="pb-cols">';
+      var html=(pm?'':_dfBar)+request.pager(r)+'<div class="p-sec">Thumbnail Board</div><div class="pb-cols">';
       THUMB_COLS.forEach(function(col){
         var items=withG.filter(function(t){ return (t.graphics.status||'new')===col[0]; });
         html+='<div class="pb-col"><h4><span>'+esc(col[1])+'</span><span>'+items.length+'</span></h4>'+
@@ -47163,13 +47775,21 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           }).join(''):'<div style="color:#9c8f6e;font-size:.78rem;padding:6px 4px">Empty</div>')+'</div>';
       });
       html+='</div>';
-      body.innerHTML=html;
-    }).catch(function(e){ if(request.current()) body.innerHTML='<div class="p-empty">Could not load thumbnail board. '+esc(e&&e.message||'')+'</div>'; });
+      if(pm){
+        body.querySelector('.pm-thumb-notice').replaceChildren();
+        var out=body.querySelector('.pm-thumb-results');
+        if(out._html!==html){out.innerHTML=html;out._html=html;}
+      }else body.innerHTML=html;
+    }).catch(function(e){
+      if(!request.current())return;
+      if(pm)body.querySelector('.pm-thumb-notice').innerHTML='Could not update thumbnails. <button class="p-btn" onclick="window._pmRefreshTaskArea()">Retry</button>';
+      else body.innerHTML='<div class="p-empty">Could not load thumbnail board. '+esc(e&&e.message||'')+'</div>';
+    });
   }
 
   // --- PM team / workload ---
   function renderTracker(portal,body){
-    try{ return window.renderLiveTracker(body, P[portal].api, portal); }
+    try{ return window.renderLiveTracker(body, P[portal].api, portal, portal==='production'); }
     catch(e){ body.innerHTML='<div class="p-empty">Could not load tracker. '+esc(e&&e.message||'')+'</div>'; }
   }
 
@@ -47352,10 +47972,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       '</div>'+
       '<div class="cm-threadcol" id="cm-thread-pane">'+_cmThreadPlaceholder()+'</div>'+
     '</div>';
-    _cmLoad();
+    const inbox=_cmLoad();
     try{ if(window._cmTimer) clearInterval(window._cmTimer); }catch(e){}
     // Live conversation messages have their own poll. Do not redraw the Admin inbox.
-    if(cfg.portal==='admin'){ window._cmTimer=null; return; }
+    if(cfg.portal==='admin'||cfg.portal==='production'){ window._cmTimer=null; return inbox; }
     window._cmTimer=setInterval(function(){
       // koi chat khuli ho -> background list refresh MAT karo (open thread disturb na ho)
       if(window._chatOpen&&window._chatOpen()) return;
@@ -47398,7 +48018,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   window._cmOpenDispatch=_cmOpenDispatch;
   function renderChatMgr(portal, body){
     var isMgr=(portal==='production');
-    window._cmMount(body, { portal:portal, inbox:P[portal].api+'/chat/inbox', isMgr:isMgr,
+    return window._cmMount(body, { portal:portal, inbox:P[portal].api+'/chat/inbox'+(isMgr?'?compact=1':''), isMgr:isMgr,
       open:function(c){ _cmOpenDispatch(portal, c.task_id, c.audience); } });
   }
 
@@ -47406,7 +48026,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function renderReports(portal,body){
     try{ if(typeof _repInjectCss==='function') _repInjectCss(); }catch(e){}
     var apiBase=(P[portal]&&P[portal].api)||'/api/production';
-    window._REP={api:apiBase, period:'daily', view:'overall', date:_repToday(), data:null, canvas:null};
+    window._REP={api:apiBase, pm:portal==='production', period:'daily', view:'overall', date:_repToday(), data:null, canvas:null};
     var views=[['overall','Overall'],['editors','Editors'],['graphics','Graphics'],['uploads','Uploads']];
     body.innerHTML='<div class="p-sec" style="margin-bottom:10px">'+ic('chart')+' Team Reports</div>'+
       '<div class="rep-bar">'+
@@ -47421,17 +48041,17 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<button class="p-btn p-btn-primary" onclick="_repDownloadImage()">'+ic('download')+' Download this Image</button>'+
         '<button class="p-btn" onclick="_repDownloadPDF()">'+ic('download')+' Download PDF (all 3)</button>'+
       '</div>'+
+      '<div id="pm-rep-source" role="status" style="margin:8px 0;color:var(--text-muted);font-size:.83rem"></div>'+
       '<div id="rep-preview" class="rep-preview" style="max-height:none"><div class="spinner"></div></div>';
-    try{ _repLoad(); }catch(e){ var pv=document.getElementById('rep-preview'); if(pv) pv.innerHTML='<div class="p-empty">Could not load report.</div>'; }
+    try{ return _repLoad(); }catch(e){ var pv=document.getElementById('rep-preview'); if(pv) pv.innerHTML='<div class="p-empty">Could not load report.</div>'; }
   }
 
   function renderTeam(portal,body){
-    return api(P[portal].api+'/team').then(function(r){
-      r=r||{};
-      if(_stale(portal,'team')) return;
-      // Live team view now lives only in the dedicated "Live Users" page (Live nav group).
-      _renderTeamBody(portal,body,r,'');
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load team. '+esc(e&&e.message||'')+'</div>'; });
+    const seq=body._teamSeq=(body._teamSeq||0)+1, epoch=_sessionEpoch;
+    const current=()=>body.isConnected && epoch===_sessionEpoch && seq===body._teamSeq && !_stale(portal,'team');
+    return api(P[portal].api+'/team'+(portal==='production'?'?pm_compact=true':'')).then(function(r){
+      if(current()) _renderTeamBody(portal,body,r||{},'');
+    }).catch(function(e){ if(current()) body.innerHTML='<div class="p-empty">Could not load team. '+esc(e&&e.message||'')+'</div>'; });
   }
   function _renderTeamBody(portal,body,r,liveStrip){
     {
@@ -47446,32 +48066,50 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         }).join('');
       }
       var html=(liveStrip||'')+
-        '<div class="p-sec">Editors &amp; Graphics Performance</div><div id="prod-perf-scored"><div class="p-load">Loading leaderboards...</div></div>'+
+        '<details class="pm-team-perf"><summary class="p-sec" style="cursor:pointer">Editors &amp; Graphics Performance</summary><div id="prod-perf-scored"></div></details>'+
         block('Editors',r.editors,[['Active','active'],['Completed','completed'],['Delayed','overdue']],'editor');
       html+=block('Graphics',r.graphics,[['Active','active'],['Completed','completed']],'graphics');
       html+=block('YouTubers',r.youtubers,[['Pending','pending'],['In Production','in_production'],['Published','published']],'youtuber');
       body.innerHTML=html;
-      try{ if(typeof _loadProdPerformance==='function') _loadProdPerformance(); }catch(e){}
+      const details=body.querySelector('.pm-team-perf');
+      details.addEventListener('toggle',()=>{
+        const box=details.querySelector('#prod-perf-scored');
+        if(!details.open || !details.isConnected || box.childNodes.length) return;
+        box.textContent='Loading leaderboards…';
+        _loadProdPerformance(box);
+      });
     }
   }
 
   // --- analytics ---
   window._prodAnDays=30;
-  function renderAnalytics(portal,body){
-    return api(P.production.api+'/analytics?days='+(window._prodAnDays||30)).then(function(r){
-      if(_stale(portal,'analytics')) return;
+  function renderAnalytics(portal,body,rangeOnly){
+    var current=_pmReportOwner(body,'analytics'), days=window._prodAnDays||30;
+    var overview=rangeOnly && body.querySelector('.pm-overview');
+    // Only the overview depends on the day range. Each independent panel can paint first.
+    if(!overview){
+      body.innerHTML='<div class="p-toolbar" style="gap:8px">'+
+        [30,90].map(function(d){return '<button class="p-btn" data-days="'+d+'" onclick="prodAnDays('+d+')">Last '+d+'d</button>';}).join('')+'</div>'+
+        '<div class="pm-overview"></div><div class="p-sec">Performance Leaderboards (Scored /100)</div>'+
+        '<div id="prod-perf-scored"><div class="p-load">Loading leaderboards...</div></div>'+
+        '<div class="p-sec" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">Team Performance<button class="p-btn p-btn-primary" onclick="prodDownloadReport()">Download Report (CSV)</button></div>'+
+        '<div id="prod-rank-box"><div class="p-load">Loading ranking...</div></div><div id="prod-targets-box"></div>';
+      overview=body.querySelector('.pm-overview');
+      _loadRankTargets(body);
+      _loadProdPerformance(body.querySelector('#prod-perf-scored'));
+    }
+    body.querySelectorAll('button[data-days]').forEach(function(b){ b.classList.toggle('p-btn-primary',+b.dataset.days===days); });
+    overview.innerHTML='<div class="p-load">Loading '+days+'-day analytics...</div>';
+    return api(P.production.api+'/analytics?days='+days).then(function(r){
+      if(!current()) return;
       var o=r.overview||{};
       var kpis=[['Created',o.created],['Completed',o.completed],['Pending',o.pending],
                 ['Delayed',o.overdue,'warn'],['On-Time %',o.on_time_pct==null?'\u2014':o.on_time_pct+'%','good'],
                 ['Avg Production',o.avg_production_hours==null?'\u2014':o.avg_production_hours+'h'],
                 ['QC First-Pass',o.qc_first_pass_pct==null?'\u2014':o.qc_first_pass_pct+'%','good']];
-      var html='<div class="p-toolbar" style="gap:8px">'+
-        [30,90].map(function(d){ return '<button class="p-btn'+((window._prodAnDays||30)===d?' p-btn-primary':'')+'" onclick="prodAnDays('+d+')">Last '+d+'d</button>'; }).join('')+'</div>';
-      html+='<div class="pk-grid">'+kpis.map(function(k){ return '<div class="pk-card '+(k[2]||'')+'"><div class="pk-val">'+(k[1]==null?0:k[1])+'</div><div class="pk-lbl">'+k[0]+'</div></div>'; }).join('')+'</div>';
+      var html='<div class="pk-grid">'+kpis.map(function(k){ return '<div class="pk-card '+(k[2]||'')+'"><div class="pk-val">'+(k[1]==null?0:k[1])+'</div><div class="pk-lbl">'+k[0]+'</div></div>'; }).join('')+'</div>';
       // trend chart
       html+='<div class="p-sec">Weekly Output (Created vs Completed)</div>'+_trendChart(r.trend||[]);
-      // scored leaderboards (same engine as staff portals) — clickable rows open a staff drilldown
-      html+='<div class="p-sec">Performance Leaderboards (Scored /100)</div><div id="prod-perf-scored"><div class="p-load">Loading leaderboards...</div></div>';
       // editors — long & short compared separately (like-with-like), falls back to combined
       var _edCols=[['Editor','name'],['Videos','videos'],['Active Hrs','active_hours'],['Avg/Video','avg_hours'],['On-Time','on_time_pct','pct'],['Revisions','revisions']];
       html+='<div class="p-sec">Editor Performance</div>';
@@ -47492,31 +48130,50 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       }
       // content mix
       html+='<div class="p-sec">Content Mix</div>'+_hbars(r.content_mix||[],'type','count');
-      html+='<div class="p-sec" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">Team Performance<button class="p-btn p-btn-primary" onclick="prodDownloadReport()">Download Report (CSV)</button></div><div id="prod-rank-box"><div class="p-load">Loading ranking...</div></div><div id="prod-targets-box"></div>';
-      body.innerHTML=html;
-      _loadRankTargets();
-      _loadProdPerformance();
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load analytics. '+esc(e&&e.message||'')+'</div>'; });
+      overview.innerHTML=html;
+    }).catch(function(e){ if(current()) overview.innerHTML='<div class="p-empty">Could not load analytics. '+esc(e&&e.message||'')+'</div>'; });
   }
   // ---- PM/Admin unified performance (scored leaderboards + per-staff drilldown) ----
-  window._loadProdPerformance=function(){ _loadProdPerformance(); };
-  function _loadProdPerformance(){
-    var box=document.getElementById('prod-perf-scored'); if(!box) return; _perfCss();
+  window._loadProdPerformance=function(box){ return _loadProdPerformance(box); };
+  function _loadProdPerformance(host){
+    var box=host||document.getElementById('prod-perf-scored'); if(!box) return; _perfCss();
     var per=window._prodPerfPeriod||'month';
-    api(_prodApiBase()+'/performance?period='+per).then(function(r){
-      if(!document.getElementById('prod-perf-scored')) return;
+    var seq=box._perfSeq=(box._perfSeq||0)+1;
+    function current(){ return box.isConnected && box._perfSeq===seq; }
+    return api(_prodApiBase()+'/performance?period='+per).then(function(r){
+      if(!current()) return;
       var PER=[['today','Today'],['week','Week'],['month','This Month'],['prev_month','Last Month']];
       var html='<div class="perf-period">'+PER.map(function(p){return '<b class="'+(per===p[0]?'on':'')+'" onclick="prodPerfPeriod(\''+p[0]+'\')">'+p[1]+'</b>';}).join('')+'</div>';
+      if(typeof ROLE!=='undefined' && ROLE==='production_manager'){
+        box.innerHTML=html;
+        [[r.editors_long,'Long Video Editors','long videos','editor'],
+         [r.editors_short,'Short / Reel Editors','shorts/reels','editor'],
+         [r.graphics,'Graphics Designers','thumbnails','graphics']].forEach(function(group){
+          var rows=group[0];
+          if(!rows || !rows.length){ box.insertAdjacentHTML('beforeend',_pmBoard([],group[1])); return; }
+          box.insertAdjacentHTML('beforeend','<div class="p-subsec">'+esc(group[1])+'</div><div class="lb-list"></div>');
+          _pmReportRows(box.lastElementChild,rows,function(r){return _pmBoardRow(r,group[2],group[3]);});
+        });
+        return;
+      }
       html+=_pmBoard(r.editors_long,'Long Video Editors','long videos','editor');
       html+=_pmBoard(r.editors_short,'Short / Reel Editors','shorts/reels','editor');
       html+=_pmBoard(r.graphics,'Graphics Designers','thumbnails','graphics');
       box.innerHTML=html;
-    }).catch(function(){ if(box) box.innerHTML='<div class="p-empty">Could not load leaderboards.</div>'; });
+    }).catch(function(){ if(current()) box.innerHTML='<div class="p-empty">Could not load leaderboards.</div>'; });
   }
-  window.prodPerfPeriod=function(p){ window._prodPerfPeriod=p; _loadProdPerformance(); };
+  window.prodPerfPeriod=function(p){
+    window._prodPerfPeriod=p;
+    var pm=typeof ROLE!=='undefined' && ROLE==='production_manager';
+    return _loadProdPerformance(pm?document.querySelector('#production-body #prod-perf-scored'):null);
+  };
   function _pmBoard(rows,title,unit,role){
     if(!rows||!rows.length) return '<div class="p-subsec">'+esc(title)+'</div><div class="p-empty" style="padding:14px">No data this period.</div>';
     return '<div class="p-subsec">'+esc(title)+'</div><div class="lb-list">'+rows.map(function(r){
+      return _pmBoardRow(r,unit,role);
+    }).join('')+'</div>';
+  }
+  function _pmBoardRow(r,unit,role){
       var rk=r.rank||0, mv=r.movement||0;
       var arrow=mv>0?'↑':mv<0?'↓':'', mvcls=mv>0?'mv-up':mv<0?'mv-down':'mv-same';
       var mvchip=mv!==0?('<span class="mv-chip '+mvcls+'" style="margin-left:7px">'+arrow+Math.abs(mv)+'</span>'):'';
@@ -47525,7 +48182,6 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '<div class="lb-main"><div class="lb-nm">'+esc(r.name||'')+mvchip+(r.provisional?'<span class="ptip" onclick="event.stopPropagation();this.classList.toggle(\'on\')"><i class="ptip-i">i</i><span class="ptip-box">Provisional — limited data</span></span>':'')+'</div>'+
         '<div class="lb-meta">'+(r.edited||0)+' '+esc(unit)+(r.avg_quality?(' · '+r.avg_quality+'★'):'')+(r.on_time_pct!=null?(' · '+r.on_time_pct+'% on-time'):'')+'</div></div>'+
         '<div class="lb-score"><div class="s">'+(r.score==null?'—':r.score)+' <small>/100</small></div></div></div>';
-    }).join('')+'</div>';
   }
   function _prodApiBase(){ return (window.P&&P.production&&P.production.api)||'/api/production'; }
   window.prodPerfStaff=function(role,id,name){ window.prodPerfPerson(role,id,name); };
@@ -47537,6 +48193,26 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var s=window._ppPerson; if(!s) return; _perfCss();
     var per=window._prodPerfPeriod||'month', base=_prodApiBase();
     _perfModal(s.name||'Performance','<div class="p-load" style="padding:24px">Loading...</div>');
+    if(typeof ROLE!=='undefined' && ROLE==='production_manager'){
+      var modal=document.getElementById('perf-ov');
+      _perfModalBody(_perfPeriodBar(per,'prodPerfPersonPeriod')+
+        '<div class="pm-scores"><div class="p-load">Loading performance…</div></div><div class="pm-active"></div>');
+      var scores=modal.querySelector('.pm-scores'), active=modal.querySelector('.pm-active');
+      api(base+'/performance/staff?role='+encodeURIComponent(s.role)+'&id='+s.id+'&period='+encodeURIComponent(per)).then(function(r){
+        if(scores.isConnected) scores.innerHTML=_staffPerfHtml(r);
+      }).catch(function(){ if(scores.isConnected) scores.textContent='Could not load performance.'; });
+      // Active tasks are independent of the score period. Share only during this drilldown.
+      if(!s.taskRequest) s.taskRequest=api(base+'/person/'+encodeURIComponent(s.role)+'/'+s.id+'?tasks_only=1');
+      s.taskRequest.then(function(r){
+        if(!active.isConnected) return;
+        var rows=((r&&r.all_tasks)||[]).filter(function(t){return t.active;});
+        if(rows.length){
+          active.innerHTML='<div class="p-sec">Active Tasks ('+rows.length+')</div><div class="pim-list"></div>';
+          _pmReportRows(active.lastElementChild,rows,_perfTaskRow);
+        }
+      }).catch(function(){ s.taskRequest=null; if(active.isConnected) active.textContent='Could not load active tasks.'; });
+      return;
+    }
     Promise.all([
       api(base+'/performance/staff?role='+encodeURIComponent(s.role)+'&id='+s.id+'&period='+encodeURIComponent(per)).catch(function(){return null;}),
       api(base+'/person/'+encodeURIComponent(s.role)+'/'+s.id).catch(function(){return null;})
@@ -47557,7 +48233,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // premium active-tasks list for the drilldown modal (uses the styled .pim-row cards)
   function _perfTaskRows(tasks){
     if(!tasks||!tasks.length) return '<div class="p-empty" style="padding:16px">No active tasks.</div>';
-    return '<div class="pim-list">'+tasks.map(function(t){
+    return '<div class="pim-list">'+tasks.map(_perfTaskRow).join('')+'</div>';
+  }
+  function _perfTaskRow(t){
       var lc=(t.lifecycle||t.next_action||'active').replace(/_/g,' ');
       var meta=[];
       if(t.ref_code) meta.push(esc(t.ref_code));
@@ -47568,7 +48246,6 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       return '<div class="pim-row"><div class="pim-main"><div class="pim-t">'+esc(t.title||'Untitled')+'</div>'+
         (meta.length?'<div class="pim-meta">'+meta.join(' · ')+'</div>':'')+'</div>'+
         '<div class="pim-badges">'+badge+'</div></div>';
-    }).join('')+'</div>';
   }
   function _staffPerfHtml(r){
     if(!r) return '';
@@ -47608,27 +48285,28 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     html+=_personalBests(r.personal_bests)+_perfBadges(r.badges)+'</div>';
     return html;
   }
-  function _loadRankTargets(){
-    var rb=document.getElementById('prod-rank-box'), tb=document.getElementById('prod-targets-box');
-    api(P.production.api+'/ranking').then(function(r){ if(!rb) return; var rows=r.ranking||[];
+  function _loadRankTargets(body){
+    var rb=body.querySelector('#prod-rank-box'), tb=body.querySelector('#prod-targets-box');
+    api(P.production.api+'/ranking').then(function(r){ if(!rb || !rb.isConnected) return; var rows=r.ranking||[];
       rb.innerHTML=rows.length?rows.slice(0,10).map(function(x){
         return '<div class="pt-row"><span class="pq-n" style="background:'+(x.rank<=3?'#e6ad4e':'#b0a483')+'">'+x.rank+'</span><div class="pt-main" style="margin-left:8px"><div class="pt-title">'+esc(x.name)+'</div><div class="pt-meta">'+x.done+'/'+x.assigned+' done \u00b7 '+x.ontime+' on time \u00b7 '+x.delayed+' delayed</div></div><span class="pt-stage">'+x.rate+'% on time</span></div>';
       }).join(''):'<div class="p-empty">No completed tasks yet.</div>';
     }).catch(function(){ if(rb) rb.innerHTML='<div class="p-empty">Ranking unavailable.</div>'; });
-    api(P.production.api+'/teacher-targets').then(function(r){ if(!tb) return; var ts=r.teachers||[];
+    api(P.production.api+'/teacher-targets').then(function(r){ if(!tb || !tb.isConnected) return; var ts=r.teachers||[];
       if(!ts.length){ tb.innerHTML=''; return; }
-      tb.innerHTML='<div class="p-sec">Teacher Monthly Targets ('+esc(r.month||'')+')</div>'+ts.map(function(t){
+      tb.innerHTML='<div class="p-sec">Teacher Monthly Targets ('+esc(r.month||'')+')</div>';
+      _pmReportRows(tb,ts,function(t){
         var rows=(t.rows||[]); var done=0,tgt=0; rows.forEach(function(x){ done+=(x.done||0); tgt+=(x.target||0); });
         return '<div class="pt-row"><div class="pt-main"><div class="pt-title">'+esc(t.name||'')+'</div><div class="pt-meta">'+rows.map(function(x){ return esc(x.label||x.type||'')+': '+(x.done||0)+'/'+(x.target||0); }).join(' \u00b7 ')+'</div></div><span class="pt-stage">'+done+'/'+tgt+'</span></div>';
-      }).join('');
-    }).catch(function(){ if(tb) tb.innerHTML=''; });
+      });
+    }).catch(function(){ if(tb && tb.isConnected) tb.textContent='Teacher targets unavailable.'; });
   }
   window.prodDownloadReport=function(){
     fetch(API+P.production.api+'/report.csv',{headers:{Authorization:'Bearer '+TOKEN}}).then(function(r){ if(!r.ok) throw new Error('HTTP '+r.status); return r.blob(); }).then(function(bl){
       var u=URL.createObjectURL(bl); var a=document.createElement('a'); a.href=u; a.download='production_report.csv'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){ URL.revokeObjectURL(u); },60000); toast('Report downloaded');
     }).catch(function(e){ toast((e&&e.message)||'Could not download report',true); });
   };
-  window.prodAnDays=function(d){ window._prodAnDays=d; var body=document.getElementById('production-body'); if(body) renderAnalytics('production',body); };
+  window.prodAnDays=function(d){ window._prodAnDays=d; var body=document.getElementById('production-body'); if(body) return renderAnalytics('production',body,true); };
 
   function _trendChart(rows){
     if(!rows.length) return '<div class="p-empty" style="padding:20px">No data.</div>';
@@ -48212,6 +48890,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         return renderYtMy(portal,body,page.indexOf('ytb:')===0?page.slice(4):'');
       }
       if(page==='dashboard') return renderDashboard(portal,body);
+      if(portal==='production' && page==='projects') return window._pmRefreshTaskArea();
       if(page.indexOf('q:')===0 || (portal==='editor' && page.indexOf('edt:')===0)){
         // prodNav already resolved special presets (today, pending creators, due soon).
         // Preserve edits to filters on the mounted list during background refresh.
@@ -48567,8 +49246,16 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   ].join(''); document.head.appendChild(s); }
   window.prodRefreshViews=function(){
     var btn=document.getElementById('pv-refresh'); if(btn){ btn.disabled=true; btn.textContent='Refreshing…'; }
-    api(P.production.api+'/refresh-views','POST',{}).then(function(r){ toast('Views updated ('+((r&&r.updated)||0)+' videos)'); _refresh('production'); })
-      .catch(function(e){ if(btn){ btn.disabled=false; btn.textContent='Refresh live views'; } toast((e&&e.message)||'Could not refresh',true); });
+    return api(P.production.api+'/refresh-views','POST',{}).then(function(r){
+      if(!btn || !btn.isConnected || _stale('production','views')) return;
+      toast('Views updated ('+((r&&r.updated)||0)+' videos)');
+      return renderViews('production',document.getElementById('production-body'));
+    })
+      .catch(function(e){
+        if(!btn || !btn.isConnected || _stale('production','views')) return;
+        btn.disabled=false; btn.textContent='Refresh live views';
+        toast((e&&e.message)||'Could not refresh',true);
+      });
   };
   // Card se action lene par TURANT feedback (dim + spinner) — "hang" jaisa feel na ho. Backend
   // background me; success par list refresh, fail par card wapas normal + error.
@@ -48806,12 +49493,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // Original footer action buttons yaad rakho taaki "Back" wapas laa sake (poora detail band na ho)
     if(window._pasfPrevActs==null) window._pasfPrevActs=box.innerHTML;
     box.innerHTML='<div class="p-load" style="padding:16px">Loading '+role+'s...</div>';
-    Promise.all([ api(P.production.api+'/people?role='+role), api(P.production.api+'/team').catch(function(){return {};}) ]).then(function(res){
+    const pm=ROLE==='production_manager';
+    const marker=box.firstElementChild, epoch=_sessionEpoch;
+    const current=()=>!pm || (epoch===_sessionEpoch && marker.isConnected && box===_actsBox());
+    const stats=pm && role==='editor'?Promise.resolve({}):api(P.production.api+'/team'+(pm?'?pm_compact=true':'')).catch(()=>({}));
+    return Promise.all([api(P.production.api+'/people?role='+role),stats]).then(function(res){
+      if(!current()) return;
       var r=res[0]||{}, team=res[1]||{};
-      var list=r[role+'s']||[];
+      var list=r[role==='graphics'?'graphics':role+'s']||[];
       if(!list.length){ box.innerHTML='<div class="p-empty" style="padding:16px">No '+role+'s available. Create one from the Admin panel first.</div>'; return; }
       var tarr=(role==='editor')?(team.editors||[]):(team.graphics||[]);
-      var loadOf=function(pid){ for(var i=0;i<tarr.length;i++){ if(tarr[i].id===pid) return tarr[i]; } return null; };
+      const workloads=new Map(tarr.map(m=>[m.id,m]));
+      const loadOf=pid=>workloads.get(pid);
       var opts='<option value="">Select '+role+'\u2026</option>'+list.map(function(m){ var w=loadOf(m.id);
         var active=(m.active!=null?m.active:(w?(w.active||0):0));
         return '<option value="'+m.id+'">'+esc(m.name)+(active!=null?(' \u00b7 '+active+' active'):'')+'</option>'; }).join('');
@@ -48831,7 +49524,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           ((role==='editor')?'<div id="pasf-activebox" class="pasf-active" style="display:none"></div>':'')+extra+
         '</div>'+
         '<div class="pasf-form-actions"><button class="p-btn pasf-back-btn" onclick="_pasfBack()">‹ Back</button><button class="p-btn p-btn-primary" onclick="prodAssignSubmit('+id+',\''+role+'\')">Assign</button></div>';
-    }).catch(function(e){ box.innerHTML='<div class="p-empty" style="padding:16px">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(current()) box.innerHTML='<div class="p-empty" style="padding:16px">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   };
   // Editor select hote hi uske active tasks + deadlines dikhao (PM/admin decide kare kaunsa pause karna hai)
   // GENERIC panel — PM (pfx='pasf') aur Admin (pfx='aap') dono use karte hain.
@@ -50110,7 +50803,7 @@ function _apRoleMeta(k){ for(var i=0;i<_AP_ROLES.length;i++) if(_AP_ROLES[i].key
     html+='</div>';
     LT.host.innerHTML=html;
     LT.rootEl=LT.host.querySelector('.lt-wrap');
-    if(LT.portal==='admin'){
+    if(LT.portal==='admin' || LT.pmManual){
       var indicator=LT.rootEl.querySelector('.lt-live');
       if(indicator) indicator.textContent='Snapshot';
     }
@@ -50128,12 +50821,12 @@ function _apRoleMeta(k){ for(var i=0;i<_AP_ROLES.length;i++) if(_AP_ROLES[i].key
     if(showLoading && !LT.host.querySelector('.lt-wrap')){ LT.host.innerHTML='<div class="p-load" style="padding:26px;text-align:center;color:var(--muted,#8a7d5c)">Loading live tracker...</div>'; }
     const host=LT.host, seq=LT.seq=(LT.seq||0)+1, epoch=_sessionEpoch;
     const current=()=>host===LT.host && seq===LT.seq && epoch===_sessionEpoch && _ltAlive();
-    return api(LT.apiBase+'/team-tracker'+(LT.portal==='admin'?'?admin_compact=true':'')).then(function(r){ if(!current()) return; LT.data=r; _ltRender(r); })
+    return api(LT.apiBase+'/team-tracker'+(LT.portal==='admin'?'?admin_compact=true':LT.pmManual?'?pm_compact=true':'')).then(function(r){ if(!current()) return; LT.data=r; _ltRender(r); })
       .catch(function(e){
         if(!current()) return;
         if(!LT.host.querySelector('.lt-wrap')){
           LT.host.innerHTML='<div class="lt-empty">Could not load the live tracker. '+_ltEsc(e&&e.message||'')+'</div>';
-        }else if(LT.portal==='admin'){
+        }else if(LT.portal==='admin' || LT.pmManual){
           const status=LT.host.querySelector('.lt-live');
           if(status) status.textContent='Refresh failed · previous snapshot';
         }
@@ -50158,18 +50851,19 @@ function _apRoleMeta(k){ for(var i=0;i<_AP_ROLES.length;i++) if(_AP_ROLES[i].key
 
   function _ltStop(){ if(LT.tickInt){ clearInterval(LT.tickInt); LT.tickInt=null; } if(LT.refInt){ clearInterval(LT.refInt); LT.refInt=null; } }
 
-  window.renderLiveTracker=function(host,apiBase,portal){
+  window.renderLiveTracker=function(host,apiBase,portal,pmManual){
     if(!host) return;
     _ltInjectCss();
     _ltStop();
+    LT.pmManual=portal==='production' && pmManual===true;
     LT.host=host; LT.apiBase=apiBase; LT.portal=portal; LT.filter=LT.filter||''; LT.rootEl=null; LT.prevAlertIds=[]; LT._alertInit=false;
     const pending=_ltFetch(true);
-    if(portal!=='admin') LT.refInt=setInterval(function(){ if(!_ltAlive()||!LT.host.getClientRects().length){ _ltStop(); return; } if(!document.hidden) _ltFetch(false); }, 25000);
+    if(portal!=='admin' && !LT.pmManual) LT.refInt=setInterval(function(){ if(!_ltAlive()||!LT.host.getClientRects().length){ _ltStop(); return; } if(!document.hidden) _ltFetch(false); }, 25000);
     LT.tickInt=setInterval(function(){
-      if(portal==='admin' && !LT.host.getClientRects().length){ _ltStop(); return; }
+      if((portal==='admin' || LT.pmManual) && !LT.host.getClientRects().length){ _ltStop(); return; }
       _ltTick();
     }, 1000);
-    if(portal==='admin') return pending;
+    if(portal==='admin' || LT.pmManual) return pending;
   };
   window._ltRefreshNow=function(){ return _ltFetch(false); };
   window._ltFilter=function(v){ LT.filter=v||''; _ltApplyFilter(); };
@@ -50214,7 +50908,9 @@ function _repInjectCss(){
 }
 window._repAttendance=function(){
   var R=window._REP; if(!R) return;
+  var pv=document.getElementById('rep-preview'), date=R.date;
   api(R.api+'/report/attendance?date='+encodeURIComponent(R.date)).then(function(d){
+    if(R.pm && (R!==window._REP || !pv || !pv.isConnected || date!==R.date)) return;
     var staff=(d&&d.staff)||[];
     var old=document.getElementById('rep-att'); if(old) old.remove();
     var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='rep-att'; dr.style.zIndex='300';
@@ -50260,7 +50956,7 @@ function _repLogo(cb){
   img.src='/api/student/logo';
 }
 window.prodOpenReports=function(api){
-  window._REP={api:api||'/api/production', period:'daily', view:'overall', date:_repToday(), data:null, canvas:null};
+  window._REP={api:api||'/api/production', pm:typeof ROLE!=='undefined' && ROLE==='production_manager', period:'daily', view:'overall', date:_repToday(), data:null, canvas:null};
   var old=document.getElementById('rep-modal'); if(old) old.remove();
   _repInjectCss();
   var views=[['overall','Overall'],['editors','Editors'],['graphics','Graphics'],['uploads','Uploads']];
@@ -50276,6 +50972,7 @@ window.prodOpenReports=function(api){
         '</div>'+
       '</div>'+
       '<div class="rep-vtabs">'+views.map(function(v){ return '<button class="rep-vtab v-'+v[0]+(v[0]==='overall'?' on':'')+'" data-v="'+v[0]+'" onclick="_repSetView(\''+v[0]+'\')">'+v[1]+'</button>'; }).join('')+'</div>'+
+      (window._REP.pm?'<button class="p-btn" onclick="_repLoad(true)">Refresh views</button><div id="pm-rep-source" role="status" style="margin:8px 0;color:var(--text-muted);font-size:.83rem"></div>':'')+
       '<div id="rep-preview" class="rep-preview"><div class="spinner"></div></div>'+
       '<div class="rep-hint"><b>Overall</b> → WhatsApp image (channel-wise, simple). <b>Editors / Graphics / Uploads</b> → each its own detailed report. <b>Download PDF</b> → all three in one file.</div>'+
     '</div>'+
@@ -50290,9 +50987,41 @@ window.prodOpenReports=function(api){
 };
 window._repSetPeriod=function(p){ if(!window._REP) return; window._REP.period=p; var rt=document.getElementById('rep-modal')||document; rt.querySelectorAll('.rep-tab').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-p')===p); }); _repLoad(); };
 window._repSetView=function(v){ if(!window._REP) return; window._REP.view=v; var rt=document.getElementById('rep-modal')||document; rt.querySelectorAll('.rep-vtab').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-v')===v); });
+  if(window._REP.pm){ if(window._REP.data) _repRender(window._REP.data,window._repLogoImg||null); return; }
   if(window._REP.data){ _repLogo(function(logo){ _repRender(window._REP.data, logo); }); } };
 window._repSetDate=function(v){ if(!window._REP) return; window._REP.date=v||_repToday(); _repLoad(); };
-function _repLoad(){
+function _repLoad(live){
+  var state=window._REP;
+  if(state && state.pm){
+    var host=document.getElementById('rep-preview');
+    if(!host) return;
+    var seq=state.sequence=(state.sequence||0)+1;
+    function current(){ return window._REP===state && host.isConnected && seq===state.sequence; }
+    var source=document.getElementById('pm-rep-source');
+    // Stored views are available immediately. Only an explicit refresh requests live updates.
+    if(source) source.textContent=live?'Requesting updated YouTube views…':'Using stored YouTube views. Use Refresh for a live update.';
+    state.data=null; state.canvas=null;
+    host.innerHTML='<div class="spinner"></div>';
+    if(!state.logoStarted){
+      state.logoStarted=true;
+      _repLogo(function(logo){
+        // The initial fallback mark can be replaced in place without redoing the report.
+        if(!logo || state!==window._REP || !state.canvas || !state.canvas.isConnected) return;
+        var ctx=state.canvas.getContext('2d');
+        ctx.save(); _rr(ctx,51,55,94,94,19); ctx.clip();
+        ctx.fillStyle=_RTHEME[state.view].ink; ctx.fillRect(51,55,94,94);
+        ctx.drawImage(logo,51,55,94,94); ctx.restore();
+      });
+    }
+    return api(state.api+'/report?period='+encodeURIComponent(state.period)+'&date='+encodeURIComponent(state.date)+(live?'':'&cached_views=1')).then(function(data){
+      if(!current()) return;
+      state.data=data;
+      if(live && source) source.textContent='Live update requested. Stored views are used when YouTube is unavailable.';
+      _repRender(data,window._repLogoImg||null);
+    }).catch(function(e){
+      if(current()) host.textContent='Could not load report. '+((e&&e.message)||'');
+    });
+  }
   var pv=document.getElementById('rep-preview'); if(pv) pv.innerHTML='<div class="spinner"></div>';
   var R=window._REP; if(!R) return;
   api(R.api+'/report?period='+encodeURIComponent(R.period)+'&date='+encodeURIComponent(R.date)).then(function(d){
@@ -50309,6 +51038,12 @@ function _repRender(data, logo){
   var pv=document.getElementById('rep-preview'); if(!pv) return;
   var R=window._REP; var view=(R&&R.view)||'overall';
   var cv=_repCanvasFor(view, data, logo); R.canvas=cv;
+  if(R.pm){
+    cv.style.cssText='max-width:100%;height:auto;border-radius:10px;box-shadow:0 8px 26px -10px rgba(0,0,0,.3)';
+    cv.setAttribute('role','img'); cv.setAttribute('aria-label',view+' report');
+    pv.replaceChildren(cv);
+    return;
+  }
   var img=document.createElement('img'); img.src=cv.toDataURL('image/png'); img.alt='report';
   pv.innerHTML=''; pv.appendChild(img);
 }
@@ -50717,6 +51452,7 @@ function _repCanvas_UNUSED(data, logo){
 }
 window._repDownloadImage=function(){
   var R=window._REP; if(!R||!R.canvas){ toast('Report not ready',true); return; }
+  if(R.pm) R={canvas:R.canvas,view:R.view,period:R.period,date:R.date};
   try{ R.canvas.toBlob(function(b){ if(!b){ toast('Could not export image',true); return; } var u=URL.createObjectURL(b); var a=document.createElement('a'); a.href=u; a.download='MVS-'+(R.view||'overall')+'-'+R.period+'-'+R.date+'.png'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){URL.revokeObjectURL(u);},4000); toast('Image downloaded'+((R.view||'overall')==='overall'?' — send it to your WhatsApp group':'')); },'image/png'); }
   catch(e){ toast('Could not export image',true); }
 };
@@ -50734,7 +51470,8 @@ function _repPdfAdd(pdf,cv,first){
 window._repDownloadPDF=function(){
   var R=window._REP; if(!R||!R.data){ toast('Report not ready',true); return; }
   var J=(window.jspdf&&window.jspdf.jsPDF)||window.jsPDF; if(!J){ toast('PDF library not loaded',true); return; }
-  _repLogo(function(logo){
+  var useLogo=R.pm?function(cb){cb(window._repLogoImg||null);}:_repLogo;
+  useLogo(function(logo){
     try{
       var pdf=new J({unit:'pt',format:'a4',orientation:'portrait'});
       // all three detailed reports, each starting on its own page

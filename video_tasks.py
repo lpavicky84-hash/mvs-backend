@@ -2081,7 +2081,95 @@ def _chat_last_preview(c):
     return ""
 
 
-def _chat_inbox(db, user, role):
+def _pm_inbox_data(db, uid, audiences):
+    """Load one preview per conversation and batch presence checks, only for PM oversight."""
+    from datetime import datetime, timedelta, timezone
+    from sqlalchemy import and_, case, func, or_
+    from models import (VideoTask as T, VideoTaskChatRead as R, VideoTaskComment as C,
+                        User, UserRole, GraphicsTask as G, TeacherProfile, ProductionStaffProfile,
+                        ChatPresence as P)
+
+    def norm(field):
+        return func.coalesce(func.nullif(field, ""), "creator")
+
+    # Legacy read markers can use "" or NULL for creator. Keep one per thread.
+    recent = (db.query(func.max(R.id).label("rid")).filter(R.user_id == uid)
+              .group_by(R.task_id, norm(R.audience)).subquery())
+    reads = (db.query(R.task_id, norm(R.audience).label("aud"), R.last_read_id)
+             .join(recent, R.id == recent.c.rid).subquery())
+    aud = norm(C.audience)
+    unseen = and_(C.id > func.coalesce(reads.c.last_read_id, 0),
+                  or_(C.user_id != uid, C.user_id.is_(None)))
+    threads = (db.query(func.min(C.id).label("first_id"), func.max(C.id).label("last_id"),
+                        func.sum(case((unseen, 1), else_=0)).label("n"))
+               .outerjoin(reads, and_(C.task_id == reads.c.task_id, aud == reads.c.aud))
+               .filter(aud.in_(sorted(audiences))).group_by(C.task_id, aud).subquery())
+    last_by, unread = {}, {}
+    for c, n in (db.query(C, threads.c.n).join(threads, C.id == threads.c.last_id)
+                 .order_by(threads.c.first_id)):
+        key = (c.task_id, c.audience or "creator")
+        last_by[key], unread[key] = c, int(n or 0)
+
+    def batches(ids):
+        values = sorted(set(i for i in ids if i))
+        for start in range(0, len(values), 800):
+            yield values[start:start+800]
+
+    def names(model, ids):
+        result = {}
+        for group in batches(ids):
+            for pid, user_id, name in (db.query(model.id, model.user_id, User.name)
+                    .outerjoin(User, User.id == model.user_id).filter(model.id.in_(group))):
+                result[pid] = (name if name is not None else "#" + str(pid), user_id)
+        return result
+
+    tasks, graphics, first_gfx, latest = {}, {}, {}, {}
+    for group in batches(tid for tid, _ in last_by):
+        for t in db.query(T.id, T.title, T.channel_name, T.teacher_id, T.editor_id,
+                          T.collab_teacher_ids).filter(T.id.in_(group)):
+            tasks[t.id] = t
+        for g in db.query(G.task_id, G.graphics_id).filter(G.task_id.in_(group)).order_by(G.id):
+            graphics[g.task_id] = g
+            first_gfx.setdefault(g.task_id, g.graphics_id)
+        for p in (db.query(P.task_id, P.audience, P.last_seen, P.user_id)
+                  .filter(P.task_id.in_(group), P.last_seen.isnot(None))):
+            if p.user_id != uid:
+                key = (p.task_id, p.audience)
+                latest[key] = max(p.last_seen, latest.get(key, p.last_seen))
+    staff = names(ProductionStaffProfile, [t.editor_id for t in tasks.values()] +
+                  list(first_gfx.values()) + [g.graphics_id for g in graphics.values()])
+    teachers = names(TeacherProfile, (pid for t in tasks.values() for pid in _collab_all_ids(t)))
+    now = datetime.utcnow()
+    active = {u for u, in db.query(P.user_id).filter(P.task_id == 0, P.audience == "__g__",
+                                                     P.last_seen >= now - timedelta(seconds=60))}
+    active.discard(uid)
+    managers = {u for u, in db.query(User.id).filter(User.role.in_([UserRole.admin, UserRole.production_manager]),
+                                                     User.is_active == True)}
+    def presence(tid, audience):
+        task = tasks[tid]
+        seen = latest.get((tid, audience))
+        online = bool(seen and now - seen <= timedelta(seconds=40))
+        if not online:
+            parties = set()
+            if audience not in _PAIR_AUDS and not active.isdisjoint(managers):
+                online = True
+            if audience in ("creator", "te_ed", "te_gf"):
+                parties.update(teachers[pid][1] for pid in _collab_all_ids(task) if pid in teachers)
+            if audience in ("editor", "te_ed", "ed_gf") and task.editor_id in staff:
+                parties.add(staff[task.editor_id][1])
+            if audience in ("internal", "te_gf", "ed_gf") and first_gfx.get(tid) in staff:
+                parties.add(staff[first_gfx[tid]][1])
+            online = online or not active.isdisjoint(parties)
+        label = ""
+        if not online and seen:
+            label = seen.replace(tzinfo=timezone.utc).astimezone(timezone(
+                timedelta(hours=5, minutes=30))).strftime("%d %b, %I:%M %p")
+        return {"online": online, "last_seen": label}
+
+    return tasks, last_by, unread, graphics, staff, teachers, presence
+
+
+def _chat_inbox(db, user, role, *, pm_summary=False):
     """WhatsApp-style conversation list for the Chat Manager.
     role in: manager (PM/admin oversight of ALL threads), editor, graphics, teacher, youtuber.
     Returns [{task_id, audience, title, channel, party_name, party_role, party_uid,
@@ -2099,7 +2187,7 @@ def _chat_inbox(db, user, role):
         auds = set()
         if role == "manager":
             auds = {"creator", "internal", "editor", "te_ed", "te_gf", "ed_gf"}
-            for (tid,) in db.query(VideoTaskComment.task_id).distinct().all():
+            for (tid,) in (() if pm_summary else db.query(VideoTaskComment.task_id).distinct().all()):
                 if tid:
                     task_ids.add(tid)
         elif role == "editor":
@@ -2142,77 +2230,81 @@ def _chat_inbox(db, user, role):
                         VideoTask.creator_type == "youtuber",
                         VideoTask.youtuber_id == yp.id).all():
                     task_ids.add(t.id)
-        if not task_ids:
-            return out
-        task_ids = list(task_ids)
+        fast = pm_summary and role == "manager"
+        if fast:
+            tasks, last_by, unread, gtasks, sp_map, tp_map, presence = _pm_inbox_data(db, uid, auds)
+        else:
+            if not task_ids:
+                return out
+            task_ids = list(task_ids)
 
-        # 2) task meta — base64 thumbnail load MAT karo (inbox ko sirf title/channel chahiye);
-        # warna comment wale saare tasks ka MBs ka base64 RAM me aata tha -> inbox slow.
-        from sqlalchemy.orm import defer as _defer
-        tasks = {}
-        for t in db.query(VideoTask).options(_defer(VideoTask.thumbnail_b64)).filter(VideoTask.id.in_(task_ids)).all():
-            tasks[t.id] = t
-        # 3) all comments in scope, grouped per (task, aud): last comment
-        def _norm(a):
-            a = a or "creator"
-            return "creator" if a in ("", "creator", None) else a
-        last_by = {}
-        for c in (db.query(VideoTaskComment)
-                  .filter(VideoTaskComment.task_id.in_(task_ids))
-                  .order_by(VideoTaskComment.id.asc()).all()):
-            a = _norm(c.audience)
-            if a not in auds:
-                continue
-            last_by[(c.task_id, a)] = c  # ascending -> ends on latest
-        # NOTE: yahan early-return MAT karo agar last_by khaali ho — teacher/editor/graphics ke
-        # liye neeche "seed" (assigned counterpart ka naam bina message ke) add hota hai.
-        if not last_by and role in ("manager", "youtuber"):
-            return out
-        # 4) reads for unread
-        reads = {}
-        for r in (db.query(VideoTaskChatRead)
-                  .filter(VideoTaskChatRead.user_id == uid,
-                          VideoTaskChatRead.task_id.in_(task_ids)).all()):
-            reads[(r.task_id, _norm(r.audience))] = r.last_read_id or 0
-        # unread counts per (task, aud)
-        unread = {}
-        for c in (db.query(VideoTaskComment.id, VideoTaskComment.task_id,
-                           VideoTaskComment.audience, VideoTaskComment.user_id)
-                  .filter(VideoTaskComment.task_id.in_(task_ids)).all()):
-            a = _norm(c.audience)
-            if a not in auds:
-                continue
-            if c.id > reads.get((c.task_id, a), 0) and c.user_id != uid:
-                unread[(c.task_id, a)] = unread.get((c.task_id, a), 0) + 1
-        # 5) specialist name lookups (for manager view: who is on the other side)
-        editor_name = {}
-        teacher_name = {}
-        gfx_name = {}
-        # editors + graphics via ProductionStaffProfile
-        sp_ids = set()
-        for t in tasks.values():
-            if t.editor_id:
-                sp_ids.add(t.editor_id)
-        gtasks = {}
-        for g in db.query(GraphicsTask).filter(GraphicsTask.task_id.in_(task_ids)).all():
-            gtasks[g.task_id] = g
-            if g.graphics_id:
-                sp_ids.add(g.graphics_id)
-        sp_map = {}
-        if sp_ids:
-            for sp in db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id.in_(list(sp_ids))).all():
-                u = db.query(_U).filter(_U.id == sp.user_id).first() if sp.user_id else None
-                sp_map[sp.id] = (u.name if u else ("#" + str(sp.id)), sp.user_id)
-        # teachers
-        tp_ids = set()
-        for t in tasks.values():
-            if getattr(t, "teacher_id", None):
-                tp_ids.add(t.teacher_id)
-        tp_map = {}
-        if tp_ids:
-            for tp in db.query(TeacherProfile).filter(TeacherProfile.id.in_(list(tp_ids))).all():
-                u = db.query(_U).filter(_U.id == tp.user_id).first() if tp.user_id else None
-                tp_map[tp.id] = (u.name if u else ("#" + str(tp.id)), tp.user_id)
+            # 2) task meta — base64 thumbnail load MAT karo (inbox ko sirf title/channel chahiye);
+            # warna comment wale saare tasks ka MBs ka base64 RAM me aata tha -> inbox slow.
+            from sqlalchemy.orm import defer as _defer
+            tasks = {}
+            for t in db.query(VideoTask).options(_defer(VideoTask.thumbnail_b64)).filter(VideoTask.id.in_(task_ids)).all():
+                tasks[t.id] = t
+            # 3) all comments in scope, grouped per (task, aud): last comment
+            def _norm(a):
+                a = a or "creator"
+                return "creator" if a in ("", "creator", None) else a
+            last_by = {}
+            for c in (db.query(VideoTaskComment)
+                      .filter(VideoTaskComment.task_id.in_(task_ids))
+                      .order_by(VideoTaskComment.id.asc()).all()):
+                a = _norm(c.audience)
+                if a not in auds:
+                    continue
+                last_by[(c.task_id, a)] = c  # ascending -> ends on latest
+            # NOTE: yahan early-return MAT karo agar last_by khaali ho — teacher/editor/graphics ke
+            # liye neeche "seed" (assigned counterpart ka naam bina message ke) add hota hai.
+            if not last_by and role in ("manager", "youtuber"):
+                return out
+            # 4) reads for unread
+            reads = {}
+            for r in (db.query(VideoTaskChatRead)
+                      .filter(VideoTaskChatRead.user_id == uid,
+                              VideoTaskChatRead.task_id.in_(task_ids)).all()):
+                reads[(r.task_id, _norm(r.audience))] = r.last_read_id or 0
+            # unread counts per (task, aud)
+            unread = {}
+            for c in (db.query(VideoTaskComment.id, VideoTaskComment.task_id,
+                               VideoTaskComment.audience, VideoTaskComment.user_id)
+                      .filter(VideoTaskComment.task_id.in_(task_ids)).all()):
+                a = _norm(c.audience)
+                if a not in auds:
+                    continue
+                if c.id > reads.get((c.task_id, a), 0) and c.user_id != uid:
+                    unread[(c.task_id, a)] = unread.get((c.task_id, a), 0) + 1
+            # 5) specialist name lookups (for manager view: who is on the other side)
+            editor_name = {}
+            teacher_name = {}
+            gfx_name = {}
+            # editors + graphics via ProductionStaffProfile
+            sp_ids = set()
+            for t in tasks.values():
+                if t.editor_id:
+                    sp_ids.add(t.editor_id)
+            gtasks = {}
+            for g in db.query(GraphicsTask).filter(GraphicsTask.task_id.in_(task_ids)).all():
+                gtasks[g.task_id] = g
+                if g.graphics_id:
+                    sp_ids.add(g.graphics_id)
+            sp_map = {}
+            if sp_ids:
+                for sp in db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id.in_(list(sp_ids))).all():
+                    u = db.query(_U).filter(_U.id == sp.user_id).first() if sp.user_id else None
+                    sp_map[sp.id] = (u.name if u else ("#" + str(sp.id)), sp.user_id)
+            # teachers
+            tp_ids = set()
+            for t in tasks.values():
+                if getattr(t, "teacher_id", None):
+                    tp_ids.add(t.teacher_id)
+            tp_map = {}
+            if tp_ids:
+                for tp in db.query(TeacherProfile).filter(TeacherProfile.id.in_(list(tp_ids))).all():
+                    u = db.query(_U).filter(_U.id == tp.user_id).first() if tp.user_id else None
+                    tp_map[tp.id] = (u.name if u else ("#" + str(tp.id)), tp.user_id)
         def _tname(t):
             return tp_map.get(getattr(t, "teacher_id", None), (None, None))
         def _ename(t):
@@ -2290,7 +2382,7 @@ def _chat_inbox(db, user, role):
                 elif a == "creator" and getattr(t, "teacher_id", None) in tp_map:
                     party_name, party_uid = tp_map[t.teacher_id]
                     party_role = "Teacher"
-            pres = _chat_other_presence(db, uid, tid, a)
+            pres = presence(tid, a) if fast else _chat_other_presence(db, uid, tid, a)
             _ts = 0
             _atl = ""
             if c is not None and c.created_at:
@@ -2345,6 +2437,8 @@ def _chat_inbox(db, user, role):
             out = singles + [grouped[k] for k in order]
         out.sort(key=lambda x: x.get("last_at_ts", 0), reverse=True)
     except Exception:
+        if pm_summary:
+            raise
         pass
     return out
 
@@ -6097,18 +6191,21 @@ def vt_teacher_views(video_id: int = 0, range: str = "", frm: str = "", to: str 
 # =============================================================
 # TEACHER MONTHLY TARGETS vs VIDEO ASSIGNMENTS (production manager view)
 # =============================================================
-def _vt_targets_for(db, tp, dt0, dt1):
+def _vt_targets_for(db, tp, dt0, dt1, *, prepared=None):
     """Ek teacher ke targets (pay config) + is mahine ke video assignments
     (assigned/done/pending) + per-subject. KOI AMOUNT nahi — sirf targets/counts."""
     from teacher_routes import get_pay_config
     from models import User as _U
     _DEF = {"tests": "Weekly Tests", "videos": "Videos (One Shot/Revision)",
             "live": "YouTube Live", "shorts": "Shorts"}
-    u = db.query(_U).filter(_U.id == tp.user_id).first()
-    try:
-        cfg = get_pay_config(db, tp.id)
-    except Exception:
-        cfg = None
+    if prepared is None:
+        u = db.query(_U).filter(_U.id == tp.user_id).first()
+        try:
+            cfg = get_pay_config(db, tp.id)
+        except Exception:
+            cfg = None
+    else:
+        u, cfg, tasks = prepared
     labels = (getattr(cfg, "target_labels", None) or {}) if cfg else {}
 
     def _lab(k):
@@ -6117,15 +6214,16 @@ def _vt_targets_for(db, tp, dt0, dt1):
     tgt = {k: int(getattr(cfg, k + "_target", 0) or 0) for k in ("tests", "videos", "live", "shorts")} \
         if cfg else {"tests": 0, "videos": 0, "live": 0, "shorts": 0}
 
-    from sqlalchemy import or_ as _orVT
-    _cand = db.query(VideoTask).filter(
-        _orVT(VideoTask.teacher_id == tp.id,
-              VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
-        VideoTask.created_at >= dt0, VideoTask.created_at < dt1,
-        VideoTask.proposal_ok != "pending",
-        VideoTask.status != "rejected").all()
-    # collab: primary YA collab-member dono ke liye task count (Vicky: sabhi collab done)
-    tasks = [t for t in _cand if (t.teacher_id == tp.id or tp.id in _collab_all_ids(t))]
+    if prepared is None:
+        from sqlalchemy import or_ as _orVT
+        _cand = db.query(VideoTask).filter(
+            _orVT(VideoTask.teacher_id == tp.id,
+                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
+            VideoTask.created_at >= dt0, VideoTask.created_at < dt1,
+            VideoTask.proposal_ok != "pending",
+            VideoTask.status != "rejected").all()
+        # collab: primary YA collab-member dono ke liye task count (Vicky: sabhi collab done)
+        tasks = [t for t in _cand if (t.teacher_id == tp.id or tp.id in _collab_all_ids(t))]
 
     cats = {"videos": {"assigned": 0, "done": 0, "verify": 0},
             "shorts": {"assigned": 0, "done": 0, "verify": 0},

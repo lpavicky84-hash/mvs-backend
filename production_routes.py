@@ -95,66 +95,51 @@ def _apply_new_deadline(t, payload, require=False):
 
 # ============================================================ DASHBOARD
 @router.get("/dashboard")
-def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
+                 badge: bool = False, compact: bool = False, with_presence: bool = False):
+    from sqlalchemy import case
     now = datetime.utcnow()
-    today = ist_now().date()
-    # Pipeline KPIs (aur nav badges) SINGLE-VIDEO tasks ke liye hain — projects (one_shot /
-    # rapid_revision / project) apne section me count hote hain. Isliye special kinds yahan
-    # se hata do, warna PM Review list khali dikhe par badge me count aa jaata tha.
-    _NS = or_(VideoTask.kind == None, VideoTask.kind == "", VideoTask.kind == "normal")
-    q = db.query(VideoTask).filter(VideoTask.cancelled == False, _NS)
-
-    def c(*states):
-        return q.filter(VideoTask.lifecycle.in_(states)).count()
-
-    active_states = ["creator_assigned", "creator_working", "creator_submitted",
-                     "pm_review", "approved", "editor_assigned", "editing",
-                     "editing_paused", "editing_done", "qc_pending", "qc_changes",
-                     "ready_for_youtube", "changes_required"]
-    _live = db.query(VideoTask.id).filter(VideoTask.cancelled == False)
-    kpis = {
-        "active": q.filter(VideoTask.is_old == False, or_(
-                     VideoTask.lifecycle.in_(["creator_assigned", "creator_working", "changes_required"]),
-                     and_(or_(VideoTask.lifecycle == None, VideoTask.lifecycle == ""),
-                          VideoTask.status.in_(["assigned", "reshoot", "rejected", "new", "in_progress"])))).count(),
-        "teacher_pending": q.filter(VideoTask.creator_type == "teacher",
-                                    VideoTask.lifecycle.in_(["creator_assigned", "creator_working", "changes_required"])).count(),
-        "youtuber_pending": q.filter(VideoTask.creator_type == "youtuber",
-                                     VideoTask.lifecycle.in_(["creator_assigned", "creator_working", "changes_required"])).count(),
-        "pm_review": q.filter(or_(VideoTask.lifecycle.in_(["creator_submitted", "pm_review"]),
-                                  VideoTask.status == "submitted")).count(),
-        "thumb_review": db.query(GraphicsTask).filter(GraphicsTask.status == "submitted",
-                                                      GraphicsTask.task_id.in_(_live)).count(),
-        "thumb_changes": db.query(GraphicsTask).filter(GraphicsTask.status == "changes",
-                                                       GraphicsTask.task_id.in_(_live)).count(),
-        "editing": c("editing", "editing_paused", "editing_done"),
-        "graphics": db.query(GraphicsTask).filter(GraphicsTask.status.in_(["in_progress", "submitted"]),
-                                                  GraphicsTask.task_id.in_(_live)).count(),
-        "qc_pending": c("qc_pending"),
-        "ready_for_youtube": c("ready_for_youtube"),
-        "due_today": 0,   # stage-aware, neeche compute hota hai
-        "overdue": 0,     # stage-aware, neeche compute hota hai
-    }
-    # ---- DELAYED / DUE TODAY: shared stage-aware helper (Tasks list ka 'Delayed' filter bhi
-    # yahi helper use karta hai -> KPI count aur list HAMESHA barabar).
-    _ovd_ids, _tod_ids = pc.overdue_today_ids(db)
-    kpis["overdue"] = len(_ovd_ids)
-    kpis["due_today"] = len(_tod_ids)
-    # This-month metrics
+    ref = ist_now()
+    today = ref.date()
     month_start = datetime(now.year, now.month, 1)
-    created_m = q.filter(VideoTask.created_at >= month_start).count()
-    completed_m = q.filter(VideoTask.published_at != None,
-                           VideoTask.published_at >= month_start).count()
-    secondary = {
-        "videos_this_month": created_m,
-        "completed_this_month": completed_m,
-        "active_editors": db.query(ProductionStaffProfile).filter(
-            ProductionStaffProfile.staff_role == "editor",
-            ProductionStaffProfile.is_active == True).count(),
-        "active_graphics": db.query(ProductionStaffProfile).filter(
-            ProductionStaffProfile.staff_role == "graphics",
-            ProductionStaffProfile.is_active == True).count(),
-    }
+    t, g, sp = VideoTask, GraphicsTask, ProductionStaffProfile
+    def count(condition):
+        return func.count(case((condition, 1)))
+    waiting = t.lifecycle.in_(["creator_assigned", "creator_working", "changes_required"])
+    legacy = and_(or_(t.lifecycle.is_(None), t.lifecycle == ""),
+                  t.status.in_(["assigned", "reshoot", "rejected", "new", "in_progress"]))
+    # Preserve the existing scope: single videos for pipeline metrics, all live tasks for graphics.
+    totals = (db.query(
+        count(and_(t.is_old == False, or_(waiting, legacy))).label("active"),
+        count(and_(t.creator_type == "teacher", waiting)).label("teachers"),
+        count(and_(t.creator_type == "youtuber", waiting)).label("creators"),
+        count(or_(t.lifecycle.in_(["creator_submitted", "pm_review"]), t.status == "submitted")).label("review"),
+        count(t.lifecycle.in_(["editing", "editing_paused", "editing_done"])).label("editing"),
+        count(t.lifecycle == "qc_pending").label("qc"),
+        count(t.lifecycle == "ready_for_youtube").label("ready"),
+        count(pc.pm_deadline_filter("today", ref)).label("due"),
+        count(pc.pm_deadline_filter("overdue", ref)).label("late"),
+        count(t.created_at >= month_start).label("created"),
+        count(t.published_at >= month_start).label("published"))
+        .filter(t.cancelled == False, or_(t.kind.is_(None), t.kind.in_(["", "normal"]))).one())
+    review, changes, graphics = (db.query(count(g.status == "submitted"), count(g.status == "changes"),
+            count(g.status.in_(["in_progress", "submitted"])))
+        .join(t, t.id == g.task_id).filter(t.cancelled == False).one())
+    kpis = {"active": totals.active, "teacher_pending": totals.teachers,
+            "youtuber_pending": totals.creators, "pm_review": totals.review,
+            "thumb_review": review, "thumb_changes": changes, "editing": totals.editing,
+            "graphics": graphics, "qc_pending": totals.qc, "ready_for_youtube": totals.ready,
+            "due_today": totals.due, "overdue": totals.late}
+    if badge:
+        # The PM header asks for both sets of counts in a single periodic request.
+        result = {"kpis": kpis}
+        if with_presence:
+            result["online"] = pm_live_team(db, me, badge=True)["counts"]["total"]
+        return result
+    editors, designers = db.query(count(sp.staff_role == "editor"), count(sp.staff_role == "graphics")).filter(
+        sp.is_active == True).one()
+    secondary = {"videos_this_month": totals.created, "completed_this_month": totals.published,
+                 "active_editors": editors, "active_graphics": designers}
     # Bottleneck = biggest waiting bucket
     buckets = {"Creator": kpis["teacher_pending"] + kpis["youtuber_pending"],
                "PM Review": kpis["pm_review"], "Editing": kpis["editing"],
@@ -164,19 +149,24 @@ def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     # ---- Pending YouTube links: scheduled upload time has passed but the link isn't posted yet.
     # upload_date is stored as IST-local (naive), so compare against IST "now", not UTC.
     now_ist = now + timedelta(hours=5, minutes=30)
-    pend_rows = (db.query(VideoTask).options(defer(VideoTask.thumbnail_b64))
-                 .filter(VideoTask.cancelled == False,
-                         VideoTask.upload_date != None,          # noqa: E711
-                         VideoTask.upload_date <= now_ist,
-                         or_(VideoTask.youtube_url == None, VideoTask.youtube_url == ""),  # noqa: E711
-                         or_(VideoTask.lifecycle.in_(["ready_for_youtube", "uploaded"]),
-                             VideoTask.lifecycle == None, VideoTask.lifecycle == ""))       # noqa: E711
-                 .order_by(VideoTask.upload_date.asc()).all())
-    _pend_tm = pc.thumb_map_for(db, [t.id for t in pend_rows])
-    pending_meta = pc.prefetch_task_cards(db, pend_rows)
-    pending_comments = pc.comment_count_map(db, [t.id for t in pend_rows])
-    pending_yt = [pc.task_out(db, t, light=True, thumb_map=_pend_tm, prefetch=pending_meta,
-                              comment_count=pending_comments.get(t.id, 0)) for t in pend_rows]
+    pending = (db.query(t).filter(t.cancelled == False, t.upload_date <= now_ist,
+                       or_(t.youtube_url.is_(None), t.youtube_url == ""),
+                       or_(t.lifecycle.in_(["ready_for_youtube", "uploaded", ""]), t.lifecycle.is_(None)))
+               .order_by(t.upload_date.asc()))
+    if compact:
+        pending = pc.pm_creator_query(pending.with_entities(
+            t.id, t.title, t.channel_name, t.upload_date, t.thumbnail_link,
+            g.task_id.label("graphics_task"), g.status, g.thumbnail_url)
+            .outerjoin(g, g.task_id == t.id))
+        rows = pending.all()
+        thumbs = pc.thumb_map_for(db, [r.id for r in rows if not r.graphics_task])
+        pending_yt = [{"id": r.id, "title": r.title or "", "channel_name": r.channel_name or "",
+                       "creator_name": r.creator_name, "upload_date_iso": r.upload_date.isoformat(timespec="seconds"),
+                       "thumbnail": pc._resolve_thumb(r, r if r.graphics_task else None, thumbs)}
+                      for r in rows]
+    else:
+        rows, urls = pc.pm_card_rows(pc.pm_card_query(pending).all())
+        pending_yt = pc.pm_list_cards(db, rows, urls)
     return {"greeting_name": me.name, "date": today.isoformat(),
             "kpis": kpis, "secondary": secondary,
             "events": pc.active_events_for(db, "all"),
@@ -245,7 +235,8 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
              date_to: str = "", thumb: str = "", page: int = 1, size: int = 40,
              db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
              yt_manager: bool = False, yt_search: str = "", yt_creator: str = "",
-             yt_channel: str = "", yt_type: str = "", yt_status: str = "", yt_bucket: str = ""):
+             yt_channel: str = "", yt_type: str = "", yt_status: str = "", yt_bucket: str = "",
+             board: bool = False):
     # READ-ONLY: this endpoint NEVER writes. Legacy admin->lifecycle healing runs once at
     # startup (production_core.repair_legacy_production_state), not here.
     #
@@ -402,10 +393,7 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
             pass
         query = query.filter(or_(*conds))
     if deadline in ("overdue", "today", "week", "none"):
-        # Deadline STATE (separate from date-range): stage-aware, IST-correct, matches the
-        # dashboard KPI exactly. Single source of truth: production_core.deadline_state_ids.
-        _ids = pc.deadline_state_ids(db, deadline)
-        query = query.filter(VideoTask.id.in_(_ids or [-1]))
+        query = query.filter(pc.pm_deadline_filter(deadline, ist_now()))
     # Date-wise master filter (Created / Deadline / Upload / Editing Done) × (Today / Yesterday
     # / Weekly / Monthly / Custom). IST-correct per column storage. Independent of deadline-state.
     for _dc in pc.date_range_clauses(date_field, date_range, date_from, date_to):
@@ -426,13 +414,15 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
     total = _counts_total
     if _sf is not None:
         query = query.filter(_sf)
-        total = _counts[status] if status in _counts else query.count()
-    # base64 thumbnail column ka CONTENT list me load MAT karo (RAM + speed) — thumbnail
-    # ka URL alag se thumb_map se aata hai.
-    rows = (query.options(defer(VideoTask.thumbnail_b64))
-            .order_by(VideoTask.updated_at.desc(), VideoTask.id.desc())
-            .offset(max(0, page - 1) * size).limit(size).all())
-
+        total = _counts[status] if status in _counts else query.with_entities(func.count(VideoTask.id)).scalar()
+    page_query = (query.order_by(VideoTask.updated_at.desc(), VideoTask.id.desc())
+                  .offset((page-1)*size).limit(size))
+    if board:
+        from sqlalchemy.orm import load_only
+        t = VideoTask
+        page_query = page_query.options(load_only(t.id, t.title, t.ref_code, t.created_at, t.lifecycle,
+            t.creator_type, t.youtube_url, t.thumbnail_link, t.thumbnail_required, t.series_name))
+    rows, urls = pc.pm_card_rows(pc.pm_card_query(page_query).all())
     ids = [t.id for t in rows]
     if manager is not None:
         names = {(t.series_name or "").strip() for t in rows} - {""}
@@ -444,21 +434,28 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
                        .filter(series.in_(names)).group_by(series, creator_name).all())
             manager["series"] = [dict(name=s, creator=c, total=n, done=d, over=o)
                                  for s, c, n, d, o in grouped]
-    _cc_map = pc.comment_count_map(db, ids)
-    _thumb_map = pc.thumb_map_for(db, ids)
-    cards = pc.prefetch_task_cards(db, rows)
-    _outs = [pc.task_out(db, t, light=True, comment_count=_cc_map.get(t.id, 0),
-                         thumb_map=_thumb_map, prefetch=cards) for t in rows]
-    try:
-        from video_tasks import _vtc_unread_bulk
-        _uid = getattr(me, "id", None)
-        _unread = _vtc_unread_bulk(db, _uid, [t.id for t in rows])
-        for _o in _outs:
-            _u = _unread.get(_o.get("id"), {})
-            _o["unread"] = _u
-            _o["unread_total"] = sum(_u.values()) if _u else 0
-    except Exception:
-        pass
+    if board:
+        g, sp = GraphicsTask, ProductionStaffProfile
+        designs = {r.task_id: r for r in db.query(g.task_id, g.graphics_id, g.status, g.thumbnail_url,
+                   g.reference_image, g.thumbnail_candidates, g.quality_rating, User.name)
+                   .outerjoin(sp, sp.id == g.graphics_id).outerjoin(User, User.id == sp.user_id)
+                   .filter(g.task_id.in_(ids))} if ids else {}
+        _outs = []
+        for t in rows:
+            design = designs.get(t.id)
+            _outs.append({"id": t.id, "title": t.title or "", "ref_code": t.ref_code or pc.ensure_ref_code(t),
+                          "lifecycle": t.lifecycle or "", "creator_type": t.creator_type or "teacher",
+                          "thumbnail": pc._resolve_thumb(t, design, urls), "youtube_url": t.youtube_url or "",
+                          "thumbnail_required": bool(t.thumbnail_required),
+                          "graphics": {"graphics_id": design.graphics_id if design else None,
+                                       "graphics_name": (design.name or "") if design else "",
+                                       "status": design.status if design else "new",
+                                       "thumbnail_url": design.thumbnail_url if design else "",
+                                       "reference_image": design.reference_image if design else "",
+                                       "thumbnail_candidates": pc._json_list(design.thumbnail_candidates) if design else [],
+                                       "quality_rating": design.quality_rating if design else None}})
+    else:
+        _outs = pc.pm_list_cards(db, rows, urls, viewer_id=getattr(me, "id", 0))
     _has_more = (page * size) < total
     return {"total": total, "page": page, "size": size, "page_size": size,
             "has_more": _has_more, "returned": len(_outs), "tasks": _outs,
@@ -484,13 +481,15 @@ def pm_party_tasks(tid: int, audience: str = "", db: Session = Depends(get_db), 
 @router.get("/review-alerts")
 def pm_review_alerts(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     """Edited videos where a TEACHER requested changes — drives the PM/Admin dashboard popup."""
-    rows = db.query(VideoTask).filter(
+    rows = (db.query(VideoTask.id, VideoTask.title, VideoTask.teacher_reviewer_name, User.name)
+            .outerjoin(ProductionStaffProfile, ProductionStaffProfile.id == VideoTask.editor_id)
+            .outerjoin(User, User.id == ProductionStaffProfile.user_id).filter(
         VideoTask.cancelled == False,
         VideoTask.teacher_review_status == "changes",
-        VideoTask.lifecycle.in_(["qc_pending", "qc_changes"])).all()
+        VideoTask.lifecycle.in_(["qc_pending", "qc_changes"])).all())
     out = [{"id": t.id, "title": t.title or "",
             "teacher_reviewer_name": (getattr(t, "teacher_reviewer_name", "") or ""),
-            "editor_name": (pc._name_for_staff(db, t.editor_id) if t.editor_id else "")} for t in rows]
+            "editor_name": t.name or ""} for t in rows]
     return {"alerts": out}
 
 
@@ -504,11 +503,11 @@ def pm_heartbeat(payload: dict = Body(default={}), db: Session = Depends(get_db)
 
 
 @router.get("/chat/inbox")
-def pm_chat_inbox(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_chat_inbox(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False):
     """Manager oversight inbox — every task chat thread (teacher/editor/graphics)."""
     from video_tasks import _chat_inbox, _chat_touch_global
     _chat_touch_global(db, me)
-    return {"conversations": _chat_inbox(db, me, "manager")}
+    return {"conversations": _chat_inbox(db, me, "manager", pm_summary=compact)}
 
 
 @router.post("/tasks/{tid}/chat-ping")
@@ -655,9 +654,15 @@ def pm_submit_link(tid: int, payload: dict = Body(...), db: Session = Depends(ge
 
 @router.get("/tasks/{tid}")
 def pm_task_detail(tid: int, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    t = _task(db, tid)
-    g = pc.graphics_task(db, t)
-    out = pc.task_out(db, t, g=g, timeline=True)
+    pair = pc.pm_card_query(db.query(VideoTask).filter(VideoTask.id == tid), light=False).first()
+    if not pair:
+        raise HTTPException(status_code=404, detail="Task not found")
+    rows, urls = pc.pm_card_rows([pair])
+    t = rows[0]
+    cards = pc.prefetch_task_cards(db, rows, detail=True)
+    g = cards["graphics"].get(t.id)
+    out = pc.task_out(db, t, g=g, timeline=True, thumb_map=urls, prefetch=cards,
+                      comment_count=pc.comment_count_map(db, [tid]).get(tid, 0))
     out["review_token"] = thumbnail_review_token(g)
     # single-item view: attach the editor's photo so the recording-feedback modal shows the avatar
     try:
@@ -668,12 +673,12 @@ def pm_task_detail(tid: int, db: Session = Depends(get_db), me=Depends(get_pm_or
     # collab info for the edit modal (pre-checks collaborators)
     try:
         from video_tasks import (_collab_all_ids as _cai, _collab_vmap as _cvm,
-                                  _collab_extra_ids as _cei, _teacher_name as _ctn)
+                                  _collab_extra_ids as _cei)
         allids = _cai(t)
         vmap = _cvm(t)
         out["is_collab"] = len(allids) > 1
         out["collab_teacher_ids"] = _cei(t)
-        out["collaborators"] = [{"id": i, "name": _ctn(db, i),
+        out["collaborators"] = [{"id": i, "name": cards["teacher"].get(i, ""),
                                  "verified": bool(vmap.get(str(i))),
                                  "primary": (i == t.teacher_id)} for i in allids]
     except Exception:
@@ -694,16 +699,22 @@ def prod_youtuber_targets(db: Session = Depends(get_db), me=Depends(get_pm_or_ad
     now = datetime.utcnow()
     month_start = datetime(now.year, now.month, 1)
     out = []
-    for yp in db.query(YouTuberProfile).filter(YouTuberProfile.is_active == True).all():
-        base = db.query(VideoTask).filter(VideoTask.creator_type == "youtuber",
-                                          VideoTask.youtuber_id == yp.id)
-        done = base.filter(VideoTask.published_at != None,
-                           VideoTask.published_at >= month_start).count()
-        active = base.filter(~VideoTask.lifecycle.in_(["uploaded", "completed"]),
-                             VideoTask.cancelled == False).count()
+    from sqlalchemy import case
+    V, Y = VideoTask, YouTuberProfile
+    # Published and active deliberately use different cancellation rules.
+    counts = db.query(
+        V.youtuber_id,
+        func.count(case((V.published_at >= month_start, 1))).label("done"),
+        func.count(case((and_(~V.lifecycle.in_(["uploaded", "completed"]),
+                              V.cancelled == False), 1))).label("active")
+    ).filter(V.creator_type == "youtuber").group_by(V.youtuber_id).subquery()
+    for yp in (db.query(Y.id, Y.monthly_target, User.name, counts.c.done, counts.c.active)
+               .outerjoin(User, User.id == Y.user_id)
+               .outerjoin(counts, counts.c.youtuber_id == Y.id).filter(Y.is_active == True)):
+        done, active = yp.done or 0, yp.active or 0
         tgt = int(getattr(yp, "monthly_target", 0) or 0)
         pct = round(100.0 * done / tgt) if tgt else 0
-        out.append({"id": yp.id, "name": (yp.user.name if yp.user else ""),
+        out.append({"id": yp.id, "name": yp.name or "",
                     "target": tgt, "done_this_month": done, "active": active,
                     "pct": pct, "met": bool(tgt and done >= tgt)})
     out.sort(key=lambda x: (-(x["target"] > 0), -x["pct"], -x["done_this_month"]))
@@ -1896,51 +1907,89 @@ def pm_set_upload_schedule(tid: int, payload: dict = Body(...),
             "upload_remarks": t.upload_remarks or ""}
 
 
+def _pm_creator_names(db):
+    """Resolve teacher, YouTuber and direct editor names for one PM read."""
+    def names(profile):
+        return {pid: name or "" for pid, name in
+                db.query(profile.id, User.name).join(User, User.id == profile.user_id)}
+
+    teachers = names(TeacherProfile)
+    channels = names(YouTuberProfile)
+    staff = names(ProductionStaffProfile)
+
+    def resolve(t):
+        if t.creator_type == "youtuber":
+            return channels.get(t.youtuber_id, ""), "YOUTUBER"
+        if t.creator_type == "editor":
+            return staff.get(t.editor_id, ""), "EDITOR"
+        return teachers.get(t.teacher_id, ""), "TEACHER"
+    resolve.teachers = teachers
+    return resolve
+
+
 @router.get("/upload-schedule")
-def pm_upload_schedule(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_upload_schedule(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False):
     """All tasks that have an upload date OR are ready/uploaded — for the weekly/monthly calendar."""
-    rows = (db.query(VideoTask).options(defer(VideoTask.thumbnail_b64))
-            .filter(VideoTask.cancelled == False,
-                    or_(VideoTask.upload_date != None,
-                        VideoTask.lifecycle.in_(["ready_for_youtube", "uploaded"])))
-            .order_by(VideoTask.upload_date.asc()).all())
-    _tm = pc.thumb_map_for(db, [t.id for t in rows])
-    out = [pc.task_out(db, t, light=True, thumb_map=_tm) for t in rows]
+    V = VideoTask
+    q = db.query(V).filter(V.cancelled == False,
+        or_(V.upload_date != None, V.lifecycle.in_(["ready_for_youtube", "uploaded"])))
+    if compact:
+        q = q.with_entities(V.id, V.creator_type, V.teacher_id, V.editor_id, V.youtuber_id,
+                            V.title, V.channel_name, V.video_type, V.lifecycle,
+                            V.upload_date, V.upload_remarks, V.youtube_url)
+    else:
+        q = q.options(defer(V.thumbnail_b64))
+    rows = q.order_by(V.upload_date.asc()).all()
+    creators = _pm_creator_names(db)
+    if compact:
+        out = [{"id": t.id, "title": t.title or "", "creator_name": creators(t)[0],
+                "channel_name": t.channel_name or "", "video_type": t.video_type or "",
+                "lifecycle": t.lifecycle or "", "upload_date": pc._dt_raw(t.upload_date),
+                "upload_date_iso": t.upload_date.strftime("%Y-%m-%dT%H:%M:%S") if t.upload_date else "",
+                "upload_remarks": t.upload_remarks or "", "youtube_url": t.youtube_url or ""}
+               for t in rows]
+    else:
+        ids = [t.id for t in rows]
+        thumbs = pc.thumb_map_for(db, ids)
+        comments = pc.comment_count_map(db, ids)
+        data = pc.prefetch_task_cards(db, rows)
+        out = [pc.task_out(db, t, light=True, thumb_map=thumbs, prefetch=data,
+                           comment_count=comments.get(t.id, 0)) for t in rows]
     # ---- PROJECT CHAPTERS are uploads too: one chapter = one upload ----
     if _PROJECT_OK:
         import video_tasks as _vt
-        chs = (db.query(_PVChapter)
+        C = _PVChapter
+        chs = (db.query(C.id, C.task_id, C.title, C.lifecycle, C.upload_date, C.upload_remarks,
+                        C.youtube_url, C.thumbnail_link, C.qc_status, C.link, C.review_status, C.edit_state,
+                        C.edit_status, C.published_at, C.editor_id, C.graphics_id, C.thumb_refs,
+                        C.thumb_instructions, C.thumb_candidates, C.gfx_state, C.thumb_direct,
+                        C.thumb_credited_by, C.thumb_approved_at)
                .filter(or_(_PVChapter.upload_date != None,                       # noqa: E711
                            _PVChapter.lifecycle.in_(["ready_for_youtube", "uploaded", "completed"])))
                .order_by(_PVChapter.upload_date.asc()).all())
         if chs:
-            pids = list({c.task_id for c in chs})
-            pmap = {t.id: t for t in db.query(VideoTask).filter(
-                VideoTask.id.in_(pids), VideoTask.cancelled == False).all()}
-            tname = {}
+            pmap = {t.id: t for t in db.query(
+                V.id, V.title, V.subject, V.channel_name, V.video_type, V.creator_type,
+                V.teacher_id, V.youtuber_id, V.editor_id).filter(
+                    V.id.in_({c.task_id for c in chs}), V.cancelled == False)}
             for c in chs:
                 t = pmap.get(c.task_id)
                 if not t:
                     continue
-                if t.id not in tname:
-                    try:
-                        tname[t.id] = pc.creator_info(db, t)[0] if hasattr(pc, "creator_info") else ""
-                    except Exception:
-                        tname[t.id] = ""
                 proj = (t.title or t.subject or "Project")
                 out.append({
                     "work_type": "project_chapter",
                     "id": c.id, "chapter_id": c.id, "task_id": t.id, "parent_project_id": t.id,
                     "title": proj + " · " + (c.title or "Chapter"),
                     "channel_name": t.channel_name or "",
-                    "creator_name": tname.get(t.id, ""),
+                    "creator_name": creators(t)[0],
                     "video_type": t.video_type or "",
                     "lifecycle": _vt._chapter_lifecycle(c),
                     "upload_date": (c.upload_date.strftime("%d %b %Y, %I:%M %p") if getattr(c, "upload_date", None) else ""),
                     "upload_date_iso": (c.upload_date.strftime("%Y-%m-%dT%H:%M:%S") if getattr(c, "upload_date", None) else ""),
                     "upload_remarks": getattr(c, "upload_remarks", "") or "",
                     "youtube_url": getattr(c, "youtube_url", "") or "",
-                    "thumbnail": getattr(c, "thumbnail_link", "") or "",
+                    **({} if compact else {"thumbnail": c.thumbnail_link or ""}),
                 })
     return {"tasks": out}
 
@@ -1948,7 +1997,7 @@ def pm_upload_schedule(db: Session = Depends(get_db), me=Depends(get_pm_or_admin
 # ============================================================ DAILY / WEEKLY / MONTHLY REPORT
 @router.get("/report")
 def pm_report(period: str = "daily", date: str = "",
-              db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+              db: Session = Depends(get_db), me=Depends(get_pm_or_admin), cached_views: bool = False):
     """Editor/graphics/production ka daily/weekly/monthly report data — portal se
     hi image/PDF banane ke liye. Sab IST day boundaries pe compute hota hai."""
     from models import ProductionStaffProfile as _SP
@@ -2000,8 +2049,14 @@ def pm_report(period: str = "daily", date: str = "",
         return raw[:18]
 
     # active staff (name kept even with zero work) + attendance overrides (daily)
-    ed_rows = db.query(_SP).filter(_SP.staff_role == "editor", _SP.is_active == True).all()  # noqa: E712
-    gf_rows = db.query(_SP).filter(_SP.staff_role == "graphics", _SP.is_active == True).all()  # noqa: E712
+    from collections import defaultdict
+    from models import VideoTaskChapter as C
+    V, G, E = VideoTask, GraphicsTask, ProductionEvent
+    staff = db.query(_SP.id, _SP.user_id, _SP.staff_role, User.name).outerjoin(
+        User, User.id == _SP.user_id).filter(_SP.staff_role.in_(["editor", "graphics"]),
+                                           _SP.is_active == True).all()
+    ed_rows = [sp for sp in staff if sp.staff_role == "editor"]
+    gf_rows = [sp for sp in staff if sp.staff_role == "graphics"]
     att = {}
     if is_daily:
         for a in db.query(_ATT).filter(_ATT.day == day_str).all():
@@ -2018,51 +2073,72 @@ def pm_report(period: str = "daily", date: str = "",
             return ("leave", o.get("remark") or "")
         return ("leave", "")   # no work + no override -> Leave (default)
 
-    # N+1 fix: ye report ek hi VideoTask ko baar-baar alag-alag query karta tha (editor-chapters,
-    # graphics done/pending, aur uploaded-events monitor). Ek memoized getter -> har task sirf EK
-    # baar fetch. Output bilkul same (wahi .first() row; same session ka identity-map hone se views
-    # refresh ke updates bhi isi object me dikhte hain).
-    _vt_memo = {}
-    def _vt_get(tid):
-        if not tid:
-            return None
-        if tid not in _vt_memo:
-            _vt_memo[tid] = db.query(VideoTask).filter(VideoTask.id == tid).first()
-        return _vt_memo[tid]
+    # One read per source. The staff loop below performs no database calls.
+    completed_by, working_by = defaultdict(list), defaultdict(list)
+    chapters_by, done_by, pending_by = defaultdict(list), defaultdict(list), defaultdict(list)
+    now_editing = now_paused = 0
+    for t in db.query(V.title, V.channel_name, V.video_type, V.editor_id, V.collab_editor_ids,
+                      V.editing_done_at, V.editing_started_at, V.editor_deadline, V.deadline,
+                      V.lifecycle, V.editing_progress).filter(
+            V.cancelled.isnot(True), or_(V.lifecycle.in_(["editing", "editing_paused"]),
+                                          and_(V.editing_done_at >= s, V.editing_done_at < e))):
+        now_editing += t.lifecycle == "editing"
+        now_paused += t.lifecycle == "editing_paused"
+        # Match complete IDs, e.g. a collaboration with 17 does not include 7.
+        for eid in pc.all_editor_ids(t):
+            if t.editing_done_at and s <= t.editing_done_at < e:
+                completed_by[eid].append(t)
+            if t.lifecycle in ("editing", "editing_paused"):
+                working_by[eid].append(t)
+    editor_activity, graphics_uids, graphics_names = set(), set(), set()
+    if is_daily:
+        editor_activity.update(x for x, in db.query(EditingSession.editor_id).filter(
+            EditingSession.started_at >= s, EditingSession.started_at < e).distinct())
+        for uid, name in db.query(E.actor_user_id, E.actor_name).filter(
+                E.event == "thumbnail_submitted", E.created_at >= s, E.created_at < e):
+            if uid:
+                graphics_uids.add(uid)
+            if name:
+                graphics_names.add(name)
+    for c in db.query(C.editor_id, C.title, C.edit_state, C.editing_progress, C.edited_at,
+                      V.title.label("parent_title"), V.subject, V.channel_name, V.cancelled
+                      ).outerjoin(V, V.id == C.task_id).filter(
+            C.editor_id != None, or_(C.edit_state.in_(["editing", "paused"]),
+                                     and_(C.edited_at >= s, C.edited_at < e),
+                                     and_(C.editing_started_at >= s, C.editing_started_at < e))):
+        editor_activity.add(c.editor_id)
+        if not c.cancelled:
+            chapters_by[c.editor_id].append(c)
+    for g in db.query(G.task_id, G.graphics_id, G.status, V.title, V.channel_name, V.cancelled
+                      ).outerjoin(V, V.id == G.task_id).filter(
+            G.graphics_id != None, or_(G.status.in_(["new", "in_progress", "changes"]),
+                and_(G.status.in_(["submitted", "approved"]), G.submitted_at >= s, G.submitted_at < e))):
+        if g.status in ("submitted", "approved"):
+            if not g.cancelled:
+                done_by[g.graphics_id].append(g)
+        else:
+            pending_by[g.graphics_id].append(g)
 
     # ---- editors: completed (period, with channel+title) + current working (snapshot) ----
     editors = []
     tot_completed = 0
     for sp in ed_rows:
         eid = sp.id
-        enm = sp.user.name if sp.user else ("#" + str(eid))
-        comp_rows = db.query(VideoTask).filter(
-            VideoTask.cancelled.isnot(True),
-            or_(VideoTask.editor_id == eid,
-                VideoTask.collab_editor_ids.like("%" + str(eid) + "%")),
-            VideoTask.editing_done_at != None,
-            VideoTask.editing_done_at >= s, VideoTask.editing_done_at < e).all()
+        enm = sp.name or ("#" + str(eid))
+        comp_rows = completed_by[eid]
         completed = [{"title": (t.title or "Untitled")[:90], "channel": _ch(t),
                       "type": _vt(t)} for t in comp_rows]
-        working = db.query(VideoTask).filter(
-            VideoTask.cancelled.isnot(True),
-            or_(VideoTask.editor_id == eid,
-                VideoTask.collab_editor_ids.like("%" + str(eid) + "%")),
-            VideoTask.lifecycle.in_(["editing", "editing_paused"])).all()
+        working = working_by[eid]
         wl = [{"title": (t.title or "Untitled")[:90], "channel": _ch(t),
                "type": _vt(t),
                "pct": int(t.editing_progress or 0),
                "paused": (t.lifecycle == "editing_paused")} for t in working]
         # ---- project videos (chapters) this editor is editing / finished in the window ----
         # (Jannat etc. edit project videos via start/pause — these must show, not read as Leave.)
-        from models import VideoTaskChapter as _VC
-        for c in db.query(_VC).filter(_VC.editor_id == eid).all():
-            pt = _vt_get(c.task_id)
-            if pt is not None and getattr(pt, "cancelled", False):
-                continue
-            ptitle = ((pt.title if pt else "") or (pt.subject if pt else "") or "Project")
+        for c in chapters_by[eid]:
+            ptitle = c.parent_title or c.subject or "Project"
             lbl = (ptitle + (" — " + c.title if c.title else "")).strip()[:90]
-            pch = _ch(pt)
+            pch = _ch(c)
             est = (c.edit_state or "")
             if est in ("editing", "paused"):
                 wl.append({"title": lbl, "channel": pch, "type": "Project",
@@ -2087,7 +2163,7 @@ def pm_report(period: str = "daily", date: str = "",
         tot_completed += len(completed)
         # Own-portal work today (editing sessions / project edits / completions) decides Leave —
         # PM actions never count. If nothing, _status_for falls back to the attendance override.
-        has_work = bool(completed or wl) or pc.editor_worked_today(db, sp, s, e)
+        has_work = bool(completed or wl) or eid in editor_activity
         st, rem = _status_for(eid, has_work)
         editors.append({"name": enm, "staff_id": eid, "completed_count": len(completed),
                         "completed": completed, "working": wl, "status": st, "remark": rem,
@@ -2106,35 +2182,21 @@ def pm_report(period: str = "daily", date: str = "",
     graphics = []
     for sp in gf_rows:
         gid = sp.id
-        gnm = sp.user.name if sp.user else ("#" + str(gid))
-        guid = sp.user_id
-        # DONE = thumbnails produced/credited in the window (own submissions AND PM-credited
-        # pre-made thumbnails). Counted off GraphicsTask.submitted_at so nothing "freezes".
+        gnm = sp.name or ("#" + str(gid))
         done = []
-        _seen_dt = set()
-        for g in db.query(GraphicsTask).filter(
-                GraphicsTask.graphics_id == gid,
-                GraphicsTask.status.in_(["submitted", "approved"]),
-                GraphicsTask.submitted_at != None,  # noqa: E711
-                GraphicsTask.submitted_at >= s, GraphicsTask.submitted_at < e).all():
-            if g.task_id in _seen_dt:
-                continue
-            _seen_dt.add(g.task_id)
-            t = _vt_get(g.task_id)
-            if t is not None and getattr(t, "cancelled", False):
-                continue
-            done.append({"title": ((t.title if t else "") or "Untitled")[:90], "channel": _ch(t)})
-        pend_rows = db.query(GraphicsTask).filter(
-            GraphicsTask.graphics_id == gid,
-            GraphicsTask.status.in_(["new", "in_progress", "changes"])).all()
+        seen = set()
+        for g in done_by[gid]:
+            if g.task_id not in seen:
+                done.append({"title": (g.title or "Untitled")[:90], "channel": _ch(g)})
+                seen.add(g.task_id)
+        pend_rows = pending_by[gid]
         pend_by_ch = {}
         for g in pend_rows:
-            t = _vt_get(g.task_id)
-            c = _ch(t)
+            c = _ch(g)
             pend_by_ch[c] = pend_by_ch.get(c, 0) + 1
         # Leave is decided ONLY by the designer's OWN-portal work today (a thumbnail they
         # submitted themselves). Pending tasks or PM-credited thumbnails do NOT count as present.
-        has_work = pc.graphics_worked_today(db, sp, s, e)
+        has_work = sp.user_id in graphics_uids or sp.name in graphics_names
         st, rem = _status_for(gid, has_work)
         graphics.append({"name": gnm, "staff_id": gid, "done_count": len(done), "done": done,
                          "pending": len(pend_rows),
@@ -2145,21 +2207,20 @@ def pm_report(period: str = "daily", date: str = "",
                                  -x["done_count"], -x["pending"], x["name"].lower()))
 
     # ---- production manager: assigned (period) + uploaded per channel (period, with titles) ----
-    assigned = db.query(ProductionEvent).filter(
-        ProductionEvent.event == "editor_assigned",
-        ProductionEvent.created_at >= s, ProductionEvent.created_at < e).count()
-    # LIVE VIEWS REFRESH: report 6 PM se pehle dikhta hai -> is period ke uploaded videos ki
-    # views abhi refresh kar do taaki number current rahe. Batched, best-effort (fail -> purani
-    # value). Jinki views pichhle ~5 min me already refresh hui, unhe skip (rapid reload guard).
+    assigned = db.query(func.count(E.id)).filter(
+        E.event == "editor_assigned", E.created_at >= s, E.created_at < e).scalar()
+    # The PM screen can display saved view totals immediately. Default clients
+    # and manual refresh keep the original five-minute live refresh guard.
+    uploads = db.query(E.task_id).filter(
+        E.event == "youtube_link_added", E.created_at >= s, E.created_at < e)
     try:
-        from video_tasks import _yt_get_key, _yt_fetch_views
-        _up_tids = [row[0] for row in db.query(ProductionEvent.task_id).filter(
-            ProductionEvent.event == "youtube_link_added",
-            ProductionEvent.created_at >= s, ProductionEvent.created_at < e).distinct().all()]
-        if _up_tids:
+        if not cached_views:
+            from video_tasks import _yt_get_key, _yt_fetch_views
+            from sqlalchemy.orm import load_only
             _now_utc = datetime.utcnow()
             _vid_map = {}   # yt_video_id -> task
-            for _t in db.query(VideoTask).filter(VideoTask.id.in_(_up_tids)).all():
+            for _t in db.query(V).options(load_only(V.id, V.yt_video_id, V.yt_views_at)).filter(
+                    V.id.in_(uploads), V.yt_video_id != ""):
                 _vid = (getattr(_t, "yt_video_id", "") or "").strip()
                 if not _vid:
                     continue
@@ -2183,13 +2244,11 @@ def pm_report(period: str = "daily", date: str = "",
     tot_views = 0
     all_vids = []
     _seen_up = set()
-    for uev in db.query(ProductionEvent).filter(
-            ProductionEvent.event == "youtube_link_added",
-            ProductionEvent.created_at >= s, ProductionEvent.created_at < e).all():
+    for uev in uploads.add_columns(V.channel_name, V.title, V.yt_views).outerjoin(V, V.id == E.task_id):
         if uev.task_id in _seen_up:   # a video can get the "added" event more than once
             continue
         _seen_up.add(uev.task_id)
-        t = _vt_get(uev.task_id)
+        t = uev
         ch = _ch(t)
         title = ((t.title if t else "") or "Untitled")[:90]
         views = int(getattr(t, "yt_views", 0) or 0) if t else 0
@@ -2217,12 +2276,6 @@ def pm_report(period: str = "daily", date: str = "",
     graphics_channels = sorted(gfx_ch.values(), key=lambda x: (-(x["done"] + x["pending"]), x["channel"]))
     tot_thumbs = sum(g.get("done_count", 0) for g in graphics)
 
-    # currently editing / paused totals
-    now_editing = db.query(VideoTask).filter(VideoTask.cancelled.isnot(True),
-                                             VideoTask.lifecycle == "editing").count()
-    now_paused = db.query(VideoTask).filter(VideoTask.cancelled.isnot(True),
-                                            VideoTask.lifecycle == "editing_paused").count()
-
     return {
         "period": period, "range_label": range_label, "date": day_str, "is_daily": is_daily,
         "generated_at": (datetime.utcnow() + IST).strftime("%d %b %Y, %I:%M %p"),
@@ -2248,10 +2301,10 @@ def pm_report_attendance(date: str = "", db: Session = Depends(get_db), me=Depen
     day_str = anchor.strftime("%Y-%m-%d")
     att = {a.staff_id: a for a in db.query(_ATT).filter(_ATT.day == day_str).all()}
     out = []
-    for sp in db.query(_SP).filter(_SP.staff_role.in_(["editor", "graphics"]),
-                                   _SP.is_active == True).all():  # noqa: E712
+    for sp in db.query(_SP.id, _SP.staff_role, User.name).outerjoin(User, User.id == _SP.user_id).filter(
+            _SP.staff_role.in_(["editor", "graphics"]), _SP.is_active == True):
         a = att.get(sp.id)
-        out.append({"staff_id": sp.id, "name": (sp.user.name if sp.user else "#" + str(sp.id)),
+        out.append({"staff_id": sp.id, "name": (sp.name or "#" + str(sp.id)),
                     "role": sp.staff_role,
                     "status": (a.status if a else ""), "remark": (a.remark if a else "")})
     out.sort(key=lambda x: (x["role"], x["name"].lower()))
@@ -2388,7 +2441,7 @@ def pm_team_users_reset(uid: int, db: Session = Depends(get_db), me=Depends(get_
 
 
 @router.get("/live-team")
-def pm_live_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_live_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), badge: bool = False):
     """Who on the production team is online right now — editors, graphics, YouTubers and PMs.
     Light: only recent sessions + the matching users (no full-table scan)."""
     from models import UserSession, User, UserRole
@@ -2396,23 +2449,28 @@ def pm_live_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     cutoff = now - timedelta(minutes=3)
     # "Live" is judged on last_active (tab focused + interacting), NOT just an open tab.
     # An idle/backgrounded portal, or an old client that never reports activity, is not counted.
-    live_ids = {}
-    for uid, last, page, started in db.query(
-            UserSession.user_id, func.max(UserSession.last_active),
-            func.max(UserSession.current_page), func.max(UserSession.started_at)
-        ).filter(UserSession.last_active != None, UserSession.last_active >= cutoff,  # noqa: E711
-                 UserSession.ended_at == None).group_by(UserSession.user_id).all():
-        live_ids[uid] = (last, page, started)
-    _roles = [UserRole.editor, UserRole.graphics, UserRole.youtuber, UserRole.production_manager]
+    S = UserSession
+    roles = {UserRole.editor: "editors", UserRole.graphics: "graphics",
+             UserRole.youtuber: "youtubers", UserRole.production_manager: "pms"}
+    active = (S.last_active >= cutoff, S.ended_at == None, User.role.in_(list(roles)))
+    if badge:
+        # Only the header badge needs this. Do not fetch identities or return session details.
+        counts = dict.fromkeys(roles.values(), 0)
+        for role, n in db.query(User.role, func.count(func.distinct(User.id))).join(
+                S, S.user_id == User.id).filter(*active).group_by(User.role):
+            counts[roles[role]] = n
+        counts["total"] = sum(counts.values())
+        return {"counts": counts}
     people = []
-    if live_ids:
-        for u in db.query(User).filter(User.id.in_(list(live_ids.keys())),
-                                       User.role.in_(_roles)).all():
-            last, page, started = live_ids.get(u.id, (None, None, None))
-            role = getattr(u.role, "value", str(u.role))
-            people.append({"user_id": u.id, "name": u.name or "", "code": u.user_id or "",
-                           "role": role, "page": page or "—",
-                           "duration_min": max(0, int((now - (started or last or now)).total_seconds() // 60))})
+    # Restrict by production role before grouping. Keep the same per-user aggregates.
+    for uid, name, code, role, last, page, started in db.query(
+            User.id, User.name, User.user_id, User.role, func.max(S.last_active),
+            func.max(S.current_page), func.max(S.started_at)).join(
+            S, S.user_id == User.id).filter(*active).group_by(
+            User.id, User.name, User.user_id, User.role).order_by(User.id):
+        people.append({"user_id": uid, "name": name or "", "code": code or "",
+                       "role": getattr(role, "value", str(role)), "page": page or "—",
+                       "duration_min": max(0, int((now - (started or last or now)).total_seconds() // 60))})
     people.sort(key=lambda x: -x["duration_min"])
     counts = {"editors": sum(1 for p in people if p["role"] == "editor"),
               "graphics": sum(1 for p in people if p["role"] == "graphics"),
@@ -2459,8 +2517,10 @@ def _admin_team_snapshot(db):
 
 
 @router.get("/team")
-def pm_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_compact: bool = False):
-    if admin_compact and getattr(me, "role", None) == UserRole.admin:
+def pm_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_compact: bool = False,
+            pm_compact: bool = False):
+    if ((admin_compact and getattr(me, "role", None) == UserRole.admin)
+            or (pm_compact and _pm_is_pm(me))):
         return _admin_team_snapshot(db)
     now = datetime.utcnow()
     today = date.today()
@@ -2507,65 +2567,157 @@ def pm_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_co
 
 
 @router.get("/team-tracker")
-def pm_team_tracker(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_compact: bool = False):
+def pm_team_tracker(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_compact: bool = False,
+                    pm_compact: bool = False):
     """Live snapshot of the whole team — current/paused/queued/completed per editor and
     graphics designer, with live active-editing time. Read-only."""
-    return pc.build_team_tracker(db, admin_compact=admin_compact and getattr(me, "role", None) == UserRole.admin)
+    compact = ((admin_compact and getattr(me, "role", None) == UserRole.admin)
+               or (pm_compact and _pm_is_pm(me)))
+    # The batched query uses window functions. Older MySQL installations retain the existing path.
+    dialect = db.get_bind().dialect
+    if compact and dialect.name in ("mysql", "mariadb"):
+        version = dialect.server_version_info or ()
+        minimum = (10, 2) if getattr(dialect, "is_mariadb", False) else (8, 0)
+        if version and version < minimum:
+            compact = False
+    return pc.build_team_tracker(db, admin_compact=compact)
 
 
 # ============================================================ PEOPLE (dropdowns)
+def _pm_teacher_access(db, teacher_ids):
+    """Batch the category rules in category_models.teacher_assigned_subjects.
+
+    An inactive category with lingering subject assignments must suppress the
+    legacy teacher subjects. Only teachers without assignments use the fallback.
+    """
+    from collections import defaultdict
+    from category_models import Category as Cat, TeacherCategory as TC, CategorySubject as CS, TeacherCategorySubject as TCS
+    out = {}
+    if not teacher_ids:
+        return out
+    nios = db.query(Cat.id).filter(Cat.internal_key == "nios").scalar()
+    for i in range(0, len(teacher_ids), 800):
+        ids = teacher_ids[i:i+800]
+        active = defaultdict(set)
+        for tid, cid in db.query(TC.teacher_id, TC.category_id).filter(
+                TC.teacher_id.in_(ids), TC.status == "active"):
+            active[tid].add(cid)
+        categories = {}
+        for tid, cid, sid, subject, level, display, key in db.query(
+                TCS.teacher_id, TCS.category_id, CS.id, CS.name, CS.class_level,
+                Cat.display_name, Cat.internal_key).outerjoin(CS, CS.id == TCS.category_subject_id).outerjoin(
+                Cat, Cat.id == TCS.category_id).filter(TCS.teacher_id.in_(ids)).order_by(TCS.id):
+            info = out.setdefault(tid, {"has_any": True, "in_nios": bool(nios and nios in active[tid]),
+                                        "nios": [], "cats": []})
+            if cid not in active[tid] or sid is None:
+                continue
+            name = (subject or "").strip()
+            if cid == nios:
+                info["nios"].append((name, str(level or "").strip()))
+            else:
+                if (tid, cid) not in categories:
+                    item = {"category": display or "College", "internal_key": key or "", "subjects": []}
+                    categories[tid, cid] = item
+                    info["cats"].append(item)
+                if name:
+                    categories[tid, cid]["subjects"].append(name)
+    return out
+
+
+def _pm_production_people(db, role):
+    """Projected, grouped assignment options. The definition of active here includes editing_soon."""
+    from sqlalchemy import case
+    V, S, Y = VideoTask, ProductionStaffProfile, YouTuberProfile
+    out = {}
+    if role in ("", "editor"):
+        def count_states(states):
+            return func.count(case((V.lifecycle.in_(states), 1)))
+        pending = ["editor_assigned", "editing_soon"]
+        reviewed = ["editing_done", "qc_pending", "qc_changes"]
+        active = pending + ["editing", "editing_paused"] + reviewed
+        done = reviewed + ["ready_for_youtube", "uploaded", "completed"]
+        totals = {r[0]:r[1:] for r in db.query(V.editor_id, count_states(active),
+            count_states(pending), func.count(V.id), count_states(done)).filter(
+            V.cancelled == False, V.editor_id.isnot(None)).group_by(V.editor_id)}
+        out["editors"] = []
+        for sid, name, load in db.query(S.id, User.name, S.recommended_load).outerjoin(
+                User, S.user_id == User.id).filter(S.staff_role == "editor", S.is_active == True):
+            a, p, t, d = totals.get(sid, (0, 0, 0, 0))
+            out["editors"].append({"id": sid, "name": name or "", "recommended": load or 5,
+                                   "active": a, "pending": p, "total": t, "done": d})
+    if role in ("", "graphics"):
+        out["graphics"] = [{"id": sid, "name": name or "", "recommended": load or 5}
+            for sid, name, load in db.query(S.id, User.name, S.recommended_load).outerjoin(
+                User, S.user_id == User.id).filter(S.staff_role == "graphics", S.is_active == True)]
+    if role in ("", "youtuber"):
+        out["youtubers"] = [{"id": sid, "name": name or "", "approval_required": bool(approval)}
+            for sid, name, approval in db.query(Y.id, User.name, Y.approval_required).outerjoin(
+                User, Y.user_id == User.id).filter(Y.is_active == True)]
+    return out
+
+
 @router.get("/people")
 def pm_people(role: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     """Light lists for assignment dropdowns: editors, graphics, youtubers, teachers."""
-    out = {}
-    if role in ("", "editor"):
-        _ed_active = ["editor_assigned", "editing_soon", "editing", "editing_paused",
-                      "editing_done", "qc_pending", "qc_changes"]
-        eds = db.query(ProductionStaffProfile).filter(
-            ProductionStaffProfile.staff_role == "editor",
-            ProductionStaffProfile.is_active == True).all()
-        out["editors"] = []
-        _done_lc = ["editing_done", "qc_pending", "qc_changes", "ready_for_youtube", "uploaded", "completed"]
-        for s in eds:
-            active = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == s.id,
-                                                VideoTask.lifecycle.in_(_ed_active)).count()
-            pending = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == s.id,
-                                                 VideoTask.lifecycle.in_(["editor_assigned", "editing_soon"])).count()
-            # total = har video jo kabhi is editor ko mili (filter dropdown me "kon kitni edit kar raha")
-            total = db.query(VideoTask).filter(VideoTask.cancelled == False,
-                                               VideoTask.editor_id == s.id).count()
-            # done = editing complete / aage badh chuki (actually edited count)
-            done = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == s.id,
-                                              VideoTask.lifecycle.in_(_done_lc)).count()
-            out["editors"].append({"id": s.id, "name": s.user.name if s.user else "",
-                                   "recommended": s.recommended_load or 5,
-                                   "active": active, "pending": pending,
-                                   "total": total, "done": done})
-    if role in ("", "graphics"):
-        out["graphics"] = [{"id": s.id, "name": s.user.name if s.user else "",
-                           "recommended": s.recommended_load or 5}
-                          for s in db.query(ProductionStaffProfile).filter(
-                              ProductionStaffProfile.staff_role == "graphics",
-                              ProductionStaffProfile.is_active == True).all()]
-    if role in ("", "youtuber"):
-        out["youtubers"] = [{"id": y.id, "name": y.user.name if y.user else "",
-                            "approval_required": bool(y.approval_required)}
-                           for y in db.query(YouTuberProfile).filter(
-                               YouTuberProfile.is_active == True).all()]
+    compact = _pm_is_pm(me)
+    if compact:
+        out = _pm_production_people(db, role)
+    else:
+        out = {}
+        if role in ("", "editor"):
+            _ed_active = ["editor_assigned", "editing_soon", "editing", "editing_paused",
+                          "editing_done", "qc_pending", "qc_changes"]
+            eds = db.query(ProductionStaffProfile).filter(
+                ProductionStaffProfile.staff_role == "editor",
+                ProductionStaffProfile.is_active == True).all()
+            out["editors"] = []
+            _done_lc = ["editing_done", "qc_pending", "qc_changes", "ready_for_youtube", "uploaded", "completed"]
+            for s in eds:
+                active = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == s.id,
+                                                    VideoTask.lifecycle.in_(_ed_active)).count()
+                pending = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == s.id,
+                                                     VideoTask.lifecycle.in_(["editor_assigned", "editing_soon"])).count()
+                # total = har video jo kabhi is editor ko mili (filter dropdown me "kon kitni edit kar raha")
+                total = db.query(VideoTask).filter(VideoTask.cancelled == False,
+                                                   VideoTask.editor_id == s.id).count()
+                # done = editing complete / aage badh chuki (actually edited count)
+                done = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == s.id,
+                                                  VideoTask.lifecycle.in_(_done_lc)).count()
+                out["editors"].append({"id": s.id, "name": s.user.name if s.user else "",
+                                       "recommended": s.recommended_load or 5,
+                                       "active": active, "pending": pending,
+                                       "total": total, "done": done})
+        if role in ("", "graphics"):
+            out["graphics"] = [{"id": s.id, "name": s.user.name if s.user else "",
+                               "recommended": s.recommended_load or 5}
+                              for s in db.query(ProductionStaffProfile).filter(
+                                  ProductionStaffProfile.staff_role == "graphics",
+                                  ProductionStaffProfile.is_active == True).all()]
+        if role in ("", "youtuber"):
+            out["youtubers"] = [{"id": y.id, "name": y.user.name if y.user else "",
+                                "approval_required": bool(y.approval_required)}
+                               for y in db.query(YouTuberProfile).filter(
+                                   YouTuberProfile.is_active == True).all()]
     if role in ("", "teacher"):
-        rows = (db.query(TeacherProfile).join(User, TeacherProfile.user_id == User.id)
-                .filter(User.is_active == True).order_by(User.name.asc()).all())
-        try:
-            from category_models import teacher_assigned_subjects as _tas
-        except Exception:
-            _tas = None
+        if compact:
+            T = TeacherProfile
+            rows = db.query(T.id, T.subjects, T.subject_classes, User.name).join(
+                User, T.user_id == User.id).filter(User.is_active == True).order_by(User.name.asc()).all()
+            access = _pm_teacher_access(db, [t.id for t in rows])
+        else:
+            rows = (db.query(TeacherProfile).join(User, TeacherProfile.user_id == User.id)
+                    .filter(User.is_active == True).order_by(User.name.asc()).all())
+            try:
+                from category_models import teacher_assigned_subjects as _tas
+            except Exception:
+                _tas = None
         teachers = []
         for t in rows:
             subs = []
             nios_subjects = []
             cats = []
             in_nios = True
-            info = _tas(db, t.id) if _tas else None
+            info = access.get(t.id) if compact else (_tas(db, t.id) if _tas else None)
             if info and info.get("has_any"):
                 # AUTHORITATIVE: strictly Category Access (image: "Category Access").
                 in_nios = bool(info.get("in_nios"))
@@ -2601,7 +2753,7 @@ def pm_people(role: str = "", db: Session = Depends(get_db), me=Depends(get_pm_o
                                 nios_subjects.append({"name": nm, "class": ""})
                     except Exception:
                         pass
-            teachers.append({"id": t.id, "name": t.user.name if t.user else "",
+            teachers.append({"id": t.id, "name": t.name if compact else (t.user.name if t.user else ""),
                              "subjects": subs, "nios_subjects": nios_subjects,
                              "categories": cats, "in_nios": in_nios})
         out["teachers"] = teachers
@@ -2627,13 +2779,13 @@ def pm_creators(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
         return bool(t.deadline and t.deadline < now and not _is_completed(t))
 
     # Teacher name map
-    tname = {}
-    for tp in db.query(TeacherProfile).all():
-        tname[tp.id] = (tp.user.name if tp.user else "") or ""
-
+    tname = {tid: name or "" for tid, name in db.query(TeacherProfile.id, User.name)
+             .outerjoin(User, User.id == TeacherProfile.user_id)}
     # All eligible teacher tasks (mirror admin's teacher stats: normal kind, not a pending
     # proposal, not cancelled). Special/project tasks use chapter approval, not status.
-    tq = db.query(VideoTask).filter(VideoTask.creator_type == "teacher",
+    V = VideoTask
+    tq = db.query(V.id, V.teacher_id, V.collab_teacher_ids, V.yt_views, V.status, V.deadline,
+                  V.on_time, V.submitted_at).filter(VideoTask.creator_type == "teacher",
                                     VideoTask.cancelled.isnot(True),
                                     VideoTask.proposal_ok != "pending")
     if _NS is not None:
@@ -2738,23 +2890,26 @@ def pm_creators(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     collab_out = [collab] if collab["videos"] else []
 
     youtubers = []
-    for yp in db.query(YouTuberProfile).all():
-        base = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.creator_type == "youtuber", VideoTask.youtuber_id == yp.id)
-        if base.count() == 0:
-            continue
-        done = ["uploaded", "completed", "ready_for_youtube"]
-        total = base.count()
-        completed = base.filter(VideoTask.lifecycle.in_(done)).count()
-        views = int(base.with_entities(func.coalesce(func.sum(VideoTask.yt_views), 0)).scalar() or 0)
-        comp = base.filter(VideoTask.lifecycle.in_(done), VideoTask.published_at != None, VideoTask.deadline != None).all()
-        den = len(comp); hit = sum(1 for t in comp if t.published_at <= t.deadline)
-        youtubers.append({"videos": total, "completed": completed,
-                          "pending": total - completed,
-                          "overdue": base.filter(VideoTask.deadline != None, VideoTask.deadline < now,
-                                                 ~VideoTask.lifecycle.in_(done)).count(),
-                          "views": views, "on_time_pct": round(100.0 * hit / den) if den else None,
-                          "name": yp.user.name if yp.user else "", "id": yp.id,
-                          "published": base.filter(VideoTask.lifecycle.in_(["uploaded", "completed"])).count()})
+    from sqlalchemy import case
+    Y = YouTuberProfile
+    done = V.lifecycle.in_(["uploaded", "completed", "ready_for_youtube"])
+    measurable = and_(done, V.published_at != None, V.deadline != None)
+    def count_when(condition):
+        return func.count(case((condition, 1)))
+    stats = db.query(
+        V.youtuber_id, func.count(V.id).label("videos"), count_when(done).label("completed"),
+        func.sum(V.yt_views).label("views"), count_when(measurable).label("den"),
+        count_when(and_(measurable, V.published_at <= V.deadline)).label("hit"),
+        count_when(and_(V.deadline < now, ~done)).label("overdue"),
+        count_when(V.lifecycle.in_(["uploaded", "completed"])).label("published")
+    ).filter(V.cancelled == False, V.creator_type == "youtuber").group_by(V.youtuber_id).subquery()
+    for yp in db.query(Y.id, User.name, stats).join(stats, stats.c.youtuber_id == Y.id).outerjoin(
+            User, User.id == Y.user_id):
+        youtubers.append({"videos": yp.videos, "completed": yp.completed,
+                          "pending": yp.videos - yp.completed, "overdue": yp.overdue,
+                          "views": int(yp.views or 0),
+                          "on_time_pct": round(100.0 * yp.hit / yp.den) if yp.den else None,
+                          "name": yp.name or "", "id": yp.id, "published": yp.published})
     youtubers.sort(key=lambda x: x["videos"], reverse=True)
 
     return {"teachers": teachers, "collab": collab_out, "youtubers": youtubers}
@@ -2777,7 +2932,9 @@ def pm_creator_videos(teacher_id: int = 0, cat: str = "",
         return (getattr(t, "status", "") or "") in _COMPLETED
     def _over(t):
         return bool(t.deadline and t.deadline < now and not _comp(t))
-    tq = db.query(VideoTask).filter(VideoTask.creator_type == "teacher",
+    V = VideoTask
+    tq = db.query(V.id, V.teacher_id, V.collab_teacher_ids, V.yt_views, V.status, V.deadline,
+                  V.on_time, V.submitted_at, V.title, V.yt_video_id, V.youtube_url, V.subject).filter(VideoTask.creator_type == "teacher",
                                     VideoTask.cancelled.isnot(True),
                                     VideoTask.proposal_ok != "pending")
     if _NS is not None:
@@ -2812,13 +2969,14 @@ def pm_creator_videos(teacher_id: int = 0, cat: str = "",
 # ============================================================ REAL-TIME VIEWS
 @router.get("/views")
 def pm_views(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    uploaded_q = db.query(VideoTask).filter(VideoTask.yt_video_id != None, VideoTask.yt_video_id != "")
-    uploaded = uploaded_q.count()
-    total_views = int(db.query(func.coalesce(func.sum(VideoTask.yt_views), 0)).filter(
-        VideoTask.yt_video_id != None, VideoTask.yt_video_id != "").scalar() or 0)
-    pending_upload = db.query(VideoTask).filter(VideoTask.lifecycle == "ready_for_youtube").count()
-
-    vids = uploaded_q.all()
+    V = VideoTask
+    vids = db.query(V.id, V.teacher_id, V.collab_teacher_ids, V.yt_views, V.creator_type,
+                    V.editor_id, V.youtuber_id, V.title, V.ref_code, V.video_type, V.youtube_url,
+                    V.published_at).filter(V.yt_video_id != None, V.yt_video_id != "").all()
+    uploaded = len(vids)
+    total_views = sum(int(t.yt_views or 0) for t in vids)
+    pending_upload = db.query(func.count(V.id)).filter(V.lifecycle == "ready_for_youtube").scalar()
+    creators_for = _pm_creator_names(db)
     try:
         from video_tasks import _collab_all_ids as _cai, _teacher_name as _ctn
     except Exception:
@@ -2827,7 +2985,7 @@ def pm_views(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     videos = []
     for t in vids:
         v = int(t.yt_views or 0)
-        real_name, real_ctype = pc.creator_info(db, t)
+        real_name, real_ctype = creators_for(t)
         is_collab = False
         team = []
         if _cai:
@@ -2835,7 +2993,7 @@ def pm_views(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
                 _ids = _cai(t)
                 is_collab = len(_ids) > 1
                 if is_collab and _ctn:
-                    team = sorted({(_ctn(db, _i) or "") for _i in _ids if (_ctn(db, _i) or "")})
+                    team = sorted({creators_for.teachers[i] for i in _ids if creators_for.teachers.get(i)})
             except Exception:
                 is_collab = False
         # collab video -> TEAM-specific bucket: same set of teachers merge into one "Collab"
@@ -2866,7 +3024,7 @@ def pm_views(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
 
 # ============================================================ GLOBAL SEARCH
 @router.get("/search")
-def pm_search(q: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_search(q: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False):
     q = (q or "").strip()
     if len(q) < 2:
         return {"results": []}
@@ -2878,34 +3036,56 @@ def pm_search(q: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_a
             ids.setdefault(t.id, label)
 
     # direct fields on the task
-    add(db.query(VideoTask).filter(or_(
+    add(db.query(VideoTask.id).filter(or_(
         VideoTask.ref_code.like(like), VideoTask.title.like(like),
         VideoTask.yt_video_id.like(like), VideoTask.subject.like(like),
         VideoTask.channel_name.like(like))).limit(30).all(), "Task")
 
     # by teacher name
-    tps = db.query(TeacherProfile).join(User, TeacherProfile.user_id == User.id).filter(User.name.like(like)).all()
+    tps = db.query(TeacherProfile.id).join(User, TeacherProfile.user_id == User.id).filter(User.name.like(like)).all()
     if tps:
         tids = [t.id for t in tps]
-        add(db.query(VideoTask).filter(VideoTask.teacher_id.in_(tids)).limit(30).all(), "Teacher")
+        add(db.query(VideoTask.id).filter(VideoTask.teacher_id.in_(tids)).limit(30).all(), "Teacher")
 
     # by youtuber name
-    yps = db.query(YouTuberProfile).join(User, YouTuberProfile.user_id == User.id).filter(User.name.like(like)).all()
+    yps = db.query(YouTuberProfile.id).join(User, YouTuberProfile.user_id == User.id).filter(User.name.like(like)).all()
     if yps:
         yids = [y.id for y in yps]
-        add(db.query(VideoTask).filter(VideoTask.creator_type == "youtuber", VideoTask.youtuber_id.in_(yids)).limit(30).all(), "YouTuber")
+        add(db.query(VideoTask.id).filter(VideoTask.creator_type == "youtuber", VideoTask.youtuber_id.in_(yids)).limit(30).all(), "YouTuber")
 
     # by editor / graphics name
-    sps = db.query(ProductionStaffProfile).join(User, ProductionStaffProfile.user_id == User.id).filter(User.name.like(like)).all()
+    sps = db.query(ProductionStaffProfile.id, ProductionStaffProfile.staff_role).join(User, ProductionStaffProfile.user_id == User.id).filter(User.name.like(like)).all()
     eids = [s.id for s in sps if s.staff_role == "editor"]
     gids = [s.id for s in sps if s.staff_role == "graphics"]
     if eids:
-        add(db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id.in_(eids)).limit(30).all(), "Editor")
+        add(db.query(VideoTask.id).filter(VideoTask.cancelled == False, VideoTask.editor_id.in_(eids)).limit(30).all(), "Editor")
     if gids:
-        add(db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.graphics_id.in_(gids)).limit(30).all(), "Graphics")
+        add(db.query(VideoTask.id).filter(VideoTask.cancelled == False, VideoTask.graphics_id.in_(gids)).limit(30).all(), "Graphics")
 
     if not ids:
         return {"results": []}
+    if compact:
+        # Global search only needs four display values and the record ID.
+        rows = (db.query(VideoTask.id, VideoTask.title, VideoTask.ref_code, VideoTask.creator_type,
+                         VideoTask.youtuber_id, VideoTask.teacher_id, VideoTask.editor_id)
+                .filter(VideoTask.id.in_(list(ids))).order_by(VideoTask.updated_at.desc()).limit(20).all())
+        def names(model, field):
+            keys = {getattr(t, field) for t in rows if getattr(t, field)}
+            if not keys:
+                return {}
+            return dict(db.query(model.id, User.name).join(User, User.id == model.user_id)
+                        .filter(model.id.in_(keys)).all())
+        teachers = names(TeacherProfile, "teacher_id")
+        staff = names(ProductionStaffProfile, "editor_id")
+        creators = names(YouTuberProfile, "youtuber_id")
+        def creator(t):
+            if t.creator_type == "youtuber":
+                return creators.get(t.youtuber_id)
+            if t.creator_type == "editor":
+                return staff.get(t.editor_id)
+            return teachers.get(t.teacher_id)
+        return {"results": [{"id": t.id, "title": t.title or "", "ref_code": t.ref_code or "",
+                             "creator_name": creator(t) or "", "match": ids[t.id]} for t in rows]}
     tasks = db.query(VideoTask).filter(VideoTask.id.in_(list(ids.keys()))).order_by(VideoTask.updated_at.desc()).limit(20).all()
     out = []
     for t in tasks:
@@ -2916,21 +3096,69 @@ def pm_search(q: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_a
 
 
 # ============================================================ PERSON PROFILE
+def _pm_person_tasks(db, kind, pid, now, month_start, done):
+    """Only the fields needed by the staff detail panel. At most 80 rows."""
+    V, G, E = VideoTask, GraphicsTask, EditingSession
+    q = db.query(V.id, V.title, V.ref_code, V.lifecycle, V.deadline, V.updated_at).filter(V.cancelled == False)
+    if kind == "editor":
+        sessions = db.query(E.task_id, func.sum(E.duration_seconds).label("seconds")).filter(
+            E.editor_id == pid).group_by(E.task_id).subquery()
+        q = q.add_columns(sessions.c.seconds).outerjoin(sessions, sessions.c.task_id == V.id).filter(
+            V.editor_id == pid).order_by(V.updated_at.desc())
+    else:
+        q = q.add_columns(G.status, G.approved_at).join(G, G.task_id == V.id).filter(
+            G.graphics_id == pid).order_by(G.created_at.desc())
+    tasks = []
+    for row in q.limit(80):
+        if kind == "editor":
+            complete = row.lifecycle in done
+            active = row.lifecycle in ("editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes")
+            stamp = row.updated_at
+        else:
+            complete = row.status == "approved"
+            active = row.status in ("new", "in_progress", "changes")
+            stamp = row.approved_at
+        tasks.append({"id": row.id, "title": row.title or "", "ref_code": row.ref_code or "",
+                      "lifecycle": row.lifecycle or "", "deadline": pc._dt_raw(row.deadline) if row.deadline else "",
+                      "editing_hours": round(float(row.seconds or 0) / 3600.0, 1) if kind == "editor" else None,
+                      "active": active, "completed": complete,
+                      "overdue": kind == "editor" and row.deadline is not None and row.deadline < now and not complete,
+                      "this_month": bool(complete and stamp and stamp >= month_start)})
+    return tasks
+
+
 @router.get("/person/{kind}/{pid}")
-def pm_person(kind: str, pid: int, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_person(kind: str, pid: int, db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
+              tasks_only: bool = False):
     kind = (kind or "").lower()
     now = datetime.utcnow()
     month_start = datetime(now.year, now.month, 1)
     done = ["uploaded", "completed", "ready_for_youtube"]
 
+    compact = _pm_is_pm(me)
+    def recent_cards(tasks):
+        batch = pc.prefetch_task_cards(db, tasks) if compact else None
+        counts = pc.comment_count_map(db, [t.id for t in tasks]) if compact else {}
+        return [pc.task_out(db, t, light=True, prefetch=batch,
+                            comment_count=counts.get(t.id, 0) if compact else None) for t in tasks]
+
     if kind in ("editor", "graphics"):
-        sp = db.query(ProductionStaffProfile).filter(
-            ProductionStaffProfile.id == pid, ProductionStaffProfile.staff_role == kind).first()
+        profile = db.query(ProductionStaffProfile).filter(
+            ProductionStaffProfile.id == pid, ProductionStaffProfile.staff_role == kind)
+        if compact and tasks_only:
+            profile = profile.with_entities(ProductionStaffProfile.id)
+        else:
+            profile = profile.options(defer(ProductionStaffProfile.photo_b64))
+        sp = profile.first()
         if not sp:
             raise HTTPException(404, "Not found")
+        if compact:
+            all_tasks = _pm_person_tasks(db, kind, pid, now, month_start, done)
+            if tasks_only:
+                return {"all_tasks": all_tasks}
         name = sp.user.name if sp.user else ""
         if kind == "editor":
-            base = db.query(VideoTask).filter(VideoTask.cancelled == False, VideoTask.editor_id == pid)
+            base = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(VideoTask.cancelled == False, VideoTask.editor_id == pid)
             active = base.filter(VideoTask.lifecycle.in_(["editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes"])).count()
             completed = base.filter(VideoTask.lifecycle.in_(done)).count()
             completed_m = base.filter(VideoTask.lifecycle.in_(done), VideoTask.updated_at >= month_start).count()
@@ -2945,9 +3173,11 @@ def pm_person(kind: str, pid: int, db: Session = Depends(get_db), me=Depends(get
             recent = base.order_by(VideoTask.updated_at.desc()).limit(8).all()
             _act = base.filter(VideoTask.lifecycle.in_(["editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes"])).order_by(VideoTask.updated_at.desc()).all()
             active_tasks = []
+            totals = dict(db.query(EditingSession.task_id, func.sum(EditingSession.duration_seconds)).filter(
+                EditingSession.editor_id == pid).group_by(EditingSession.task_id).all()) if compact and _act else {}
             for _t in _act:
-                _ts = db.query(func.coalesce(func.sum(EditingSession.duration_seconds), 0)).filter(
-                    EditingSession.editor_id == pid, EditingSession.task_id == _t.id).scalar() or 0
+                _ts = (totals.get(_t.id) if compact else db.query(func.coalesce(func.sum(EditingSession.duration_seconds), 0)).filter(
+                    EditingSession.editor_id == pid, EditingSession.task_id == _t.id).scalar()) or 0
                 active_tasks.append({
                     "id": _t.id, "title": _t.title or "", "ref_code": _t.ref_code or "",
                     "lifecycle": _t.lifecycle or "",
@@ -2955,22 +3185,23 @@ def pm_person(kind: str, pid: int, db: Session = Depends(get_db), me=Depends(get
                     "editing_hours": round(float(_ts) / 3600.0, 1),
                     "editing_started": (pc._dt(_t.editing_started_at) if getattr(_t, "editing_started_at", None) else ""),
                 })
-            _all = base.order_by(VideoTask.updated_at.desc()).limit(80).all()
-            all_tasks = []
-            for _t in _all:
-                _done2 = _t.lifecycle in done
-                _act2 = _t.lifecycle in ("editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes")
-                _ov2 = (_t.deadline is not None and _t.deadline < now and not _done2)
-                _ts2 = db.query(func.coalesce(func.sum(EditingSession.duration_seconds), 0)).filter(
-                    EditingSession.editor_id == pid, EditingSession.task_id == _t.id).scalar() or 0
-                all_tasks.append({
-                    "id": _t.id, "title": _t.title or "", "ref_code": _t.ref_code or "",
-                    "lifecycle": _t.lifecycle or "",
-                    "deadline": pc._dt_raw(_t.deadline) if _t.deadline else "",
-                    "editing_hours": round(float(_ts2) / 3600.0, 1),
-                    "active": _act2, "completed": _done2, "overdue": _ov2,
-                    "this_month": bool(_done2 and _t.updated_at and _t.updated_at >= month_start),
-                })
+            if not compact:
+                _all = base.order_by(VideoTask.updated_at.desc()).limit(80).all()
+                all_tasks = []
+                for _t in _all:
+                    _done2 = _t.lifecycle in done
+                    _act2 = _t.lifecycle in ("editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes")
+                    _ov2 = (_t.deadline is not None and _t.deadline < now and not _done2)
+                    _ts2 = db.query(func.coalesce(func.sum(EditingSession.duration_seconds), 0)).filter(
+                        EditingSession.editor_id == pid, EditingSession.task_id == _t.id).scalar() or 0
+                    all_tasks.append({
+                        "id": _t.id, "title": _t.title or "", "ref_code": _t.ref_code or "",
+                        "lifecycle": _t.lifecycle or "",
+                        "deadline": pc._dt_raw(_t.deadline) if _t.deadline else "",
+                        "editing_hours": round(float(_ts2) / 3600.0, 1),
+                        "active": _act2, "completed": _done2, "overdue": _ov2,
+                        "this_month": bool(_done2 and _t.updated_at and _t.updated_at >= month_start),
+                    })
         else:
             gbase = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == pid, GraphicsTask.task_id.in_(db.query(VideoTask.id).filter(VideoTask.cancelled == False)))
             active = gbase.filter(GraphicsTask.status.in_(["new", "in_progress", "changes"])).count()
@@ -2987,29 +3218,30 @@ def pm_person(kind: str, pid: int, db: Session = Depends(get_db), me=Depends(get
                              "lifecycle": t.lifecycle or "", "editing_hours": None,
                              "deadline": pc._dt_raw(t.deadline) if t.deadline else "", "editing_started": ""}
                             for t in recent]
-            all_tasks = []
-            for g in gbase.order_by(GraphicsTask.created_at.desc()).limit(80).all():
-                gt = db.query(VideoTask).filter(VideoTask.id == g.task_id).first()
-                if not gt:
-                    continue
-                _doneg = (g.status == "approved")
-                all_tasks.append({
-                    "id": gt.id, "title": gt.title or "", "ref_code": gt.ref_code or "",
-                    "lifecycle": gt.lifecycle or "", "editing_hours": None,
-                    "deadline": pc._dt_raw(gt.deadline) if gt.deadline else "",
-                    "active": g.status in ("new", "in_progress", "changes"),
-                    "completed": _doneg, "overdue": False,
-                    "this_month": bool(_doneg and g.approved_at and g.approved_at >= month_start),
-                })
+            if not compact:
+                all_tasks = []
+                for g in gbase.order_by(GraphicsTask.created_at.desc()).limit(80).all():
+                    gt = db.query(VideoTask).filter(VideoTask.id == g.task_id).first()
+                    if not gt:
+                        continue
+                    _doneg = (g.status == "approved")
+                    all_tasks.append({
+                        "id": gt.id, "title": gt.title or "", "ref_code": gt.ref_code or "",
+                        "lifecycle": gt.lifecycle or "", "editing_hours": None,
+                        "deadline": pc._dt_raw(gt.deadline) if gt.deadline else "",
+                        "active": g.status in ("new", "in_progress", "changes"),
+                        "completed": _doneg, "overdue": False,
+                        "this_month": bool(_doneg and g.approved_at and g.approved_at >= month_start),
+                    })
         return {"kind": kind, "name": name, "stats": stats,
                 "active_tasks": active_tasks, "all_tasks": all_tasks,
-                "recent": [pc.task_out(db, t, light=True) for t in recent]}
+                "recent": recent_cards(recent)}
 
     if kind == "youtuber":
-        yp = db.query(YouTuberProfile).filter(YouTuberProfile.id == pid).first()
+        yp = db.query(YouTuberProfile).options(defer(YouTuberProfile.photo_b64)).filter(YouTuberProfile.id == pid).first()
         if not yp:
             raise HTTPException(404, "Not found")
-        base = db.query(VideoTask).filter(VideoTask.creator_type == "youtuber", VideoTask.youtuber_id == pid, VideoTask.cancelled == False)
+        base = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(VideoTask.creator_type == "youtuber", VideoTask.youtuber_id == pid, VideoTask.cancelled == False)
         stats = {"pending": base.filter(VideoTask.lifecycle.in_(["creator_assigned", "creator_working", "changes_required"])).count(),
                  "submitted": base.filter(VideoTask.lifecycle.in_(["creator_submitted", "pm_review"])).count(),
                  "in_production": base.filter(VideoTask.lifecycle.in_(["approved", "editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes", "ready_for_youtube"])).count(),
@@ -3018,7 +3250,7 @@ def pm_person(kind: str, pid: int, db: Session = Depends(get_db), me=Depends(get
                  "approval_required": bool(yp.approval_required)}
         recent = base.order_by(VideoTask.updated_at.desc()).limit(8).all()
         return {"kind": kind, "name": yp.user.name if yp.user else "", "stats": stats,
-                "recent": [pc.task_out(db, t, light=True) for t in recent]}
+                "recent": recent_cards(recent)}
 
     raise HTTPException(400, "Invalid person kind")
 
@@ -3182,16 +3414,7 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     }
 
     # ---- TREND (weekly created vs completed, last 8 weeks) ----
-    # The original published metric includes cancelled videos, the created metric does not.
-    windows = [(now - timedelta(days=(w + 1) * 7), now - timedelta(days=w * 7))
-               for w in range(7, -1, -1)]
-    cols = []
-    for first, end in windows:
-        cols.extend([func.count(case((and_(V.cancelled == False, V.created_at >= first, V.created_at < end), 1))),
-                     func.count(case((and_(V.published_at >= first, V.published_at < end), 1)))])
-    totals = db.query(*cols).filter(or_(V.created_at >= windows[0][0], V.published_at >= windows[0][0])).one()
-    trend = [{"label": end.strftime("%d %b"), "created": totals[i*2], "completed": totals[i*2+1]}
-             for i, (_, end) in enumerate(windows)]
+    trend = _pm_weekly_trend(db, now)
 
     return {
         "task_health": task_health,
@@ -3205,6 +3428,23 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     }
 
 
+def _pm_weekly_trend(db, now):
+    from sqlalchemy import case
+    V = VideoTask
+    # The original published metric includes cancelled videos, the created metric does not.
+    windows = [(now - timedelta(days=(w + 1) * 7), now - timedelta(days=w * 7))
+               for w in range(7, -1, -1)]
+    cols = []
+    for first, end in windows:
+        cols.extend([func.count(case((and_(V.cancelled == False, V.created_at >= first, V.created_at < end), 1))),
+                     func.count(case((and_(V.published_at >= first, V.published_at < end), 1)))])
+    totals = db.query(*cols).filter(or_(V.created_at >= windows[0][0], V.published_at >= windows[0][0])).one()
+    trend = [{"label": end.strftime("%d %b"), "created": totals[i*2], "completed": totals[i*2+1]}
+             for i, (_, end) in enumerate(windows)]
+
+    return trend
+
+
 @router.get("/analytics")
 def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     now = datetime.utcnow()
@@ -3212,17 +3452,19 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
     done_states = ["uploaded", "completed"]
 
     # ---- pull a modest working set, compute in Python (dialect-safe) ----
-    completed = (db.query(VideoTask)
-                 .filter(VideoTask.cancelled == False, VideoTask.published_at != None,
-                         VideoTask.published_at >= start).all())
-    created_ct = db.query(VideoTask).filter(VideoTask.cancelled == False,
-                                            VideoTask.created_at >= start).count()
-    active_ct = db.query(VideoTask).filter(
-        VideoTask.cancelled == False,
-        ~VideoTask.lifecycle.in_(done_states + [""])).count()
-    overdue_ct = db.query(VideoTask).filter(
-        VideoTask.cancelled == False, VideoTask.deadline != None, VideoTask.deadline < now,
-        ~VideoTask.lifecycle.in_(done_states)).count()
+    from sqlalchemy import case
+    from collections import defaultdict
+    V, G, S = VideoTask, GraphicsTask, ProductionStaffProfile
+    completed = db.query(V.editor_id, V.video_type, V.created_at, V.published_at, V.deadline,
+                         V.revision_count, V.editing_seconds).filter(
+        V.cancelled == False, V.published_at >= start).all()
+    def count_when(condition):
+        return func.count(case((condition, 1)))
+    created_ct, active_ct, overdue_ct = db.query(
+        count_when(V.created_at >= start),
+        count_when(~V.lifecycle.in_(done_states + [""])),
+        count_when(and_(V.deadline < now, ~V.lifecycle.in_(done_states)))
+    ).filter(V.cancelled == False).one()
 
     # overview aggregates
     prod_hours = []
@@ -3252,20 +3494,26 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
     import performance_core as _PC
     def _is_short(vt):
         return _PC.format_category(_PC.get_video_format(vt)) == "short"
-    # task_id -> video_type for EVERY task (cheap 2-col pull) so project chapters inherit
-    # their parent project's video_type for long/short classification.
-    try:
-        _vt_of = dict(db.query(VideoTask.id, VideoTask.video_type).all())
-    except Exception:
-        _vt_of = {}
-    from models import VideoTaskChapter as _VCp
-    # finished project chapters grouped by editor (edit submitted = a completed video for the editor)
-    _ed_chaps = {}
-    try:
-        for _c in db.query(_VCp).filter(_VCp.edit_state == "edited", _VCp.editor_id != None).all():
-            _ed_chaps.setdefault(_c.editor_id, []).append(_c)
-    except Exception:
-        pass
+    from models import VideoTaskChapter as C
+    _ed_chaps, _gfx_chaps = defaultdict(list), defaultdict(list)
+    _ed_done, _gfx_done = defaultdict(list), defaultdict(list)
+    for v in completed:
+        _ed_done[v.editor_id].append(v)
+    for c in db.query(C.editor_id, C.graphics_id, C.edit_state, C.thumbnail_link,
+                      C.editing_started_at, C.edited_at, C.deadline, C.qc_revision, V.video_type
+                      ).outerjoin(V, V.id == C.task_id).filter(
+            or_(and_(C.edit_state == "edited", C.editor_id != None),
+                and_(C.graphics_id != None, C.thumbnail_link != ""))):
+        if c.edit_state == "edited" and c.editor_id is not None:
+            _ed_chaps[c.editor_id].append(c)
+        if c.graphics_id is not None and (c.thumbnail_link or "").strip():
+            _gfx_chaps[c.graphics_id].append(c)
+    for g in db.query(G.graphics_id, G.started_at, G.approved_at, G.revision_count, V.video_type
+                      ).outerjoin(V, V.id == G.task_id).filter(
+            G.status == "approved", G.approved_at >= start):
+        _gfx_done[g.graphics_id].append(g)
+    staff = db.query(S.id, S.staff_role, User.name).outerjoin(User, S.user_id == User.id).filter(
+        S.staff_role.in_(["editor", "graphics"])).all()
 
     def _secs_task(t):
         try:
@@ -3277,13 +3525,12 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
         st = getattr(c, "editing_started_at", None); en = getattr(c, "edited_at", None)
         return int((en - st).total_seconds()) if (st and en and en > st) else 0
 
-    editors = db.query(ProductionStaffProfile).filter(
-        ProductionStaffProfile.staff_role == "editor").all()
+    editors = [sp for sp in staff if sp.staff_role == "editor"]
 
     def _ed_row(sp, cat):
         want_short = (cat == "short")
-        etasks = [t for t in completed if t.editor_id == sp.id and _is_short(t.video_type) == want_short]
-        chaps = [c for c in _ed_chaps.get(sp.id, []) if _is_short(_vt_of.get(c.task_id, "")) == want_short]
+        etasks = [t for t in _ed_done[sp.id] if _is_short(t.video_type) == want_short]
+        chaps = [c for c in _ed_chaps.get(sp.id, []) if _is_short(c.video_type or "") == want_short]
         vids = len(etasks) + len(chaps)
         if not vids:
             return None
@@ -3292,7 +3539,7 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
         ot_hit = sum(1 for t in etasks if t.deadline and t.published_at and t.published_at <= t.deadline)
         ot_hit += sum(1 for c in chaps if getattr(c, "deadline", None) and getattr(c, "edited_at", None) and c.edited_at <= c.deadline)
         revs = sum((t.revision_count or 0) for t in etasks) + sum((getattr(c, "qc_revision", 0) or 0) for c in chaps)
-        return {"name": sp.user.name if sp.user else "", "videos": vids,
+        return {"name": sp.name or "", "videos": vids,
                 "active_hours": round(secs / 3600.0, 1),
                 "avg_hours": round((secs / 3600.0) / vids, 1) if vids else 0,
                 "on_time_pct": round(100.0 * ot_hit / ot_den) if ot_den else None,
@@ -3320,38 +3567,25 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
         r.pop("_othit", None); r.pop("_otden", None)
 
     # ---- graphics performance (also split long vs short by the task's video_type) ----
-    gfx = db.query(ProductionStaffProfile).filter(
-        ProductionStaffProfile.staff_role == "graphics").all()
-    # finished thumbnails this graphics member made on project chapters
-    _gfx_chaps = {}
-    try:
-        for _c in db.query(_VCp).filter(_VCp.graphics_id != None,
-                                        _VCp.thumbnail_link != "").all():
-            if (getattr(_c, "thumbnail_link", "") or "").strip():
-                _gfx_chaps.setdefault(_c.graphics_id, []).append(_c)
-    except Exception:
-        pass
+    gfx = [sp for sp in staff if sp.staff_role == "graphics"]
 
     def _gfx_row(sp, cat, gts_all):
         want_short = (cat == "short")
-        gts = [g for g in gts_all if _is_short(_vt_of.get(g.task_id, "")) == want_short]
-        chaps = [c for c in _gfx_chaps.get(sp.id, []) if _is_short(_vt_of.get(c.task_id, "")) == want_short]
+        gts = [g for g in gts_all if _is_short(g.video_type or "") == want_short]
+        chaps = [c for c in _gfx_chaps.get(sp.id, []) if _is_short(c.video_type or "") == want_short]
         cnt = len(gts) + len(chaps)
         if not cnt:
             return None
         design_h = [((g.approved_at - g.started_at).total_seconds() / 3600.0)
                     for g in gts if g.started_at and g.approved_at]
         revs = sum((g.revision_count or 0) for g in gts)
-        return {"name": sp.user.name if sp.user else "", "thumbnails": cnt,
+        return {"name": sp.name or "", "thumbnails": cnt,
                 "avg_hours": round(sum(design_h) / len(design_h), 1) if design_h else 0,
                 "revisions": revs}
 
     gfx_rows, gfx_long, gfx_short = [], [], []
     for sp in gfx:
-        gts_all = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == sp.id,
-                                                GraphicsTask.status == "approved",
-                                                GraphicsTask.approved_at != None,
-                                                GraphicsTask.approved_at >= start).all()
+        gts_all = _gfx_done[sp.id]
         rl = _gfx_row(sp, "long", gts_all); rs = _gfx_row(sp, "short", gts_all)
         if rl:
             gfx_long.append(rl)
@@ -3361,7 +3595,7 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
         if tot:
             design_h = [((g.approved_at - g.started_at).total_seconds() / 3600.0)
                         for g in gts_all if g.started_at and g.approved_at]
-            gfx_rows.append({"name": sp.user.name if sp.user else "", "thumbnails": tot,
+            gfx_rows.append({"name": sp.name or "", "thumbnails": tot,
                              "avg_hours": round(sum(design_h) / len(design_h), 1) if design_h else 0,
                              "revisions": sum((g.revision_count or 0) for g in gts_all)})
     gfx_rows.sort(key=lambda x: -x["thumbnails"])
@@ -3377,17 +3611,7 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
                          key=lambda x: -x["count"])
 
     # ---- weekly trend (last 8 weeks): created vs completed ----
-    trend = []
-    for w in range(7, -1, -1):
-        wk_start = now - timedelta(days=(w + 1) * 7)
-        wk_end = now - timedelta(days=w * 7)
-        c_created = db.query(VideoTask).filter(
-            VideoTask.cancelled == False, VideoTask.created_at >= wk_start,
-            VideoTask.created_at < wk_end).count()
-        c_done = db.query(VideoTask).filter(
-            VideoTask.published_at != None, VideoTask.published_at >= wk_start,
-            VideoTask.published_at < wk_end).count()
-        trend.append({"label": wk_end.strftime("%d %b"), "created": c_created, "completed": c_done})
+    trend = _pm_weekly_trend(db, now)
 
     return {"days": days, "overview": overview, "editors": ed_rows,
             "editors_long": editors_long, "editors_short": editors_short,
@@ -3400,26 +3624,50 @@ def pm_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(get_p
 @router.get("/performance")
 def pm_performance(period: str = "month", db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     import performance_core as PC
+    from models import ProductionRankSnapshot as Snap
     now = datetime.utcnow()
-    try:
-        PC.maybe_daily_snapshot(db, now)
-    except Exception:
-        pass
     _, _, plabel = PC.period_bounds(period, now)
+    batch = PC.pm_work_batch(db)
+
+    def _boards(key):
+        return (PC.compute_editor_leaderboard(db, PC.CAT_LONG, key, ref=now, batch=batch),
+                PC.compute_editor_leaderboard(db, PC.CAT_SHORT, key, ref=now, batch=batch),
+                PC.compute_graphics_leaderboard(db, key, ref=now, batch=batch))
+
+    lb_long, lb_short, lb_gfx = _boards(period)
+    previous = {}
+    try:
+        # A PM leaderboard only displays the last prior rank. Read these in
+        # one pass. A first visit still snapshots *monthly* scores once daily.
+        for row in db.query(Snap.staff_id, Snap.category, Snap.rank).filter(
+                Snap.period == PC._period_key(now), Snap.snapshot_date < now.date()).order_by(
+                    Snap.snapshot_date.asc()):
+            previous[(row.staff_id, row.category)] = row.rank
+        if not db.query(Snap.id).filter(Snap.snapshot_date == now.date()).first():
+            month = (lb_long, lb_short, lb_gfx) if period == "month" else _boards("month")
+            records = []
+            for group, board in zip(("editor_long", "editor_short", "graphics"), month):
+                for r in board:
+                    records.append(dict(staff_id=r["staff_id"], staff_role=group.split("_")[0],
+                                        category=group, period=PC._period_key(now), snapshot_date=now.date(),
+                                        rank=r["rank"], score=r["score"] or 0,
+                                        total_ranked=len(board), created_at=now))
+            if records:
+                db.execute(Snap.__table__.insert(), records)
+            db.commit()
+    except Exception:
+        db.rollback()
 
     def _rows(lb, snapcat):
         out = []
         for r in lb:
-            mv = PC.rank_movement(db, r["staff_id"], snapcat, r["rank"], ref=now)
+            prior = previous.get((r["staff_id"], snapcat))
             out.append({"staff_id": r["staff_id"], "name": r["name"], "rank": r["rank"],
                         "score": r["score"], "edited": r["edited"], "approved": r["approved"],
                         "avg_quality": r["avg_quality"], "on_time_pct": r["on_time_pct"],
                         "first_pass_pct": r.get("first_pass_pct"), "provisional": r["provisional"],
-                        "movement": mv.get("movement", 0), "previous_rank": mv.get("previous_rank")})
+                        "movement": prior - r["rank"] if prior is not None else 0, "previous_rank": prior})
         return out
-    lb_long = PC.compute_editor_leaderboard(db, PC.CAT_LONG, period, ref=now)
-    lb_short = PC.compute_editor_leaderboard(db, PC.CAT_SHORT, period, ref=now)
-    lb_gfx = PC.compute_graphics_leaderboard(db, period, ref=now)
     return {"period": plabel, "period_key": period,
             "editors_long": _rows(lb_long, "editor_long"),
             "editors_short": _rows(lb_short, "editor_short"),
@@ -3431,15 +3679,16 @@ def pm_performance_staff(role: str, id: int, period: str = "month",
                          db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     """Full premium performance for ONE staff member (PM/Admin drilldown). Same engine."""
     import performance_core as PC
-    sp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == id).first()
+    batch = PC.pm_work_batch(db, staff_id=id, role="graphics" if role == "graphics" else "editor")
+    sp = batch["people"].get(id)
     if not sp:
         raise HTTPException(404, "Staff not found")
     now = datetime.utcnow()
-    name = sp.user.name if sp.user else ""
+    name = sp.name or ""
     # A48 / §18: a PROJECT_BASED editor has NO comparative performance — and this holds even if the
     # caller spoofs the `role` param. Resolve by the stored profile, not the client-supplied role.
     if pc.is_project_based_editor(sp):
-        items = PC.get_editor_work_items(db, sp.id, now=now)
+        items = PC.get_editor_work_items(db, sp.id, now=now, batch=batch)
         edited = sum(1 for it in items if it.get("edited"))
         approved = sum(1 for it in items if it.get("approved"))
         pending = sum(1 for it in items if it.get("pending"))
@@ -3448,9 +3697,9 @@ def pm_performance_staff(role: str, id: int, period: str = "month",
                 "operational": {"items": len(items), "edited": edited, "approved": approved, "pending": pending},
                 "detail": "Project-based editor — comparative performance and ranking are not applicable. Operational progress and QC are tracked separately."}
     if role == "graphics":
-        items = PC.get_graphics_work_items(db, sp.id, now=now)
+        items = PC.get_graphics_work_items(db, sp.id, now=now, batch=batch)
         perf = PC.compute_graphics_performance(sp, items, period, ref=now)
-        lb = PC.compute_graphics_leaderboard(db, period, ref=now)
+        lb = PC.compute_graphics_leaderboard(db, period, ref=now, batch=batch)
         rank, total = PC.find_rank(lb, sp.id)
         return {"role": "graphics", "name": name, "period": perf["period"],
                 "score": perf["score"], "score_breakdown": perf["score_breakdown"],
@@ -3464,11 +3713,11 @@ def pm_performance_staff(role: str, id: int, period: str = "month",
                 "badges": PC.graphics_badges(perf),
                 "personal_bests": PC.personal_bests(db, sp.id, "graphics", ref=now)}
     # editor
-    items = PC.get_editor_work_items(db, sp.id, now=now)
+    items = PC.get_editor_work_items(db, sp.id, now=now, batch=batch)
     perf = PC.compute_editor_performance(sp, items, period, ref=now)
     cat = perf["primary_category"]
     snapcat = "editor_long" if cat == PC.CAT_LONG else "editor_short"
-    lb = PC.compute_editor_leaderboard(db, cat, period, ref=now)
+    lb = PC.compute_editor_leaderboard(db, cat, period, ref=now, batch=batch)
     rank, total = PC.find_rank(lb, sp.id)
     return {"role": "editor", "name": name, "period": perf["period"],
             "specialization": perf["specialization"], "primary_category": cat,
@@ -3914,13 +4163,21 @@ def prod_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Dep
 # Slice 4: teacher-proposed videos (proposal_ok == "pending") and teacher-flagged urgent
 # requests (kind == "urgent") — the PM can approve into the pipeline or decline.
 @router.get("/queues")
-def prod_queues(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    props = (db.query(VideoTask).filter(VideoTask.proposal_ok == "pending")
-             .order_by(VideoTask.created_at.desc()).all())
-    urgent = (db.query(VideoTask).filter(VideoTask.kind == "urgent")
-              .order_by(VideoTask.created_at.desc()).all())
-    return {"proposals": [pc.task_out(db, t, light=True) for t in props],
-            "urgent": [pc.task_out(db, t, light=True) for t in urgent]}
+def prod_queues(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False):
+    t = VideoTask
+    def items(condition):
+        query = db.query(t).filter(condition).order_by(t.created_at.desc())
+        if compact:
+            rows = pc.pm_creator_query(query.with_entities(t.id, t.title, t.video_type, t.channel_name,
+                                                         t.streaming, t.subject, t.deadline, t.created_at))
+            return [{"id": r.id, "title": r.title or "", "video_type": r.video_type or "",
+                     "channel_name": r.channel_name or "", "streaming": r.streaming or "",
+                     "subject": r.subject or "", "creator_name": r.creator_name,
+                     "deadline": pc._dt_raw(r.deadline), "created_at": pc._dt(r.created_at)}
+                    for r in rows]
+        rows, urls = pc.pm_card_rows(pc.pm_card_query(query).all())
+        return pc.pm_list_cards(db, rows, urls)
+    return {"proposals": items(t.proposal_ok == "pending"), "urgent": items(t.kind == "urgent")}
 
 
 @router.post("/proposals/{tid}/approve")
@@ -4116,10 +4373,25 @@ def prod_teacher_targets(month: str = "", db: Session = Depends(get_db), me=Depe
     start, end = _month_range(month)
     dt0 = datetime(start.year, start.month, start.day)
     dt1 = datetime(end.year, end.month, end.day)
+    from models import TeacherPayConfig as C
+    from teacher_routes import EARNINGS_DEFAULTS
+    from video_tasks import _collab_all_ids
+    T, V = TeacherProfile, VideoTask
+    configs = {c.teacher_id: c for c in db.query(C.teacher_id, C.target_labels, C.custom_targets,
+               C.tests_target, C.videos_target, C.live_target, C.shorts_target)}
+    by_teacher = {}
+    for t in db.query(V.teacher_id, V.collab_teacher_ids, V.kind, V.subject, V.video_type,
+                      V.streaming, V.submitted_at, V.status).filter(
+            V.created_at >= dt0, V.created_at < dt1, V.proposal_ok != "pending", V.status != "rejected"):
+        for tid in _collab_all_ids(t):
+            by_teacher.setdefault(tid, []).append(t)
     out = []
-    for tp in db.query(TeacherProfile).all():
+    defaults = C(**EARNINGS_DEFAULTS)
+    for tp in db.query(T.id, T.user_id, T.subjects, User.name, User.id.label("uid")).outerjoin(
+            User, User.id == T.user_id):
         try:
-            row = _vt_targets_for(db, tp, dt0, dt1)
+            row = _vt_targets_for(db, tp, dt0, dt1, prepared=(
+                tp if tp.uid else None, configs.get(tp.id, defaults), by_teacher.get(tp.id, [])))
         except Exception:
             continue
         if any(r.get("target", 0) > 0 for r in row.get("rows", [])) or row.get("has_tasks"):
@@ -4133,26 +4405,22 @@ def prod_ranking(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     """Per-teacher task completion ranking (done / assigned / on-time / delayed / rate)."""
     from sqlalchemy import or_ as _or
     NOT_SPECIAL = _or(VideoTask.kind == None, VideoTask.kind == "", VideoTask.kind == "normal")
-    tasks = (db.query(VideoTask).filter(VideoTask.proposal_ok != "pending", NOT_SPECIAL,
-                                        VideoTask.teacher_id != None).all())
-    agg = {}
-    for t in tasks:
-        a = agg.setdefault(t.teacher_id, {"assigned": 0, "done": 0, "ontime": 0, "delayed": 0})
-        a["assigned"] += 1
-        if t.submitted_at:
-            a["done"] += 1
-            if t.on_time is True:
-                a["ontime"] += 1
-            elif t.on_time is False:
-                a["delayed"] += 1
+    from sqlalchemy import case
+    V = VideoTask
+    def count_when(condition):
+        return func.count(case((condition, 1)))
+    agg = (db.query(V.teacher_id, func.count(V.id).label("assigned"),
+                    func.count(V.submitted_at).label("done"),
+                    count_when(and_(V.submitted_at != None, V.on_time == True)).label("ontime"),
+                    count_when(and_(V.submitted_at != None, V.on_time == False)).label("delayed"),
+                    func.min(V.id).label("first_id"))
+           .filter(V.proposal_ok != "pending", NOT_SPECIAL, V.teacher_id != None)
+           .group_by(V.teacher_id).subquery())
     rows = []
-    for tid, a in agg.items():
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
-        nm = ""
-        try:
-            nm = tp.user.name if (tp and tp.user) else ""
-        except Exception:
-            nm = ""
+    for a in (db.query(agg, User.name).outerjoin(TeacherProfile, TeacherProfile.id == agg.c.teacher_id)
+              .outerjoin(User, User.id == TeacherProfile.user_id).order_by(agg.c.first_id)):
+        tid, nm = a.teacher_id, a.name
+        a = a._mapping
         den = a["ontime"] + a["delayed"]
         rate = round(100.0 * a["ontime"] / den) if den else 0
         rows.append({"name": nm or ("Teacher #%s" % tid), "assigned": a["assigned"],
@@ -4168,12 +4436,12 @@ def prod_report_csv(creator_type: str = "", db: Session = Depends(get_db), me=De
     import csv, io
     from sqlalchemy import or_ as _or
     NOT_SPECIAL = _or(VideoTask.kind == None, VideoTask.kind == "", VideoTask.kind == "normal")
-    try:
-        from video_tasks import _teacher_name as _tn
-    except Exception:
-        def _tn(db, tid): return ""
+    creator = _pm_creator_names(db)
     _is_yt = (creator_type or "").strip().lower() == "youtuber"
-    q = db.query(VideoTask).filter(VideoTask.proposal_ok != "pending")
+    V = VideoTask
+    q = db.query(V.id, V.title, V.creator_type, V.teacher_id, V.youtuber_id, V.editor_id,
+                 V.channel_name, V.video_type, V.lifecycle, V.deadline, V.submitted_at,
+                 V.on_time, V.revision_count, V.yt_views, V.created_at).filter(VideoTask.proposal_ok != "pending")
     if not _is_yt:
         q = q.filter(NOT_SPECIAL)
     if (creator_type or "").strip().lower() in ("teacher", "youtuber"):
@@ -4184,10 +4452,7 @@ def prod_report_csv(creator_type: str = "", db: Session = Depends(get_db), me=De
     w.writerow(["ID", "Title", "Creator", "Channel", "Type", "Stage", "Deadline",
                 "Submitted At", "On Time", "Revisions", "YouTube Views", "Created"])
     for t in tasks:
-        try:
-            cname, _ct = pc.creator_info(db, t)
-        except Exception:
-            cname = _tn(db, t.teacher_id)
+        cname, _ct = creator(t)
         w.writerow([
             t.id, t.title or "", cname or "", t.channel_name or "", t.video_type or "",
             pc.lc_label(t.lifecycle) if hasattr(pc, "lc_label") else (t.lifecycle or ""),
@@ -4593,56 +4858,68 @@ def prod_task_chapters(tid: int, db: Session = Depends(get_db), me=Depends(get_p
 
 
 @router.get("/board-chapters")
-def pm_board_chapters(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_board_chapters(db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
+                      date_field: str = "", date_range: str = "", date_from: str = "", date_to: str = ""):
     """Phase 2b: submitted project CHAPTERS as board items, mapped to the board's lifecycle
     vocabulary so they slot into Editing / QC / Ready / Uploaded columns next to normal tasks.
     Shoot-pending chapters (no link) stay only in the Projects screen. Read-only, additive."""
     if not _PROJECT_OK:
         return {"chapters": []}
     import video_tasks as pc_vt
-    rows = db.query(VideoTask).filter(VideoTask.cancelled == False,  # noqa: E712
-                                      VideoTask.kind.in_(["one_shot", "rapid_revision", "project"])).all()
-    tmap = {t.id: t for t in rows}
-    ids = list(tmap.keys())
+    t, ch = VideoTask, _PVChapter
+    # _chapter_lifecycle also checks thumbnail obligations before advancing an approved edit.
+    fields = [ch.id, ch.task_id, ch.title, ch.link, ch.review_status, ch.edit_state, ch.edit_status,
+              ch.lifecycle, ch.qc_status, ch.youtube_url, ch.published_at, ch.edited_link, ch.thumbnail_link,
+              ch.editor_id, ch.collab_editor_ids, ch.graphics_id, ch.qc_note, ch.edit_review_status,
+              ch.edit_review_note, ch.deadline, ch.gfx_state, ch.thumb_direct, ch.thumb_credited_by,
+              ch.thumb_approved_at, t.subject]
+    # Only presence is needed. Keep reference and candidate lists on the detail endpoint.
+    for field in (ch.thumb_refs, ch.thumb_candidates, ch.thumb_instructions):
+        fields.append(func.substr(func.trim(field), 1, 1).label(field.key))
+    query = pc.pm_creator_query(db.query(*fields).select_from(ch).join(t, ch.task_id == t.id)
+                .filter(t.cancelled == False, t.kind.in_(["one_shot", "rapid_revision", "project"]),
+                        ch.link != ""))
+    # Chapters have no created_at. Created uses the parent, the other fields use chapter dates.
+    field = (date_field or "").lower().strip()
+    col, utc = {"deadline": (ch.deadline, False), "upload": (ch.upload_date, False),
+                "editing_done": (ch.edited_at, True)}.get(field, (t.created_at, True))
+    start, end = pc.date_window_ist(date_range, date_from, date_to)
+    if start:
+        query = query.filter(col >= (start - pc.IST_OFFSET if utc else start))
+    if end:
+        query = query.filter(col < (end - pc.IST_OFFSET if utc else end))
+    chs = [c for c in query if (c.link or "").strip()]
+    collaborators = {c.id: pc.collab_editor_ids(c) for c in chs}
+    ids = {i for c in chs for i in (c.editor_id, c.graphics_id, *collaborators[c.id]) if i}
+    sp = ProductionStaffProfile
+    names = dict(db.query(sp.id, User.name).outerjoin(User, sp.user_id == User.id)
+                 .filter(sp.id.in_(ids)).all()) if ids else {}
+    nm = {sid: name or ("#%d" % sid) for sid, name in names.items()}
     out = []
-    if ids:
-        chs = db.query(_PVChapter).filter(_PVChapter.task_id.in_(ids)).all()
-        nm = _staff_name_map(db, [c.editor_id for c in chs] + [c.graphics_id for c in chs])
-        ccache = {}
-        for c in chs:
-            link = (c.link or "").strip()
-            if not link:
-                continue  # shoot pending -> not in the production pipeline yet
-            rs = (getattr(c, "review_status", "") or "").strip()
-            es = (getattr(c, "edit_state", "") or "")
-            est = (getattr(c, "edit_status", "") or "")
-            # CANONICAL lifecycle — fixes the old bug where a submitted edit (qc pending)
-            # was shown as "ready_for_youtube" before QC approval.
-            lc = pc_vt._chapter_lifecycle(c)
-            t = tmap.get(c.task_id)
-            cname = ""
-            try:
-                cname, _ = pc.creator_info(db, t)
-            except Exception:
-                pass
-            out.append({
-                "cid": c.id, "task_id": c.task_id, "title": c.title or "Chapter",
-                "subject": (t.subject if t else ""), "teacher": cname, "ref_code": "PROJECT",
-                "lifecycle": lc, "lifecycle_label": pc_vt.CHAPTER_STATE_LABELS.get(lc, ""), "link": link,
-                "edited_link": (getattr(c, "edited_link", "") or ""),
-                "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
-                "youtube_url": (getattr(c, "youtube_url", "") or ""),
-                "editor_id": c.editor_id, "editor_name": nm.get(c.editor_id, ""),
-                "collab_editor_ids": pc.collab_editor_ids(c),
-                "collab_editor_names": [pc._name_for_staff(db, _ci) for _ci in pc.collab_editor_ids(c)],
-                "graphics_id": c.graphics_id, "graphics_name": nm.get(c.graphics_id, ""),
-                "review_status": rs, "edit_state": es, "edit_status": est,
-                "qc_status": (getattr(c, "qc_status", "") or ""),
-                "qc_note": (getattr(c, "qc_note", "") or ""),
-                "edit_review_status": (getattr(c, "edit_review_status", "") or ""),
-                "edit_review_note": (getattr(c, "edit_review_note", "") or ""),
-                "deadline": pc._dt(getattr(c, "deadline", None)),
-            })
+    for c in chs:
+        link = c.link.strip()
+        rs = (c.review_status or "").strip()
+        es = c.edit_state or ""
+        est = c.edit_status or ""
+        lc = pc_vt._chapter_lifecycle(c)
+        out.append({
+            "cid": c.id, "task_id": c.task_id, "title": c.title or "Chapter",
+            "subject": c.subject, "teacher": c.creator_name, "ref_code": "PROJECT",
+            "lifecycle": lc, "lifecycle_label": pc_vt.CHAPTER_STATE_LABELS.get(lc, ""), "link": link,
+            "edited_link": (getattr(c, "edited_link", "") or ""),
+            "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
+            "youtube_url": (getattr(c, "youtube_url", "") or ""),
+            "editor_id": c.editor_id, "editor_name": nm.get(c.editor_id, ""),
+            "collab_editor_ids": collaborators[c.id],
+            "collab_editor_names": [names.get(i) or "" for i in collaborators[c.id]],
+            "graphics_id": c.graphics_id, "graphics_name": nm.get(c.graphics_id, ""),
+            "review_status": rs, "edit_state": es, "edit_status": est,
+            "qc_status": (getattr(c, "qc_status", "") or ""),
+            "qc_note": (getattr(c, "qc_note", "") or ""),
+            "edit_review_status": (getattr(c, "edit_review_status", "") or ""),
+            "edit_review_note": (getattr(c, "edit_review_note", "") or ""),
+            "deadline": pc._dt(getattr(c, "deadline", None)),
+        })
     return {"chapters": out}
 
 
@@ -6835,40 +7112,39 @@ def pm_delete_task(tid: int, db: Session = Depends(get_db), me=Depends(get_pm_or
 # Phase A: editors/youtubers request a new deadline; the PM approves or rejects. The old
 # deadline is preserved in the timeline — nothing is overwritten silently.
 @router.get("/deadline-requests")
-def pm_deadline_requests(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    rows = (db.query(VideoTask).filter(VideoTask.deadline_req_status == "pending",
-                                       VideoTask.cancelled == False)
-            .order_by(VideoTask.updated_at.desc()).all())
-    out = []
-    for t in rows:
-        d = pc.task_out(db, t, light=True)
-        d["deadline_req"] = pc._dt(t.deadline_req)
-        d["deadline_req_reason"] = t.deadline_req_reason or ""
-        # previous deadline the editor currently has (falls back to the task deadline)
-        _prev = getattr(t, "editor_deadline", None) or t.deadline
-        d["deadline_prev"] = pc._dt(_prev)
-        d["requested_by"] = pc._name_for_staff(db, t.editor_id) if t.editor_id else ""
-        out.append(d)
-    # ---- project CHAPTER deadline requests (parity) ----
-    try:
-        if _PROJECT_OK:
-            for c in (db.query(_PVChapter).filter(_PVChapter.deadline_req_status == "pending").all()):
-                t = db.query(VideoTask).filter(VideoTask.id == c.task_id).first()
-                _prev = (getattr(c, "editor_deadline", None) or getattr(c, "deadline", None)
-                         or (t.deadline if t else None))
-                out.append({
-                    "id": (t.id if t else c.task_id),
-                    "chapter_id": c.id, "is_chapter": True,
-                    "title": (c.title or "Chapter"),
-                    "project_title": ((t.title or t.subject or "Project") if t else "Project"),
-                    "subject": (t.subject if t else ""),
-                    "deadline_req": pc._dt_raw(getattr(c, "deadline_req", None)),
-                    "deadline_req_reason": getattr(c, "deadline_req_reason", "") or "",
-                    "deadline_prev": pc._dt_raw(_prev),
-                    "requested_by": (pc._name_for_staff(db, c.editor_id) if getattr(c, "editor_id", None) else ""),
-                })
-    except Exception:
-        pass
+def pm_deadline_requests(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False):
+    t, sp = VideoTask, ProductionStaffProfile
+    query = (db.query(t).filter(t.deadline_req_status == "pending", t.cancelled == False)
+             .order_by(t.updated_at.desc()))
+    if compact:
+        rows = (query.with_entities(t.id, t.title, t.video_type, t.editor_deadline, t.deadline,
+                                   t.deadline_req, t.deadline_req_reason, User.name)
+                .outerjoin(sp, sp.id == t.editor_id).outerjoin(User, User.id == sp.user_id).all())
+        out = [{"id": r.id, "title": r.title or "", "video_type": r.video_type or "",
+                "editor_name": r.name or ""} for r in rows]
+    else:
+        rows, urls = pc.pm_card_rows(pc.pm_card_query(query).all())
+        out = pc.pm_list_cards(db, rows, urls)
+    # The editor enters local IST deadlines. Keep the old full API contract for older clients.
+    deadline_label = pc._dt_raw if compact else pc._dt
+    for r, item in zip(rows, out):
+        item.update(deadline_req=deadline_label(r.deadline_req), deadline_req_reason=r.deadline_req_reason or "",
+                    deadline_prev=deadline_label(r.editor_deadline or r.deadline), requested_by=item["editor_name"])
+    if _PROJECT_OK:
+        ch = _PVChapter
+        chapters = (db.query(ch.id, ch.task_id, ch.title, ch.editor_deadline, ch.deadline,
+                     ch.deadline_req, ch.deadline_req_reason, t.id.label("parent"), t.subject,
+                     t.title.label("project_title"), t.deadline.label("project_deadline"), User.name)
+                    .select_from(ch).outerjoin(t, t.id == ch.task_id).outerjoin(sp, sp.id == ch.editor_id)
+                    .outerjoin(User, User.id == sp.user_id).filter(ch.deadline_req_status == "pending"))
+        for c in chapters:
+            out.append({"id": c.task_id, "chapter_id": c.id, "is_chapter": True,
+                        "title": c.title or "Chapter", "project_title": c.project_title or c.subject or "Project",
+                        "subject": c.subject if c.parent is not None else "",
+                        "deadline_req": pc._dt_raw(c.deadline_req),
+                        "deadline_req_reason": c.deadline_req_reason or "",
+                        "deadline_prev": pc._dt_raw(c.editor_deadline or c.deadline or c.project_deadline),
+                        "requested_by": c.name or ""})
     return {"requests": out, "count": len(out)}
 
 
@@ -6980,18 +7256,20 @@ def pm_rate(tid: int, payload: dict = Body(...), db: Session = Depends(get_db),
 def pm_announce_targets(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     """People the PM can send an individual announcement to (user_id + name), by role."""
     out = {"teachers": [], "editors": [], "graphics": [], "youtubers": []}
-    try:
-        for tp in db.query(TeacherProfile).join(User, TeacherProfile.user_id == User.id).filter(User.is_active == True).all():
-            out["teachers"].append({"user_id": tp.user_id, "name": tp.user.name if tp.user else ""})
-        for sp in db.query(ProductionStaffProfile).filter(ProductionStaffProfile.is_active == True).all():
-            grp = "editors" if sp.staff_role == "editor" else ("graphics" if sp.staff_role == "graphics" else None)
-            if grp and sp.user_id:
-                out[grp].append({"user_id": sp.user_id, "name": sp.user.name if sp.user else ""})
-        for yp in db.query(YouTuberProfile).all():
-            if getattr(yp, "user_id", None):
-                out["youtubers"].append({"user_id": yp.user_id, "name": yp.user.name if yp.user else ""})
-    except Exception:
-        pass
+    teacher, staff, creator = TeacherProfile, ProductionStaffProfile, YouTuberProfile
+    for uid, name in (db.query(teacher.user_id, User.name).join(User, User.id == teacher.user_id)
+                      .filter(User.is_active == True).order_by(teacher.id)):
+        out["teachers"].append({"user_id": uid, "name": name or ""})
+    for uid, kind, name in (db.query(staff.user_id, staff.staff_role, User.name)
+                            .outerjoin(User, User.id == staff.user_id)
+                            .filter(staff.is_active == True, staff.staff_role.in_(["editor", "graphics"]))
+                            .order_by(staff.id)):
+        if uid:
+            out["editors" if kind == "editor" else "graphics"].append({"user_id": uid, "name": name or ""})
+    for uid, name in (db.query(creator.user_id, User.name).outerjoin(User, User.id == creator.user_id)
+                      .order_by(creator.id)):
+        if uid:
+            out["youtubers"].append({"user_id": uid, "name": name or ""})
     return out
 
 
@@ -7044,7 +7322,7 @@ def pm_event_create(payload: dict = Body(...), db: Session = Depends(get_db), me
             pass
     aud = (payload.get("audience") or "all").lower()
     if aud not in ("all", "teachers", "editors", "graphics", "youtubers"):
-        aud = "all"
+        raise HTTPException(400, "Select a valid event audience. Individual messages use Announcements.")
     e = PmEvent(title=title, description=(payload.get("description") or "").strip()[:1200],
                 event_at=at, image_url=(payload.get("image_url") or "").strip(),
                 audience=aud, created_by=getattr(me, "id", None), active=True)
@@ -7087,12 +7365,8 @@ def pm_member_photo(role: str = "", profile_id: int = 0,
     photo = ""
     r = (role or "").strip()
     try:
-        if r == "youtuber":
-            yp = db.query(YouTuberProfile).filter(YouTuberProfile.id == profile_id).first()
-            photo = (getattr(yp, "photo_b64", "") if yp else "") or ""
-        else:  # editor | graphics | production_manager
-            sp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == profile_id).first()
-            photo = (getattr(sp, "photo_b64", "") if sp else "") or ""
+        model = YouTuberProfile if r == "youtuber" else ProductionStaffProfile
+        photo = db.query(model.photo_b64).filter(model.id == profile_id).scalar() or ""
     except Exception:
         photo = ""
     return {"photo": photo}
