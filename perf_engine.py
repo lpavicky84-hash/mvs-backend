@@ -24,12 +24,13 @@ _BOARD_TTL = 90
 def _board_cache_get(mkey):
     ce = _BOARD_CACHE.get(mkey)
     if ce and (_time.time() - ce[0]) < _BOARD_TTL:
-        return ce[1]
+        # Portal handlers add viewer-specific keys such as me_teacher_id.
+        return dict(ce[1])
     return None
 
 
 def _board_cache_set(mkey, result):
-    _BOARD_CACHE[mkey] = (_time.time(), result)
+    _BOARD_CACHE[mkey] = (_time.time(), dict(result))
 
 
 def bust_board_cache():
@@ -275,15 +276,26 @@ def _workload_level(units, team, cfg):
 
 
 # ---------------------------------------------------------------- REAL DATA GATHER
+def _chapter_progress(db, task_ids):
+    """One small projection per group of projects, without editorial assets."""
+    from models import VideoTaskChapter as C
+    grouped = {}
+    if task_ids:
+        for row in db.query(C.task_id, C.link, C.submitted_at, C.vintage).filter(
+                C.task_id.in_(task_ids)).all():
+            grouped.setdefault(row.task_id, []).append(row)
+    return grouped
+
+
 def _compute_projects(db, tp, dt0, dt1, corrected=False):
     """Ek teacher ke is window me ACTIVE projects (one-shot/rapid-revision/project) ki list,
     har ek ka done/total/pct. gather_metrics aur project_summary dono isi se aate hain (DRY —
     koi logic drift nahi). Defensive: koi bhi error -> khaali list."""
-    from models import VideoTask, VideoTaskChapter
+    from models import VideoTask
     from sqlalchemy import or_ as _orP
     projects = []
     try:
-        _pc = db.query(VideoTask).filter(
+        _pc = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(
             _orP(VideoTask.teacher_id == tp.id,
                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
             VideoTask.kind.in_(["one_shot", "rapid_revision", "project"]),
@@ -296,10 +308,11 @@ def _compute_projects(db, tp, dt0, dt1, corrected=False):
             _pc = [p for p in _pc if (p.teacher_id == tp.id or tp.id in _cai2(p))]
         except Exception:
             _pc = [p for p in _pc if p.teacher_id == tp.id]
+        chapters = _chapter_progress(db, [p.id for p in _pc if not p.is_old])
         for p in _pc:
             if bool(getattr(p, "is_old", False)):
                 continue
-            chs = db.query(VideoTaskChapter).filter(VideoTaskChapter.task_id == p.id).all()
+            chs = chapters.get(p.id, ())
             # TP10: corrected mode me AS-OF cutoff (period end dt1) — baad me (next month)
             # hui submission is window ke completion me na gine. submitted_at ke bina link
             # ko (jiska time pata nahi) jaise tha waise rakha (galat date invent nahi karte).
@@ -360,16 +373,14 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
     # ---- Lectures (teaching / on-time) ----
     ot = dl = 0
     try:
-        lecs = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(
-            Lecture.teacher_id == tp.id,
-            Lecture.lecture_date >= dt0.date(), Lecture.lecture_date < dt1.date()).all()
-        for l in lecs:
-            te = db.query(TimetableEntry).filter(TimetableEntry.id == l.timetable_entry_id).first() \
-                if getattr(l, "timetable_entry_id", None) else None
-            if not te or not te.entry_date:
-                continue
-            cd = l.lecture_date or (te.completed_at.date() if te.completed_at else None)
-            if cd and cd > te.entry_date:
+        # The window already excludes NULL lecture dates. Unlinked reports and
+        # undated timetable entries were skipped in the previous Python loop.
+        lecs = (db.query(Lecture.lecture_date, TimetableEntry.entry_date)
+                .join(TimetableEntry, TimetableEntry.id == Lecture.timetable_entry_id)
+                .filter(Lecture.teacher_id == tp.id, TimetableEntry.entry_date.isnot(None),
+                        Lecture.lecture_date >= dt0.date(), Lecture.lecture_date < dt1.date()))
+        for reported, scheduled in lecs:
+            if reported > scheduled:
                 dl += 1
             else:
                 ot += 1
@@ -610,7 +621,7 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
     rw = cfg.get("video_rewards", {})
     try:
         from sqlalchemy import or_ as _orT
-        _cand = db.query(VideoTask).filter(
+        _cand = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(
             _orT(VideoTask.teacher_id == tp.id,
                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
             VideoTask.created_at >= dt0, VideoTask.created_at < dt1).all()
@@ -812,17 +823,17 @@ def _score_all(db, month, cfg, force_corrected=None):
     except Exception:
         pass
     metricmap = {}
-    for tp in db.query(TeacherProfile).options(_defer(TeacherProfile.photo_b64)).all():
+    profiles = (db.query(TeacherProfile, User.name, User.user_id, User.is_active)
+                .join(User, User.id == TeacherProfile.user_id)
+                .options(_defer(TeacherProfile.photo_b64)).all())
+    for tp, name, login_id, is_active in profiles:
         try:
-            u = db.query(User).filter(User.id == tp.user_id).first()
-            if not u:
-                continue
             # TP17: deactivate kiye gaye (is_active=False) teachers ko rank/avg dono se
             # bahar rakho. None/legacy rows ko active hi maano (purana behavior preserve).
-            if u.is_active is False:
+            if is_active is False:
                 continue
             _w0, _w1 = _teacher_window(db, tp, dt0, dt1)   # session-mode teacher ka apna window
-            metricmap[tp.id] = (tp, u, gather_metrics(db, tp, _w0, _w1, cfg, force_corrected=force_corrected))
+            metricmap[tp.id] = (tp, (name, login_id), gather_metrics(db, tp, _w0, _w1, cfg, force_corrected=force_corrected))
         except Exception:
             # ek teacher ka data kharab ho to use skip — poora board na toote.
             # LOG bhi karo taaki Railway me exact wajah dikhe (blind na rahein).
@@ -842,7 +853,7 @@ def _score_all(db, month, cfg, force_corrected=None):
     avg_units = (sum(units) / len(units)) if units else 0
     team = {"avg_workload_units": avg_units}
     rows = []
-    for tid, (tp, u, m) in metricmap.items():
+    for tid, (tp, (name, login_id), m) in metricmap.items():
         try:
             sc = score_from_metrics(m, cfg, team)
         except Exception:
@@ -854,7 +865,7 @@ def _score_all(db, month, cfg, force_corrected=None):
                 pass
             continue
         rows.append({
-            "teacher_id": tp.id, "name": u.name or "", "user_id": u.user_id or "",
+            "teacher_id": tp.id, "name": name or "", "user_id": login_id or "",
             "has_photo": (tp.id in _photo_ids),
             "subjects": tp.subjects or [], "batch": tp.batch or "",
             "score": sc["overall"], "components": sc["components"],
@@ -889,8 +900,9 @@ def _rank_movements(db, back=10):
             mm += 12; yy -= 1
         keys.append("%04d-%02d" % (yy, mm))
     timelines = {}   # tid -> [(mkey, rank)]
+    snapshots = _load_snapshots(db, keys)
     for mk in keys:
-        snap = _load_snapshot(db, mk)
+        snap = snapshots.get(mk)
         if not snap:
             continue
         for r in snap.get("results", []):
@@ -920,6 +932,21 @@ def _snap_key(mkey):
 def _cur_month_key():
     _, _, mk = month_bounds("")
     return mk
+
+
+def _load_snapshots(db, months):
+    """Read the month selector or movement history with one database trip."""
+    from models import AppSetting
+    keys = {_snap_key(month): month for month in months}
+    rows = db.query(AppSetting.key, AppSetting.value).filter(AppSetting.key.in_(keys)).all()
+    snapshots = {}
+    for key, value in rows:
+        try:
+            if value:
+                snapshots[keys[key]] = _json.loads(value)
+        except (ValueError, TypeError, KeyError):
+            continue
+    return snapshots
 
 
 def _load_snapshot(db, mkey):
@@ -1109,12 +1136,15 @@ def history_months(db, back=8):
     cur = _cur_month_key()
     y, m = int(cur[:4]), int(cur[5:7])
     out = []
+    months = []
     for i in range(back + 1):
         yy, mm = y, m - i
         while mm <= 0:
             mm += 12; yy -= 1
-        mk = "%04d-%02d" % (yy, mm)
-        snap = _load_snapshot(db, mk)
+        months.append("%04d-%02d" % (yy, mm))
+    snapshots = _load_snapshots(db, months)
+    for mk in months:
+        snap = snapshots.get(mk)
         out.append({"month": mk, "frozen": bool(snap), "current": (mk == cur),
                     "frozen_at": (snap.get("frozen_at", "") if snap else "")})
     return {"current": cur, "months": out}
@@ -1160,7 +1190,7 @@ def compute_one(db, tp, month=""):
 # =============================================================================
 def _subject_targets(db, tp, dt0, dt1):
     """Ek teacher ke month ki per-subject activity breakdown (REAL data)."""
-    from models import VideoTask, VideoTaskChapter, Exam, DppPack
+    from models import VideoTask, Exam, DppPack
     subs = list(tp.subjects or [])
     out = {}
     for s in subs:
@@ -1175,10 +1205,12 @@ def _subject_targets(db, tp, dt0, dt1):
 
     # ---- Video tasks (videos/shorts/live + projects per-video) ----
     try:
-        tasks = db.query(VideoTask).filter(
+        tasks = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(
             VideoTask.teacher_id == tp.id,
             VideoTask.created_at >= dt0, VideoTask.created_at < dt1,
             VideoTask.proposal_ok != "pending", VideoTask.status != "rejected").all()
+        chapters = _chapter_progress(db, [t.id for t in tasks
+                                          if t.kind in ("one_shot", "rapid_revision", "project")])
         for t in tasks:
             s = t.subject or "General"
             b = _bucket(s)
@@ -1189,7 +1221,7 @@ def _subject_targets(db, tp, dt0, dt1):
                 if (t.proposal_ok or "") == "approved":
                     b["proposals"]["done"] += 1
             if kind in ("one_shot", "rapid_revision", "project"):
-                chs = db.query(VideoTaskChapter).filter(VideoTaskChapter.task_id == t.id).all()
+                chs = chapters.get(t.id, ())
                 if not chs:
                     b["videos"]["assigned"] += 1
                     continue

@@ -9,9 +9,10 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>MVS Foundation - CRM Portal</title>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
-<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<link rel="preload" as="script" href="/mvs_app.js" fetchpriority="high">
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script defer src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Great+Vibes&display=swap" rel="stylesheet">
 <style>:root{--panel:#fffdf7;--primary:#b8941f;--primary-dark:#9a7b16;--primary-50:#f7f0d8;--secondary:#b8941f;--accent:#b8941f;--success:#059669;--warning:#d97706;--danger:#dc2626;--bg:#f4f1e8;--card:#fffdf6;--bg-card:#fffdf6;--text:#2e2716;--text-muted:#8a7c55;--border:#e7dfc6;--sidebar:#f9f4e6;--sidebar-text:#5d4f27;--shadow:0 1px 2px rgba(90,70,15,.06),0 1px 3px rgba(90,70,15,.05);--shadow-lg:0 12px 32px -10px rgba(90,70,15,.18);--glass-bg:#fbf8f1;--glass-brd:rgba(231,223,198,.6)}
@@ -3030,6 +3031,7 @@ body.dark .cal-d.on{color:#34d399}
       g.innerHTML=apps.map(card).join('');
     }
     function load(){
+      if(location.pathname.replace(/\/+$/,'')!=='/portal') return;
       var g=document.getElementById('appgrid'); if(!g) return;
       var FALLBACK=[
         {key:'student',label:'Student App',desc:'Time table, material, tests & doubts',color:'#c9962e',available:false,url:'',size_mb:0},

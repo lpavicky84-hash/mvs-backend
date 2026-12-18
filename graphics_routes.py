@@ -2,12 +2,13 @@
 video's editing lifecycle (a video can be Editing while its thumbnail is Approved)."""
 from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session, defer
-from sqlalchemy import func, or_
-from datetime import datetime, date, timedelta
+from sqlalchemy import case, func, or_
+from creative_views import refresh_task_views
+from datetime import datetime, timedelta
 
 from database import get_db
 from security import get_graphics
-from models import VideoTask, GraphicsTask, ProductionStaffProfile
+from models import VideoTask, GraphicsTask, ProductionStaffProfile, ist_now
 import production_core as pc
 import performance_core as PC
 
@@ -73,52 +74,51 @@ def gfx_project_thumbnails(db: Session = Depends(get_db), me=Depends(get_graphic
     sp = _me_staff(db, me)
     from models import VideoTaskChapter as _VC
     import json as _json
-    proj_rows = db.query(VideoTask).filter(VideoTask.cancelled == False,
-                                           VideoTask.kind.in_(["one_shot", "rapid_revision", "project"])).all()
-    pmap = {t.id: t for t in proj_rows}
+    rows = db.query(_VC, VideoTask.title, VideoTask.subject, VideoTask.kind, VideoTask.deadline).join(
+        VideoTask, _VC.task_id == VideoTask.id).filter(
+        VideoTask.cancelled == False, _VC.graphics_id == sp.id,
+        VideoTask.kind.in_(["one_shot", "rapid_revision", "project"])).all()
     out = []
-    if pmap:
-        for c in db.query(_VC).filter(_VC.task_id.in_(list(pmap.keys())),
-                                      _VC.graphics_id == sp.id).all():
-            t = pmap.get(c.task_id)
+    now = ist_now()
+    for c, title, subject, kind, parent_deadline in rows:
+        refs = []
+        try:
+            refs = _json.loads(c.thumb_refs) if (getattr(c, "thumb_refs", "") or "").strip() else []
+        except Exception:
             refs = []
-            try:
-                refs = _json.loads(c.thumb_refs) if (getattr(c, "thumb_refs", "") or "").strip() else []
-            except Exception:
-                refs = []
-            if not isinstance(refs, list):
-                refs = []
+        if not isinstance(refs, list):
+            refs = []
+        cands = []
+        try:
+            cands = _json.loads(c.thumb_candidates) if (getattr(c, "thumb_candidates", "") or "").strip() else []
+        except Exception:
             cands = []
-            try:
-                cands = _json.loads(c.thumb_candidates) if (getattr(c, "thumb_candidates", "") or "").strip() else []
-            except Exception:
-                cands = []
-            if not isinstance(cands, list):
-                cands = []
+        if not isinstance(cands, list):
+            cands = []
+        hist = []
+        try:
+            hist = _json.loads(c.thumb_candidate_history) if (getattr(c, "thumb_candidate_history", "") or "").strip() else []
+        except Exception:
             hist = []
-            try:
-                hist = _json.loads(c.thumb_candidate_history) if (getattr(c, "thumb_candidate_history", "") or "").strip() else []
-            except Exception:
-                hist = []
-            if not isinstance(hist, list):
-                hist = []
-            _gdl = getattr(c, "graphics_deadline", None) or getattr(c, "deadline", None) or (t.deadline if t else None)
-            out.append({
-                "chapter_id": c.id, "title": c.title,
-                "project_id": c.task_id, "project_title": (t.title or t.subject or "Project") if t else "Project",
-                "subject": (t.subject if t else ""), "kind": (t.kind if t else ""),
-                "video_link": (c.link or ""), "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
-                "gfx_state": (getattr(c, "gfx_state", "") or "") or "assigned",
-                "candidates": cands, "candidate_history": hist,
-                "instructions": (getattr(c, "thumb_instructions", "") or ""),
-                "change_note": (getattr(c, "thumb_change_note", "") or ""),
-                "thumb_revision": int(getattr(c, "thumb_revision", 0) or 0),
-                "thumb_quality": getattr(c, "thumb_quality", None),
-                "priority": (getattr(c, "priority", "") or "normal"),
-                "refs": refs,
-                "deadline": pc._dt(_gdl),
-                "overdue": bool(_gdl and _gdl < datetime.utcnow() and (getattr(c, "gfx_state", "") or "") not in ("done",)),
-            })
+        if not isinstance(hist, list):
+            hist = []
+        _gdl = getattr(c, "graphics_deadline", None) or getattr(c, "deadline", None) or parent_deadline
+        out.append({
+            "chapter_id": c.id, "title": c.title,
+            "project_id": c.task_id, "project_title": title or subject or "Project",
+            "subject": subject, "kind": kind,
+            "video_link": (c.link or ""), "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
+            "gfx_state": (getattr(c, "gfx_state", "") or "") or "assigned",
+            "candidates": cands, "candidate_history": hist,
+            "instructions": (getattr(c, "thumb_instructions", "") or ""),
+            "change_note": (getattr(c, "thumb_change_note", "") or ""),
+            "thumb_revision": int(getattr(c, "thumb_revision", 0) or 0),
+            "thumb_quality": getattr(c, "thumb_quality", None),
+            "priority": (getattr(c, "priority", "") or "normal"),
+            "refs": refs,
+            "deadline": pc._dt_raw(_gdl),
+            "overdue": bool(_gdl and _gdl < now and (getattr(c, "gfx_state", "") or "") not in ("done",)),
+        })
     return {"thumbnails": out, "count": len(out)}
 
 
@@ -280,6 +280,73 @@ def gfx_chapter_chat_ping(cid: int, pair: str = "", payload: dict = Body(default
     return chapter_chat_ping(db, me, cid, typing=bool((payload or {}).get("typing")), pair=pair)
 
 
+def thumbnail_review_token(g):
+    """Opaque version of the assignment, submitted options and last decision."""
+    import hashlib
+    import json
+    if not g:
+        return ""
+    fields = [g.id, g.task_id, g.graphics_id, g.status, g.revision_count, g.remarks,
+              g.submitted_at, g.approved_at, g.thumbnail_url, g.thumbnail_candidates, g.drive_link]
+    return hashlib.sha256(json.dumps(fields, default=str).encode()).hexdigest()
+
+
+def locked_thumbnail(db, tid, *, designer_id=None, creator_id=None):
+    """Always take row locks in parent -> thumbnail order, re-reading preloaded rows."""
+    if db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores FOR UPDATE. Reserve the writer for local, file-backed
+        # databases when the DBAPI hasn't started a physical transaction yet.
+        conn = db.connection()
+        if not conn.connection.driver_connection.in_transaction:
+            conn.exec_driver_sql("BEGIN IMMEDIATE")
+    t = (db.query(VideoTask).filter(VideoTask.id == int(tid))
+         .populate_existing().with_for_update().first())
+    if not t:
+        raise HTTPException(404, "Task not found")
+    if creator_id is not None and (t.creator_type != "youtuber" or t.youtuber_id != creator_id):
+        raise HTTPException(403, "This video is not yours")
+    if t.cancelled:
+        raise HTTPException(409, "The video was cancelled. Refresh the task list.")
+    g = (db.query(GraphicsTask).filter(GraphicsTask.task_id == t.id)
+         .populate_existing().with_for_update().first())
+    if not g and designer_id is not None and t.graphics_id == designer_id:
+        g = GraphicsTask(task_id=t.id, graphics_id=designer_id, status="new")
+        db.add(g)
+        db.flush()
+    if not g:
+        raise HTTPException(404, "Thumbnail task not found")
+    if designer_id is not None and g.graphics_id != designer_id:
+        raise HTTPException(403, "This thumbnail is not assigned to you")
+    return t, g
+
+
+def check_thumbnail_review(g, payload, action):
+    """Compare the displayed version to the locked row before any side effects."""
+    token = payload.get("review_token")
+    if token and token != thumbnail_review_token(g):
+        raise HTTPException(409, "This thumbnail changed. Reopen it to review the latest version.")
+    if g.status == "submitted":
+        if action == "approve":
+            selected = (payload.get("selected_thumbnail") or "").strip()
+            options = pc._json_list(g.thumbnail_candidates, g.thumbnail_url)
+            if selected and selected not in options and selected != g.thumbnail_url:
+                raise HTTPException(409, "This option is no longer available. Reopen the review.")
+        return
+    if action in ("changes", "reject") and (g.status == "changes" or (g.status == "approved" and token)):
+        return
+    raise HTTPException(409, "This thumbnail is no longer awaiting this action. Refresh and reopen it.")
+
+
+def reopen_thumbnail(t, g):
+    """Invalidate the current approval while retaining the historical review rows."""
+    if g.status == "approved" and t.thumbnail_link and t.thumbnail_link == g.thumbnail_url:
+        t.thumbnail_link = ""
+    g.approved_at = None
+    g.quality_rating = None
+    g.quality_note = ""
+    g.quality_dims = ""
+
+
 def _my_gtask(db, sp, tid):
     g = db.query(GraphicsTask).filter(GraphicsTask.task_id == int(tid)).first()
     if not g:
@@ -301,21 +368,24 @@ def _my_gtask(db, sp, tid):
 @router.get("/dashboard")
 def gfx_dashboard(db: Session = Depends(get_db), me=Depends(get_graphics)):
     sp = _me_staff(db, me)
-    base = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == sp.id, GraphicsTask.task_id.in_(db.query(VideoTask.id).filter(VideoTask.cancelled == False)))
+    month_start = ist_now().replace(day=1, hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=5, minutes=30)
+    status = GraphicsTask.status
+    approved = status == "approved"
+    rev = func.coalesce(GraphicsTask.revision_count, 0)
 
-    def c(*st):
-        return base.filter(GraphicsTask.status.in_(st)).count()
+    def count_if(condition):
+        return func.count(case((condition, 1)))
 
-    now = datetime.utcnow()
-    month_start = datetime(now.year, now.month, 1)
-    done_m = base.filter(GraphicsTask.status == "approved",
-                         GraphicsTask.approved_at != None,
-                         GraphicsTask.approved_at >= month_start).count()
-    # appreciation / achievements (§10, §23) from real graphics data
-    all_done = base.filter(GraphicsTask.status == "approved").all()
-    total_done = len(all_done)
-    revisions = sum(int(g.revision_count or 0) for g in all_done)
-    first_time = sum(1 for g in all_done if int(g.revision_count or 0) == 0)
+    # Aggregate once; do not load every approved thumbnail and its references.
+    new, progress, changes, submitted, total_done, done_m, revisions, first_time = db.query(
+        count_if(status.in_(("new", "pending"))), count_if(status == "in_progress"),
+        count_if(status == "changes"), count_if(status == "submitted"), count_if(approved),
+        count_if(approved & (GraphicsTask.approved_at >= month_start)),
+        func.coalesce(func.sum(case((approved, rev), else_=0)), 0),
+        count_if(approved & (rev == 0)),
+    ).join(VideoTask, VideoTask.id == GraphicsTask.task_id).filter(
+        GraphicsTask.graphics_id == sp.id, VideoTask.cancelled == False).one()
+    revisions = int(revisions)
     approval_rate = round(first_time * 100 / total_done) if total_done else 0
     badges = []
     if total_done >= 3 and approval_rate >= 90:
@@ -331,11 +401,8 @@ def gfx_dashboard(db: Session = Depends(get_db), me=Depends(get_graphics)):
                          "rate_label": "First-time approved", "revisions": revisions,
                          "badges": badges, "total_done": total_done},
         "kpis": {
-            "new": c("new", "pending"),
-            "in_progress": c("in_progress"),
-            "changes": c("changes"),
-            "submitted": c("submitted"),
-            "approved": c("approved"),
+            "new": new, "in_progress": progress, "changes": changes,
+            "submitted": submitted, "approved": total_done,
         },
         "monthly": {"thumbnails_completed": done_m},
     }
@@ -364,9 +431,10 @@ def gfx_tasks(status: str = "", filter: str = "", db: Session = Depends(get_db),
     # Frontend tabs bhejte hain ?filter=<preset> — inhe status pe map karo (warna har tab pe
     # saare tasks dikhte the). 'pending' me purane 'pending' aur naye 'new' dono aate hain.
     f = (filter or "").strip().lower()
-    now = datetime.utcnow()
-    today = date.today()
-    if f == "pending":
+    now = ist_now()
+    if f == "new":
+        q = q.filter(GraphicsTask.status.in_(["new", "pending"]))
+    elif f == "pending":
         q = q.filter(GraphicsTask.status.in_(["new", "pending", "in_progress"]))
     elif f == "review":
         q = q.filter(GraphicsTask.status == "submitted")
@@ -379,11 +447,14 @@ def gfx_tasks(status: str = "", filter: str = "", db: Session = Depends(get_db),
                      GraphicsTask.deadline != None, GraphicsTask.deadline < now)
     elif f == "today":
         # Aaj ka sab kaam — assign/due/submit/approve me se kuch bhi aaj hua ho (completed bhi dikhe).
+        # Audit timestamps are UTC, while entered deadlines are local IST.
+        start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        end = start + timedelta(days=1)
+        offset = timedelta(hours=5, minutes=30)
         q = q.filter(or_(
-            func.date(GraphicsTask.created_at) == today,
-            func.date(GraphicsTask.deadline) == today,
-            func.date(GraphicsTask.submitted_at) == today,
-            func.date(GraphicsTask.approved_at) == today,
+            (GraphicsTask.deadline >= start) & (GraphicsTask.deadline < end),
+            *((col >= start - offset) & (col < end - offset) for col in
+              (GraphicsTask.created_at, GraphicsTask.submitted_at, GraphicsTask.approved_at)),
         ))
     out = []
     gts = q.order_by(GraphicsTask.created_at.desc()).all()
@@ -394,11 +465,12 @@ def gfx_tasks(status: str = "", filter: str = "", db: Session = Depends(get_db),
             _vmap[t.id] = t
     _ccm = pc.comment_count_map(db, _tids)       # batch comment counts (was 1 COUNT per task)
     _tm = pc.thumb_map_for(db, _tids)            # thumbnail URLs — base64 load kiye bina
+    prefetch = pc.prefetch_task_cards(db, list(_vmap.values()))
     for g in gts:
         t = _vmap.get(g.task_id)
         if not t or getattr(t, 'cancelled', False):
             continue
-        row = pc.task_out(db, t, light=True, comment_count=_ccm.get(t.id, 0), thumb_map=_tm)
+        row = pc.task_out(db, t, g=g, light=True, comment_count=_ccm.get(t.id, 0), thumb_map=_tm, prefetch=prefetch)
         out.append(row)
     try:
         from video_tasks import _vtc_unread_bulk
@@ -564,13 +636,14 @@ def gfx_comment_add(tid: int, payload: dict = Body(...),
 @router.post("/tasks/{tid}/start")
 def gfx_start(tid: int, db: Session = Depends(get_db), me=Depends(get_graphics)):
     sp = _me_staff(db, me)
-    g = _my_gtask(db, sp, tid)
+    t, g = locked_thumbnail(db, tid, designer_id=sp.id)
+    if g.status == "in_progress":
+        return {"ok": True, "status": g.status}
     if g.status not in ("new", "pending", "changes"):
         raise HTTPException(400, "Thumbnail is not ready to start")
     g.status = "in_progress"
     if not g.started_at:
         g.started_at = datetime.utcnow()
-    t = db.query(VideoTask).filter(VideoTask.id == g.task_id).first()
     pc.log_event(db, t, me, "thumbnail_started", new_state=t.lifecycle)
     db.commit()
     return {"ok": True, "status": g.status}
@@ -586,6 +659,11 @@ def gfx_submit(tid: int, payload: dict = Body(...),
     # upload karke URL banao (VARCHAR me base64 fit nahi hota). thumbnail_url bhi accept karo.
     url = (payload.get("thumbnail_url") or payload.get("drive_link") or "").strip()
     images = payload.get("images") or []
+    if g.status == "submitted" and not images and url and url == g.thumbnail_url:
+        return {"ok": True, "status": g.status}
+    if g.status in ("submitted", "approved"):
+        raise HTTPException(409, "This thumbnail has already been submitted. Wait for a change request.")
+    initial = thumbnail_review_token(g)
     _all_urls = []
     if images:
         try:
@@ -596,6 +674,13 @@ def gfx_submit(tid: int, payload: dict = Body(...),
             _all_urls = []
     if not url:
         raise HTTPException(400, "Thumbnail image/URL is required")
+    # Upload before locking. Concurrent approval, reassignment or retry must win
+    # over a slow upload. Pending attachment records roll back on conflict.
+    t, g = locked_thumbnail(db, tid, designer_id=sp.id)
+    if thumbnail_review_token(g) != initial:
+        raise HTTPException(409, "This thumbnail changed during upload. Refresh and try again.")
+    if len(url) > 600 or any(len(u) > 600 for u in _all_urls):
+        raise HTTPException(400, "The thumbnail could not be stored as a link. Retry or use a Drive link.")
     g.thumbnail_url = url
     # Multiple thumbnails submitted -> keep them all as candidates so the PM can pick the final one.
     try:
@@ -608,8 +693,9 @@ def gfx_submit(tid: int, payload: dict = Body(...),
     except Exception:
         pass
     _drive = (payload.get("drive_link") or "").strip()
-    if _drive:
-        g.drive_link = _drive
+    if len(_drive) > 600:
+        raise HTTPException(400, "Drive link is too long.")
+    g.drive_link = _drive
     g.status = "submitted"
     g.submitted_at = datetime.utcnow()
     _note = (payload.get("remarks") or "").strip()
@@ -731,14 +817,17 @@ def gfx_uploads(db: Session = Depends(get_db), me=Depends(get_graphics)):
     """Videos this designer made a thumbnail for, that are published on YouTube,
     with their realtime view counts. Reuses the shared yt_views data (no separate API)."""
     sp = _me_staff(db, me)
-    gts = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == sp.id).all()
+    gts = db.query(GraphicsTask.task_id, GraphicsTask.thumbnail_url).join(
+        VideoTask, VideoTask.id == GraphicsTask.task_id).filter(
+        GraphicsTask.graphics_id == sp.id, VideoTask.cancelled == False).all()
     task_ids = [g.task_id for g in gts if g.task_id]
     thumb_map = {g.task_id: (g.thumbnail_url or "") for g in gts}
     total_thumbs = len(task_ids)
     videos = []
     total_views = 0
     if task_ids:
-        rows = db.query(VideoTask).filter(
+        rows = db.query(VideoTask.id, VideoTask.title, VideoTask.youtube_url, VideoTask.yt_views,
+                        VideoTask.yt_video_id, VideoTask.video_type, VideoTask.published_at).filter(
             VideoTask.id.in_(task_ids), VideoTask.cancelled == False,
             VideoTask.youtube_url != None, VideoTask.youtube_url != "").all()
         for t in rows:
@@ -770,35 +859,8 @@ def gfx_refresh_views(db: Session = Depends(get_db), me=Depends(get_graphics)):
     """Refresh realtime views for videos THIS designer made thumbnails for.
     Reuses the shared YouTube fetch + snapshot system (no duplicate API)."""
     sp = _me_staff(db, me)
-    try:
-        from video_tasks import _yt_get_key, _yt_fetch_views
-        from models import VideoViewSnapshot
-    except Exception:
-        return {"ok": False, "updated": 0}
-    task_ids = [g.task_id for g in db.query(GraphicsTask).filter(GraphicsTask.graphics_id == sp.id).all() if g.task_id]
-    if not task_ids:
-        return {"ok": True, "updated": 0}
-    rows = db.query(VideoTask).filter(
-        VideoTask.id.in_(task_ids), VideoTask.cancelled == False,
-        VideoTask.yt_video_id != None, VideoTask.yt_video_id != "").all()
-    idmap = {t.yt_video_id: t for t in rows if t.yt_video_id}
-    if not idmap:
-        return {"ok": True, "updated": 0}
-    updated = 0
-    try:
-        key = _yt_get_key(db)
-        got = _yt_fetch_views(list(idmap.keys()), key)
-        for vid, views in (got or {}).items():
-            t = idmap.get(vid)
-            if t is not None:
-                t.yt_views = views
-                t.yt_views_at = datetime.utcnow()
-                db.add(VideoViewSnapshot(task_id=t.id, views=views))
-                updated += 1
-        db.commit()
-    except Exception:
-        db.rollback()
-    return {"ok": True, "updated": updated}
+    assigned = db.query(GraphicsTask.task_id).filter(GraphicsTask.graphics_id == sp.id)
+    return refresh_task_views(db, db.query(VideoTask).filter(VideoTask.id.in_(assigned)))
 
 
 # ============================================================ NOTIFICATIONS
@@ -823,16 +885,17 @@ def graphics_library(db: Session = Depends(get_db), me=Depends(get_graphics)):
     sp = pc.staff_profile(db, me)
     if not sp:
         raise HTTPException(403, "Graphics profile not found")
-    rows = (db.query(GraphicsTask).filter(GraphicsTask.graphics_id == sp.id,
+    rows = (db.query(GraphicsTask, VideoTask.title, VideoTask.ref_code)
+            .join(VideoTask, VideoTask.id == GraphicsTask.task_id)
+            .filter(VideoTask.cancelled == False, GraphicsTask.graphics_id == sp.id,
                                           GraphicsTask.thumbnail_url != None,
                                           GraphicsTask.thumbnail_url != "")
             .order_by(GraphicsTask.id.desc())
             .limit(60).all())
     out = []
-    for g in rows:
-        t = db.query(VideoTask).filter(VideoTask.id == g.task_id).first()
-        out.append({"task_id": g.task_id, "title": (t.title if t else "") or "Untitled",
-                    "ref_code": (t.ref_code if t else "") or "", "status": g.status or "",
+    for g, title, ref_code in rows:
+        out.append({"task_id": g.task_id, "title": title or "Untitled",
+                    "ref_code": ref_code or "", "status": g.status or "",
                     "thumbnail_url": g.thumbnail_url, "at": pc._dt(g.submitted_at or g.created_at)})
     return {"thumbnails": out}
 

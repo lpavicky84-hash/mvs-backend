@@ -142,6 +142,14 @@ def auth_session(request: Request, response: Response, db: Session = Depends(get
     user = db.query(User).filter(User.id == int(uid)).first()
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User not found or inactive")
+    # A refresh must respect the same logout-all version as get_current_user.
+    # Never re-issue an old session with the user's new version.
+    if str(payload.get("tv", 0) or 0) != str(user.token_version or 0):
+        from fastapi.responses import JSONResponse
+        expired = JSONResponse(status_code=401, content={"detail": "SESSION_REVOKED"})
+        _clear_auth_cookie(expired)
+        return expired
+    response.headers["Cache-Control"] = "private, no-store"
     if _role_val(user) == "student":
         tsid = payload.get("sid")
         if tsid:

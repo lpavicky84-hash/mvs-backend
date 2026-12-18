@@ -65,24 +65,54 @@ function statCard(label,num,iconKey,accent,nav,blink){
 }
 function _setPage(p){ _curPage=p; if(TOKEN) _pingNow(); }
 /* browser back/forward support: portal pages become history entries */
-let _navGuard=false;
+let _navGuard=false, _restoringPortal='';
 function navPush(appId,page){
-  if(_navGuard) return;
   try{
-    if(!history.state||!history.state.mvs) history.replaceState({mvs:1,app:appId,pg:page},'');
-    else history.pushState({mvs:1,app:appId,pg:page},'');
+    const current=history.state;
+    if(current&&current.mvs&&current.app===appId&&current.pg===page&&!current.view) return;
+    const state={mvs:1,app:appId,pg:page};
+    if(_navGuard||!current||current.app!==appId) history.replaceState(state,'');
+    else history.pushState(state,'');
   }catch(e){}
 }
 function navPushView(v){ if(_navGuard) return; try{ history.pushState({mvs:1,app:'student-app',pg:'tests',view:v},''); }catch(e){} }
+function _openingPage(role){
+  const st=history.state;
+  if(_restoringPortal!==role || _hasPendingDeepLink() || !st || !st.mvs ||
+      st.app!==role+'-app'|| typeof st.pg!=='string' || !/^[a-z0-9_:-]+$/i.test(st.pg)) return 'dashboard';
+  const pg=st.pg;
+  if(role==='admin'){
+    if(Object.prototype.hasOwnProperty.call(ADMIN_PAGE_TITLES,pg)&&adminAllowed(pg)) return pg;
+    return 'dashboard';
+  }
+  if(role==='student' && pg==='classes') return pg;
+  if(role==='student'||role==='teacher') return document.getElementById(role[0]+'-page-'+pg)?pg:'dashboard';
+  return pg;
+}
+// Use the existing history entry when opening a portal. A reload should never push
+// a detour through Dashboard. Route through normal access and batch-mode checks.
+function _enterSection(role){
+  const guard=_navGuard;
+  _navGuard=true;
+  try{
+    let pg=_openingPage(role);
+    if(role==='admin' && !adminAllowed(pg)){
+      pg=Object.keys(ADMIN_PAGE_TITLES).find(adminAllowed);
+      if(!pg){ toast('No sections assigned. Contact your administrator.',true); return; }
+    }
+    navTo(role+'-app',pg);
+  }finally{ _navGuard=guard; }
+}
 window.addEventListener('popstate',e=>{
-  const st=e.state; if(!st||!st.mvs||!st.app) return;
+  const st=e.state;
+  if(!TOKEN || !st || !st.mvs || !st.app || st.app!==_activePortal()+'-app' || !st.pg) return;
   _navGuard=true;
   try{ navTo(st.app,st.pg); }finally{ _navGuard=false; }
 });
 // Instant re-visit: agar ye section abhi-abhi (TTL ke andar) load hua tha to dobara
 // spinner + refetch mat karo — persisted DOM turant dikhao. Live pages hamesha fresh.
 window._pgLoadedAt = window._pgLoadedAt || {};
-var _PG_ALWAYS_FRESH = {teacher:{doubts:1,notifications:1,tchatmgr:1},admin:{live:1,notifications:1,chatmgr:1},student:{doubts:1,notifications:1}};
+var _PG_ALWAYS_FRESH = {teacher:{doubts:1,notifications:1,tchatmgr:1},admin:{live:1,notifications:1,chatmgr:1,prodtrack:1,prodboard:1,prodmon:1},student:{doubts:1,notifications:1}};
 function _pgSkipLoad(scope,page,ttl){
   try{
     if((_PG_ALWAYS_FRESH[scope]||{})[page]) return false;
@@ -97,6 +127,9 @@ function _pgSkipLoad(scope,page,ttl){
   }catch(e){ return false; }
 }
 function navTo(appId,page){
+  if(appId==='student-app'&&page==='classes'&&typeof window._sGo==='function'){
+    window._sGo('classes'); return;
+  }
   // Production-family portals (production/editor/graphics/youtuber) -> prodNav
   var _pm=/^(production|editor|graphics|youtuber)-app$/.exec(appId||'');
   if(_pm){ try{ if(typeof window.prodNav==='function') window.prodNav(_pm[1],page); }catch(e){} return; }
@@ -104,7 +137,7 @@ function navTo(appId,page){
   document.querySelectorAll('#'+appId+' .nav-item').forEach(n=>{ if((n.getAttribute('onclick')||'').includes("'"+page+"'")) target=n; });
   if(appId==='teacher-app') tPage(page,target);
   else if(appId==='student-app') sPage(page,target);
-  else aPage(page,target);
+  else if(appId==='admin-app') aPage(page,target);
 }
 // ripple effect on all buttons
 document.addEventListener('click',e=>{
@@ -307,20 +340,10 @@ function _faviconApply(href,isSvg){
   // icon purana dikhta tha — iOS fix.)
 }
 function _setFavicon(){
-  try{
-    // 1) Turant gold SVG (tab khaali na dikhe). 2) direct URL try (bina CORS). 3) blob->dataURL
-    //    (pakka tareeka, CORS already open hai) — asli MVS logo load hote hi tab me lag jaata hai.
-    _faviconApply(_logoDataURI(), true);
-    var src=_logoSrc();
-    try{ var probe=new Image(); probe.onload=function(){ try{ _faviconApply(src, false); }catch(e){} }; probe.onerror=function(){}; probe.src=src; }catch(e){}
-    try{
-      fetch(src).then(function(r){ return r.ok?r.blob():null; }).then(function(b){
-        if(!b) return; var fr=new FileReader(); fr.onload=function(){ try{ _faviconApply(fr.result, false); }catch(e){} }; fr.readAsDataURL(b);
-      }).catch(function(){});
-    }catch(e){}
-  }catch(e){}
+  // Let the browser share the cached logo with the portal instead of downloading
+  // a probe and a duplicate blob before every session restore.
+  try{ _faviconApply(_logoSrc(),false); }catch(e){ _faviconApply(_logoDataURI(),true); }
 }
-try{ _setFavicon(); }catch(e){}
 // Login dikhana ho (student/teacher/admin) to default 3-card chooser turant chhupa do — flash na aaye.
 // Sirf /portal par chooser dikhta hai.
 try{ var _pf0=_portalFromPath(); if(_pf0!=='landing'){ var _ld0=document.getElementById('landing'); if(_ld0) _ld0.style.display='none'; } }catch(e){}
@@ -491,17 +514,11 @@ let countdownTimer = null;
 // ========================================================
 //  API HELPER
 // ========================================================
-// v113: in-memory GET cache (30s) — section switches network ke bina instant khulte hain.
-// Koi bhi successful POST/PATCH/DELETE poora cache clear kar deta hai, to data kabhi
-// stale nahi rehta. Login/logout pe bhi clear hota hai.
-const _apiCache={};
+// Keep short-lived JSON responses for repeat navigation. Do not reuse live,
+ // file or unlocked financial data. Writes invalidate page and response caches.
+const _apiCache=Object.create(null);
 const _API_TTL=45000;
-// v-perf: sirf SACH mein real-time / binary endpoints uncached — task lists, dashboards,
-// performance, uploads, library sab ab instant-cache + background refresh (stale-while-revalidate)
-// se chalte hain. Kisi bhi mutation (POST/PUT/DELETE) ke baad cache khud bust ho jaata hai (_apiBust),
-// isliye action ke turant baad data fresh aata hai; sirf doosron ke changes 45s TTL / focus-refresh
-// pe aate hain. Isse har portal pe "click = turant" ho jaata hai.
-const _API_NOCACHE=/notifications|heartbeat|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -544,65 +561,46 @@ function _swrRerender(){
     try{ if(typeof _curLoader==='function') _curLoader(); }catch(e){}
   }, 140);
 }
-function _apiBust(){ for(const k in _apiCache){ if(_apiCache[k]){ _apiCache[k].t=0; _apiCache[k]._force=1; } } }  // stale mark + _force: mutation ke baad agla read FRESH aaye (purana stale na de), warna resolve/update ke baad list purani dikhti thi
-// SWR-stale: har cached GET ko stale mark karo PAR _force ke BINA. Agla read kisi bhi key ka cached
-// copy TURANT (0ms) deta hai aur background me refresh kar leta hai — isliye periodic/auto refresh
-// navigation par blocking network-wait kabhi force NAHI karta. (Mutations abhi bhi _apiBust use karte
-// hain taaki user ka APNA change turant fresh dikhe.) Yahi SWR trade perf-plan maangta hai.
-function _apiStale(){ for(const k in _apiCache){ if(_apiCache[k]){ _apiCache[k].t=0; } } }
-// Sirf ek portal-family ka cache hard-drop karo — taaki ACTIVE portal ka silent live-sync re-render
-// FRESH data laaye, jabki baaki har portal ka cache intact rahe (instant navigation).
-function _apiForgetPortal(portal){
+// The request object acts as a generation marker. Mutations detach older reads
+// immediately so their late completion can neither cache stale data nor delete
+// a newer request. Presence writes do not change business records.
+function _apiForget(match){
+  for(const store of [_apiCache,_apiInflight]){
+    for(const k of Object.keys(store)) if(!match||k.includes(match)) delete store[k];
+  }
+}
+function _apiBust(){
+  _apiForget();
+  window._pgLoadedAt={};
+  window._pgCache={};
+}
+function _apiStale(){
+  // Expired entries must never satisfy a foreground refresh. Fresh entries stay
+  // warm across focus/visibility events. Bound the idle cache as well.
+  const cutoff=Date.now()-_API_TTL;
+  for(const k in _apiCache) if(_apiCache[k].t<=cutoff) delete _apiCache[k];
+}
+function _apiRemember(key,data){
+  if(data==null) return;
   try{
-    var fam=(portal==='production'||portal==='editor'||portal==='graphics'||portal==='youtuber')
-      ? ['/api/production/','/api/editor/','/api/graphics/','/api/youtuber/']
-      : ['/api/'+portal+'/'];
-    for(const k in _apiCache){ for(var i=0;i<fam.length;i++){ if(k.indexOf(fam[i])>=0){ delete _apiCache[k]; break; } } }
+    if(JSON.stringify(data).length>=1572864) return;
+    const keys=Object.keys(_apiCache);
+    if(keys.length>=120 && !_apiCache[key]) delete _apiCache[keys[0]];
+    _apiCache[key]={t:Date.now(),d:data};
   }catch(e){}
 }
-// Hard-drop cache entries whose key contains `match` (or all if empty). Use right after a
-// mutation so the very next load fetches FRESH data instead of serving stale cache — the
-// action's result then shows immediately (no waiting for the background refresh).
-function _apiForget(match){ try{ for(const k in _apiCache){ if(!match || k.indexOf(match)>=0) delete _apiCache[k]; } }catch(e){} }
-async function _apiRefreshBg(path,_ck){
-  try{
-    const opts={method:'GET',headers:{'Content-Type':'application/json'}};
-    if(TOKEN) opts.headers['Authorization']='Bearer '+TOKEN;
-    if(window._payoutToken) opts.headers['X-Payout-Token']=window._payoutToken;
-    const res=await fetch(API+path,opts); if(!res.ok) return;
-    const d=await res.json();
-    try{ const s=JSON.stringify(d);
-      if(s.length<1572864){
-        // SILENT cache update only. (An earlier version re-rendered the page here when the
-        // data changed — but responses with live countdowns/timestamps change every poll, so
-        // it caused a constant re-render loop = flicker + a progress line every 2-3s. Fresh
-        // data now shows on the next navigation/action instead, which is the correct SWR trade.)
-        _apiCache[_ck]={t:Date.now(),d:d};
-      }
-    }catch(e){}
-  }catch(e){}
+function _presenceWrite(path){
+  return /\/(?:heartbeat|(?:review-)?chat-ping|pair-ping|typing|auth\/ping|student\/ping)$/.test(path.split('?')[0]);
 }
 function _preloadAdmin(){
-  // Login ke baad admin data background me warm karo — par PRIORITIZED + BOUNDED taaki ye user ki
-  // pehli navigation aur backend se compete na kare (pehle blanket 11 endpoints ek saath 120ms gap
-  // se fire hote the -> login par contention/DB pressure). Ab: pehle sirf 2 critical (landing
-  // dashboard), baaki 1.2s ruk ke ek-ek, bade 500ms gap se. Sab prefetch hi hai — section on-demand
-  // bhi load hota hai, isliye koi correctness risk nahi.
-  try{
-    var critical=['/api/admin/dashboard','/api/admin/portal-overview'];
-    var rest=['/api/admin/live-users','/api/admin/teachers','/api/admin/video-tasks',
-      '/api/admin/doubts?status=pending','/api/admin/doubts-overview',
-      '/api/admin/timetable-all','/api/admin/materials-tree',
-      '/api/admin/student-filter-counts?source=&session=&medium=&cls=',
-      '/api/admin/students-paged?q=&source=&cls=&session=&medium=&batch=&subject=&page=1&page_size=10'];
-    critical.forEach(function(u){ try{ api(u).catch(function(){}); }catch(e){} });
-    var i=0;
-    setTimeout(function pump(){
-      if(i>=rest.length) return;
-      var u=rest[i++];
-      api(u).catch(function(){}).finally(function(){ setTimeout(pump, 500); });
-    }, 1200);
-  }catch(e){}
+  // The dashboard already requests teachers, live users, tasks and materials.
+  // Avoid the external portal API and speculative heavy tables on sign-in.
+  if(document.hidden || !TOKEN || !window._adminMe || !adminAllowed('students')) return;
+  const app=document.getElementById('admin-app');
+  if(!app || !app.classList.contains('active') || !document.getElementById('a-page-dashboard')?.classList.contains('active')) return;
+  if(navigator.connection && navigator.connection.saveData) return;
+  api('/api/admin/student-filter-counts?source=&session=&medium=&cls=&blocked=0').catch(function(){});
+  api('/api/admin/students-paged?q=&source=&cls=&session=&medium=&batch=&subject=&blocked=0&page=1&page_size=10').catch(function(){});
 }
 // ===== GLOBAL TOP PROGRESS BAR — instant "something is happening" feedback on every
 // network api() call, across ALL portals. Cache hits (0ms) never trigger it, so instant
@@ -712,98 +710,81 @@ try{
 // In-flight request dedup: if the same cacheable GET is already being fetched, overlapping
 // callers SHARE that one network call instead of firing their own. This kills the "same
 // endpoint hit 2× on page load" duplicate bursts seen across every portal — universally.
-var _apiInflight={};
+const _apiInflight=Object.create(null);
 async function api(path, method='GET', body=null){
-  if(method==='GET' && !_API_NOCACHE.test(path)){
-    var ck=method+' '+path;
-    if(_apiInflight[ck]!==undefined) return _apiInflight[ck];
-    var p=_apiCore(path, method, body);
-    _apiInflight[ck]=p;
-    try{ return await p; } finally { delete _apiInflight[ck]; }
-  }
-  return _apiCore(path, method, body);
+  const key=method+' '+path;
+  // A no-cache live read may be shared by simultaneous callers but must never
+  // be reused by a later poll. Keep other no-cache requests independent.
+  const share=method==='GET' && (!_API_NOCACHE.test(path) || /\/(?:live-users|live-team|notifications)(?:\?|$)/.test(path));
+  if(!share) return _apiCore(path,method,body);
+  const cached=_apiCache[key];
+  if(cached && Date.now()-cached.t<_API_TTL) return cached.d;
+  if(_apiInflight[key]) return _apiInflight[key].promise;
+  const ticket={};
+  _apiInflight[key]=ticket;
+  try{
+    ticket.promise=_apiCore(path,method,body,ticket);
+    return await ticket.promise;
+  }finally{ if(_apiInflight[key]===ticket) delete _apiInflight[key]; }
 }
-async function _apiCore(path, method='GET', body=null) {
+async function _apiCore(path, method='GET', body=null, ticket=null) {
+  const epoch=_sessionEpoch;
   const opts = { method, headers: { 'Content-Type':'application/json' } };
   if (TOKEN) opts.headers['Authorization'] = 'Bearer ' + TOKEN;
   if (window._payoutToken) opts.headers['X-Payout-Token'] = window._payoutToken;
   if (window._earnToken) opts.headers['X-Earnings-Token'] = window._earnToken;
   if (body) opts.body = JSON.stringify(body);
   const _ck=method+' '+path;
-  if(method==='GET'&&!_API_NOCACHE.test(path)){
-    const hit=_apiCache[_ck];
-    // _force = kisi mutation (resolve/update/delete) ne isko bust kiya -> purana mat do,
-    // neeche se FRESH fetch karo (fresh response cache ko _force ke bina dobara set kar dega).
-    if(hit && !hit._force){
-      // stale ho to bhi TURANT cached do (0ms) — stale hone par background me refresh + re-render
-      if((Date.now()-hit.t)>=_API_TTL && !hit._bg){ hit._bg=1; _apiRefreshBg(path,_ck).finally(()=>{ if(_apiCache[_ck]) _apiCache[_ck]._bg=0; }); }
-      return hit.d;
-    }
-  }
-  // network fail (Failed to fetch) pe 2 baar aur retry — backend cold-start/restart sambhal jaata hai.
-  // v113: badi bodies (PDF base64 uploads) ko retry MAT karo — server pehli baar me save kar
-  // chuka ho sakta hai; dobara bhejne se duplicate banta hai aur screen "Saving..." pe atakti thi.
-  // Network resilience: Railway backend cold-start me 30-60s le sakta hai (so jaata hai to
-  // pehli request use jagati hai). Isliye network-fail par GENTLE backoff ke saath kai baar
-  // retry karte hain — student ko scary error ke bajaye backend apne aap ready hone tak wait
-  // ho jata hai. Sacchi offline state me turant (bina 30s hang) friendly message. Badi uploads
-  // sirf 1 baar (duplicate save se bachne ke liye).
-  // Network resilience: (1) Railway cold-start me 30-60s -> gentle backoff se retry. (2) Agar
-  // student ke ISP ne primary domain block kar diya ho to baaki reachable bases apne aap try
-  // hote hain aur jo chale wahi yaad rakh liya jaata hai. Badi uploads sirf 1 try (duplicate se
-  // bachao). Note: fetch sirf NETWORK fail (connect na ho) par throw hota hai — 4xx/5xx nahi —
-  // isliye dusra base sirf tab try hota hai jab sach me domain reachable hi nahi.
+  // Use one budget for the entire GET, including redirects, retries, fallback
+  // hosts and the response body. Writes are never replayed automatically.
   const _bigBody=(opts.body&&opts.body.length>524288);
   var _prog=!/notifications|heartbeat|\/badge|\/dot|auth\/ping|refresh-views|nav-badge|\/live\b|prodNotif/i.test(path);
   if(_prog) _progStart();
   const _t0=Date.now();
   try{
-  // Bounded cold-start-tolerant backoff. Pehle [1200,2000,3000,5000,8000,8000] (~27s worst-case
-  // hang) tha. Ab ~14.8s — Railway cold-start ke liye kaafi retries, par fail hone par UI itni der
-  // nahi atakti. Offline turant fast-fail hota hai (navigator.onLine neeche). Badi body (uploads)
-  // abhi bhi 0 retry (duplicate save se bachao).
-  const _delays=_bigBody?[]:[800,1500,2500,4000,6000];
-  const _isWrite=(method!=='GET');
-  // Per-attempt HARD timeout (AbortController): bina iske ek "hung" connection (socket khula, koi
-  // response nahi) kabhi reject nahi hota -> UI hamesha ke liye atak jaati thi. GET 30s (cold-start
-  // ke liye kaafi), write 45s, badi upload 120s. Timeout par fetch AbortError throw karta hai.
-  const _PER_TRY_MS=_bigBody?120000:(_isWrite?45000:30000);
-  // WRITES (POST/PATCH/DELETE): sirf EK attempt, sirf primary base — kabhi replay/fallback NAHI.
-  // Kyun: fail hone par pata nahi chalta ki server ne process kiya ya nahi (response gir gaya ho
-  // sakta hai), aur fallback bases bhi usi DB pe jaate hain -> replay = duplicate approve/assign/
-  // payment. Idempotency key backend me nahi hai, isliye safest = ek hi baar bhejo, fail pe user
-  // ko "refresh karke check karo" bolo. GET idempotent hai -> poora backoff + fallback bases.
-  const _tryBases=_isWrite?[API]:[API].concat(_API_BASES.filter(function(b){ return b!==API; }));
-  let res=null,_wasOffline=false,_usedBase=API;
-  for(let bi=0; bi<_tryBases.length && !res && !_wasOffline; bi++){
-    const base=_tryBases[bi];
-    const delays=_isWrite?[]:((bi===0)?_delays:[1500]);   // write: 0 retry; GET primary: poora backoff; GET fallback: 1 retry
-    for(let attempt=0; attempt<=delays.length; attempt++){
-      var _ctl=(typeof AbortController!=='undefined')?new AbortController():null;
-      var _to=null;
-      if(_ctl){ opts.signal=_ctl.signal; _to=setTimeout(function(){ try{ _ctl.abort(); }catch(e){} }, _PER_TRY_MS); }
-      try{ res=await fetch(base+path, opts); if(_to) clearTimeout(_to); _usedBase=base; break; }
-      catch(e){
-        if(_to) clearTimeout(_to);
-        res=null;
-        if(typeof navigator!=='undefined' && navigator.onLine===false){ _wasOffline=true; break; }
-        if(_isWrite) break;   // write fail -> replay NAHI (duplicate se bachao); neeche clear error
-        if(attempt<delays.length) await new Promise(r=>setTimeout(r, delays[attempt]));
-      }
+  const _isWrite=method!=='GET';
+  const budget=_bigBody?120000:(_isWrite?45000:30000);
+  const deadline=_t0+budget;
+  const bases=_isWrite?[API]:[API,..._API_BASES.filter(b=>b!==API)];
+  let res=null,data=null,_wasOffline=false,invalidBody=false;
+  requests: for(let i=0;i<bases.length;i++){
+    const base=bases[i], attempts=(!_isWrite && i===0)?2:1;
+    for(let n=0;n<attempts;n++){
+      const left=deadline-Date.now();
+      if(left<=0 || epoch!==_sessionEpoch) break requests;
+      const ctl=typeof AbortController==='function'?new AbortController():null;
+      // Reserve time for the existing fallbacks on a hung first connection.
+      const cap=(!_isWrite && bases.length>1 && i===0 && n===0)?Math.min(left,18000):left;
+      const timer=ctl?setTimeout(()=>ctl.abort(),cap):null;
+      if(ctl) opts.signal=ctl.signal;
+      try{
+        res=await fetch(base+path,opts);
+        if(res.status!==204 && res.status!==205){
+          try{ data=await res.json(); }catch(e){ invalidBody=true; }
+        }
+        if(epoch===_sessionEpoch && base!==API && res.ok && !invalidBody) _apiSetBase(base);
+        break requests;
+      }catch(e){
+        if(typeof navigator!=='undefined' && navigator.onLine===false){ _wasOffline=true; break requests; }
+        if(_isWrite) break requests;
+        if(ctl&&ctl.signal.aborted) break;
+      }finally{ clearTimeout(timer); }
+      if(n+1<attempts) await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(500,deadline-Date.now()))));
     }
   }
-  try{ delete opts.signal; }catch(e){}
-  if(res && _usedBase!==API) _apiSetBase(_usedBase);
+  if(epoch!==_sessionEpoch) throw new Error('Session changed. Please reopen the section.');
+  if(res && res.ok && invalidBody){
+    window._pgLastApiErr=Date.now();
+    throw new Error(_isWrite?'The response was interrupted. Refresh and check whether the change was saved before retrying.':'The server returned incomplete data. Please reopen the section.');
+  }
   if(!res){
     // GET (page data) fail -> stamp karo taaki _pgSkipLoad us section ko "loaded" na maane aur
     // turant retry ho (failed load 25s ke liye skip na rahe).
     if(!_isWrite){ try{ window._pgLastApiErr=Date.now(); }catch(e){} }
-    if(_wasOffline) throw new Error('You appear to be offline. Please check your internet — the page will update on its own once you are back online.');
+    if(_wasOffline && !_isWrite) throw new Error('You appear to be offline. Reconnect and reopen the section.');
     if(_isWrite) throw new Error('This could not be confirmed (slow or dropped connection). Please REFRESH and check whether it already went through before trying again.');
-    throw new Error('The server is just waking up. Please wait a few seconds and tap the button again — it will work.');
+    throw new Error('The server did not respond. Check your connection and try again.');
   }
-  let data;
-  try { data = await res.json(); } catch { data = null; }
   if (!res.ok) {
  if(method==='GET'){ try{ window._pgLastApiErr=Date.now(); }catch(e){} }   // failed page load -> retry allowed
  const msg = (data && data.detail) ? data.detail : ('Error ' + res.status);
@@ -814,8 +795,8 @@ async function _apiCore(path, method='GET', body=null) {
   }
   if(typeof _auth401!=='undefined') _auth401=0;   // koi bhi success -> 401-streak reset
   if(method==='GET'){
-    if(!_API_NOCACHE.test(path)){ try{ if(JSON.stringify(data).length<1572864) _apiCache[_ck]={t:Date.now(),d:data}; }catch(e){} }
-  } else _apiBust();
+    if(ticket && _apiInflight[_ck]===ticket && !_API_NOCACHE.test(path)) _apiRemember(_ck,data);
+  } else if(!_presenceWrite(path)) _apiBust();
   return data;
   } finally { if(_prog) _progDone(); try{ _perfRec(path, method, Date.now()-_t0); }catch(e){} }
 }
@@ -832,9 +813,9 @@ let _warmDone=false, _warmT=null, _warmN=0;
 // ho to bas — kabhi kisi aur base par switch nahi (working same-origin ko badalna nahi). Sirf agar
 // current base sach me reachable na ho, tabhi fallbacks me se jo pehla chale use adopt karo.
 function _warmBackend(){
-  if(_warmDone) return;
+  if(_warmDone || TOKEN) return;
   try{ if(_warmT) clearTimeout(_warmT); }catch(e){}
-  fetch(API+'/api/student/logo',{cache:'no-store',mode:'no-cors'})
+  fetch(API+'/health',{cache:'no-store',mode:'no-cors'})
     .then(function(){ _warmDone=true; _warmN=0; })
     .catch(function(){ _warmTryFallbacks(); });
 }
@@ -843,7 +824,7 @@ function _warmTryFallbacks(){
   var pending=others.length;
   if(!pending){ _warmRetryLater(); return; }
   others.forEach(function(base){
-    fetch(base+'/api/student/logo',{cache:'no-store',mode:'no-cors'})
+    fetch(base+'/health',{cache:'no-store',mode:'no-cors'})
       .then(function(){ pending--; if(!_warmDone){ _warmDone=true; _warmN=0; _apiSetBase(base); } })
       .catch(function(){ pending--; if(!_warmDone && pending<=0) _warmRetryLater(); });
   });
@@ -852,9 +833,7 @@ function _warmRetryLater(){
   if(_warmDone) return;
   _warmN++; if(_warmN<20){ _warmT=setTimeout(_warmBackend, 3500); }   // koi base abhi reachable nahi -> dobara
 }
-// Current page ka data chupchaap fresh karo (spinner/flicker ke bina). _apiBust sab cache stale
-// mark karta hai; _swrRerender typing-safe re-render karta hai jo background me naya data laata hai
-// aur badla ho to hi dobara render karta hai. Isse student ko update apne aap milta rehta hai.
+// Drop expired reads on tab return, without rebuilding forms or changing scroll.
 let _lastAutoRefresh=0;
 function _autoRefreshNow(force){
   try{
@@ -863,11 +842,6 @@ function _autoRefreshNow(force){
     const now=Date.now();
     if(!force && (now-_lastAutoRefresh)<8000) return;   // throttle — flood na ho
     _lastAutoRefresh=now;
-    // SILENT background refresh: cache ko sirf STALE mark karo (SWR) — _force NAHI. Isse agli
-    // navigation cached content TURANT dikhati hai (blank/wait nahi) aur fresh data background me
-    // aa jaata hai. (Pehle _apiBust _force set karta tha -> har 60s baad har section ki agli
-    // navigation network ka wait karti thi = "slow feel". Mutations abhi bhi _apiBust karte hain.)
-    // Hum current view ko yahan re-render NAHI karte — wo user ka drill-in/scroll reset kar deta.
     try{ _apiStale(); }catch(e){}
   }catch(e){}
 }
@@ -939,18 +913,21 @@ window._silentAutoSync=function(){
   try{
     if(!_silentSafe()) return;
     var portal=_activePortal(); if(!portal) return;
-    // Pehle global _apiBust() har 30s SAARE portals ka cache _force kar deta tha -> dusre sections ki
-    // agli navigation network-wait karti thi. Ab sirf ACTIVE portal ka cache hard-forget karte hain
-    // (uska re-render FRESH aaye); baaki sab cache intact -> instant navigation. Correctness same:
-    // ek session me user ek hi portal me hota hai, isliye active portal hi relevant hai.
-    try{ _apiForgetPortal(portal); }catch(e){}
-    if(portal==='teacher'){ try{ if(typeof _tSilentSync==='function') _tSilentSync(); }catch(e){} return; }
-    if(portal==='student') return;   // student lists refresh on their own flows
+    // Only refresh the resources which the visible task list will actually use.
+    if(portal==='student') return;
+    if(portal==='teacher'){
+      const tasks=document.getElementById('t-vtasks-content');
+      if(tasks && tasks.offsetParent!==null){
+        _apiForget('/api/teacher/video-tasks/my'); _apiForget('/api/teacher/review-videos');
+        _tSilentSync();
+      }
+      return;
+    }
     if(portal==='admin'){
       var av=document.getElementById('a-vtasks-content');
-      if(av && av.offsetParent!==null && typeof loadAVTasks==='function'){ _silentRerender(av, loadAVTasks); return; }
+      if(av && av.offsetParent!==null && typeof loadAVTasks==='function'){ _apiForget('/api/admin/video-tasks'); _silentRerender(av, loadAVTasks); return; }
       var ah=document.getElementById(window._ytHost||'a-ytasks-content');
-      if(ah && ah.offsetParent!==null && typeof loadAYtTasks==='function'){ _silentRerender(ah, loadAYtTasks); return; }
+      if(ah && ah.offsetParent!==null && typeof loadAYtTasks==='function'){ _apiForget('/api/production/tasks'); loadAYtTasks(ah.id,true); return; }
       return;
     }
     // production / editor / graphics / youtuber -> handled inside the production module (has _prodLoadList etc.)
@@ -982,6 +959,9 @@ function _xhrJson(url,payload,onProgress){
       if(xhr.status>=200&&xhr.status<300){ _apiBust(); resolve(j||{}); }
       else{ const er=new Error((j&&j.detail)||('Error '+xhr.status)); er.status=xhr.status; reject(er); } };
     xhr.onerror=()=>reject(new Error('Could not reach the server — with a large file the upload may still have completed, so please check once before trying again.'));
+    xhr.timeout=120000;
+    xhr.ontimeout=()=>reject(new Error('Upload timed out. Check the saved files before trying again.'));
+    xhr.onabort=()=>reject(new Error('Upload stopped. Check the saved files before trying again.'));
     xhr.send(JSON.stringify(payload));
   });
 }
@@ -1018,7 +998,39 @@ function _teardownOverlays(){
   }catch(e){}
 }
 function _authReset(){
+  ++_sessionEpoch;
+  _cookieRefresh=null; _curLoader=null; _curPage='';
+  _sUnsavedBatch=0; _sSaveBatch=Promise.resolve(); _studentBatchId=0;
+  clearTimeout(window._stuSearchT);
+  _aStu=[]; _aStuPageRows=[]; _aStuTotal=0;
+  _aStuFC={total:0,batches:[],classes:[],sessions:[],subjects:[]};
+  window._aPortalOv=null; window._blkCount=0; window._stuLastErr='';
+  const list=document.getElementById('a-students-content'); if(list) list.replaceChildren();
+  clearTimeout(window._plSaveT); clearInterval(_plTimerI);
+  window._examPlayerOpen=window._plSessionOn=window._plSubmitting=false;
+  window._curExam=window._examFile=window._plRetryBody=null;
+  _plAns={}; _plRev={};
+  try{ _plTestMode(false); }catch(e){}
+  if(window._pmPasteH){ document.removeEventListener('paste',window._pmPasteH); window._pmPasteH=null; }
+  window._pmThumbImgs=[]; window._pmThumbId=window._ytThumbId=null;
+  for(const id of ['yt-thumb-modal','prod-modal','s-batch-retry']) document.getElementById(id)?.remove();
   _apiBust();
+  for(const k of ['_prodNotifTimer','_hbTimer','_prodLiveInt','_prodBadgeInt','_sTestiTimer']){
+    clearInterval(window[k]); window[k]=null;
+  }
+  window._prodCurPage={}; window._prodFilter={}; window._prodNotifCache=[];
+  window._hbPage=window._hbUrl=window._chatPingUrl=window._prodNotifPortal='';
+  window._edtCapCache=window._tActiveCat=window._tProfile=null;
+  window._sHomeOK=false; window._sHomeName=''; window._sHomeDataAt=window._sPrefetchedAt=0;
+  window._sHomeMats=window._sSearchMats=null; window._sTileBadges={};
+  window._earnToken=window._payoutToken=null;
+  window._sessionHasPhoto=undefined; window._photoPrompted=false;
+  window._tCats=[]; window._avtCache=window._avtSpec=window._admBatches=null;
+  window._ytTasks=[]; window._ytHost=''; window._lastLive=null;
+  clearTimeout(window._aProdMonTimer); clearTimeout(window._aProdBoardTimer);
+  _freshSessionPhotos();
+  for(const app of document.querySelectorAll('.app.prodapp')) app.remove();
+  for(const home of document.querySelectorAll('#student-app .s-home, #student-app .s-classes')) home.remove();
   try{ _teardownOverlays(); }catch(e){}
   // account switch par PURANA state clear karo (access + photo leak fix)
   try{ window._adminMe=null; }catch(e){}
@@ -1118,7 +1130,8 @@ function logout(){
 // password/secret leak ya chori ke shaq pe ek click me sab bahar.
 async function logoutAllDevices(){
   if(!confirm('Sabhi devices se logout kar dein? Har device (phone + computer) turant logout ho jayega aur aapko dobara login karna hoga.')) return;
-  try{ await api('/api/auth/logout-all','POST',{}); }catch(e){}
+  try{ await api('/api/auth/logout-all','POST',{}); }
+  catch(e){ toast(e.message||'Logout on all devices could not be confirmed. Please retry.',true); return; }
   try{ toast('Sabhi devices se logout ho gaya'); }catch(e){}
   logout();
 }
@@ -1130,32 +1143,35 @@ async function logoutAllDevices(){
 // bhi session persist karti hai. iOS standalone PWA kabhi relaunch pe localStorage uda deta hai
 // -> tab is cookie se session recover ho jaata hai (bina dobara login kiye).
 async function _fetchSession(){
+  // Cookie recovery is optional. Keep a slow connection from hiding the login form.
+  const controller=typeof AbortController==='function'?new AbortController():null;
+  const timeout=controller?setTimeout(()=>controller.abort(),8000):null;
   try{
-    var h={}; if(typeof TOKEN!=='undefined' && TOKEN) h['Authorization']='Bearer '+TOKEN;
-    var r=await fetch(API+'/api/auth/session',{method:'GET',credentials:'include',headers:h});
-    if(!r||!r.ok) return null;
-    return await r.json();
-  }catch(e){ return null; }
+    const r=await fetch(API+'/api/auth/session',{method:'GET',credentials:'include',cache:'no-store',signal:controller?controller.signal:undefined});
+    return r.ok?await r.json():null;
+  }catch(e){ return null; }finally{ clearTimeout(timeout); }
 }
-function _plantAuthCookie(){   // login/restore ke baad persistent cookie set + SLIDING token refresh
-  try{ if(typeof TOKEN==='undefined' || !TOKEN) return;
-    fetch(API+'/api/auth/session',{method:'POST',credentials:'include',headers:{'Authorization':'Bearer '+TOKEN}})
-      .then(function(r){ return (r&&r.ok)?r.json():null; })
-      .then(function(j){
-        // server ne fresh (aage-badhi expiry wala) token diya -> use save karo taaki session roll
-        // forward hoti rahe aur active user kabhi logout na ho. sid wahi rehta hai (device-kick nahi).
-        if(j&&j.access_token){ TOKEN=j.access_token;
-          try{ if(ROLE) localStorage.setItem('mvs_sess_'+(typeof ROLE_PORTAL==='function'?ROLE_PORTAL(ROLE):ROLE), JSON.stringify({t:TOKEN,r:ROLE,n:NAME||''})); }catch(e){}
-        }
-      })
-      .catch(function(){});
-  }catch(e){}
+let _sessionEpoch=0, _cookieRefresh=null;
+function _plantAuthCookie(){
+  if(!TOKEN || !ROLE || _cookieRefresh) return;
+  const token=TOKEN, role=ROLE, epoch=_sessionEpoch;
+  const ctl=typeof AbortController==='function'?new AbortController():null;
+  const timer=ctl?setTimeout(()=>ctl.abort(),15000):null;
+  const work=fetch(API+'/api/auth/session',{method:'POST',credentials:'include',signal:ctl?ctl.signal:undefined,
+    headers:{'Authorization':'Bearer '+token}})
+    .then(r=>r.ok?r.json():null)
+    .then(j=>{
+      if(!j||!j.access_token||j.role!==role||epoch!==_sessionEpoch||TOKEN!==token||ROLE!==role) return;
+      TOKEN=j.access_token;
+      try{ localStorage.setItem('mvs_sess_'+ROLE_PORTAL(role),JSON.stringify({t:TOKEN,r:role,n:NAME||''})); }catch(e){}
+    }).catch(()=>{}).finally(()=>{ clearTimeout(timer); if(_cookieRefresh===work) _cookieRefresh=null; });
+  _cookieRefresh=work;
 }
 function _saveSession(){
   try{ if(TOKEN&&ROLE){
     localStorage.setItem('mvs_sess_'+(typeof ROLE_PORTAL==='function'?ROLE_PORTAL(ROLE):ROLE), JSON.stringify({t:TOKEN,r:ROLE,n:NAME||''}));
     localStorage.removeItem('mvs_sess');   // purani shared key hata do (migration)
-    _plantAuthCookie();   // server-set persistent cookie bhi -> iOS PWA par logout na ho
+    if(!_restoringPortal) _plantAuthCookie();
   } }catch(e){}
 }
 function _clearSession(){ try{ if(ROLE) localStorage.removeItem('mvs_sess_'+(typeof ROLE_PORTAL==='function'?ROLE_PORTAL(ROLE):ROLE)); localStorage.removeItem('mvs_sess'); }catch(e){} }
@@ -1168,21 +1184,23 @@ async function _restoreSession(){
   // Jis portal ka URL khula hai (/, /teacher, /admin) — usi role ki session restore hogi.
   var want=_portalFromPath();
   if(want==='landing') return false;   // /portal -> chooser dikhega, auto-restore nahi
-  var s=null;
+  var s=null, recovered=false;
   try{ s=JSON.parse(localStorage.getItem('mvs_sess_'+want)||'null'); }catch(e){}
   // backward-compat: purani shared 'mvs_sess' agar isi role ki thi to use + migrate
   if(!s){ try{ var leg=JSON.parse(localStorage.getItem('mvs_sess')||'null'); if(leg&&leg.r===want){ s=leg; } }catch(e){} }
   // iOS "Add to Home Screen" PWA ne relaunch pe localStorage uda diya? -> server-set httpOnly
   // cookie se session recover karo (bina dobara login kiye). Yahi "app band karte hi logout" ka fix.
   if(!s||!s.t||!s.r){
-    try{ var cs=await _fetchSession(); if(cs&&cs.access_token&&cs.role&&ROLE_PORTAL(cs.role)===want){ s={t:cs.access_token,r:cs.role,n:cs.name||''}; } }catch(e){}
+    try{ var cs=await _fetchSession(); if(cs&&cs.access_token&&cs.role&&ROLE_PORTAL(cs.role)===want){ s={t:cs.access_token,r:cs.role,n:cs.name||''}; recovered=true; } }catch(e){}
   }
   if(!s||!s.t||!s.r||ROLE_PORTAL(s.r)!==want) return false;
   TOKEN=s.t; ROLE=s.r; NAME=s.n||''; CURRENT_PORTAL=ROLE_PORTAL(ROLE);
   window._sessNonce=window._sessNonce||Date.now();  // v165: my-photo cache-buster restored sessions par bhi
   try{
-    const ep=ROLE==='teacher'?'/api/teacher/profile':(ROLE==='student'?'/api/student/profile':(_PROD_PORTALS&&_PROD_PORTALS[ROLE_PORTAL(ROLE)]?_PROD_PORTALS[ROLE_PORTAL(ROLE)].api+'/dashboard':'/api/admin/me'));
-    await api(ep);            // token abhi valid hai? (expire ho gaya to catch me login)
+    const ep=ROLE==='teacher'?'/api/teacher/profile':(ROLE==='student'?'/api/student/profile':(_PROD_PORTALS&&_PROD_PORTALS[ROLE_PORTAL(ROLE)]?'/api/auth/me':'/api/admin/me'));
+    // Production dashboards are expensive to compute. Validate with the lightweight
+    // identity endpoint, or reuse the verified cookie recovery on these portals.
+    if(ep!=='/api/auth/me' || !recovered) await api(ep);
   }catch(e){
     // Sirf token GALAT/EXPIRE (401/403) par hi session clear karo. Network/transient error
     // (APK band->khol pe net ready nahi, server cold-start, proxy hiccup) par session KABHI
@@ -1193,29 +1211,21 @@ async function _restoreSession(){
     if(_st===401 || _st===403){ TOKEN=null; ROLE=null; try{ localStorage.removeItem('mvs_sess_'+want); }catch(_){} return false; }
   }
   try{ localStorage.setItem('mvs_sess_'+ROLE_PORTAL(ROLE), JSON.stringify({t:TOKEN,r:ROLE,n:NAME||''})); localStorage.removeItem('mvs_sess'); }catch(e){}
-  try{ _plantAuthCookie(); }catch(e){}   // restore ke baad persistent cookie refresh
+  if(!recovered) _plantAuthCookie();
   try{ document.getElementById('landing').style.display='none'; }catch(e){}
   try{ const ls=document.getElementById('login-screen'); if(ls) ls.classList.remove('active'); }catch(e){}
-  // refresh se pehle wala section YAAD rakho — open* functions history.state ko dashboard pe
-  // reset kar dete hain, isliye open karne se PEHLE capture karo (warna hamesha dashboard khulta).
-  // Notification deep-link pending ho to last-section restore MAT karo (warna deep-link ke section
-  // ko overwrite kar deta tha -> dashboard/dusre section pe reh jaata).
-  var _dlPending=false; try{ _dlPending=_hasPendingDeepLink(); }catch(e){}
-  var _wantSt=null; try{ if(!_dlPending){ var _s0=history.state; if(_s0&&_s0.mvs&&_s0.app&&_s0.pg) _wantSt={app:_s0.app,pg:_s0.pg}; } }catch(e){}
+  _restoringPortal=want;
   try{
     if(ROLE==='teacher') await openTeacher();
     else if(ROLE==='admin') await openAdmin();
-    else if(_PROD_PORTALS&&_PROD_PORTALS[ROLE_PORTAL(ROLE)]) await openProdPortal(ROLE_PORTAL(ROLE));
+    else if(_PROD_PORTALS && _PROD_PORTALS[want]) await openProdPortal(want);
     else await openStudent();
-  }catch(e){}
-  // refresh par wahi section par wapas jao (dashboard nahi) — open* ke dashboard reset ke baad.
-  // (deep-link pending ho to skip -> deep-link ka section hi khule.)
-  try{ if(_wantSt && !_dlPending){ navTo(_wantSt.app,_wantSt.pg); } }catch(e){}
-  return true;
+    return true;
+  }finally{ _restoringPortal=''; }
 }
 window.addEventListener('DOMContentLoaded', function(){
   try{ _setFavicon(); }catch(e){}
-  try{ _warmBackend(); }catch(e){}   // page load hote hi backend warm karna shuru
+  // Session recovery already contacts the server. Warm only on the login screen.
   try{ _setupStaffLoginEye(); }catch(e){}   // password show/hide eye — sabhi staff portals ke login pe
   if(/^#sso=/.test(location.hash||'')) return;   // SSO hash ho to wo flow handle karega
   // Session ho to wahi khol do; warna URL path ke hisaab se sahi portal:
@@ -1508,19 +1518,12 @@ function _setLiveBadge(n){
   if(bdg){ if(n>0){ bdg.style.display='flex'; bdg.textContent=n; } else bdg.style.display='none'; }
 }
 async function pollAdminLive(){
-  // Only keeps the header badge in sync. The Live Users page repaints itself, so
-  // this must never re-render it (that was overwriting the page every 15s).
-  // v164: skip entirely for admins who do not have the Live Users section — the poll
-  // was 403-ing every cycle and flooding the server logs. (Full-access admins, and
-  // the very first call before the access profile has loaded, still run.)
-  if(window._adminMe && !adminAllowed('live')) return;
-  if(document.hidden) return;   // v167: backgrounded tab poll na kare
+  if(!TOKEN || document.hidden || (window._adminMe && !adminAllowed('live'))) return;
+  const token=_sessionEpoch, seq=_luSeq;
   try{
-    const d=await api('/api/admin/live-users').catch(e=>{ if(e&&e.status===401){ _authFail(); } throw e; }); window._lastLive=d;
-    const n=(d.counts&&d.counts.live)||0;
-    _setLiveBadge(n);
-    const pg=document.getElementById('a-page-live');
-    if(pg&&pg.classList.contains('active')) _paintLive(d);
+    const d=await api('/api/admin/live-users');
+    // A header poll must never overwrite a tab or its current pagination.
+    if(token===_sessionEpoch && seq===_luSeq) _setLiveBadge((d.counts&&d.counts.live)||0);
   }catch(e){}
 }
 // Live Users page: refresh every 20s while it is open + visible (honours the
@@ -1572,14 +1575,6 @@ function _isUserActive(){ try{ if(document.hidden||document.visibilityState!=='v
   function _autoFresh(){
     if(document.hidden) return;
     var n=Date.now(); if(n-_lf<4000) return; _lf=n;
-    // Pehle global _apiBust() har focus/tab-return par SAARE cache ko _force kar deta tha -> har
-    // dusre section ki agli navigation network-wait (SWR fayda khatam). Ab sirf ACTIVE portal ka
-    // cache forget (uska re-render fresh), baaki portals ka cache intact -> instant navigation.
-    try{
-      var _ap=(typeof _activePortal==='function')?_activePortal():'';
-      if(_ap && typeof _apiForgetPortal==='function') _apiForgetPortal(_ap);
-      else if(typeof _apiStale==='function') _apiStale();
-    }catch(e){}
     try{ if(typeof window._prodAutoRefresh==='function') window._prodAutoRefresh(); }catch(e){}
   }
   try{ document.addEventListener('visibilitychange', function(){ if(document.visibilityState==='visible') _autoFresh(); }); }catch(e){}
@@ -2300,7 +2295,9 @@ function showNotifPop(role,unread){
   if(tb) tb.insertAdjacentHTML('afterend',banner); else main.insertAdjacentHTML('afterbegin',banner);
 }
 async function notifPopupOnOpen(role){
+  const epoch=_sessionEpoch;
   const list=await refreshNotifBadge(role);
+  if(epoch!==_sessionEpoch || ROLE!==role) return;
   const unread=list.filter(n=>!n.is_read);
   _lastUnread[role]=unread.length;
   showNotifPop(role,unread);
@@ -2338,6 +2335,7 @@ function _sessionKicked(){
   try{ if(window._hbTimer){ clearInterval(window._hbTimer); window._hbTimer=null; } }catch(e){}
   try{ if(window._prodLiveInt){ clearInterval(window._prodLiveInt); window._prodLiveInt=null; } }catch(e){}
   // saved session clear + token hatao -> refresh/redirect par dobara andar na aaye (loop na ho)
+  ++_sessionEpoch; _cookieRefresh=null; _apiBust();
   try{ _clearSession(); }catch(e){}
   try{ TOKEN=null; }catch(e){}
   // reload ke baad bhi recover na ho: (1) ek-baar ka kicked flag -> boot pe seedha login,
@@ -2369,7 +2367,7 @@ function _sessionKicked(){
     };
   }catch(e){}
 }
-function startNotifPolling(role){ stopNotifPolling(); pollNotifs(role).catch(()=>{}); _notifInt=setInterval(()=>pollNotifs(role).catch(e=>{ if(e&&e.status===401) _authFail(); }),45000); }
+function startNotifPolling(role){ stopNotifPolling(); _notifInt=setInterval(()=>pollNotifs(role).catch(e=>{ if(e&&e.status===401) _authFail(); }),45000); }
 function stopNotifPolling(){ if(_notifInt){ clearInterval(_notifInt); _notifInt=null; } }
 // ===== SEND NOTIFICATIONS (admin + teacher) =====
 // ===== v93: notify modals — recipient clarity + live student counts =====
@@ -2776,7 +2774,7 @@ async function openTTBuilderT(){
   window._ttbTeacher=true;
   _ttbRows=[{date:'',time:'',chapters:[],type:'lecture',youtube:''}];
   var batches=[], pending=[];
-  try{ var r=await api('/api/teacher/tt-batches'); batches=(r&&r.batches)||[]; }catch(e){}
+  try{ var r=await api('/api/teacher/tt-batches?compact=1'); batches=(r&&r.batches)||[]; }catch(e){}
   try{ var p=await api('/api/teacher/tt-pending'); pending=(p&&p.groups)||[]; }catch(e){}
   var batOpts='<option value="">No batch (global)</option>'+batches.map(function(b){return '<option value="'+b.id+'">'+esc(b.name)+(b.session?' \u00b7 '+esc(b.session):'')+'</option>';}).join('');
   var pendHtml=pending.length?('<div class="vtc-cap" style="margin-top:14px">Awaiting admin approval</div>'+pending.map(function(g){return '<div class="ttb-pend"><div><b>'+esc(g.subject)+'</b> \u00b7 '+esc(g.batch)+' \u00b7 '+esc(g.class_name||'')+' <span class="ttb-pill">'+g.count+' classes</span></div><button class="btn btn-ghost btn-sm" style="color:#c0392b" onclick="ttbTeacherDelPending(\''+esc((g.subject||'').replace(/'/g,''))+'\',\''+esc((g.class_name||'').replace(/'/g,''))+'\','+(g.batch_id||0)+')">'+ic('trash')+' Withdraw</button></div>';}).join('')):'';
@@ -2950,13 +2948,13 @@ function openEditTopic(id, currentPart){
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-ghost" onclick="openTTResched(${id})">${ic('calendar')} Reschedule</button><button class="btn btn-primary" onclick="submitEditTopic(${id})">Save</button>`);
 }
 function _ttEntryById(id){
-  const pools=[window._ttEntries||[],window._remEntries||[]];
+  const pools=[_ttEntries||[],window._tClasses||[],window._remEntries||[]];
   for(const p of pools){ const f=p.find(e=>e.id===id); if(f) return f; }
   return null;
 }
 function openTTResched(id){
   const e=_ttEntryById(id)||{};
-  const today=new Date().toISOString().slice(0,10);
+  const today=istDateKey();
   showModal('Reschedule Class',
  `<div class="alert alert-info"><b>${esc(e.subject||'Class')}</b>${e.class_name?' · '+esc(e.class_name):''}${e.chapter?' — '+esc(e.chapter):''}<br>Now: <b>${e.date?fmtNice(e.date):'—'}</b>${e.time?' · '+esc(e.time):''}. Ye request <b>admin approval</b> will apply only after that, and your <b>monthly reschedule count</b> will count toward it. (Approved leave or admin moves are not counted.)</div>
   <div class="ex-grid2">
@@ -3683,6 +3681,7 @@ async function openTeacher(){
   try{initNavAccordion();}catch(e){} try{initNavCollapse();}catch(e){} [400,1200].forEach(function(d){ setTimeout(function(){ try{ document.querySelectorAll(".app .sidebar-nav").forEach(function(nav){ if(typeof _accGroupClose==="function") _accGroupClose(nav,false); }); }catch(e){} }, d); });
   try{
  const p=await api('/api/teacher/profile');
+ window._sessionHasPhoto=p.has_photo;
  _tGender=p.gender||''; _tSuffix=_tGender==='male'?' Sir':_tGender==='female'?' Ma\'am':'';
  if(p.needs_subjects){ showTeacherSubjectScreen(); return; }
   }catch(e){}
@@ -3697,13 +3696,17 @@ async function _applyTStudentAccess(){
   if(nav) nav.style.display=window._tCanSeeStudents?'':'none';
 }
 function enterTeacherApp(){
+  _ttClass=''; _ttBatch=''; _ttActiveSub=''; _ttTab='today'; _ttEntries=[];
+  window._tClasses=[]; window._ttBatchList=null;
+  window._tTestBatch=''; window._tTestSub=null; window._tTestFilter='all'; window._tExams=null;
+  window._tDppBatch=''; window._tDppSub=''; window._dppPacks=[];
   document.getElementById('t-subject-screen').style.display='none';
   document.getElementById('student-app').classList.remove('active');
   document.getElementById('teacher-app').classList.add('active');
   try{ _applyPushDeepLink('teacher'); }catch(e){}   // notification tap -> SAHI section (+doubt reply)
   document.getElementById('t-name').textContent=NAME+_tSuffix;
   document.getElementById('t-avatar').textContent=initials(NAME);
-  loadTopAvatar('teacher');
+  loadTopAvatar('teacher',window._sessionHasPhoto);
   window._tAttOff=false; _tAttModeInit();
   _applyTStudentAccess();
   try{ initTeacherCategories(); }catch(e){}
@@ -3713,7 +3716,7 @@ function enterTeacherApp(){
   try{ initTeacherCalendar(); }catch(e){}
   document.querySelectorAll('#teacher-app .nav-item').forEach(n=>n.classList.remove('active'));
   document.querySelector('#teacher-app .nav-item').classList.add('active');
-  tPage('dashboard',null);
+  _enterSection('teacher');
   startHeartbeat();
   notifPopupOnOpen('teacher');
   startDoubtBadge('teacher');
@@ -3804,9 +3807,9 @@ async function showTeacherSubjectScreen(){
 }
 async function _tbsFetch(cl){
   if(_tAvailCache[cl]) return _tAvailCache[cl];
-  try{ var r=await api('/api/teacher/available-subjects?class_level='+encodeURIComponent(cl)); _tAvailCache[cl]=r||[]; }
-  catch(e){ _tAvailCache[cl]=[]; }
-  return _tAvailCache[cl];
+  const cache=_tAvailCache;
+  const r=await api('/api/teacher/available-subjects?class_level='+encodeURIComponent(cl));
+  return cache[cl]=r||[];
 }
 async function tbsBoardChange(b){
   _tBoard=b||'';
@@ -3817,17 +3820,25 @@ async function tbsBoardChange(b){
     return;
   }
   area.innerHTML='<div style="padding:20px;text-align:center"><div class="spinner"></div></div>';
+  const request=area._boardRequest=Symbol();
+  const current=()=>b===_tBoard && area.isConnected && request===area._boardRequest;
+  try{
   if(b==='NIOS'){
-    var s10=await _tbsFetch('10'), s12=await _tbsFetch('12');
+    const [s10,s12]=await Promise.all([_tbsFetch('10'),_tbsFetch('12')]);
+    if(!current()) return;
     area.innerHTML='<div class="tbs-field"><label class="tbs-lbl">Class 10 subjects</label>'+
         _msselHtml('tbs-ms-10', s10.map(function(x){return {v:x.name,l:x.name};}), _tSubjSel['10'], 'Select Class 10 subjects', function(sel){ _tSubjSel['10']=sel.slice(); })+'</div>'+
       '<div class="tbs-field"><label class="tbs-lbl">Class 12 subjects</label>'+
         _msselHtml('tbs-ms-12', s12.map(function(x){return {v:x.name,l:x.name};}), _tSubjSel['12'], 'Select Class 12 subjects', function(sel){ _tSubjSel['12']=sel.slice(); })+'</div>';
   } else if(b==='UG-PG'){
     var su=await _tbsFetch('UG-PG');
+    if(!current()) return;
     if(!su.length){ area.innerHTML='<div class="tbs-info">'+ic('alert')+'<div><b>No UG / PG subjects yet</b><span>Ask the admin to add college (UG/PG) subjects first, then set them here.</span></div></div>'; return; }
     area.innerHTML='<div class="tbs-field"><label class="tbs-lbl">UG / PG subjects</label>'+
       _msselHtml('tbs-ms-ug', su.map(function(x){return {v:x.name,l:x.name};}), _tSubjSel['UG-PG'], 'Select your UG / PG subjects', function(sel){ _tSubjSel['UG-PG']=sel.slice(); })+'</div>';
+  }
+  }catch(e){
+    if(current()) area.innerHTML=errHtml(e)+'<button type="button" class="btn btn-ghost" onclick="tbsBoardChange(_tBoard)">Retry</button>';
   }
 }
 async function saveTeacherSubjects(){
@@ -3891,26 +3902,34 @@ async function renderTEstPayout(el){
   }catch(e){ const box=document.getElementById('tep-body'); if(box) box.innerHTML=errHtml(e); }
 }
 function tPage(page,el){
-  navPush('teacher-app',page);
+  // Dashboard cards link to "today", a tab in Time Table, not a separate DOM page.
+  const openToday=page==='today';
+  if(openToday){ _ttTab='today'; page='timetable'; el=null; }
+  if(page==='mybatches') page='tmybatches';
   if(window._tAttOff&&page==='attendance'){
     toast('Punch attendance is turned off for you on this portal — only your daily target shows here.');
     page='dashboard'; el=null;
   }
+  const panel=document.getElementById('t-page-'+page);
+  if(!panel) return;
+  if(!el) el=Array.from(document.querySelectorAll('#teacher-app .nav-item')).find(n=>(n.getAttribute('onclick')||'').includes("'"+page+"'"));
+  navPush('teacher-app',page);
   if(page!=='payout') _payoutUnlocked=false;  // v89: payout se bahar nikalte hi re-lock
   document.querySelectorAll('#teacher-app .page').forEach(p=>p.classList.remove('active'));
-  document.getElementById('t-page-'+page).classList.add('active');
+  panel.classList.add('active');
   if(el){ document.querySelectorAll('#teacher-app .nav-item').forEach(n=>n.classList.remove('active')); el.classList.add('active'); }
   const titles={dashboard:'Dashboard',vtasks:'My Tasks',performance:'Performance',predicted:'Predicted Results',schedule:'Upload PDF',timetable:'Time Table',students:'My Students',dpp:'DPP',tests:'Tests',doubts:'Student Doubts',notifications:'Notifications',profile:'My Profile',material:'Classes Material',extmat:'Study Material',attendance:'Attendance',payout:'Payout',mysubjects:'My Subjects',subjectmaterials:'Subject Materials',matchecker:'Material Checker',mybatches:'My Batches',homework:'Homework Checker',tchatmgr:'Chat Manager',acalendar:'Academic Calendar'};
+  titles.tmybatches=titles.mybatches;
+  titles.lectures='Lectures';
   _setPage(titles[page]||page);
   document.getElementById('t-title').textContent=titles[page]||page;
   stopCountdown();
   _curLoader=function(){ _tLoadPage(page); };
-  if(!_pgSkipLoad('teacher',page)) _tLoadPage(page);   // recently-loaded -> instant, no reload
+  if(!_pgSkipLoad('teacher',page)||openToday) _tLoadPage(page);
 }
 function _tLoadPage(page){
   if(page==='dashboard'){ if(_tIsCatWorkspace()) loadTCatDashboard(); else loadTDashboard(); }
   else if(page==='vtasks') loadTVTasks();
-  else if(page==='today'){ _ttTab='today'; tPage('timetable'); return; }
   else if(page==='performance'){ if(window._tActiveCat && window._tActiveCat.internal_key==='bosse') loadTBossePerf(); else if(_tIsCatWorkspace()) loadTCatPerformance(); else loadTPerformance(); }
   else if(page==='predicted') loadTPredicted();
   else if(page==='timetable') loadTTimetable();
@@ -3994,9 +4013,12 @@ function tClassRow(c){
 }
 async function _renderTodayClasses(targetId){
   const el=document.getElementById(targetId||'t-today-inner');
+  if(!el) return;
+  const owner=_sessionEpoch;
   try{
-    const [all,comp]=await Promise.all([api('/api/teacher/my-classes'),api('/api/teacher/compliance')]);
-    window._tClasses=all; const st=comp.stats;
+    const [all]=await Promise.all([api('/api/teacher/my-classes'),_ensureTBatches()]);
+    if(owner!==_sessionEpoch||!el.isConnected) return;
+    window._tClasses=all;
     const todayStr=istDateKey();
     const cls=all.filter(c=>c.date===todayStr);
     // cards ab list ke SAME data se (pehle compliance.stats se alag count aata tha)
@@ -4141,40 +4163,54 @@ async function submitClassReport(id){
   // required uploads (v98: no verification question, no DPP here)
   if(!_lecFiles.pdf){ toast('Notes PDF is required.',true); return; }
   const c=((window._tClasses||[]).concat(typeof _ttEntries!=='undefined'?_ttEntries:[])).find(x=>x.id===id)||{};
-  const btn=document.getElementById('cr-btn'); btn.disabled=true; btn.textContent='Submitting...';
+  const btn=document.getElementById('cr-btn'); if(!btn||btn.disabled) return;
+  const owner=_sessionEpoch, file=_lecFiles.pdf;
+  const current=()=>owner===_sessionEpoch && document.getElementById('cr-btn')===btn
+    && document.getElementById('modal')?.classList.contains('open');
+  btn.disabled=true; btn.textContent='Preparing notes...';
   try{
-    // 1) class report -> marks the class Done (delay is derived from these times)
+    // Read the file before sending the single report + lecture transaction.
     var _crPl={topic_covered:val('cr-topic'),start_time:val('cr-start'),end_time:val('cr-end'),homework:val('cr-hw'),dpp_given:false,remarks:val('cr-remarks')};
     var _selChaps=[];
     if(_isCrashEntry(c)){ _selChaps=[].slice.call(document.querySelectorAll('.cr-chdone-chk:checked')).map(function(x){return x.value;}); if(_selChaps.length) _crPl.chapters_done=_selChaps; }
-    var _compRes=await api('/api/teacher/class/'+id+'/complete','POST',_crPl);
-    // 2) lecture report -> summary + class notes, auto-linked to this class
-    // Notes ka naam/chapter: crash class me jo chapters TICK kiye SIRF wahi (untick kiye hue nahi).
-    // Pehle c.chapter (dono original chapters) use hota tha, isliye untick karne ke baad bhi
-    // notes par dono naam aate the.
-    var _chapForNotes = (_isCrashEntry(c) && _selChaps.length) ? _selChaps.join(' | ') : (c.chapter||'');
-    let pdf_b64=null;
-    if(_lecFiles.pdf) pdf_b64=await _fileB64(_lecFiles.pdf);
-    await _xhrJson('/api/teacher/lecture',{
-      subject:c.subject, chapter:_chapForNotes||null, part:c.part||null,
-      title:(_chapForNotes||'Lecture')+(c.part?(' \u2013 '+c.part):''),
-      lecture_date:c.date||null, timetable_entry_id:id,
-      homework:val('cr-hw')||null,
-      pdf_b64, pdf_filename:_lecFiles.pdf?_lecFiles.pdf.name:null,
-      questions:[]},pc=>{ btn.textContent='Uploading… '+pc+'%'; });
+    _crPl.pdf_b64=await _fileB64(file);
+    if(!current()) return;
+    _crPl.pdf_filename=file.name;
+    const _compRes=await _xhrJson('/api/teacher/class/'+id+'/report',_crPl,pc=>{
+      if(current()) btn.textContent=pc===100?'Saving report...':'Uploading… '+pc+'%';
+    });
+    if(!current()) return;
+    if(!_compRes.id) throw new Error('Could not confirm the report. Retry to check whether it was saved.');
     var _ab=(_compRes&&_compRes.also_marked_batches)||0;
-    toast(_ab>0 ? ('Class marked Done — same-time ki '+_ab+' aur batch'+(_ab>1?'es':'')+' bhi auto-complete, notes sab me chale gaye.') : 'Class marked Done. Students can now see this report.');
+    if(_compRes.already_saved) toast('This report already has notes. The saved copy was kept.');
+    else if(_compRes.recovered) toast('Notes published. The earlier class report was kept.');
+    else toast(_ab>0 ? ('Class marked Done — same-time ki '+_ab+' aur batch'+(_ab>1?'es':'')+' bhi auto-complete, notes sab me chale gaye.') : 'Class marked Done. Students can now see this report.');
     closeModal();
     if(window._fromMissed){ window._fromMissed=false; setTimeout(openMissedClasses, 250); return; }
     const active=document.querySelector('#teacher-app .page.active');
     if(active&&active.id==='t-page-timetable') loadTTimetable();
     else loadTDashboard();
-  }catch(e){ document.getElementById('cr-status').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Submit & Mark Done'; }
+  }catch(e){
+    if(!current()) return;
+    const status=document.getElementById('cr-status');
+    if(status) status.innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not read the notes. Select the PDF again.')+'</div>';
+    btn.disabled=false; btn.textContent='Retry & Mark Done';
+  }
 }
 async function loadTDashboard(){
   const el=document.getElementById('t-dashboard-content');
+  const owner=_sessionEpoch, request=el._dashboardRequest=Symbol();
+  const current=()=>owner===_sessionEpoch && request===el._dashboardRequest;
   try{
- const d=await api('/api/teacher/dashboard');
+ const [stats,today]=await Promise.all([
+   api('/api/teacher/dashboard'),
+   api('/api/teacher/today-classes').catch(error=>({error})),
+   _ensureTBatches()
+ ]);
+ if(!current()) return;
+ // The legacy ClassEntry count includes unrelated dates. Use the same rows as the widget.
+ const d={...stats,total_pending:Array.isArray(today)
+   ? today.filter(c=>!c.completed&&!c.linked_test_id).length : '—'};
  document.getElementById('t-subjects').textContent='Teacher';
  var _naT=[];
  if((d.unresolved_doubts||0)>0) _naT.push({label:d.unresolved_doubts+' student doubt'+(d.unresolved_doubts>1?'s':'')+' waiting for your answer',cta:'Answer',urgent:true,onclick:"navTo('teacher-app','doubts')"});
@@ -4186,8 +4222,9 @@ async function loadTDashboard(){
  renderPunchCard('t-punch-wrap');
  loadVTBanner();
  loadTReviewBanner();
- loadTeacherToday();
-  }catch(e){ el.innerHTML=errHtml(e); }
+ if(Array.isArray(today)) loadTeacherToday(undefined,today);
+ else document.getElementById('t-today-wrap').innerHTML=errHtml(today.error);
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 // Dashboard blinking banner: edited videos waiting for THIS teacher to review.
 async function loadTReviewBanner(){
@@ -5289,13 +5326,15 @@ function trkCompare(tid){
      ${gapRows}${suggest}`,
     `<button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
 }
-async function loadTeacherToday(wrapId){
+async function loadTeacherToday(wrapId,loadedClasses){
   const wrap=document.getElementById(wrapId||'t-today-wrap'); if(!wrap) return;
+  const owner=_sessionEpoch;
   try{
- const cls=await api('/api/teacher/today-classes');
- window._tClasses=cls; // v123: Submit Report modal (openClassReport) isi list se class prefill karta hai
- // Batch list (report_mode) load karo taaki dashboard ki Submit Report par bhi crash chapters aayein.
- if(!window._ttBatchList){ try{ var _bb=await api('/api/teacher/tt-batches'); window._ttBatchList=(_bb&&_bb.batches)||[]; }catch(_e){ window._ttBatchList=[]; } }
+ const cls=loadedClasses||(await Promise.all([api('/api/teacher/today-classes'),_ensureTBatches()]))[0];
+ if(owner!==_sessionEpoch||!wrap.isConnected) return;
+ // A late dashboard load must not drop other dates needed by the missed-class report.
+ const todayIds=new Set(cls.map(c=>c.id));
+ window._tClasses=cls.concat((window._tClasses||[]).filter(c=>!todayIds.has(c.id)));
  if(cls.length===0){ wrap.innerHTML='<div class="empty-state"><div class="empty-icon"></div><p>No classes today.</p></div>'; return; }
  const now=istNow();
  wrap.innerHTML=cls.map(e=>{
@@ -5444,20 +5483,29 @@ function _freshSessionPhotos(){
     });
   }catch(e){}
 }
-async function loadTopAvatar(role){
+async function loadTopAvatar(role,hasPhoto){
+  const epoch=_sessionEpoch;
   const elId=role==='teacher'?'t-topavatar':'s-topavatar';
   const sideId=role==='teacher'?'t-avatar':'s-avatar';
   const url=_selfPhoto(role);
   const el=document.getElementById(elId);
   if(el) el.textContent=initials(NAME);
   try{
-    const r=await fetch(API+url,{headers:{Authorization:'Bearer '+TOKEN}});
-    if(r.ok){ const u=URL.createObjectURL(await r.blob()); window._myPhotoUrl=u;
+    const r=hasPhoto===false?{ok:false}:await fetch(API+url,{headers:{Authorization:'Bearer '+TOKEN}});
+    if(epoch!==_sessionEpoch || role!==ROLE) return;
+    if(r.ok){
+      const blob=await r.blob();
+      if(epoch!==_sessionEpoch || role!==ROLE) return;
+      const u=URL.createObjectURL(blob); window._myPhotoUrl=u;
+      if(role==='student'){
+        const hero=document.getElementById('s-hav');
+        if(hero){ hero.style.backgroundImage='url('+u+')'; hero.textContent=''; }
+      }
       if(el){ el.style.backgroundImage=`url(${u})`; el.textContent=''; }
       const sb=document.getElementById(sideId); if(sb){ sb.style.backgroundImage=`url(${u})`; sb.textContent=''; }
     } else if(role==='student' && !window._photoPrompted){
       window._photoPrompted=true;
-      setTimeout(()=>toast('Set your profile photo — click the avatar at the top.'),1500);
+      setTimeout(()=>{ if(epoch===_sessionEpoch && ROLE==='student') toast('Set your profile photo — click the avatar at the top.'); },1500);
     }
   }catch(e){}
 }
@@ -5758,7 +5806,7 @@ async function openTeacherCrash(){
   showModal('Crash Course \u2014 Chapters & YouTube','<div class="spinner" style="margin:26px auto"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
   var ents=[];
   try{ ents=await api('/api/teacher/my-timetable'); }catch(e){ document.getElementById('modal-body').innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load')+'</div>'; return; }
-  if(!window._ttBatchList){ try{ var _bb=await api('/api/teacher/tt-batches'); window._ttBatchList=(_bb&&_bb.batches)||[]; }catch(e){ window._ttBatchList=[]; } }
+  await _ensureTBatches();
   var crash=(ents||[]).filter(function(e){ return /^day\s*\d+$/i.test((e.part||'').trim()); });
   if(!crash.length){ document.getElementById('modal-body').innerHTML='<div class="ws-empty" style="padding:30px"><p>Koi crash-course class aapko assign nahi hui.</p><small>Admin ke crash course upload ke baad aapki Day-wise classes yahan aayengi.</small></div>'; return; }
   // group by batch + subject + class
@@ -5850,6 +5898,8 @@ async function tcSaveDay(eid){
 }
 async function loadTTimetable(){
   const el=document.getElementById('t-timetable-content');
+  const request=el._ttRequest=Symbol(), owner=_sessionEpoch;
+  const current=()=>el._ttRequest===request && owner===_sessionEpoch;
   try{
     const tabs=`<div class="tt-tabs"><button class="tt-tab ${_ttTab==='today'?'active':''}" onclick="ttSwitchTab('today')">Today's Classes</button><button class="tt-tab ${_ttTab==='plan'?'active':''}" onclick="ttSwitchTab('plan')">Full Timetable</button></div>`;
     if(_ttTab==='today'){
@@ -5857,11 +5907,16 @@ async function loadTTimetable(){
       await _renderTodayClasses('t-today-inner');
       return;
     }
-    _ttEntries=await api('/api/teacher/my-timetable');
-    if(!window._ttBatchList){ try{ var _bb=await api('/api/teacher/tt-batches'); window._ttBatchList=(_bb&&_bb.batches)||[]; }catch(e){ window._ttBatchList=[]; } }
+    if(!document.getElementById('t-tline-wrap')) el.innerHTML=tabs+'<div class="spinner"></div>';
+    const [entries]=await Promise.all([api('/api/teacher/my-timetable'),_ensureTBatches()]);
+    if(!current()) return;
+    _ttEntries=entries;
     var _bIds={}; (_ttEntries||[]).forEach(function(e){ if(e.batch_id) _bIds[e.batch_id]=1; });
     var _bList=(window._ttBatchList||[]).filter(function(b){ return _bIds[b.id]; });
     var _hasGlobal=(_ttEntries||[]).some(function(e){ return !e.batch_id; });
+    if(_ttBatch && (_ttBatch==='__none__' ? !_hasGlobal : !_bList.some(b=>String(b.id)===String(_ttBatch)))){
+      _ttBatch=''; _ttClass=''; _ttActiveSub='';
+    }
     // batch select karte hi us batch ki class auto-pick (single-class batch -> wahi class niche select)
     if(_ttBatch && _ttBatch!=='__none__' && !_ttClass){
       var _bc={};
@@ -5877,21 +5932,24 @@ async function loadTTimetable(){
     }
     el.innerHTML=`${tabs}<div class="card"><div class="card-header"><h3>My Time Table</h3><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${_batSelHtml}<button class="btn btn-primary btn-sm" onclick="openTTBuilderT()">${ic('plus')} Create Timetable</button><button class="btn btn-secondary btn-sm" onclick="openTTPdf()">${ic('clipboard')} Upload (PDF/Excel)</button><button class="btn btn-ghost btn-sm" onclick="ttDownloadTimetable()">${ic('download')} Download</button><button class="btn btn-ghost btn-sm" onclick="openSlotChange()">${ic('clock')} Change Slot</button><button class="btn btn-danger btn-sm" onclick="openTTTDelete()">${ic('trash')} Delete Subject</button><button class="btn btn-secondary btn-sm" onclick="openTeacherCrash()">${ic('play')} Crash Chapters</button><button class="btn btn-primary btn-sm" onclick="openRequestClass()">${ic('calendar')} Add Extra Class</button></div></div><div class="card-body"><div id="t-tline-wrap"></div></div></div>`;
     _ttActiveSub=_ttActiveSub||'';
-    // apni photo har subject par timeline me dikhe
-    try{
-      const me=await api('/api/teacher/profile');
-      window._ttTeacherMap={};
-      let url=null;
-      try{ const r=await fetch(API+_selfPhoto('teacher'),{headers:{Authorization:'Bearer '+TOKEN}}); if(r.ok) url=URL.createObjectURL(await r.blob()); }catch(e){}
-      [...new Set(_ttEntries.map(e=>e.subject))].forEach(sub=>{ window._ttTeacherMap[sub]={name:me.name||NAME,url}; });
-    }catch(e){ window._ttTeacherMap=window._ttTeacherMap||{}; }
+    // Reuse the signed-in teacher's avatar. No extra profile or photo round trips.
+    window._ttTeacherMap=Object.create(null);
+    for(const e of _ttEntries) window._ttTeacherMap[e.subject]={name:NAME,url:window._myPhotoUrl||null};
     renderStudentTimetable(tFilteredTT(),'t-tline-wrap',{onEdit:true,onDelete:'deleteTTEntry',onClassFilter:'tClassFilter',activeClass:_ttClass,tipTeacherMap:window._ttTeacherMap||{},onLecture:true,onComplete:'openClassReport',emptyMsg:'No timetable for your subjects yet.',onTab:'tSetSubj',activeSubject:_ttActiveSub,tipTeacher:{url:window._myPhotoUrl||null,name:NAME},heading:'',scopeLabel:'Your subjects'});
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 function tSetSubj(s){ _ttActiveSub=decodeURIComponent(s); renderStudentTimetable(tFilteredTT(),'t-tline-wrap',{tipTeacherMap:window._ttTeacherMap||{},onEdit:true,onDelete:'deleteTTEntry',onClassFilter:'tClassFilter',activeClass:_ttClass,onLecture:true,onComplete:'openClassReport',emptyMsg:'No entries.',onTab:'tSetSubj',activeSubject:_ttActiveSub,tipTeacher:{url:window._myPhotoUrl||null,name:NAME},heading:'',scopeLabel:'Your subjects'}); }
 let _ttClass='';
 let _ttBatch='';
-function tSetTTBatch(v){ _ttBatch=v; _ttClass=''; _ttActiveSub=''; try{ _apiForget('my-timetable'); }catch(e){} loadTTimetable(); }
+function tSetTTBatch(v){
+  _ttBatch=v; _ttClass=''; _ttActiveSub='';
+  const classes=new Set();
+  if(v && v!=='__none__') for(const row of tFilteredTT()){
+    const match=/(?:^|\D)(10|12)(?:\D|$)/.exec(row.class_name||'');
+    if(match) classes.add(match[1]);
+  }
+  tClassFilter(classes.size===1?[...classes][0]:'');
+}
 function tFilteredTT(){
   return (_ttEntries||[]).filter(e=>{
     if(_ttBatch==='__none__'){ if(e.batch_id) return false; }
@@ -6423,7 +6481,7 @@ async function _renderMaterialTree(wrapId, endpoint, apiBase, keepSub){
   if(!window._mtBatchList){
     try{
       if(apiBase.indexOf('admin')>=0){ var _rb=await api('/api/admin/batches'); window._mtBatchList=((_rb&&_rb.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }
-      else { var _tb=await api('/api/teacher/tt-batches'); window._mtBatchList=(_tb&&_tb.batches)||[]; }
+      else { var _tb=await api('/api/teacher/tt-batches?compact=1'); window._mtBatchList=(_tb&&_tb.batches)||[]; }
     }catch(e){ window._mtBatchList=[]; }
   }
   var _ep=endpoint+(window._mtBatch?((endpoint.indexOf('?')>=0?'&':'?')+'batch='+encodeURIComponent(window._mtBatch)):'');
@@ -6731,7 +6789,7 @@ async function openCopyToBatch(kind,id){
   var item=(kind==='test'?(window._tExams||[]):(window._dppPacks||[])).filter(function(x){return x.id===id;})[0];
   if(!item){ toast('Item not found. Refresh and try again.',true); return; }
   var bl=[];
-  try{ var r=await api('/api/teacher/tt-batches'); bl=(r&&r.batches)||[]; }catch(e){}
+  try{ var r=await api('/api/teacher/tt-batches?compact=1'); bl=(r&&r.batches)||[]; }catch(e){ toast(e.message,true); return; }
   window._ttBatchList=bl;
   if(!bl.length){ toast('No batches found to copy into.',true); return; }
   var curBid=item.batch_id||0;
@@ -6808,10 +6866,13 @@ async function submitCopyMatToBatch(who,mid){
 }
 async function loadTDpp(){
   const el=document.getElementById('t-dpp-content');
+  const request=el._dppRequest=Symbol(), owner=_sessionEpoch;
+  const current=()=>request===el._dppRequest && owner===_sessionEpoch;
   softSpin(el);
   try{
     try{ _apiForget('dpp-packs'); }catch(e){}   // hamesha LIVE views/downloads/submissions (stale 0 fix)
-    const d=await api('/api/teacher/dpp-packs');
+    const [d]=await Promise.all([api('/api/teacher/dpp-packs'),_ensureTBatches()]);
+    if(!current()) return;
     window._dppPacks=d.packs||[];
     // Pehli baar: abhi ke saare submissions ko baseline "seen" -> sirf aage aane wale blink karein (test jaisa)
     if(localStorage.getItem('mvs_dpp_seen')===null){
@@ -6819,11 +6880,10 @@ async function loadTDpp(){
       _dppSeenSave(new Set(_bl));
     }
     window._dppSeenSet=_dppSeenLoad();
-    if(!window._ttBatchList){ try{ var _bb=await api('/api/teacher/tt-batches'); window._ttBatchList=(_bb&&_bb.batches)||[]; }catch(e){ window._ttBatchList=[]; } }
     if(window._tDppBatch===undefined) window._tDppBatch='';
     if(window._tDppSub===undefined) window._tDppSub='';   // pehle sirf cards; koi auto-select nahi
     _renderTDpp();
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 function tDppSubPick(s){ try{ s=decodeURIComponent(s); }catch(e){} window._tDppSub=(window._tDppSub===s?'':s); _renderTDpp(); }
 // Edit an uploaded (PDF) DPP's batch / title / chapter / part (questions stay untouched).
@@ -8268,10 +8328,20 @@ function _tBatchDropdown(curVal,onchangeFn){
   return '<span style="font-size:.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em;display:inline-flex;align-items:center;gap:5px">'+ic('folder')+' Batch</span>'
     +'<select class="input" style="min-width:210px;font-weight:700;padding:7px 11px;border:1.5px solid var(--border,rgba(184,148,31,.3));border-radius:10px;background:var(--card,#fff)" onchange="'+onchangeFn+'(this.value)">'+opts+'</select>';
 }
-function tTestBatchPick(v){ window._tTestBatch=v; window._tTestFilter='all'; loadTTests(); }
+function tTestBatchPick(v){ window._tTestBatch=v; window._tTestSub=null; window._tTestFilter='all'; loadTTests(true); }
 function tDppBatchPick(v){ window._tDppBatch=v; window._tDppSub=''; _renderTDpp(); }
 async function _ensureTBatches(){
-  if(!window._ttBatchList){ try{ var r=await api('/api/teacher/tt-batches'); window._ttBatchList=(r&&r.batches)||[]; }catch(e){ window._ttBatchList=[]; } }
+  // Use the shared GET cache, so refresh and writes can invalidate old batches.
+  // Never persist a failed request as a successfully loaded empty list.
+  const owner=_sessionEpoch;
+  try{
+    const r=await api('/api/teacher/tt-batches?compact=1');
+    if(owner!==_sessionEpoch) return [];
+    window._ttBatchList=(r&&r.batches)||[];
+  }catch(e){
+    if(owner!==_sessionEpoch) return [];
+    if(!window._ttBatchList) toast('Could not load batches. Please refresh before uploading.',true);
+  }
   return window._ttBatchList||[];
 }
 // Reusable multi-batch checkbox field for CREATE forms (test/DPP/upload/extra-class/timetable).
@@ -8595,11 +8665,17 @@ async function examDeleteGroup(idsCsv,title,n){
   try{ for(const id of ids){ await api('/api/teacher/exam/'+id,'DELETE'); } toast('Test deleted'+(n>1?` from ${n} batches`:'')+'.'); loadTTests(); }
   catch(e){ toast((e&&e.message)||'Delete failed',true); }
 }
-async function loadTTests(){
+async function loadTTests(filterOnly=false){
   const el=document.getElementById('t-tests-content');
+  const owner=_sessionEpoch;
+  const reuse=filterOnly===true && Array.isArray(window._tExams) && el._testSession===window._sessNonce;
+  const request=reuse?el._testRequest:(el._testRequest=Symbol());
+  const current=()=>request===el._testRequest && owner===_sessionEpoch;
   try{
-    const _allExams=await api('/api/teacher/exams');
+    const _allExams=reuse ? window._tExams : (await Promise.all([api('/api/teacher/exams'),_ensureTBatches()]))[0];
+    if(!current()) return;
     window._tExams=_allExams;
+    el._testSession=window._sessNonce;
     // Pehli baar: abhi ke saare submissions ko baseline "seen" maano -> sirf AAGE aane wale naye
     // submissions blink karein (warna first visit pe sab purane blink karte). Material NEW-badge jaisa.
     if(localStorage.getItem('mvs_texam_seen')===null){
@@ -8607,7 +8683,6 @@ async function loadTTests(){
       _texSeenSave(_bl);
     }
     window._texSeenSet=_texSeenLoad();
-    if(!window._ttBatchList){ try{ var _bb=await api('/api/teacher/tt-batches'); window._ttBatchList=(_bb&&_bb.batches)||[]; }catch(e){ window._ttBatchList=[]; } }
     if(window._tTestBatch===undefined) window._tTestBatch='';
     _tSubCss();
     const exams=_tBatchFilterRows(_allExams||[], window._tTestBatch||'');
@@ -8633,6 +8708,7 @@ async function loadTTests(){
     const _tkey=e=>((e.subject||'General').trim()||'General')+'||'+((e.class_name||'').replace(/\D/g,''));
     const _tkSubName=k=>{const p=String(k).split('||');return esc(p[0]);};
     const _tkFullName=k=>{const p=String(k).split('||');return esc(p[0])+(p[1]?` <span style="font-weight:600;color:var(--text-muted)">· Class ${esc(p[1])}</span>`:'');};
+    if(!gexams.some(e=>_tkey(e)===window._tTestSub)) window._tTestSub=null;
     if(!window._tTestSub){
       const groups={};
       gexams.forEach(e=>{ const k=_tkey(e); (groups[k]=groups[k]||[]).push(e); });
@@ -8668,11 +8744,11 @@ async function loadTTests(){
       +`<div style="display:flex;align-items:center;gap:12px;margin:12px 2px 6px"><button class="btn btn-ghost btn-sm" onclick="tSubBack()">← Back to subjects</button><h2 style="margin:0;font-size:1.25rem">${_tkFullName(sub)}</h2><span class="tsub-chip">${list.length} test${list.length>1?'s':''}</span></div>`
       +`<div class="tx-tabs">${tabs}</div>`+body;
     _ttCardLogo(el);
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
-function tSubOpen(s){ window._tTestSub=decodeURIComponent(s); window._tTestFilter='all'; loadTTests(); }
-function tSubBack(){ window._tTestSub=null; loadTTests(); }
-function tTestFilter(f){ window._tTestFilter=f; loadTTests(); }
+function tSubOpen(s){ window._tTestSub=decodeURIComponent(s); window._tTestFilter='all'; loadTTests(true); }
+function tSubBack(){ window._tTestSub=null; loadTTests(true); }
+function tTestFilter(f){ window._tTestFilter=f; loadTTests(true); }
 // behind-the-modal light refresh (debounced) so blink/counts update as the teacher clears papers
 function _tTestsRefreshIfOpen(){ try{ if(window._tTestsRefT) return; var el=document.getElementById('t-tests-content'); if(!el||el.offsetParent===null) return; window._tTestsRefT=setTimeout(function(){ window._tTestsRefT=null; try{ loadTTests(); }catch(e){} }, 700); }catch(e){} }
 function txInit(sub){
@@ -11099,21 +11175,24 @@ async function orphanCleanupGo(){
     loadATests();
   }catch(e){ toast('Cleanup failed: '+e.message,true); }
 }
-async function loadATests(){
+async function loadATests(refresh){
   const el=document.getElementById('a-tests-content'); if(!el)return;
+  const seq=el._viewSeq=(el._viewSeq||0)+1;
+  if(refresh===true){ _apiForget('/api/admin/exams'); _apiForget('/api/admin/batches'); }
   softSpin(el);
   try{
-    await _admLoadBatches();
-    const rows=await api('/api/admin/exams');
+    const [rows]=await Promise.all([api('/api/admin/exams'),_admLoadBatches()]);
+    if(seq!==el._viewSeq) return;
     window._aTestsRows=rows||[];
     if(window._aTestSub===undefined) window._aTestSub='';   // pehle sirf cards; koi auto-select nahi
     if(window._aTestClass===undefined) window._aTestClass='all';
     if(window._aTestBatch===undefined) window._aTestBatch='';
     _renderATests();
   }catch(e){
+    if(seq!==el._viewSeq) return;
     const msg=(e&&e.message)||'Could not load tests.';
     const perm=/403|access to this section|do not have access/i.test(msg);
-    el.innerHTML=`<div class="card"><div class="card-body"><div class="ws-empty"><div class="big">${ic('clipboard')}</div><p><b>${perm?'This section is not enabled for your login':'Tests could not be loaded'}</b></p><small>${perm?'Ask a super-admin to switch ON the <b>Tests</b> section for your account.':esc(msg)}</small>${perm?'':`<div style="margin-top:12px"><button class="btn btn-primary btn-sm" onclick="loadATests()">${ic('refresh')} Retry</button></div>`}</div></div></div>`;
+    el.innerHTML=`<div class="card"><div class="card-body"><div class="ws-empty"><div class="big">${ic('clipboard')}</div><p><b>${perm?'This section is not enabled for your login':'Tests could not be loaded'}</b></p><small>${perm?'Ask a super-admin to switch ON the <b>Tests</b> section for your account.':esc(msg)}</small>${perm?'':`<div style="margin-top:12px"><button class="btn btn-primary btn-sm" onclick="loadATests(true)">${ic('refresh')} Retry</button></div>`}</div></div></div>`;
   }
 }
 // ===== Admin PUBLIC TEST tracker (full personal details — teacher sees only name+score) =====
@@ -11145,9 +11224,12 @@ function _aptCss(){ if(document.getElementById('apt-css')) return; var s=documen
   '.apt-table td{padding:9px 12px;border-top:1px solid var(--border);white-space:nowrap}',
   '.apt-table tr:nth-child(even) td{background:rgba(184,148,31,.035)}'
 ].join(''); document.head.appendChild(s); }
-async function loadAPublicTests(){
+async function loadAPublicTests(refresh){
   const el=document.getElementById('a-tests-content'); if(!el)return; _aptCss(); softSpin(el);
-  let d; try{ d=await api('/api/admin/public-tests'); }catch(e){ el.innerHTML=errHtml(e); return; }
+  const seq=el._viewSeq=(el._viewSeq||0)+1;
+  if(refresh===true) _apiForget('/api/admin/public-tests');
+  let d; try{ d=await api('/api/admin/public-tests'); }catch(e){ if(seq===el._viewSeq) el.innerHTML=errHtml(e); return; }
+  if(seq!==el._viewSeq) return;
   const tests=(d&&d.tests)||[];
   const cards=tests.length?tests.map(t=>{
     const link=location.origin+(t.link||'');
@@ -11163,7 +11245,7 @@ async function loadAPublicTests(){
   const totAttempts=tests.reduce((s,t)=>s+(+t.attempts||0),0);
   window._aptTests=tests;
   const statTiles=`<div class="apt-sum"><div class="apt-sumt apt-click" onclick="openPublicStat('tests')"><b>${totTests}</b><span>Public Tests</span><i class="apt-go">View ranking →</i></div><div class="apt-sumt apt-click" onclick="openPublicStat('live')"><b style="color:#059669">${totLive}</b><span>Links Live</span><i class="apt-go">View ranking →</i></div><div class="apt-sumt apt-click" onclick="openPublicStat('opened')"><b style="color:#b45309">${totOpens.toLocaleString('en-IN')}</b><span>Total Opened</span><i class="apt-go">View ranking →</i></div><div class="apt-sumt apt-click" onclick="openPublicStat('attempts')"><b style="color:#9a7d1a">${totAttempts.toLocaleString('en-IN')}</b><span>Total Attempts</span><i class="apt-go">View ranking →</i></div></div>`;
-  el.innerHTML=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Public Tests Tracker</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Shareable (no-login) tests · opens, attempts &amp; all collected details</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="loadATests()">${ic('back')} Back to Tests</button><button class="btn btn-gold btn-sm" onclick="openPublicMarketing()">${ic('gift')||''} Marketing &amp; Offers</button><button class="btn btn-ghost btn-sm" onclick="loadAPublicTests()">${ic('refresh')} Refresh</button></div></div>`
+  el.innerHTML=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Public Tests Tracker</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Shareable (no-login) tests · opens, attempts &amp; all collected details</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="loadATests(true)">${ic('back')} Back to Tests</button><button class="btn btn-gold btn-sm" onclick="openPublicMarketing()">${ic('gift')||''} Marketing &amp; Offers</button><button class="btn btn-ghost btn-sm" onclick="loadAPublicTests(true)">${ic('refresh')} Refresh</button></div></div>`
     +statTiles
     +(cards?`<div class="apt-grid">${cards}</div>`:`<div class="card"><div class="card-body"><div class="ws-empty"><div class="big">${ic('link')}</div><p><b>No public tests yet</b></p><small>When a teacher turns ON a shareable link for an objective test, it appears here with full tracking.</small></div></div></div>`);
 }
@@ -11375,7 +11457,7 @@ function _renderATests(){
   _aTtkCss();
   const _sec=(sub,list)=>`<div class="card"><div class="card-header"><h3>${esc(sub)}</h3><span class="tx-pill nv">${list.length} test${list.length>1?'s':''}</span></div><div class="card-body">${list.map(_testRow).join('')}</div></div>`;
   const clsPill=(v,lbl)=>`<button class="btn ${cls===v?'btn-primary':'btn-ghost'} btn-sm" onclick="aTestClassPick('${v}')">${lbl}</button>`;
-  el.innerHTML=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Tests Tracker</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Subject-wise all tests · live submission tracking</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-gold btn-sm" onclick="loadAPublicTests()">${ic('link')} Public Tests</button><button class="btn btn-danger btn-sm" onclick="orphanCleanup()">${ic('trash')} Clean Old Data</button><button class="btn btn-ghost btn-sm" onclick="loadATests()">${ic('refresh')} Refresh</button></div></div>`
+  el.innerHTML=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Tests Tracker</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Subject-wise all tests · live submission tracking</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-gold btn-sm" onclick="loadAPublicTests(true)">${ic('link')} Public Tests</button><button class="btn btn-danger btn-sm" onclick="orphanCleanup()">${ic('trash')} Clean Old Data</button><button class="btn btn-ghost btn-sm" onclick="loadATests(true)">${ic('refresh')} Refresh</button></div></div>`
     +`<div style="display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 14px;align-items:center"><span style="font-size:.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em">Class</span>${clsPill('all','All Classes')}${clsPill('10','Class 10')}${clsPill('12','Class 12')}${_admBatchDropdown(window._aTestBatch||'','aTestBatchPick')}</div>`
     +`<div class="tx-stats">`
     +`<div class="tx-stat"><b style="color:#c2410c">${st.t}</b><span>Total tests</span></div>`
@@ -11465,7 +11547,7 @@ function initAdminDppTracker(){
 }
 // ===== Shared admin batch filter (DPP Tracker + Tests Tracker) =====
 async function _admLoadBatches(){
-  if(window._admBatches) return window._admBatches;
+  // Reuse the expiring API entry. A failed read must not leave an empty list for the session.
   try{ var r=await api('/api/admin/batches'); window._admBatches=((r&&r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }
   catch(e){ window._admBatches=[]; }
   return window._admBatches;
@@ -11495,12 +11577,12 @@ function _admBatchDropdown(curVal, onchangeFn){
   return '<span style="font-size:.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em;display:inline-flex;align-items:center;gap:5px">'+ic('folder')+' Batch</span>'
     +'<select class="input" style="min-width:210px;font-weight:700;padding:7px 11px;border:1.5px solid var(--border,rgba(184,148,31,.3));border-radius:10px;background:var(--card,#fff)" onchange="'+onchangeFn+'(this.value)">'+opts+'</select>';
 }
-async function loadADppTracker(){
+async function loadADppTracker(refresh){
   const el=document.getElementById('a-dpptracker-content'); if(!el) return;
   softSpin(el);
   try{
-    await _admLoadBatches();
-    const d=await api('/api/admin/dpp-rankings');
+    if(refresh===true){ _apiForget('/api/admin/dpp-rankings'); _apiForget('/api/admin/batches'); }
+    const [d]=await Promise.all([api('/api/admin/dpp-rankings'), _admLoadBatches()]);
     window._aDppTrRows=(d&&d.packs)||(Array.isArray(d)?d:[]);
     if(window._aDppTrSub===undefined) window._aDppTrSub='';
     if(window._aDppTrClass===undefined) window._aDppTrClass='all';
@@ -11603,7 +11685,7 @@ function _renderADppTracker(){
   const _sec=(sub,list)=>`<div class="card"><div class="card-header"><h3>${esc(sub)}</h3><span class="tx-pill nv">${list.length} DPP${list.length>1?'s':''}</span></div><div class="card-body">${list.map(_row).join('')}</div></div>`;
   const clsPill=(v,lbl)=>`<button class="btn ${cls===v?'btn-primary':'btn-ghost'} btn-sm" onclick="aDppTrClassPick('${v}')">${lbl}</button>`;
   const totS=_stat(rows);
-  el.innerHTML=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">DPP Tracker</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Subject-wise all DPPs · live submission tracking</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="loadADppTracker()">${ic('refresh')} Refresh</button></div></div>`
+  el.innerHTML=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">DPP Tracker</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Subject-wise all DPPs · live submission tracking</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="loadADppTracker(true)">${ic('refresh')} Refresh</button></div></div>`
     +`<div style="display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 14px;align-items:center"><span style="font-size:.74rem;font-weight:700;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em">Class</span>${clsPill('all','All Classes')}${clsPill('10','Class 10')}${clsPill('12','Class 12')}${_admBatchDropdown(window._aDppTrBatch||'','aDppTrBatchPick')}</div>`
     +`<div class="tx-stats">`
     +`<div class="tx-stat"><b style="color:#c2410c">${st.t}</b><span>Total DPPs</span></div>`
@@ -11916,42 +11998,101 @@ window._pdfResync = function(scope){
   }catch(e){}
 };
 
-async function loadAYtTasks(hostId, silent){
+// Admin and PM use these separate loaders outside the production task grid.
+// The API caps responses at 100. The manager gets full-scope SQL aggregates separately.
+function _managerPager(page,total,yt){
+  var count=Math.max(1,Math.ceil(total/100));
+  if(!yt && count===1 && page===1) return '';
+  function button(n,label){
+    var action=yt?'loadAYtTasks(undefined,false,'+n+')':'loadAProdBoard('+n+')';
+    return '<button class="btn btn-ghost btn-sm" type="button" onclick="'+action+'">'+label+'</button>';
+  }
+  return '<div style="display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:12px 0">'+
+    (page>1?button(page-1,'Previous'):'')+'<b>Page '+page+' of '+count+' · '+total+' tasks</b>'+
+    (page<count?button(page+1,'Next'):'')+'<small>'+
+    (yt?'Search and filters cover all pages. Summary counts cover the selected dates.':
+        'Column counts cover this page only.')+'</small></div>';
+}
+function _ytTypeBreakdown(byType){
+  var typeKeys=Object.keys(byType);
+  return typeKeys.length ? '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 16px"><span style="font-size:.68rem;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em">'+ic('chart')+' Type-wise</span>'+typeKeys.map(function(k){return '<span class="vt-type" style="cursor:pointer" data-kind="'+esc(k)+'" onclick="_ytTypeFilter(this.dataset.kind)">'+esc(k)+' · '+byType[k]+'</span>';}).join('')+'</div></div>' : '';
+}
+function _ytManagerQuery(){
+  var f=window._ytF||{};
+  var params=new URLSearchParams({yt_manager:'true'});
+  Object.entries({search:f.q,creator:f.creator,channel:f.channel,type:f.video_type,status:f.status,bucket:f.bucket})
+    .forEach(function(pair){ if(pair[1]) params.set('yt_'+pair[0],pair[1]); });
+  return params.toString();
+}
+function _ytManagerEmpty(all,el){
+  if(all.length) return ''; // A series-only page is not empty.
+  var label=el._ytMeta && el._ytMeta.stats.all?'No matching tasks. Adjust the filters.':'No YouTuber tasks for these dates.';
+  return '<div class="yt-empty" style="grid-column:1/-1"><p>'+label+'</p></div>';
+}
+async function loadAYtTasks(hostId, silent, requestedPage){
   if(hostId) window._ytHost=hostId;
   var HOST=window._ytHost||'a-ytasks-content';
   var el=document.getElementById(HOST); if(!el) return;
+  var seq=el._ytSeq=(el._ytSeq||0)+1;
+  function current(){ return seq===el._ytSeq && document.getElementById(HOST)===el && (window._ytHost||'a-ytasks-content')===HOST; }
   el.classList.add('yt-scope');
   // SURGICAL refresh: agar page pehle se mounted hai to spinner/blank mat dikhao — background me
   // data laao aur sirf badle hue cards update karo (koi action karne pe pura page refresh na ho).
+  clearTimeout(el._ytTyping);
   var _canSilent = !!(silent && el.querySelector('.ptc-grid.yt-grid'));
   if(!_canSilent) softSpin(el);
   try{
     window._pdfApplyFns['yt']=function(){ loadAYtTasks(); };
     var _ytDQ=(typeof window._pdfQS==='function')?window._pdfQS('yt'):'';
+    var managerQuery=_ytManagerQuery();
+    var signature=_ytDQ+'|'+managerQuery;
+    var page=requestedPage || (el._ytDateQuery===signature && el._ytPage) || 1;
+    el._ytDateQuery=signature; el._ytPage=page;
     var res=await Promise.all([
-      api('/api/production/tasks?creator_type=youtuber&size=200'+(_ytDQ?('&'+_ytDQ):'')),
+      api('/api/production/tasks?creator_type=youtuber&'+managerQuery+'&size=100&page='+page+(_ytDQ?('&'+_ytDQ):'')),
       api('/api/production/channels').catch(function(){return{channels:[]};}),
       api('/api/production/video-types').catch(function(){return{types:[]};}),
       api('/api/production/people?role=youtuber').catch(function(){return{youtubers:[]};})
     ]);
+    if(!current()) return;
+    if(managerQuery!==_ytManagerQuery()) return;
+    el._ytMeta=(res[0]&&res[0].yt_manager)||null;
+    var message=el.querySelector('.yt-filter-message'); if(message) message.remove();
+    el._ytTotal=Number(res[0]&&res[0].total)||0;
+    var last=Math.max(1,Math.ceil(el._ytTotal/100));
+    if(page>last) return loadAYtTasks(HOST,false,last);
     window._ytTasks=(res[0]&&res[0].tasks)||[];
     window._ytChannels=(res[1]&&res[1].channels)||[];
     window._ytTypes=(res[2]&&res[2].types)||[];
     window._ytPeople=(((res[3]&&res[3].youtubers)||[]).map(function(y){return {profile_id:y.id, name:y.name};}));
     if(_canSilent && _ytSilentRepaint()) return;
     _renderAYtTasks();
-  }catch(e){ if(!_canSilent) el.innerHTML=errHtml(e); }
+  }catch(e){
+    if(!current()) return;
+    if(!_canSilent) el.innerHTML=errHtml(e);
+    else {
+      var message=el.querySelector('.yt-filter-message'); if(message) message.remove();
+      el.insertAdjacentHTML('afterbegin','<div class="yt-filter-message" role="alert">Could not refresh. Previous results are shown. <button onclick="loadAYtTasks()">Retry</button></div>');
+    }
+  }
 }
 // Surgical in-place update of the YouTuber Tasks page (stats + grid + series), no blank/spinner,
 // scroll + filters + search focus sab preserve. Returns false if page not mounted (caller full-render kare).
 function _ytSilentRepaint(){
   var el=document.getElementById(window._ytHost||'a-ytasks-content'); if(!el) return false;
   var grid=el.querySelector('.ptc-grid.yt-grid'); if(!grid) return false;
+  var pager=el.querySelector('.yt-task-pager');
+  if(pager) pager.innerHTML=_managerPager(el._ytPage||1,el._ytTotal||0,true);
   var all=window._ytTasks||[];
   var total=all.length,done=0,prod=0,editdone=0,toshoot=0,overdue=0,newcnt=0;
   all.forEach(function(t){ var b=_ytBucket(t);
     if(b==='done')done++; else if(b==='editdone')editdone++; else if(b==='prod')prod++; else if(b==='toshoot')toshoot++;
     if(_ytIsNew(t))newcnt++; if(_ytDelayed(t))overdue++; });
+  var globalStats=el._ytMeta && el._ytMeta.stats;
+  if(globalStats){
+    total=globalStats.all; done=globalStats.done; prod=globalStats.prod; editdone=globalStats.editdone;
+    toshoot=globalStats.toshoot; overdue=globalStats.over; newcnt=globalStats.new;
+  }
   function stat(l,n,color,icn,bucket,blink){ return '<div class="vt-stat'+(bucket?' vt-stat-click':'')+((blink&&n>0)?' vt-ap-blink':'')+'"'+(bucket?' data-ytb="'+bucket+'" onclick="_ytBucketFilter(\''+bucket+'\')"':'')+'><div class="vs-ic" style="background:'+color+'1f;color:'+color+'">'+ic(icn)+'</div><div><div class="vs-n" style="color:'+color+'">'+n+'</div><div class="vs-l">'+l+'</div></div></div>'; }
   var statRow=stat('Total Assigned',total,'#8a6d10','clipboard','all')+stat('To Shoot',toshoot,'#0891b2','clock','toshoot')+stat('New Task',newcnt,'#dc2626','bell','new',true)+stat('In Production',prod,'#7c4fc0','play','prod')+stat('Editing Done',editdone,'#0d9488','check','editdone',true)+stat('Published',done,'#059669','check','done')+stat('Delayed',overdue,'#dc2626','alert','over');
   var _serTasks=all.filter(function(t){ return (t.series_name||'').trim(); });
@@ -11965,12 +12106,18 @@ function _ytSilentRepaint(){
       var _emp=grid.querySelector('.yt-empty'); if(_emp) _emp.remove();   // stale empty placeholder hatao
       window._reconcileProdGrid(grid,'production',_soloTasks);
     }
-    else { grid.innerHTML=_soloTasks.map(_pcard).join('')||'<div class="yt-empty" style="grid-column:1/-1"><div class="big">'+ic('clipboard')+'</div><p><b>No YouTuber tasks yet</b></p><small>Tap “Assign Work” to give a video or project to a YouTuber.</small></div>'; }
+    else { grid.innerHTML=_soloTasks.map(_pcard).join('')||_ytManagerEmpty(all,el); }
   }catch(e){ try{ grid.innerHTML=_soloTasks.map(_pcard).join(''); }catch(_e){} }
-  try{ var ser=el.querySelector('.yt-ser-wrap'); var serHtml=_ytSeriesSection(_serTasks);
+  try{ var ser=el.querySelector('.yt-ser-wrap'); var serHtml=_ytSeriesSection(_serTasks,el._ytMeta);
+    var typeHost=el.querySelector('.yt-manager-types');
+    if(typeHost && el._ytMeta) typeHost.innerHTML=_ytTypeBreakdown(el._ytMeta.types);
+    var ranking=el.querySelector('.yt-ranking'); if(ranking) ranking.innerHTML=_ytRankStrip(all,el._ytMeta);
+    var opened=new Set(Array.from(el.querySelectorAll('.yt-sgroup.open')).map(function(g){return g.dataset.txt;}));
     if(ser){ if(serHtml){ var tmp=document.createElement('div'); tmp.innerHTML=serHtml; if(tmp.firstElementChild) ser.replaceWith(tmp.firstElementChild); } else ser.remove(); }
+    else if(serHtml){ grid.insertAdjacentHTML('beforebegin',serHtml); }
+    el.querySelectorAll('.yt-sgroup').forEach(function(g){ if(opened.has(g.dataset.txt)) g.classList.add('open'); });
   }catch(e){}
-  try{ _ytClientFilter(); }catch(e){}
+  try{ _ytClientFilter(true); }catch(e){}
   if(_sc){ try{ _sc.scrollTop=_top; }catch(e){} }
   return true;
 }
@@ -11983,12 +12130,23 @@ function _renderAYtTasks(){
   all.forEach(function(t){ var b=_ytBucket(t);
     if(b==='done')done++; else if(b==='editdone')editdone++; else if(b==='prod')prod++; else if(b==='toshoot')toshoot++;
     if(_ytIsNew(t))newcnt++; if(_ytDelayed(t))overdue++; });
+  var globalStats=el._ytMeta && el._ytMeta.stats;
+  if(globalStats){
+    total=globalStats.all; done=globalStats.done; prod=globalStats.prod; editdone=globalStats.editdone;
+    toshoot=globalStats.toshoot; overdue=globalStats.over; newcnt=globalStats.new;
+  }
   function stat(l,n,color,icn,bucket,blink){ return '<div class="vt-stat'+(bucket?' vt-stat-click':'')+((blink&&n>0)?' vt-ap-blink':'')+'"'+(bucket?' data-ytb="'+bucket+'" onclick="_ytBucketFilter(\''+bucket+'\')"':'')+'><div class="vs-ic" style="background:'+color+'1f;color:'+color+'">'+ic(icn)+'</div><div><div class="vs-n" style="color:'+color+'">'+n+'</div><div class="vs-l">'+l+'</div></div></div>'; }
   var byType={}; all.forEach(function(t){ var k=(t.video_type||'').trim()||'Uncategorized'; byType[k]=(byType[k]||0)+1; });
   var creators=[]; all.forEach(function(t){ var c=(t.creator_name||'').trim(); if(c&&creators.indexOf(c)<0)creators.push(c); }); creators.sort();
+  if(el._ytMeta){
+    byType=el._ytMeta.types;
+    creators=el._ytMeta.creators.map(function(row){return row.name;}).sort();
+  }
+  if(f.creator && creators.indexOf(f.creator)<0) creators.push(f.creator);
   var cOpt='<option value="">All YouTubers</option>'+creators.map(function(c){return '<option value="'+esc(c)+'"'+(f.creator===c?' selected':'')+'>'+esc(c)+'</option>';}).join('');
   var chOpt='<option value="">All Channels</option>'+(window._ytChannels||[]).map(function(c){return '<option value="'+esc(c.name)+'"'+(f.channel===c.name?' selected':'')+'>'+esc(c.name)+'</option>';}).join('');
-  var tyOpt='<option value="">All Types</option>'+(window._ytTypes||[]).map(function(c){return '<option value="'+esc(c.name)+'"'+(f.video_type===c.name?' selected':'')+'>'+esc(c.name)+'</option>';}).join('');
+  var typeOptions=Array.from(new Set((window._ytTypes||[]).map(function(t){return t.name;}).concat(Object.keys(byType))));
+  var tyOpt='<option value="">All Types</option>'+typeOptions.map(function(name){return '<option value="'+esc(name)+'"'+(f.video_type===name?' selected':'')+'>'+esc(name)+'</option>';}).join('');
   var _serTasks=all.filter(function(t){ return (t.series_name||'').trim(); });
   var _soloTasks=all.filter(function(t){ return !(t.series_name||'').trim(); });
   // Premium card (big thumbnail + full detail drawer on click) — same renderer the
@@ -12002,10 +12160,11 @@ function _renderAYtTasks(){
     +'<div class="yt-hero"><div><h3>'+ic('play')+' YouTuber Task Manager</h3><p>Assign videos & projects to your YouTubers, track the full production pipeline, and publish — separate from the teacher Task Manager.</p></div><div class="vt-sp"></div>'
       +'<div style="display:flex;gap:10px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="openYtChannels()">'+ic('play')+' Channels ('+(window._ytChannels||[]).length+')</button>'
       +'<button class="btn btn-ghost btn-sm" onclick="openYtTypes()">'+ic('edit')+' Video Types ('+(window._ytTypes||[]).length+')</button>'
-      +'<button class="btn btn-ghost btn-sm" onclick="loadAYtTasks()">'+ic('refresh')+' Refresh</button>'
+      +'<button class="btn btn-ghost btn-sm" onclick="_apiForget(\'/api/production/tasks\');loadAYtTasks()">'+ic('refresh')+' Refresh</button>'
       +'<button class="btn btn-gold btn-sm" onclick="openYtAssign()">'+ic('clipboard')+' Assign Work</button>'
       +'<button class="btn btn-gold btn-sm" onclick="openYtSeries()">'+ic('folder')+' Assign Series</button>'
       +'<button class="btn btn-ghost btn-sm" onclick="openYtTargets()">'+ic('target')+' Targets</button></div></div>'
+    +'<div class="yt-task-pager">'+_managerPager(el._ytPage||1,el._ytTotal||0,true)+'</div>'
     +'<div class="vt-cards"></div>';
   // build stat row cleanly
   var statRow=''
@@ -12018,10 +12177,9 @@ function _renderAYtTasks(){
     +stat('Delayed',overdue,'#dc2626','alert','over');
   el.querySelector('.vt-cards').innerHTML=statRow;
   // type chips
-  var typeKeys=Object.keys(byType);
-  var typeHtml = typeKeys.length ? '<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 16px"><span style="font-size:.68rem;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em">'+ic('chart')+' Type-wise</span>'+typeKeys.map(function(k){return '<span class="vt-type" style="cursor:pointer" onclick="_ytTypeFilter(\''+esc(String(k).replace(/'/g,''))+'\')">'+esc(k)+' · '+byType[k]+'</span>';}).join('')+'</div></div>' : '';
+  var typeHtml='<div class="yt-manager-types">'+_ytTypeBreakdown(byType)+'</div>';
   var filters='<div class="vt-filters">'
-    +'<input class="vt-filt-search yt-search" type="search" placeholder="Search — title, youtuber, channel, subject, ref…" value="'+esc(f.q||'')+'" oninput="window._ytF.q=this.value.trim().toLowerCase();_ytClientFilter()">'
+    +'<input class="vt-filt-search yt-search" type="search" placeholder="Search titles, series, creators, channels, subjects or references…" value="'+esc(f.q||'')+'" oninput="window._ytF.q=this.value.trim();_ytClientFilter(false,true)">'
     +'<span class="vt-filt-lbl">'+ic('help')+' Filter</span>'
     +'<select class="vt-filt-sel" onchange="window._ytF.creator=this.value;_ytClientFilter()">'+cOpt+'</select>'
     +'<select class="vt-filt-sel" onchange="window._ytF.channel=this.value;_ytClientFilter()">'+chOpt+'</select>'
@@ -12032,16 +12190,16 @@ function _renderAYtTasks(){
     +'<div style="flex:1"></div>'
     +'<button class="btn btn-ghost btn-sm" onclick="ytDownloadReport()">'+ic('download')+' Download Report</button>'
     +'</div>';
-  var grid='<div class="ptc-grid yt-grid">'+(cards||'<div class="yt-empty" style="grid-column:1/-1"><div class="big">'+ic('clipboard')+'</div><p><b>No YouTuber tasks yet</b></p><small>Tap “Assign Work” to give a video or project to a YouTuber.</small></div>')+'</div>';
-  el.insertAdjacentHTML('beforeend', typeHtml+_ytRankStrip(all)+_ytSeriesSection(_serTasks)+filters+grid);
+  var grid='<div class="ptc-grid yt-grid">'+(cards||_ytManagerEmpty(all,el))+'</div>';
+  el.insertAdjacentHTML('beforeend', typeHtml+'<div class="yt-ranking">'+_ytRankStrip(all,el._ytMeta)+'</div>'+filters+_ytSeriesSection(_serTasks,el._ytMeta)+grid);
   // future surgical refresh ke liye har card pe signature tag kar do (pehle refresh se hi no-flicker)
   try{ var _g=el.querySelector('.ptc-grid.yt-grid'); if(_g && typeof window._prodHash==='function' && typeof window._prodTaskCard==='function'){ var _bid={}; [].slice.call(_g.children).forEach(function(n){ var k=(n.getAttribute&&n.getAttribute('data-ptc')); if(k!=null) _bid[k]=n; }); _soloTasks.forEach(function(t){ var n=_bid[String(t.id)]; if(n) n.setAttribute('data-sig', window._prodHash(window._prodTaskCard('production',t))); }); } }catch(e){}
-  if(f.q||f.creator||f.channel||f.video_type||f.bucket) _ytClientFilter();
+  if(f.q||f.creator||f.channel||f.video_type||f.bucket||f.status) _ytClientFilter(true);
 }
 
 window.ytAdminDelete=function(id){
   if(!confirm('Delete this video permanently? Ye youtuber aur production dono se hat jaayega.')) return;
-  api('/api/admin/video-tasks/'+id,'DELETE').then(function(){ toast('Deleted'); window._ytTasks=(window._ytTasks||[]).filter(function(x){return x.id!==id;}); if(!_ytSilentRepaint()){ if(typeof _renderAYtTasks==='function') _renderAYtTasks(); } }).catch(function(e){ toast((e&&e.message)||'Delete failed',true); });
+  api('/api/admin/video-tasks/'+id,'DELETE').then(function(){ toast('Deleted'); window._ytTasks=(window._ytTasks||[]).filter(function(x){return x.id!==id;}); loadAYtTasks(undefined,true); }).catch(function(e){ toast((e&&e.message)||'Delete failed',true); });
 };
 window.ytGfxManage=function(id){
   Promise.all([
@@ -12147,11 +12305,19 @@ function _ytCard(t){
 
 function _ytRoot(){ return document.getElementById(window._ytHost||'a-ytasks-content'); }
 function _ytBucketFilter(b){ window._ytF.bucket=(window._ytF.bucket===b?'':b); _ytClientFilter(); }
-function _ytTypeFilter(k){ window._ytF.video_type=(window._ytF.video_type===k?'':k); _ytClientFilter(); }
+function _ytTypeFilter(k){ window._ytF.video_type=(window._ytF.video_type===k?'':k); var sel=_ytRoot().querySelectorAll('.vt-filt-sel')[2]; if(sel) sel.value=window._ytF.video_type; _ytClientFilter(); }
 function _ytClearFilters(){ window._ytF={q:'',creator:'',channel:'',video_type:'',status:'',bucket:''}; window._ytF.status=''; var root=_ytRoot(); if(root){ var sr=root.querySelector('.yt-search'); if(sr)sr.value=''; root.querySelectorAll('.vt-filt-sel').forEach(function(s){s.selectedIndex=0;}); } var _hadDate=false; try{ var _ds=window._pdfGet('yt'); _hadDate=!!_ds.range; _ds.range='';_ds.from='';_ds.to=''; }catch(e){} if(_hadDate){ loadAYtTasks(); return; } _ytClientFilter(); }
-function _ytClientFilter(){
+function _ytClientFilter(rendered,typing){
   var f=window._ytF, root=_ytRoot(); if(!root) return;
   root.querySelectorAll('.vt-stat[data-ytb]').forEach(function(c){ c.classList.toggle('vt-stat-on', !!f.bucket && c.getAttribute('data-ytb')===f.bucket); });
+  if(!rendered){
+    clearTimeout(root._ytTyping);
+    root._ytSeq=(root._ytSeq||0)+1; // reject the preceding search even during debounce
+    var rerun=function(){ if(root===_ytRoot()) loadAYtTasks(root.id,true,1); };
+    if(typing) root._ytTyping=setTimeout(rerun,250); else rerun();
+    return;
+  }
+  if(root._ytMeta) return; // The server already applied filters to flat and grouped tasks.
   var byId={}; (window._ytTasks||[]).forEach(function(t){ byId[String(t.id)]=t; });
   var cards=root.querySelectorAll('.ptc-grid > .ptc, .ptc-grid > .vt-card, .yt-grid > .vt-card');
   cards.forEach(function(c){
@@ -12385,7 +12551,7 @@ async function ytAddType(){
     '.yt-scope .yt-vrow .vn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
   ].join('\n'); document.head.appendChild(st); }catch(e){} })();
 
-function _ytSeriesSection(list){
+function _ytSeriesSection(list,meta){
   if(!list||!list.length) return '';
   var groups={}, order=[];
   list.forEach(function(t){
@@ -12398,8 +12564,10 @@ function _ytSeriesSection(list){
     var vids=groups[key];
     var name=(vids[0].series_name||'').trim(), creator=(vids[0].creator_name||'').trim();
     var done=vids.filter(function(t){return _ytBucket(t)==='done';}).length;
-    var pct=vids.length?Math.round(100*done/vids.length):0;
-    var over=vids.filter(_ytDelayed).length;
+    var over=vids.filter(_ytDelayed).length, matched=vids.length;
+    var item=meta && meta.series && meta.series.find(function(row){return row.name===name && row.creator===creator;});
+    if(item){ done=item.done; over=item.over; matched=item.total; }
+    var pct=matched?Math.round(100*done/matched):0;
     var srch=(name+' '+creator).toLowerCase();
     var rows=vids.map(function(t){
       var b=_ytBucket(t), pcolor={done:'#059669',prod:'#7c4fc0',review:'#c99a2e',assigned:'#0891b2'}[b];
@@ -12414,7 +12582,7 @@ function _ytSeriesSection(list){
           +' <span class="vt-pill assigned">'+ic('user')+' '+esc(creator||'—')+'</span>'
           +(over?' <span class="vt-pill delayed">'+over+' delayed</span>':'')+'</div>'
           +'<div class="yt-sbar"><i style="width:'+pct+'%"></i></div>'
-          +'<div class="yt-sprog">'+done+' / '+vids.length+' published \u00b7 '+pct+'%</div></div>'
+          +'<div class="yt-sprog">'+done+' / '+matched+' published \u00b7 '+pct+'%</div></div>'
         +ic('chev-down')+'</div>'
       +'<div class="yt-svids">'+rows+'</div></div>';
   });
@@ -12610,10 +12778,10 @@ async function submitYtEditor(id, btn){
 }
 
 // ---- Top Creators ranking (polish) ----
-function _ytRankStrip(all){
+function _ytRankStrip(all,meta){
   var m={};
   (all||[]).forEach(function(t){ var c=(t.creator_name||'').trim(); if(!c)return; var r=m[c]=m[c]||{name:c,total:0,done:0,over:0}; r.total++; if(_ytBucket(t)==='done')r.done++; if(_ytDelayed(t))r.over++; });
-  var rows=Object.keys(m).map(function(k){return m[k];});
+  var rows=meta ? meta.creators.slice() : Object.keys(m).map(function(k){return m[k];});
   if(rows.length<2) return '';
   rows.sort(function(a,b){ return b.done-a.done || (b.total-b.over)-(a.total-a.over) || b.total-a.total; });
   rows=rows.slice(0,6); window._ytRanks=rows;
@@ -15850,14 +16018,24 @@ function tAssignRow(d){
 async function loadTDoubts(){
   window._dbtRole='teacher';
   const el=document.getElementById('t-doubts-content');
+  const owner=_sessionEpoch, request=el._doubtsRequest=Symbol();
+  const current=()=>owner===_sessionEpoch && request===el._doubtsRequest;
   try{
- const doubts=await api('/api/teacher/doubts');
- let ds={pending:0,resolved:0,avg_response_minutes:null}; try{ ds=await api('/api/teacher/doubt-stats'); }catch(e){}
- try{ window._tDoubtTargets=await api('/api/teacher/doubts-assign-targets'); }catch(e){ window._tDoubtTargets={teachers:[],admin:false}; }
+ const [doubts,stats,targets]=await Promise.all([
+   api('/api/teacher/doubts'),
+   api('/api/teacher/doubt-stats').catch(()=>null),
+   api('/api/teacher/doubts-assign-targets').catch(()=>({teachers:[],admin:false}))
+ ]);
+ if(!current()) return;
+ // The doubts request may just have claimed new rows, after stats were read.
+ const mine=doubts.filter(d=>!d.assigned_away);
+ const resolved=mine.filter(d=>d.status==='resolved'&&!d.needs_attention).length;
+ const ds={...(stats||{}),pending:mine.length-resolved,resolved};
+ window._tDoubtTargets=targets;
  window._tDoubts=doubts; window._tDoubtStats=ds;
  const b=document.getElementById('t-doubt-badge'); if(b){ b.textContent=ds.pending||0; b.style.display=(ds.pending||0)>0?'':'none'; }
  tRenderDoubts();
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 // ===== Doubt on-time / late (teacher + admin only; students ko NAHI) =====
 function _ensureDoubtSlaCss(){
@@ -16068,6 +16246,7 @@ async function tDelDoubtAnswer(id){
 }
 async function viewDoubtImage(id){ viewDoubtFile('teacher',id,'image/jpeg'); }
 async function resolveDoubt(id){
+  const owner=_sessionEpoch;
   const key='ta'+id; const st=_cmpState[key]||{};
   const answer=(document.getElementById('cmpt-'+key)||{}).value?.trim()||'';
   if(!answer&&!st.voice&&!st.file){ toast('Please write an answer, record a voice answer or attach a file.',true); return; }
@@ -16083,17 +16262,27 @@ async function resolveDoubt(id){
       if(f.size>15*1024*1024){ toast('Answer attachment is larger than 15MB.',true); if(btn){btn.disabled=false;btn.textContent='Resolve';} return; }
       fb=await blobToB64(f); fmime=f.type||'application/octet-stream'; fname=f.name||'attachment';
     }
-    await api(`/api/teacher/doubts/${id}/resolve`,'PATCH',{answer:answer||'(voice answer)',answer_image_link:null,answer_audio_b64:ab,answer_attach_b64:fb,answer_attach_mime:fmime,answer_attach_name:fname});
+    if(owner!==_sessionEpoch) return;
+    const result=await api(`/api/teacher/doubts/${id}/resolve`,'PATCH',{answer:answer||(ab?'(voice answer)':'(attachment)'),answer_image_link:null,answer_audio_b64:ab,answer_attach_b64:fb,answer_attach_mime:fmime,answer_attach_name:fname});
+    if(owner!==_sessionEpoch) return;
+    const view=document.getElementById('t-doubts-content');
+    if(view) view._doubtsRequest=Symbol();
     delete _cmpState[key];
     // SPEED: poora 696-doubt reload MAT karo (yahi reply ko 30s slow karta tha). Local me is doubt
     // ko resolved mark karke turant re-render, aur counts ke liye sirf halka /doubt-stats refresh.
     try{
       var _d=(window._tDoubts||[]).find(function(x){return x.id===id;});
-      if(_d){ _d.status='resolved'; _d.needs_attention=false; if(answer) _d.answer=answer; }
+      if(_d){
+        _d.status='resolved'; _d.needs_attention=false; _d.answer=answer||(ab?'(voice answer)':'(attachment)');
+        if(ab) _d.has_answer_voice=true;
+        if(fb){ _d.has_answer_file=true; _d.answer_attach_mime=fmime; _d.answer_attach_name=fname; }
+        if(result&&result.resolved_at) _d.resolved_at=result.resolved_at;
+        if(result&&result.resolve_metrics) _d.resolve_metrics=result.resolve_metrics;
+      }
     }catch(_e){}
     toast('Doubt resolved.');
     try{ tRenderDoubts(); }catch(_e){}
-    try{ api('/api/teacher/doubt-stats').then(function(s){ window._tDoubtStats=s; var b=document.getElementById('t-doubt-badge'); if(b){ b.textContent=s.pending||0; b.style.display=(s.pending||0)>0?'':'none'; } try{ tRenderDoubts(); }catch(_e){} }).catch(function(){}); }catch(_e){}
+    try{ api('/api/teacher/doubt-stats').then(function(s){ if(owner!==_sessionEpoch) return; window._tDoubtStats=s; var b=document.getElementById('t-doubt-badge'); if(b){ b.textContent=s.pending||0; b.style.display=(s.pending||0)>0?'':'none'; } try{ if(!_swrBlocked()) tRenderDoubts(); }catch(_e){} }).catch(function(){}); }catch(_e){}
   }catch(e){ toast(e.message,true); if(btn){btn.disabled=false;btn.textContent='Resolve';} }
 }
 function viewAnswerFile(role,id,mime,name){
@@ -16158,8 +16347,12 @@ window._adminMe=null;
 async function fetchAdminMe(){
   try{
     const me=await api('/api/admin/me');
-    window._adminMe=(me&&typeof me==='object'&&!Array.isArray(me)&&me.full_access===false)?me:{full_access:true};
-  }catch(e){ window._adminMe={full_access:true}; }
+    if(typeof me?.full_access!=='boolean') throw new Error('Missing access profile');
+    window._adminMe=me;
+  }catch(e){
+    window._adminMe={full_access:false,sections:['dashboard']};
+    toast('Access settings could not be loaded. Refresh to retry.',true);
+  }
   applyAdminAccess();
 }
 function adminAllowed(page){
@@ -16202,10 +16395,13 @@ function applyAdminAccess(){
     s.classList.toggle('nav-noaccess', !vis);
   });
 }
-function openAdmin(){
+async function openAdmin(){
   try{_saveSession();}catch(e){}
   try{ _loadBatchCfg(); }catch(e){}   // admin-set batch-compulsory flag fetch (preview parity)
   try{ _initDownloadAppBtns(); _hideBootSplash(); }catch(e){}
+  const epoch=_sessionEpoch;
+  await fetchAdminMe();
+  if(epoch!==_sessionEpoch||ROLE!=='admin') return;
   document.getElementById('admin-app').classList.add('active');
   try{ _applyPushDeepLink('admin'); }catch(e){}   // notification tap -> SAHI section
   try{ initAdminDppTracker(); }catch(e){}
@@ -16232,9 +16428,8 @@ function openAdmin(){
   _setAdminAvatarLogo();
   document.querySelectorAll('#admin-app .nav-item').forEach(n=>n.classList.remove('active'));
   document.querySelector('#admin-app .nav-item').classList.add('active');
-  window._adminMe=null;
-  fetchAdminMe();
-  aPage('dashboard',null);
+  applyAdminAccess();
+  _enterSection('admin');
   startHeartbeat();
   notifPopupOnOpen('admin');
   startDoubtBadge('admin');
@@ -16274,18 +16469,27 @@ async function aEraseMissed(id,btn){
     var row=btn&&btn.closest&&btn.closest('.rp-row'); if(row) row.remove();
   }catch(e){ toast((e&&e.message)||'Erase failed',true); }
 }
-let _luTab='live';
-async function luTab(t){ _luTab=t;
-  if(t==='offline'||t==='never'){
-    try{ const f=await api('/api/admin/live-users?full=1'); window._luFull={offline:f.offline||[],never:f.never||[]}; if(window._lastLive&&f.counts) window._lastLive.counts=f.counts; }catch(e){}
-  }
-  if(window._lastLive) _paintLive(window._lastLive); else loadALive();
+let _luTab='live', _luSeq=0, _luPage=1;
+function luTab(t,page=1){
+  _luTab=t;
+  _luPage=page;
+  return loadALive(true);
 }
-async function loadALive(){
+async function loadALive(showProgress=false){
   const el=document.getElementById('a-live-content');
+  const seq=++_luSeq, token=_sessionEpoch;
+  if(!el) return;
   if(!el.dataset.painted) softSpin(el);
-  try{ const d=await api('/api/admin/live-users'); window._lastLive=d; _paintLive(d); }
-  catch(e){ el.innerHTML=errHtml(e); }
+  if(showProgress) el.setAttribute('aria-busy','true');
+  const path='/api/admin/live-users'+(_luTab==='live'?'':'?full=1&tab='+_luTab+'&page='+_luPage+'&page_size=100');
+  try{
+    const d=await api(path);
+    if(seq!==_luSeq || token!==_sessionEpoch) return;
+    _luPage=d.page||1;
+    _paintLive(d);
+  }catch(e){
+    if(seq===_luSeq && token===_sessionEpoch) el.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadALive(true)">Retry</button> <button class="btn btn-ghost" onclick="luTab(\'live\')">Online</button>';
+  }finally{ if(seq===_luSeq) el.removeAttribute('aria-busy'); }
 }
 const _LU_ROLE_BADGE={teacher:['Teacher','#0d9488'],admin:['Admin','#b45309'],student:['Student','#4f46e5'],editor:['Editor','#7c3aed'],graphics:['Graphics','#c2410c'],youtuber:['YouTuber','#be123c'],production_manager:['Prod. Manager','#0369a1']};
 function _luRow(u,tab){
@@ -16311,7 +16515,9 @@ function _luSection(title,list,tab,emptyMsg){
 function _paintLive(d){
   const el=document.getElementById('a-live-content'); if(!el) return;
   const c=d.counts||{};
-  const list=(_luTab==='live')?(d.live||[]):((window._luFull&&window._luFull[_luTab])||[]);
+  const list=d[_luTab]||[];
+  const pages=_luTab==='live'?1:Math.max(1,Math.ceil((c[_luTab]||0)/(d.page_size||100)));
+  const pager=pages<=1?'':`<div class="pager"><span class="pager-info">Page ${_luPage} / ${pages} · Counts below are for this page</span><div><button class="btn btn-ghost btn-sm" ${_luPage<=1?'disabled':''} onclick="luTab('${_luTab}',${_luPage-1})">Previous</button> <button class="btn btn-ghost btn-sm" ${_luPage>=pages?'disabled':''} onclick="luTab('${_luTab}',${_luPage+1})">Next</button></div></div>`;
   const students=list.filter(u=>u.role==='student');
   const teachers=list.filter(u=>u.role==='teacher');
   const admins=list.filter(u=>u.role==='admin');
@@ -16319,7 +16525,7 @@ function _paintLive(d){
   const prodLive=(c.editors_live||0)+(c.graphics_live||0)+(c.youtubers_live||0)+(c.pms_live||0);
   const cards=`<div class="stats-grid">${statCard('Online Now',c.live||0,'user','green')}${statCard('Students Live',c.students_live||0,'users','indigo')}${statCard('Teachers Live',c.teachers_live||0,'user','teal')}${statCard('Admins Live',c.admins_live||0,'shield','amber')}${statCard('Production Live',prodLive,'play','teal')}${statCard('Never Logged In',c.never||0,'shield','amber',"luTab('never')")}</div>`;
   const tabs=`<div class="tt-tabs"><button class="tt-tab ${_luTab==='live'?'active':''}" onclick="luTab('live')">Online (${c.live||0})</button><button class="tt-tab ${_luTab==='offline'?'active':''}" onclick="luTab('offline')">Recent (${c.offline||0})</button><button class="tt-tab ${_luTab==='never'?'active':''}" onclick="luTab('never')">Never Logged In (${c.never||0})</button></div>`;
-  const em={live:['No admins online right now.','No teachers online right now.','No students online right now.','No production team online right now.'],
+  const em=pages>1?Array(4).fill('No users in this group on this page.'):{live:['No admins online right now.','No teachers online right now.','No students online right now.','No production team online right now.'],
             offline:['No recent admin sessions.','No recent teacher sessions.','No recent student sessions.','No recent production sessions.'],
             never:['\u2705 All admins have logged in.','\u2705 All teachers have logged in.','\u2705 All students have logged in.','\u2705 All production team have logged in.']}[_luTab];
   const body=`<div class="ws-grid-3 lu3">${_luSection('Admins',admins,_luTab,em[0])}${_luSection('Teachers',teachers,_luTab,em[1])}${_luSection('Students',students,_luTab,em[2])}${_luSection('Production Team',production,_luTab,em[3])}</div>`;
@@ -16347,15 +16553,19 @@ function _paintLive(d){
       #a-live-content .lu-dur{font-size:.82rem;font-weight:800;color:#2e9e6b}
     }
     @media(max-width:640px){#a-live-content .lu3{grid-template-columns:1fr}}
-  </style><div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><div><h2>Live Users</h2><p>Admins, teachers, students and the production team shown separately \u2014 who is online, what they are doing, and who never logs in.</p></div><span class="pager-info">Auto-refreshes every 20s</span></div>${cards}${tabs}${body}`;
+  </style><div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><div><h2>Live Users</h2><p>Admins, teachers, students and the production team shown separately \u2014 who is online, what they are doing, and who never logs in.</p></div><span class="pager-info">Online auto-refreshes every 20s</span></div>${cards}${tabs}${pager}${body}`;
 }
 
 async function openUserSessions(uid){
   showModal('User Details','<div id="us-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const host=document.getElementById('us-body');
+  const token=_sessionEpoch;
+  if(!host) return;
   try{
     const d=await api('/api/admin/user/'+uid+'/sessions');
+    if(token!==_sessionEpoch || document.getElementById('us-body')!==host) return;
     const det=d.detail||{};
-    const roleBadge=d.role==='teacher'?'<span class="lu-role t">Teacher</span>':(d.role==='admin'?'<span class="lu-role a">Admin</span>':'<span class="lu-role s">Student</span>');
+    const roleBadge=d.role==='teacher'?'<span class="lu-role t">Teacher</span>':(d.role==='admin'?'<span class="lu-role a">Admin</span>':'<span class="lu-role s">'+esc((_LU_ROLE_BADGE[d.role]||[d.role||'User'])[0])+'</span>');
     // full detail grid — batch, phone, class, medium, subjects (jo bhi available ho)
     const cells=[];
     const add=(k,v,lnk)=>{ if(v!=null&&String(v).trim()!=='') cells.push(`<div class="prof-cell"><div class="prof-k">${k}</div><div class="prof-v">${lnk?lnk:esc(String(v))}</div></div>`); };
@@ -16367,8 +16577,8 @@ async function openUserSessions(uid){
     add('Email',det.email);
     const detHtml=cells.length?`<div class="prof-grid" style="margin-bottom:14px">${cells.join('')}</div>`:'';
     const rows=(d.sessions||[]).length?d.sessions.map(s=>`<div class="us-row"><div class="us-main"><div class="us-when">${esc(s.started)}</div><div class="us-page">${esc(s.page)}</div></div><span class="us-dur">${s.minutes}m</span></div>`).join(''):'<div class="ws-empty"><p>No sessions recorded yet</p></div>';
-    document.getElementById('us-body').innerHTML=`<div class="alert alert-info" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong>${esc(d.name)}</strong> ${roleBadge} <span style="color:var(--text-muted)">${esc(d.code||'')} \u00b7 Logged in <strong>${d.logins}</strong> time${d.logins===1?'':'s'}</span></div>${detHtml}<div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin:2px 0 6px">Login History</div><div class="us-scroll">${rows}</div>`;
-  }catch(e){ document.getElementById('us-body').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; }
+    document.getElementById('us-body').innerHTML=`<div class="alert alert-info" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong>${esc(d.name)}</strong> ${roleBadge} <span style="color:var(--text-muted)">${esc(d.code||'')} \u00b7 Logged in <strong>${d.logins}</strong> time${d.logins===1?'':'s'}</span></div>${detHtml}<div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin:2px 0 6px">Login History${d.logins>60?' (latest 60)':''}</div><div class="us-scroll">${rows}</div>`;
+  }catch(e){ if(token===_sessionEpoch && document.getElementById('us-body')===host) host.innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; }
 }
 
 // Master list of admin section titles (page key -> title). SINGLE SOURCE OF TRUTH:
@@ -16388,8 +16598,10 @@ function _aEnsurePage(page){
   if(_ini && typeof window[_ini]==='function'){ try{ window[_ini](); }catch(e){} }
   return !!document.getElementById('a-page-'+page);
 }
+let _adminNavSeq=0;
 function aPage(page,el){
   if(!adminAllowed(page)){ toast('You do not have access to this section.',true); return; }
+  const seq=++_adminNavSeq;
   navPush('admin-app',page);
   // BULLETPROOF: dynamic section ka div missing ho to uska init turant (sync) chala do — taaki
   // neeche _aLoadPage aur _activate ko div zaroor mile. Ye ek hi admin-specific structural wajah
@@ -16410,6 +16622,7 @@ function aPage(page,el){
   if(!_pgSkipLoad('admin',page)) _aLoadPage(page);   // recently-loaded -> instant, no reload
   // ACTIVATE — sync try; lazy-create async ho to short poll (bulletproof navigation)
   var _activate=function(){
+    if(seq!==_adminNavSeq || ROLE!=='admin') return true;
     var _pel=document.getElementById('a-page-'+page);
     if(_pel){ document.querySelectorAll('#admin-app .page').forEach(function(p){ p.classList.remove('active'); }); _pel.classList.add('active'); return true; }
     return false;
@@ -16643,7 +16856,7 @@ async function tvtSendNeeds(id){
   }catch(e){ toast((e&&e.message)||'Could not send',true); }
 }
 let _tvtTimer=null;
-async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; }catch(e){}
+async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; window._startPortalHeartbeat(); }catch(e){}
   try{ _reviewEnsureCss(); }catch(e){}
   const el=document.getElementById('t-vtasks-content');
   if(!el) return;
@@ -18605,7 +18818,7 @@ async function loadAUrgent(){
 
 async function loadAVTasks(fromCache){
   const _up=document.getElementById('a-page-urgent');
-  if(_up&&_up.classList.contains('active')){ loadAUrgent(); return; }
+  if(_up&&_up.classList.contains('active') && history.state?.pg==='urgent'){ loadAUrgent(); return; }
   const el=document.getElementById('a-vtasks-content');
   // "View Details" collapse ki CSS (.vt-collapsed/.vt-viewdet) teacher-page function me thi —
   // admin task page par load nahi hoti thi, isliye admin cards collapse nahi hote the (sab khula
@@ -20425,10 +20638,12 @@ function _mbInjectCSS(){
 }
 async function loadSMyBatches(){
   var el=document.getElementById('s-mybatches-content'); if(!el) return;
+  const valid=_sRenderGuard(el);
   _mbInjectCSS(); softSpin(el);
   try{
     var d=await api('/api/student/my-batches'); var list=(d&&d.batches)||[];
-    window._sBatchList=list;
+    if(!valid()) return;
+    _sUseBatches(d);
     if(!list.length){ el.innerHTML='<div class="ws-empty"><p>You are not enrolled in any batch yet.</p></div>'; return; }
     var sel=_selBatch();
     var cards=list.map(function(b){
@@ -20444,7 +20659,7 @@ async function loadSMyBatches(){
         +'<button class="btn '+(on?'btn-ghost':'btn-primary')+' btn-sm mb-open">'+(on?'Current batch \u2713':'Open this batch \u2192')+'</button></div></div>';
     }).join('');
     el.innerHTML='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">My Batches</h2><p style="color:var(--text-muted);font-size:.85rem;margin:2px 0 0">Tap a batch to open it \u2014 your dashboard, timetable and materials switch to that batch.</p></div><div class="mb-grid">'+cards+'</div>';
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 function _myBatchOpen(bid){
   _selBatchChange(bid);
@@ -20530,7 +20745,7 @@ function initAdminRequests(){
     pg.innerHTML='<div id="a-requests-content"><div class="spinner"></div></div>';
     main.appendChild(pg);
   }
-  try{ _reqInjectCSS(); refreshReqBadge(); }catch(e){}
+  try{ _reqInjectCSS(); if(TOKEN && ROLE==='admin' && adminAllowed('requests')) refreshReqBadge(); }catch(e){}
 }
 // --- Admin "Chat Manager" sidebar section (oversight of all task chats) ---
 function initAdminChat(){
@@ -21985,14 +22200,30 @@ function _bwInjectCSS(){
   ].join('');
   document.head.appendChild(s);
 }
-function _selBatch(){ try{ return parseInt(localStorage.getItem('sel_batch')||'0',10)||0; }catch(e){ return 0; } }
+// Keep the selected batch local to this tab. A login/reload obtains its
+// initial selection from the server, never from the previous student's storage.
+var _studentBatchId=0, _sBatchEpoch=0, _sSaveBatch=Promise.resolve(), _sUnsavedBatch=0;
+function _selBatch(){ return _studentBatchId||0; }
+function _sUseBatches(d){
+  const list=window._sBatchList=(d&&d.batches)||[];
+  const cur=list.find(b=>b.id===_selBatch()) || list.find(b=>b.id===d.active_batch_id)
+    || list.find(b=>b.is_primary&&!b.expired) || list.find(b=>!b.expired) || list[0];
+  _studentBatchId=cur?cur.id:0;
+  if(cur){ window._sBatch=cur.name||''; window._sBatchMode=cur.mode||'live'; applyBatchMode(); }
+}
+function _sRenderGuard(el){
+  const epoch=_sBatchEpoch, session=_sessionEpoch, seq=el.__studentLoad=(el.__studentLoad||0)+1;
+  return ()=>epoch===_sBatchEpoch && session===_sessionEpoch && el.__studentLoad===seq;
+}
 function _bq(){ var b=_selBatch(); return b?('?batch='+b):''; }
 // Batch Restart: student "Old" generation view (0 = New/current). _gq() ko _bq() ke baad lagao.
 function _gq(){ var g=window._sGen||0; if(!g) return ''; return (_bq()?'&':'?')+'gen='+g; }
 async function _sMountOldNew(hostId, reloadFn){
   var host=document.getElementById(hostId); if(!host) return;
+  const valid=_sRenderGuard(host);
   try{
     var r=await api('/api/student/batch-archives'+_bq());
+    if(!valid()) return;
     var arr=(r&&r.archives)||[];
     if(!arr.length){ host.innerHTML=''; window._sGen=window._sGen||0; return; }
     if(!document.getElementById('soldnew-css')){ var st=document.createElement('style'); st.id='soldnew-css';
@@ -22010,10 +22241,20 @@ async function _sMountOldNew(hostId, reloadFn){
       cards+='<div class="son-card '+(String(window._sGen)===String(a.id)?'on':'')+'" onclick="_sSetGen('+a.id+')"><div class="son-k">'+ic('clock')+' '+(a.tagged_old?'Old':'Previous')+'</div><div class="son-t">'+esc(a.label||'Old session')+'</div><div class="son-s">'+esc(a.created_at||'')+'</div></div>';
     });
     host.innerHTML='<div class="son-wrap">'+cards+'</div>';
-    window.__sOldNewReload=reloadFn;
-  }catch(e){ host.innerHTML=''; }
+  }catch(e){ if(valid()) host.innerHTML=''; }
 }
-function _sSetGen(g){ window._sGen=g||0; try{ if(window.__sOldNewReload) window.__sOldNewReload(); }catch(e){} }
+function _sSetGen(g){
+  if((window._sGen||0)===(g||0)) return;
+  window._sGen=g||0;
+  window._sDppOpenPid=0; window._sDppOpenSub=''; window._sTestSub=null;
+  ['tests','dpp','timetable'].forEach(function(page){
+    if(window._pgLoadedAt) delete window._pgLoadedAt['student|'+page];
+    const el=document.getElementById('s-'+page+'-content');
+    if(el){ el.__studentLoad=(el.__studentLoad||0)+1; el.innerHTML=''; el.__h=''; delete el.dataset.kept; }
+  });
+  // The active section owns the reload. A late hidden section cannot steal it.
+  if(typeof _curLoader==='function') _curLoader();
+}
 function _pageBatchBar(contentId){
   try{
     var content=document.getElementById(contentId); if(!content || !content.parentNode) return;
@@ -22034,27 +22275,14 @@ function _pageBatchBar(contentId){
 }
 async function _mountBatchSelector(hostId){
   var host=document.getElementById(hostId||'s-batch-sel'); if(!host) return;
+  const valid=_sRenderGuard(host);
   try{
-    var d=await api('/api/student/my-batches');
+    var d=await api('/api/student/my-batches?compact=true');
+    if(!valid()) return;
     var list=(d&&d.batches)||[];
-    window._sBatchList=list;
+    _sUseBatches(d);
     if(list.length<=1){ host.innerHTML=''; try{ host.dataset.sig=''; }catch(e){} return; }   // selector sirf multi-batch students ke liye
-    // SERVER active batch sabse upar — har device/session pe SAME batch -> same tests (7/10/22 fix).
-    var serverActive=(d&&d.active_batch_id)||0;
     var sel=_selBatch();
-    if(serverActive && list.some(function(b){return b.id===serverActive;})){
-      sel=serverActive;
-    } else if(!sel || !list.some(function(b){return b.id===sel;})){
-      // fallback auto-pick (server ne na diya ho): LIVE (non-expired) + primary.
-      var _liveList=list.filter(function(b){return !b.expired;});
-      var _pool=_liveList.length?_liveList:list;
-      var prim=_pool.filter(function(b){return b.is_primary;})[0]||_pool[0];
-      sel=prim.id;
-    }
-    try{ localStorage.setItem('sel_batch',String(sel)); }catch(e){}
-    // selected batch ka naam + mode window pe set karo taaki sMode()/dashboard sahi dikhe
-    var cur=list.filter(function(b){return b.id===sel;})[0];
-    if(cur){ window._sBatch=cur.name||window._sBatch; window._sBatchMode=(cur.mode||'live'); try{ applyBatchMode(); }catch(e){} }
     _sbInjectCSS();
     // Idempotent: agar bar pehle se INHI batches ke liye bana hai to sirf active pill
     // update karo — poora rebuild nahi. Isse switch flicker-free rehta hai aur re-paint nahi hota.
@@ -22097,13 +22325,49 @@ function _sbInjectCSS(){
   ].join('');
   document.head.appendChild(s);
 }
+// Keep a failed preference save visible. Retry only on an explicit tap so a
+// delayed reconnect cannot undo a newer selection made on another device.
+function _sPersistSelection(bid, retry){
+  const session=_sessionEpoch, epoch=_sBatchEpoch;
+  const valid=()=>session===_sessionEpoch && epoch===_sBatchEpoch && _selBatch()===bid;
+  _sUnsavedBatch=0;
+  document.getElementById('s-batch-retry')?.remove();
+  _sSaveBatch=_sSaveBatch.then(async function(){
+    if(!valid()) return;
+    const saved=await api('/api/student/active-batch','POST',{batch_id:bid});
+    if(!valid()) return;
+    if(!saved || saved.active_batch_id!==bid) throw Error('Batch not saved');
+    _apiForget('/api/student/my-batches');
+    if(retry) toast('Batch saved for next login.');
+  }).catch(function(){
+    if(!valid()) return;
+    _sUnsavedBatch=bid;
+    const host=document.getElementById('student-app');
+    if(!host) return;
+    const retryButton=document.createElement('button');
+    retryButton.id='s-batch-retry'; retryButton.type='button';
+    retryButton.className='btn btn-primary btn-sm';
+    retryButton.style.cssText='position:fixed;bottom:calc(78px + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:95;max-width:90vw;white-space:normal';
+    retryButton.textContent='Batch save not confirmed. Tap to retry';
+    retryButton.onclick=()=>{ if(valid() && _sUnsavedBatch===bid) _sPersistSelection(bid,true); };
+    host.appendChild(retryButton);
+    toast('Batch selected for this tab. Check your connection and retry saving.',true);
+  });
+  return _sSaveBatch;
+}
 function _selBatchChange(bid){
   bid=parseInt(bid,10)||0;
-  if(bid && bid===_selBatch()){ _syncBatchBarActive(); return; }   // pehle se isi batch pe -> koi reload nahi (bekaar flicker se bacho)
+  if(bid && bid===_selBatch()){
+    _syncBatchBarActive();
+    if(_sUnsavedBatch===bid) return _sPersistSelection(bid,true);
+    return;
+  }
   var b=((window._sBatchList||[]).filter(function(x){return x.id===bid;})[0])||null;
-  try{ localStorage.setItem('sel_batch',String(bid)); if(b){ localStorage.setItem('sel_batch_mode',b.mode||'live'); localStorage.setItem('sel_batch_name',b.name||''); } }catch(e){}
-  // SERVER pe persist -> ye student jis bhi device pe khole, yahi batch default milega (same tests).
-  try{ api('/api/student/active-batch','POST',{batch_id:bid}).catch(function(){}); }catch(e){}
+  if(!b) return;
+  _studentBatchId=bid;
+  const epoch=++_sBatchEpoch, session=_sessionEpoch;
+  const valid=()=>epoch===_sBatchEpoch && session===_sessionEpoch;
+  _sPersistSelection(bid,false);
   if(b){ window._sBatch=b.name||window._sBatch; window._sBatchMode=(b.mode||'live'); }
   try{ applyBatchMode(); }catch(e){}
   _syncBatchBarActive();             // INSTANT feedback — selected pill turant flip, bar hilti nahi
@@ -22116,15 +22380,30 @@ function _selBatchChange(bid){
   // non-batch data (profile etc.) cached hi rehta hai to switch fir bhi fast rehta hai.
   try{ _apiForget('batch='); }catch(e){}
   // Sirf current page silently reload — poore app ka jerky fade nahi.
-  try{ if(typeof _curLoader==='function'){ _curLoader(); } else if(typeof loadSDashboard==='function'){ loadSDashboard(); } }catch(e){}
-  setTimeout(function(){ _batchWelcomePopup(); }, 400);
+  const current=document.querySelector('#student-app .page.active');
+  if(current && ((current.id==='s-page-dpp' && sMode()!=='live') || (current.id==='s-page-materials' && sMode()==='syc'))) sPage('dashboard',null);
+  else if(typeof _curLoader==='function') _curLoader();
+  else loadSDashboard();
+  _checkBatchExpiry();
+  setTimeout(function(){ if(valid()) _batchWelcomePopup(); }, 400);
 }
 // Batch badalte hi saare student section pages ka purana (dusre batch ka) rendered content
 // invalidate karo — kept flag hatao + content blank karo — taaki agli baar navigate karne pe
 // stale jhalak na dikhe, seedha naye batch ka data aaye.
 function _sResetBatchPages(){
+  window._sGen=0;
+  window._sDppOpenPid=0; window._sDppOpenSub=''; window._sTestSub=null;
+  window._sDppPacks=[]; window._sDppGroups=[]; window._sExams=[]; window._sMats=[];
+  _sttActiveSub=''; _sttEntries=[];
+  window._sHomeDataAt=0; window._sTodayPlan=[]; window._sNewAll=[]; window._sSearchMats=null;
+  window._sTileBadges={}; window._sMatNew=new Set();
+  ['s-continue','s-stats','s-tt','s-new'].forEach(function(id){
+    const node=document.getElementById(id); if(node) node.innerHTML='';
+  });
   try{
-    document.querySelectorAll('#student-app .page [id$="-content"]').forEach(function(c){
+    ['dashboard','mybatches','timetable','materials','dpp','tests','progress'].forEach(function(page){
+      if(window._pgLoadedAt) delete window._pgLoadedAt['student|'+page];
+      const c=document.getElementById('s-'+page+'-content'); if(!c) return;
       try{ delete c.dataset.kept; }catch(_){ try{ c.dataset.kept=''; }catch(__){} }
       try{ c.__h=''; }catch(_){}
       c.innerHTML='';
@@ -22132,17 +22411,15 @@ function _sResetBatchPages(){
   }catch(e){}
 }
 function _restoreSelBatch(){
-  try{
-    if(!_selBatch()) return;   // no batch selected -> use profile default
-    var sm=localStorage.getItem('sel_batch_mode'), sn=localStorage.getItem('sel_batch_name');
-    if(sm) window._sBatchMode=sm;
-    if(sn) window._sBatch=sn;
-  }catch(e){}
+  const cur=(window._sBatchList||[]).find(b=>b.id===_selBatch());
+  if(cur){ window._sBatchMode=cur.mode||'live'; window._sBatch=cur.name||window._sBatch; }
 }
 async function _batchWelcomePopup(){
+  const epoch=_sBatchEpoch, session=_sessionEpoch;
   try{
     if(document.getElementById('bw-ov')) return;
     var d=await api('/api/student/batch-welcome'+_bq());
+    if(epoch!==_sBatchEpoch || session!==_sessionEpoch || document.getElementById('bw-ov')) return;
     var b=d&&d.batch;
     if(!b || !b.id || (!b.banner && !b.message)) return;
     var key='bw_seen_'+b.id;
@@ -24305,20 +24582,39 @@ let _stuBlocked=false;   // Blocked Users section: true = sirf deactivated stude
 let _stuSess=''; let _stuMed=''; let _stuBatch='';   // master filters: Exam Session + Medium + Batch
 let _aStuPageRows=[]; let _aStuTotal=0;
 let _aStuFC={total:0,batches:[],classes:[],sessions:[],subjects:[]};
-async function loadAStudents(){
+let _stuListSeq=0, _stuCountsSeq=0, _stuOpenSeq=0, _stuBlockSeq=0;
+async function loadAStudents(){ return _stuLoadPage(false); }
+async function aStuRefreshNow(btn){
+  if(btn && btn.disabled) return;
+  if(btn){ btn.disabled=true; btn.textContent='Refreshing…'; }
+  // Re-read all four independent resources after an edit in another browser.
+  for(const path of ['students-paged','student-filter-counts','portal-overview','students/blocked-count']){
+    _apiForget('/api/admin/'+path);
+  }
+  try{ await _stuLoadPage(true); }
+  finally{ if(btn && btn.isConnected){ btn.disabled=false; btn.textContent='Refresh'; } }
+}
+async function _stuLoadPage(keepFilters){
   const el=document.getElementById('a-students-content');
+  const open=++_stuOpenSeq, token=_sessionEpoch;
   try{
-    _stuFilter='';_stuSearch='';_stuPage=1;_stuSess='';_stuMed='';_stuBatch='';_stuClass='';_stuSrcFilter='';_stuBlocked=false;
+    clearTimeout(window._stuSearchT);
+    if(!keepFilters){
+      _stuFilter='';_stuSearch='';_stuPage=1;_stuSess='';_stuMed='';_stuBatch='';_stuClass='';_stuSrcFilter='';_stuBlocked=false;
+    }
     if(el && !(_aStuPageRows&&_aStuPageRows.length)) el.innerHTML='<div style="padding:40px;text-align:center"><div class="spinner"></div></div>';
-    // FAST: counts+list PARALLEL. portal-overview ek EXTERNAL (MVS Portal) call hai jo slow
-    // ho sakti hai — usko block mat karo, background me laao aur aane par re-render kar do.
+    // Register synchronously. A slow response must never replace another page's refresh handler.
+    _curLoader=aStuRefreshNow;
     await _stuRefreshAll();
-    api('/api/admin/portal-overview').then(function(ov){ window._aPortalOv=ov; try{ aRenderStudents(); }catch(e){} }).catch(function(){});
+    if(open!==_stuOpenSeq || token!==_sessionEpoch) return;
+    api('/api/admin/portal-overview').then(function(ov){
+      if(open!==_stuOpenSeq || token!==_sessionEpoch) return;
+      window._aPortalOv=ov;
+      const slot=document.getElementById('a-stu-sources');
+      if(slot) slot.innerHTML=_stuSourceChips();
+    }).catch(function(){});
     _stuLoadBlockedCount();
-    // v170: fresh open par hi filters reset hote hain (upar). Background SWR refresh ab
-    // filters/search ko WIPE na kare — sirf current filters ke saath list dobara laaye.
-    _curLoader=function(){ try{ _stuReloadCounts(); }catch(e){} _stuReload(); };
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(open===_stuOpenSeq && token===_sessionEpoch) el.innerHTML=errHtml(e); }
 }
 function _stuQP(){
   return 'q='+encodeURIComponent(_stuSearch||'')+'&source='+encodeURIComponent(_stuSrcFilter||'')
@@ -24329,22 +24625,46 @@ function _stuQP(){
     +'&page='+_stuPage+'&page_size='+_stuSize;
 }
 async function _stuReload(skipRender){
-  window._stuLastErr='';
-  try{ const d=await api('/api/admin/students-paged?'+_stuQP()); _aStuPageRows=d.students||[]; _aStuTotal=d.total||0; }
-  catch(e){ _aStuPageRows=[]; _aStuTotal=0; window._stuLastErr=(e&&e.message)||String(e); try{ console.error('students-paged error:',e); }catch(_){} }
-  _aStu=_aStuPageRows;  // current page — openStudentProfile jaise purane references isi par kaam karein
+  const seq=++_stuListSeq, token=_sessionEpoch, query=_stuQP();
+  const current=()=>seq===_stuListSeq && token===_sessionEpoch && query===_stuQP();
+  try{
+    const d=await api('/api/admin/students-paged?'+query);
+    if(!current()) return false;
+    window._stuLastErr='';
+    _aStuPageRows=d.students||[]; _aStuTotal=d.total||0;
+    const last=Math.max(1,Math.ceil(_aStuTotal/_stuSize));
+    if(_stuPage>last && !_aStuPageRows.length){
+      _stuPage=last;
+      // This call has its own sequence. The parent refresh will skip its older render.
+      _apiForget('/api/admin/students-paged?'+_stuQP());
+      return _stuReload(false);
+    }
+  }catch(e){
+    if(!current()) return false;
+    _aStuPageRows=[]; _aStuTotal=0; window._stuLastErr=(e&&e.message)||String(e);
+  }
+  _aStu=_aStuPageRows;
   if(!skipRender) aRenderStudents();
+  return true;
 }
-// Counts + list ko PARALLEL chalao (pehle sequential await the -> double wait). Dono aane ke
-// baad ek hi baar render -> 1 click pe sab turant, koi stale flicker nahi.
-function _stuRefreshAll(){
-  return Promise.all([_stuReloadCounts(), _stuReload(true)]).then(function(){ try{ aRenderStudents(); }catch(e){} });
+async function _stuRefreshAll(){
+  const token=_sessionEpoch, query=_stuQP();
+  const jobs=[_stuReloadCounts(),_stuReload(true)];
+  const listSeq=_stuListSeq;
+  const [counts,list]=await Promise.all(jobs);
+  // A search can start while counts are pending. Never repaint stale rows.
+  if(token===_sessionEpoch && listSeq===_stuListSeq && query===_stuQP() && counts && list) aRenderStudents();
 }
 async function _stuReloadCounts(){
-  try{ _aStuFC=await api('/api/admin/student-filter-counts?source='+encodeURIComponent(_stuSrcFilter||'')
+  const seq=++_stuCountsSeq, token=_sessionEpoch;
+  let data;
+  try{ data=await api('/api/admin/student-filter-counts?source='+encodeURIComponent(_stuSrcFilter||'')
       +'&session='+encodeURIComponent(_stuSess||'')+'&medium='+encodeURIComponent(_stuMed||'')
-      +'&cls='+encodeURIComponent(_stuClass||'')); }
-  catch(e){ _aStuFC={total:0,batches:[],classes:[],sessions:[],subjects:[]}; }
+      +'&cls='+encodeURIComponent(_stuClass||'')+'&blocked='+(_stuBlocked?'1':'0')); }
+  catch(e){ data={total:0,batches:[],classes:[],sessions:[],subjects:[]}; }
+  if(seq!==_stuCountsSeq || token!==_sessionEpoch) return false;
+  _aStuFC=data;
+  return true;
 }
 function _aStuCounts(){
   // Session + Medium filter lagakar per-subject counts — "April 2027 me Physics kitne?"
@@ -25017,8 +25337,8 @@ function pickedSubjects(wrapId){
   return [...document.querySelectorAll('#'+wrapId+' input[type=checkbox]:checked')].map(x=>x.value);
 }
 let _stuSrcFilter='';
-function aStuSrcFilter(src){ _stuSrcFilter=src; _stuPage=1; _stuReloadCounts().then(_stuReload); }
-function aStuClass(c){ _stuClass=c; _stuFilter=''; _stuPage=1; _stuRefreshAll(); }
+function aStuSrcFilter(src){ _stuSrcFilter=src; _stuPage=1; _stuRefreshAll(); }
+function aStuClass(c){ _stuClass=c; _stuBatch=''; _stuFilter=''; _stuPage=1; _stuRefreshAll(); }
 // Subject filter class-aware hai: value "English||10" — same-name subjects
 // (Class 10 English vs Class 12 English) kabhi merge nahi honge
 function _stuFParts(){ const v=_stuFilter||''; const i=v.lastIndexOf('||'); if(i<0) return {sub:v,cls:''}; return {sub:v.slice(0,i),cls:v.slice(i+2)}; }
@@ -25047,7 +25367,19 @@ function _stuFiltered(){
   if(_stuSearch){ const q=_stuSearch.toLowerCase(); list=list.filter(s=>(s.name||'').toLowerCase().includes(q)||(s.phone||'').includes(q)||(s.user_id||'').toLowerCase().includes(q)||(s.email||'').toLowerCase().includes(q)); }
   return list;
 }
+function _stuSourceChips(){
+  const ov=window._aPortalOv;
+  const segB=(id,label,n)=>`<button class="seg-b ${_stuSrcFilter===id?'active':''}" onclick="aStuSrcFilter('${id}')">${label}<span class="seg-n">${n}</span></button>`;
+  const srcChips=ov?`<div style="display:flex;gap:12px;flex-wrap:wrap;margin:0 4px 16px;align-items:center">
+      <div class="seg">${segB('','All Students',ov.total)}${segB('mvs_portal','MVS Portal',ov.mvs_portal)}${segB('mvs_app','MVS App',ov.mvs_app)}</div>
+      <button class="pp-btn" onclick="openPortalPending()">${ic('bell')} Portal Pending<span class="pp-n">${ov.portal_reachable?ov.pending_count:'?'}</span></button>
+      ${ov.last_upload?`<span title="When you last uploaded a student sheet" style="display:inline-flex;align-items:center;gap:6px;font-size:.78rem;font-weight:600;color:#8a5a12;background:rgba(201,150,46,.14);border:1px solid rgba(201,150,46,.3);border-radius:999px;padding:6px 14px">${ic('calendar')} Last sheet upload: <b style="color:#6b4410">${esc(ov.last_upload)}</b></span>`:''}
+    </div>`:'';
+  return srcChips;
+}
 function aRenderStudents(){
+  const search=document.getElementById('a-stu-q');
+  const caret=search && document.activeElement===search ? [search.selectionStart,search.selectionEnd] : null;
   const el=document.getElementById('a-students-content');
   // ---- MASTER FILTER counts server se aate hain (_aStuFC) — 1 lakh par bhi turant ----
   const subsAll=_aStuFC.subjects||[];
@@ -25074,7 +25406,7 @@ function aRenderStudents(){
       <div class="fbar-l">${ic('book')}<span>Subject</span></div>
       ${subjSelect}
       <div class="fbar-res"><b>${selCount||0}</b> ${_stuFilter?esc(_fp.sub):'students'}</div>
-      ${(_stuFilter||_stuClass||_stuSess||_stuMed||_stuBatch)?`<button class="fchip fchip-clear" onclick="aStuSess('');aStuMed('');aStuBatch('');aStuClass('');aStuSetFilter('')">${ic('trash')} Clear</button>`:''}
+      ${(_stuFilter||_stuClass||_stuSess||_stuMed||_stuBatch)?`<button class="fchip fchip-clear" onclick="aStuClearFilters()">${ic('trash')} Clear</button>`:''}
     </div>`]
   const totalPages=Math.max(1,Math.ceil(_aStuTotal/_stuSize));
   const start=(_stuPage-1)*_stuSize;
@@ -25082,15 +25414,8 @@ function aRenderStudents(){
   const rows=page.length?page.map(s=>{
     const subs=(s.subjects||[]).slice(0,4).map(x=>`<span class="chip">${esc(x)}</span>`).join('');
     return `<div class="stu-row" onclick="openStudentProfile(${s.profile_id})"><div class="stu-photo" id="sphoto-${s.profile_id}" onclick="event.stopPropagation();viewPhoto('sphoto-${s.profile_id}','${esc((s.name||'').replace(/'/g,''))}',0)">${esc(initials(s.name||'S'))}</div><div class="stu-info"><div class="stu-name">${esc(s.name)}</div><div class="stu-meta">${esc(s.user_id)} · ${esc(s.phone||'no phone')} · ${esc(s.batch_label||s.batch||'no batch')} · <span class="xm-chip" style="font-size:.6rem;padding:2px 7px;${s.source==='mvs_portal'?'background:rgba(201,150,46,.16);color:#b07f1e':''}">${s.source==='mvs_portal'?'MVS PORTAL':'MVS APP'}</span>${s.blocked?` · <span class="xm-chip" style="font-size:.6rem;padding:2px 7px;background:rgba(220,38,38,.14);color:#c1443a;font-weight:800">${ic('shield')} BLOCKED</span>`:''}</div><div class="slist-chips" style="margin-top:4px">${subs}</div></div><div class="stu-act" onclick="event.stopPropagation()"><button class="btn btn-ghost btn-sm" onclick='openEditStudent(${s.profile_id},${JSON.stringify({name:s.name,phone:s.phone,email:s.email,batch_name:s.batch_name,class_level:s.class_level,medium:s.medium||'',subjects:s.subjects||[],exam_session:s.exam_session||'',nios_ref:s.nios_ref||''}).replace(/'/g,"&#39;")})'>${ic('edit')}</button><button class="btn btn-danger btn-sm" onclick="deleteStudent(${s.profile_id},'${esc((s.name||'').replace(/'/g,''))}')">${ic('trash')}</button></div></div>`;
-  }).join(''):`<div class="empty-state"><p>${_stuBlocked?(_stuSearch?'No blocked student matches your search.':'No deactivated students — everyone can log in. 🎉'):'No students match this view.'}</p>${window._stuLastErr?`<p style="color:#c1443a;font-size:.82rem;margin-top:8px">⚠ ${esc(window._stuLastErr)}</p>`:''}</div>`;
-  const ov=window._aPortalOv;
-  const segB=(id,label,n)=>`<button class="seg-b ${_stuSrcFilter===id?'active':''}" onclick="aStuSrcFilter('${id}')">${label}<span class="seg-n">${n}</span></button>`;
-  const srcChips=ov?`<div style="display:flex;gap:12px;flex-wrap:wrap;margin:0 4px 16px;align-items:center">
-      <div class="seg">${segB('','All Students',ov.total)}${segB('mvs_portal','MVS Portal',ov.mvs_portal)}${segB('mvs_app','MVS App',ov.mvs_app)}</div>
-      <button class="pp-btn" onclick="openPortalPending()">${ic('bell')} Portal Pending<span class="pp-n">${ov.portal_reachable?ov.pending_count:'?'}</span></button>
-      ${ov.last_upload?`<span title="When you last uploaded a student sheet" style="display:inline-flex;align-items:center;gap:6px;font-size:.78rem;font-weight:600;color:#8a5a12;background:rgba(201,150,46,.14);border:1px solid rgba(201,150,46,.3);border-radius:999px;padding:6px 14px">${ic('calendar')} Last sheet upload: <b style="color:#6b4410">${esc(ov.last_upload)}</b></span>`:''}
-    </div>`:'';
-  el.innerHTML=`<div class="card-header" style="padding:0 4px 12px;border:none"><h3 style="font-size:1.3rem">Students</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-success btn-sm" onclick="openBulkPhone()">${ic('users')} Add by Phone</button><button class="btn btn-ghost btn-sm" onclick="openExcelUpload()">${ic('upload')} Excel Upload</button><button class="btn btn-success btn-sm" onclick="openFormUpload()">${ic('upload')} Form Upload</button><button class="btn btn-primary btn-sm" onclick="openAddStudent()">${ic('user')} Add Student</button><button class="btn btn-success btn-sm" onclick="openWhatsApp()">${ic('megaphone')} WhatsApp</button><button class="btn btn-ghost btn-sm" onclick="openPortalSync()">${ic('refresh')} Sync Portal</button><button class="btn btn-ghost btn-sm" onclick="openMediumFix()">${ic('book')} Fix Medium</button><button class="btn btn-ghost btn-sm" onclick="openSessionFix()">${ic('calendar')} Fix Session</button><button class="btn btn-ghost btn-sm" onclick="openBatchAlign()">${ic('shield')} Fix Batch ↔ Session</button><button class="btn btn-ghost btn-sm" onclick="openSsoCheck()">${ic('shield')} Portal Check</button><button class="btn btn-sm" onclick="aStuToggleBlocked()" style="${_stuBlocked?'background:linear-gradient(135deg,#dc2626,#b91c1c);color:#fff;border-color:transparent':'color:#c1443a;border:1px solid rgba(220,38,38,.4);background:#fff'}">${ic('shield')} Blocked Users${window._blkCount?` (${window._blkCount})`:''}</button><button class="btn btn-danger btn-sm" onclick="openDeleteAllStudents()">${ic('trash')} Delete All</button></div></div>${_stuBlocked?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 4px 16px;background:rgba(220,38,38,.07);border:1px solid rgba(220,38,38,.25);border-radius:12px;padding:11px 15px"><span style="color:#c1443a;display:inline-flex;align-items:center;gap:7px;font-weight:800;font-size:.9rem">${ic('shield')} Blocked Users</span><span style="color:#8a5a52;font-size:.84rem">These students are deactivated and cannot log in until you activate them. Use the search box to find any student by name, phone, ID or email.</span><button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="aStuToggleBlocked()">← Back to all students</button></div>`:srcChips}
+  }).join(''):`<div class="empty-state"><p>${window._stuLastErr?'Could not load students.':_stuBlocked?(_stuSearch?'No blocked student matches your search.':'No deactivated students — everyone can log in. 🎉'):'No students match this view.'}</p>${window._stuLastErr?`<p style="color:#c1443a;font-size:.82rem;margin-top:8px">⚠ ${esc(window._stuLastErr)}</p>`:''}</div>`;
+  el.innerHTML=`<div class="card-header" style="padding:0 4px 12px;border:none"><h3 style="font-size:1.3rem">Students</h3><div style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" id="a-stu-refresh" class="btn btn-ghost btn-sm" onclick="aStuRefreshNow(this)">${ic('refresh')} Refresh</button><button class="btn btn-success btn-sm" onclick="openBulkPhone()">${ic('users')} Add by Phone</button><button class="btn btn-ghost btn-sm" onclick="openExcelUpload()">${ic('upload')} Excel Upload</button><button class="btn btn-success btn-sm" onclick="openFormUpload()">${ic('upload')} Form Upload</button><button class="btn btn-primary btn-sm" onclick="openAddStudent()">${ic('user')} Add Student</button><button class="btn btn-success btn-sm" onclick="openWhatsApp()">${ic('megaphone')} WhatsApp</button><button class="btn btn-ghost btn-sm" onclick="openPortalSync()">${ic('refresh')} Sync Portal</button><button class="btn btn-ghost btn-sm" onclick="openMediumFix()">${ic('book')} Fix Medium</button><button class="btn btn-ghost btn-sm" onclick="openSessionFix()">${ic('calendar')} Fix Session</button><button class="btn btn-ghost btn-sm" onclick="openBatchAlign()">${ic('shield')} Fix Batch ↔ Session</button><button class="btn btn-ghost btn-sm" onclick="openSsoCheck()">${ic('shield')} Portal Check</button><button class="btn btn-sm" onclick="aStuToggleBlocked()" style="${_stuBlocked?'background:linear-gradient(135deg,#dc2626,#b91c1c);color:#fff;border-color:transparent':'color:#c1443a;border:1px solid rgba(220,38,38,.4);background:#fff'}">${ic('shield')} Blocked Users<span id="a-stu-block-count">${window._blkCount?` (${window._blkCount})`:''}</span></button><button class="btn btn-danger btn-sm" onclick="openDeleteAllStudents()">${ic('trash')} Delete All</button></div></div>${_stuBlocked?`<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:0 4px 16px;background:rgba(220,38,38,.07);border:1px solid rgba(220,38,38,.25);border-radius:12px;padding:11px 15px"><span style="color:#c1443a;display:inline-flex;align-items:center;gap:7px;font-weight:800;font-size:.9rem">${ic('shield')} Blocked Users</span><span style="color:#8a5a52;font-size:.84rem">These students are deactivated and cannot log in until you activate them. Use the search box to find any student by name, phone, ID or email.</span><button class="btn btn-ghost btn-sm" style="margin-left:auto" onclick="aStuToggleBlocked()">← Back to all students</button></div>`:`<div id="a-stu-sources">${_stuSourceChips()}</div>`}
     ${cards.join('')}
     <div class="card"><div class="card-body">
       <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px"><input id="a-stu-q" class="form-control" style="flex:1;min-width:180px" placeholder="Search name, phone, ID, email..." value="${esc(_stuSearch)}" oninput="aStuSearch(this.value,this)"><select class="form-control" style="width:auto" onchange="aStuSize(this.value)">${[10,25,50,100].map(n=>`<option value="${n}"${_stuSize===n?' selected':''}>${n} / page</option>`).join('')}</select></div>
@@ -25098,7 +25423,15 @@ function aRenderStudents(){
       ${rows}
       <div class="pager"><div class="pager-info">Showing ${_aStuTotal?start+1:0}–${Math.min(start+_stuSize,_aStuTotal)} of ${_aStuTotal}</div><div style="display:flex;gap:8px;align-items:center"><button class="btn btn-ghost btn-sm" ${_stuPage<=1?'disabled':''} onclick="aStuPage(${_stuPage-1})">Prev</button><span class="pager-info">Page ${_stuPage} / ${totalPages}</span><button class="btn btn-ghost btn-sm" ${_stuPage>=totalPages?'disabled':''} onclick="aStuPage(${_stuPage+1})">Next</button></div></div>
     </div></div>`;
+  if(caret){
+    const field=document.getElementById('a-stu-q');
+    if(field){ field.focus({preventScroll:true}); field.setSelectionRange(...caret); }
+  }
   page.forEach(s=>{ if(s.has_photo) loadImgInto('sphoto-'+s.profile_id,'/api/admin/student/'+s.profile_id+'/photo'); });
+}
+function aStuClearFilters(){
+  _stuSess=''; _stuMed=''; _stuBatch=''; _stuClass=''; _stuFilter=''; _stuPage=1;
+  return _stuRefreshAll();
 }
 function aStuSetFilter(sub){ _stuFilter=sub; _stuPage=1; _stuReload(); }
 // Blocked Users section toggle — sirf deactivated students dikhao (universal search wahi search box).
@@ -25106,17 +25439,20 @@ function aStuToggleBlocked(){
   _stuBlocked=!_stuBlocked; _stuPage=1; _stuSearch='';
   // blocked view me baaki filters confusing honge -> clear
   _stuFilter='';_stuSess='';_stuMed='';_stuBatch='';_stuClass='';_stuSrcFilter='';
-  _stuReload();
+  _stuRefreshAll();
 }
 function _stuLoadBlockedCount(){
+  const seq=++_stuBlockSeq, token=_sessionEpoch;
   try{
     api('/api/admin/students/blocked-count').then(function(r){
+      if(seq!==_stuBlockSeq || token!==_sessionEpoch) return;
       window._blkCount=(r&&r.count)||0;
-      try{ if(document.getElementById('a-students-content')) aRenderStudents(); }catch(e){}
+      const cnt=document.getElementById('a-stu-block-count');
+      if(cnt) cnt.textContent=window._blkCount?' ('+window._blkCount+')':'';
     }).catch(function(){});
   }catch(e){}
 }
-function aStuSess(v){ _stuSess=v; _stuPage=1; _stuRefreshAll(); }
+function aStuSess(v){ _stuSess=v; _stuBatch=''; _stuFilter=''; _stuPage=1; _stuRefreshAll(); }
 function aStuMed(v){ _stuMed=v; _stuPage=1; _stuRefreshAll(); }
 function aStuBatch(v){ _stuBatch=v; _stuPage=1; _stuReload(); }
 // ---- Fix Batch <-> Session: student ka batch uske exam session se align karo ----
@@ -25172,13 +25508,9 @@ window._doBatchAlign=function(n){
 function aStuSearch(q,inp){
   _stuSearch=q; _stuPage=1;
   clearTimeout(window._stuSearchT);
-  // v170: reload re-renders the search box, so restore focus + caret AFTER it completes.
-  window._stuSearchT=setTimeout(function(){
-    Promise.resolve(_stuReload()).then(function(){
-      var b=document.getElementById('a-stu-q');
-      if(b){ b.focus(); if(b.value.length){ try{ b.setSelectionRange(b.value.length,b.value.length); }catch(e){} } }
-    });
-  },350);
+  const token=_sessionEpoch;
+  // Only restore focus if the user is still in the field when the list is replaced.
+  window._stuSearchT=setTimeout(function(){ if(token===_sessionEpoch) _stuReload(); },250);
 }
 function aStuSize(n){ _stuSize=parseInt(n); _stuPage=1; _stuReload(); }
 function aStuPage(p){ _stuPage=p; _stuReload(); }
@@ -26708,17 +27040,24 @@ async function openStudent(){
   // user ne jo khola ho use band na karein)
   [150,500].forEach(function(d){ setTimeout(function(){ try{ document.querySelectorAll(".app .sidebar-nav").forEach(function(nav){ if(typeof _accGroupClose==="function") _accGroupClose(nav,true); }); }catch(e){} }, d); });
   [1100,2000].forEach(function(d){ setTimeout(function(){ try{ document.querySelectorAll(".app .sidebar-nav").forEach(function(nav){ if(typeof _accGroupClose==="function") _accGroupClose(nav,false); }); }catch(e){} }, d); });
-  // batch mode sabse pehle — taaki sidebar/pages sahi dikhein
-  api('/api/student/profile').then(p=>{
-    window._sBatch=p.batch_name||p.batch||''; _restoreSelBatch();
-    window._sClass=p.class_level||'12';
-    window._sSubjects=p.subjects||[];
-    applyBatchMode();
-  }).catch(()=>{});
+  // Resolve the current account's selection before rendering a restored section.
+  const session=_sessionEpoch, epoch=++_sBatchEpoch;
+  _studentBatchId=0; _sUnsavedBatch=0; _sSaveBatch=Promise.resolve();
+  document.getElementById('s-batch-retry')?.remove();
+  window._sBatchList=null; window._sBatchMode=''; window._sBatch='';
+  window._sTeachMap=null; window._sHomeOK=false; window._sPrefetchedAt=0;
+  _sResetBatchPages();
   // Profile complete? MVS App students ko naya setup (password ke saath) zaroori.
   // MVS PORTAL students bilkul pehle jaisa — auto-fetch, no setup, no password (koi change nahi).
   try{
- const p=await api('/api/student/profile');
+ const [p,batches]=await Promise.all([api('/api/student/profile'),api('/api/student/my-batches?compact=true').catch(()=>null)]);
+ if(session!==_sessionEpoch || epoch!==_sBatchEpoch) return;
+ window._sessionHasPhoto=p.has_photo;
+ window._sBatch=p.batch_name||p.batch||'';
+ window._sClass=p.class_level||'12';
+ window._sSubjects=p.subjects||[];
+ if(batches) _sUseBatches(batches);
+ applyBatchMode();
  var _isPortal=(p.source==='mvs_portal');
  if(_isPortal){
    // portal students: sirf agar profile hi truly incomplete ho tabhi (aksar nahi hota)
@@ -26731,6 +27070,7 @@ async function openStudent(){
    }
  }
   }catch(e){ /* if profile fails, continue to app */ }
+  if(session!==_sessionEpoch || epoch!==_sBatchEpoch) return;
   enterStudentApp();
 }
 function selectBatch(name){
@@ -26755,7 +27095,7 @@ function enterStudentApp(){
   try{ _applyPushDeepLink('student'); }catch(e){}   // notification tap -> SAHI section
   document.getElementById('s-name').textContent=NAME;
   document.getElementById('s-avatar').textContent=initials(NAME);
-  loadTopAvatar('student');
+  loadTopAvatar('student',window._sessionHasPhoto);
   document.querySelectorAll('#student-app .nav-item').forEach(n=>n.classList.remove('active'));
   document.querySelector('#student-app .nav-item').classList.add('active');
   try{ initStudentSupport(); }catch(e){}
@@ -26763,7 +27103,7 @@ function enterStudentApp(){
   try{ initStudentHomework(); }catch(e){}
   try{ initStudentCommunity(); }catch(e){}
   try{ initStudentCalendar(); }catch(e){}
-  sPage('dashboard',null);
+  _enterSection('student');
   notifPopupOnOpen('student');
   try{ communityPopupOnOpen(); }catch(e){}
   loadStudentLiveBanner();
@@ -26790,13 +27130,14 @@ function _sHandleDeepLink(){
     }, 350); }
   }, 400);
 }
-// Sab main pages ko background mein pehle se load kar do — pehli click par bhi
-// spinner nahi dikhega, sab kuch instant khulega (silent refresh hota rahega).
-let _preloaded=false;
+// Warm GETs only. Rendering hidden pages used to clear the exam mode and
+// silently mark doubt replies as seen before their first real visit.
 function startStudentPreload(){
-  if(_preloaded) return; _preloaded=true;
-  const jobs=[loadSTimetable,()=>{ if(sMode()!=='syc') loadSMaterials(); },loadSQBank,loadSTeachers,()=>{ if(sMode()==='live'&&!window._sDppOpenPid) loadSDpp(); },loadSTests,loadSDoubts,loadSProgress,loadSProfile];
-  jobs.forEach((fn,i)=>{ setTimeout(()=>{ try{ fn(); }catch(e){} }, 1200+i*450); });
+  const session=_sessionEpoch, epoch=_sBatchEpoch;
+  setTimeout(()=>{
+    if(session!==_sessionEpoch || epoch!==_sBatchEpoch || !TOKEN || document.hidden || window._examPlayerOpen) return;
+    api('/api/student/exams'+_bq()).catch(()=>{});
+  }, 1600);
 }
 async function loadStudentLiveBanner(){
   try{ if(sMode()==='live'){ const ents=await api('/api/student/timetable-plan'+_bq()); startLiveCountdown(ents); } }catch(e){}
@@ -27176,9 +27517,11 @@ function applyBatchMode(){
   });
 }
 function sPage(page,el){
-  navPush('student-app',page);
   if(page==='materials'&&sMode()==='syc'){ toast('Your batch uses Study Material only.'); page='qbank'; el=null; }
   if(page==='dpp'&&sMode()!=='live'){ toast('DPPs are not part of recorded batches.'); page='dashboard'; el=null; }
+  if(!document.getElementById('s-page-'+page)){ page='dashboard'; el=null; }
+  if(!el) el=document.querySelector("#student-app .nav-item[onclick*=\"sPage('"+page+"'\"]");
+  navPush('student-app',page);
   document.querySelectorAll('#student-app .page').forEach(p=>p.classList.remove('active'));
   document.getElementById('s-page-'+page).classList.add('active');
   if(el){ document.querySelectorAll('#student-app .nav-item').forEach(n=>n.classList.remove('active')); el.classList.add('active'); }
@@ -27188,6 +27531,7 @@ function sPage(page,el){
   stopCountdown();
   _curLoader=function(){ _sLoadPage(page); };
   if(!_pgSkipLoad('student',page)) _sLoadPage(page);   // recently-loaded -> instant, no reload
+  return page;
 }
 function _sLoadPage(page){
   if(page==='dashboard') loadSDashboard();
@@ -27782,40 +28126,43 @@ async function loadSDashboard(){
   // home/dashboard par hi IDLE me warm karo -> click karte hi khulein (app + portal dono).
   try{ if(window._sPrefetchSections) window._sPrefetchSections(); }catch(e){}
   const el=document.getElementById('s-dashboard-content');
+  const valid=_sRenderGuard(el);
   try{
-    let w={},prof={};
-    try{ w=await api('/api/student/workspace'+_bq()); }catch(e){ w={}; }
-    try{ prof=await api('/api/student/profile'); }catch(e){}
-    const batch=prof.batch_name||'';
+    // Bound the number of independent requests in each wave.
+    const q=_bq();
+    const get=(path,def=null)=>api(path).catch(()=>def);
+    const [w,prof,perf]=await Promise.all([get('/api/student/workspace'+q,{}),get('/api/student/profile',{}),get('/api/student/performance'+q)]);
+    if(!valid()) return;
+    const batch=window._sBatch||prof.batch_name||'';
     document.getElementById('s-batch').textContent=batch||'Student';
+    const [ov2,db2,bb2]=await Promise.all([get('/api/syllabus/overview'),get('/api/student/doubts'),get('/api/student/batch-board'+q)]);
+    if(!valid()) return;
+    const [mats0,_up]=await Promise.all([get('/api/student/materials-v2'+q),_sUpcomingExam()]);
+    if(!valid()) return;
 
     // ---- My Stats (clickable cards: syllabus / DPP / tests / doubts + batch rank chip)
     let _ms={syl:null,dpp:null,test:null,doubt:null,rank:null};
     try{
-      const perf=await api('/api/student/performance'+_bq());
       _ms.dpp={done:perf.dpp.done,total:perf.dpp.total,pend:Math.max(0,perf.dpp.total-perf.dpp.done)};
       _ms.test={done:perf.tests.done,total:perf.tests.total,miss:Math.max(0,perf.tests.total-perf.tests.done)};
     }catch(e){}
     try{
-      const ov2=await api('/api/syllabus/overview');
       let cw=0,tw=0;
       (ov2.subjects||[]).forEach(x=>{ if(x.calc){ const pm=x.calc.paper_marks||x.calc.total_pe_marks||0; tw+=pm; cw+=Math.min(pm,x.calc.covered_paper||0); } });
       if(tw>0) _ms.syl={pct:Math.round(cw/tw*100)};
     }catch(e){}
     try{
-      const db2=await api('/api/student/doubts');
+      if(!db2) throw Error('Doubts unavailable');
       const res=(db2||[]).filter(x=>x.status==='resolved').length;
       _ms.doubt={total:(db2||[]).length,res:res,pend:(db2||[]).length-res};
     }catch(e){}
     try{
-      const bb2=await api('/api/student/batch-board'+_bq());
       if(bb2&&bb2.me) _ms.rank={r:bb2.me.rank,t:bb2.total};
     }catch(e){}
     // v114: Classes Material ke naye uploads ka nav badge (cache-friendly)
-    try{ const mats0=await api('/api/student/materials-v2'+_bq()); window._sMatNew=_matNewIds('student',mats0); _matBadge('student'); }catch(e){}
+    if(mats0){ window._sMatNew=_matNewIds('student',mats0); _matBadge('student'); }
 
     // ---- Today's Priority (hidden when the upcoming-test banner already covers a test)
-    const _up=await _sUpcomingExam();
     const p=w.priority||{kind:'lecture',label:"Watch today's lecture",title:'Open the Manish Verma Classes App',action:'mvc'};
     const isLec=p.action==='mvc'||p.kind==='lecture';
     const _dupeTest=_up&&(p.kind==='test'||p.action==='tests');
@@ -27873,9 +28220,9 @@ async function loadSDashboard(){
     if(_ms.dpp&&(_ms.dpp.pend||0)>0) window._naS.push({label:_ms.dpp.pend+' DPP'+(_ms.dpp.pend>1?'s':'')+' pending',cta:'Solve',onclick:"navTo('student-app','dpp')"});
     if(_ms.doubt&&(_ms.doubt.pend||0)>0) window._naS.push({label:_ms.doubt.pend+' of your doubt'+(_ms.doubt.pend>1?'s':'')+' still open',cta:'View',onclick:"navTo('student-app','doubts')"});
     setTimeout(function(){ _mountWhatsNew('student'); }, 60);
-    setTimeout(function(){ _mountBatchSelector(); }, 50);
-    setTimeout(function(){ _checkBatchExpiry(); }, 500);
-    setTimeout(function(){ _batchWelcomePopup(); }, 400);
+    setTimeout(function(){ if(valid()) _mountBatchSelector(); }, 50);
+    setTimeout(function(){ if(valid()) _checkBatchExpiry(); }, 500);
+    setTimeout(function(){ if(valid()) _batchWelcomePopup(); }, 400);
     setIf(el,`${greetingCard(NAME)}<div id="s-event-banner"></div><div id="s-batch-sel"></div>${_nextActionHTML(window._naS,'You\u2019re all caught up on DPPs and tests.')}<div id="s-live-banner" style="display:none"></div>
       ${prio}
       ${_sAcalCta()}
@@ -27886,7 +28233,7 @@ async function loadSDashboard(){
     loadStudentLiveBanner();
     _renderTodayClassesStudent();
     _sSchedBanner(el,_up);
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 
 // Today's Classes on the student dashboard — subject, teacher (photo + name) and time slot.
@@ -28112,30 +28459,44 @@ async function _loadRecordedSubjects(){
 }
 async function loadSTimetable(){
   const el=document.getElementById('s-timetable-content');
+  const valid=_sRenderGuard(el);
   softSpin(el);
   try{
  // profile pehle — recorded batch ka timetable hota hi nahi
- try{ const p0=await api('/api/student/profile'); window._sBatch=p0.batch_name||p0.batch||window._sBatch||''; window._sClass=p0.class_level||window._sClass||'12'; window._sSubjects=p0.subjects||window._sSubjects||[]; _restoreSelBatch(); applyBatchMode(); }catch(e){}
+ try{ const p0=await api('/api/student/profile'); if(!valid()) return; window._sBatch=p0.batch_name||p0.batch||window._sBatch||''; window._sClass=p0.class_level||window._sClass||'12'; window._sSubjects=p0.subjects||window._sSubjects||[]; _restoreSelBatch(); applyBatchMode(); }catch(e){}
+ if(!valid()) return;
  if(sMode()!=='live'){ renderRecordedTimetable(el); return; }
- _sttEntries=await api('/api/student/timetable-plan'+_bq()+_gq());
+ const [entries,ts]=await Promise.all([api('/api/student/timetable-plan'+_bq()+_gq()),api('/api/student/my-teachers').catch(()=>[])]);
+ if(!valid()) return;
+ _sttEntries=entries;
  // scaffolding sirf pehli baar — revisit par sections apni jagah silently update hote hain (no blank flash)
  if(!document.getElementById('s-tline-wrap')) el.innerHTML=`<div id="s-oldnew-wrap"></div><div id="s-rec-wrap"></div><div id="s-verify-wrap"></div><div id="s-tline-wrap"></div>`;
  _sMountOldNew('s-oldnew-wrap', loadSTimetable);
  _loadRecordedSubjects();
  /* verify-lectures "Lectures to Complete" list hata di — isse timetable neeche chala jaata
     tha. Ab timetable seedha dikhta hai; lecture completion/XP Syllabus Tracker se hoti hai. */
- try{ const p=await api('/api/student/profile'); window._sBatch=p.batch_name||p.batch||'Lakshya'; window._sClass=p.class_level||'12'; }catch(e){ window._sBatch='Lakshya'; window._sClass='12'; }
  // build subject -> teacher photo map (progress marker)
  window._sttTeacherMap={};
- try{ const ts=await api('/api/student/my-teachers');
+ try{
    ts.forEach(t=>{ window._sttTeacherMap[t.subject]={name:t.name,url:null,has_photo:t.has_photo,tid:t.teacher_id}; });
-   await Promise.all(ts.filter(t=>t.has_photo).map(async t=>{
-     try{ const r=await fetch(API+`/api/student/teacher/${t.teacher_id}/photo`,{headers:{Authorization:'Bearer '+TOKEN}});
-       if(r.ok) window._sttTeacherMap[t.subject].url=URL.createObjectURL(await r.blob()); }catch(e){}
+   // Reuse photos and fetch a multi-subject teacher only once.
+   await Promise.all([...new Set(ts.filter(t=>t.has_photo).map(t=>t.teacher_id))].map(async tid=>{
+     try{
+       const url='/api/student/teacher/'+tid+'/photo';
+       if(!_imgBlobCache[url]){
+         const r=await fetch(API+url,{headers:{Authorization:'Bearer '+TOKEN}});
+         if(!r.ok) return;
+         const photo=await r.blob();
+         if(!valid()) return;
+         if(!_imgBlobCache[url]) _imgBlobCache[url]=URL.createObjectURL(photo);
+       }
+       ts.filter(t=>t.teacher_id===tid).forEach(t=>{ window._sttTeacherMap[t.subject].url=_imgBlobCache[url]; });
+     }catch(e){}
    }));
  }catch(e){}
+ if(!valid()) return;
  renderStudentTimetable(_sttEntries,'s-tline-wrap',{emptyMsg:'No timetable for your subjects yet.',onTab:'sSetSubj',subjectDrop:true,activeSubject:_sttActiveSub||'',tipTeacherMap:window._sttTeacherMap,batch:window._sBatch,classLevel:window._sClass});
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 function sSetSubj(s){ _sttActiveSub=decodeURIComponent(s||''); renderStudentTimetable(_sttEntries,'s-tline-wrap',{emptyMsg:'No timetable for your subjects yet.',onTab:'sSetSubj',subjectDrop:true,activeSubject:_sttActiveSub,tipTeacherMap:window._sttTeacherMap,batch:window._sBatch,classLevel:window._sClass}); }
 
@@ -28155,11 +28516,11 @@ async function loadSToday(){
 
 async function loadSMaterials(){
   const el=document.getElementById('s-materials-content');
+  const valid=_sRenderGuard(el);
   softSpin(el);
   try{
-    // DPP section ke packs bhi laao — table me part-wise / whole-chapter rows banenge
-    try{ const dd=await api('/api/student/dpp-packs'+_bq()); window._sMatDppPacks=dd.packs||[]; }catch(e){ window._sMatDppPacks=[]; }
     const mats=await api('/api/student/materials-v2'+_bq());
+    if(!valid()) return;
     window._sMats=mats;
     window._sMatNew=_matNewIds('student',mats); _matBadge('student');
     // DPP ab Class Material section se HATA diya gaya hai (student ko DPP sirf "DPP Submit" section me
@@ -28180,7 +28541,7 @@ async function loadSMaterials(){
     }).join('');
     const newN=((window._sMatNew&&window._sMatNew.size)||0);
     el.innerHTML=`<div class="sm-head" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><h2 style="margin-right:auto">Classes Material</h2>${newN?`<span class="mt-new-head">${newN} new upload${newN>1?'s':''} since your last visit <button class="mt-new-clear" onclick="_matAllRead('student')">Mark all read</button></span>`:''}</div><div class="sm-grid">${cards}</div>`;
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 function openSubjectMaterials(encSub){
   const sub=decodeURIComponent(encSub);
@@ -28297,10 +28658,14 @@ async function loadSDpp(){
 }
 async function _loadSDppReal(){
   const el=document.getElementById('s-dpp-content');
+  const valid=_sRenderGuard(el);
   softSpin(el);
   try{
+    const previous=api('/api/student/dpp-list'+_bq()+_gq()).catch(()=>[]);
     const d=await api('/api/student/dpp-packs'+_bq()+_gq());
+    if(!valid()) return;
     const packs=(d&&d.packs)||[];
+    if(!packs.some(pk=>pk.id===window._sDppOpenPid)) window._sDppOpenPid=0;
     window._sDppPacks=packs;
     let html=`<div class="card"><div class="card-header"><h3> DPP — Practice & Submit</h3><span class="chip-sub">${packs.length} DPP</span></div><div class="card-body">`;
     if(packs.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No DPP available yet. Your teacher will add one soon.</p></div>`;
@@ -28341,11 +28706,12 @@ async function _loadSDppReal(){
     html+=`</div></div>`;
     // legacy materials-based DPPs (old records) — read-only archive
     try{
-      const old=await api('/api/student/dpp-list'+_bq());
+      const old=await previous;
       if(old&&old.length) html+=`<div class="card"><div class="card-header"><h3> Previous DPPs (Archive)</h3></div><div class="card-body">`
         +old.map(d2=>`<div class="today-row"><div><div class="tr-sub"> ${esc(d2.subject)}</div><div class="tr-topic">${esc(d2.chapter||'')} — ${esc(d2.title||'DPP')}</div></div><div class="tmeta"><button class="btn btn-ghost btn-sm" onclick="downloadMaterial('student',${d2.id},'DPP.pdf')">${ic('download')} Download</button></div></div>`).join('')
         +`</div></div>`;
     }catch(_e){}
+    if(!valid()) return;
     el.innerHTML='<div id="s-dppoldnew-wrap"></div>'+html;
     _sMountOldNew('s-dppoldnew-wrap', loadSDpp);
     // teacher photos (avatar) — auth header ke saath fetch karke lagao
@@ -28356,7 +28722,7 @@ async function _loadSDppReal(){
       const t=document.getElementById('dpp-exp-'+window._sDppOpenPid);
       if(t) _fillSDppPanel(window._sDppOpenPid,t);
     }
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 function _imgSrc(b64){
   if(!b64) return '';
@@ -29256,12 +29622,17 @@ function _sSubjectOf(e){ return (e.subject||'General').trim()||'General'; }
 function sSubOpen(s){ window._sTestSub=decodeURIComponent(s); loadSTests(); }
 function sSubBack(){ window._sTestSub=null; loadSTests(); }
 async function loadSTests(){
+  if(window._examPlayerOpen && window._plSessionOn && !window._plSubmitting) _plSaveNow();
+  window._plSessionOn=false;
+  clearInterval(_plTimerI); clearTimeout(window._plSaveT);
   window._examPlayerOpen=false;
   _plTestMode(false);   // tests list pe wapas -> bottom nav dikhao
   const el=document.getElementById('s-tests-content');
+  const valid=_sRenderGuard(el);
   softSpin(el);
   try{
     const exams=await api('/api/student/exams'+_bq()+_gq());
+    if(!valid() || window._examPlayerOpen) return;
     window._sExams=exams;
     if(localStorage.getItem('mvs_sexam_seen')===null){
       var _bl=new Set(); (exams||[]).forEach(function(e){ if(e&&e.id!=null) _bl.add(e.id); }); _sexSeenSave(_bl);
@@ -29327,7 +29698,7 @@ async function loadSTests(){
       +body;
     spCdStart(); _txLoadLogos(el);
     if(newIds.length){ _sexMarkSeen(newIds); window._sexSeenSet=_sexSeenLoad(); }
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()&&!window._examPlayerOpen) el.innerHTML=errHtml(e); }
 }
 /* swap subject-initial tiles for the teacher's real photo (falls back to initials) */
 async function _txLoadLogos(root){
@@ -29349,7 +29720,7 @@ async function _txLoadLogos(root){
 }
 /* teacher tests card: apni photo tile pe (fallback = subject initials) */
 async function _ttCardLogo(el){
-  if(!el||window._ttSelfPhoto===false) return;
+  if(!el||window._ttSelfPhoto===false||window._sessionHasPhoto===false) return;
   try{
     if(!window._ttSelfPhoto){
       const r=await fetch(API+_selfPhoto('teacher'),{headers:{Authorization:'Bearer '+TOKEN}});
@@ -29768,15 +30139,19 @@ function _plDurLeft(ex){
 async function openExamPlayer(id){
   navPushView('player');
   const el=document.getElementById('s-tests-content'); softSpin(el);
+  const valid=_sRenderGuard(el);
+  window._plSessionOn=false; clearTimeout(window._plSaveT); clearInterval(_plTimerI);
   try{
-    const ex=await api('/api/student/exam/'+id);
-    ex.id=id;
+    _apiForget('/api/student/exam/'+id);
+    const ex=Object.assign({},await api('/api/student/exam/'+id));
+    if(!valid()) return;
+    ex.id=id; ex._valid=valid;
     window._curExam=ex; window._examFile=null; _plAns={}; _plRev={}; window._examPlayerOpen=true;
     if(ex.already_submitted){ openExamResult(id); return; }
     const _gsch0=spSchedOf(ex);
     if(!_gsch0&&ex.duration_min){ const _k='mvs_start_'+id,_st=+localStorage.getItem(_k)||0;
       if(_st&&_st+ex.duration_min*60000<=Date.now()) localStorage.removeItem(_k); }
-    const _gsch=spSchedOf(ex);
+    const _gsch=ex.reupload_allowed?null:spSchedOf(ex);
     if(_gsch&&_gsch.getTime()>Date.now()){ el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" title="Back" onclick="loadSTests()">${ic('back')}</button><div class="pl-title">${esc(ex.title||'Test')}</div></div><div class="card"><div class="card-body"><div class="ws-empty"><div class="big">${ic('clock')}</div><p><b>This test is scheduled</b></p><small>Start time: ${spSchedFmt(_gsch)} — a live countdown is running on the Tests page.</small></div></div></div>`; return; }
     const _gend=_gsch?(_gsch.getTime()+(ex.duration_min||60)*60000):null;
     if(_gend&&Date.now()>_gend){ _expiredView(el,ex,id); return; }
@@ -29785,16 +30160,34 @@ async function openExamPlayer(id){
     if(window._plSaveT){ clearTimeout(window._plSaveT); window._plSaveT=null; }
     try{
       const st=await api('/api/student/exam/'+id+'/start','POST',{});
+      if(!valid()) return;
+      if(!st) throw Error('Could not start this test. Please retry.');
       if(st&&st.already_submitted){ openExamResult(id); return; }
       if(st){
         window._plSessionOn=true;
+        ex._sessionKey=st.session_key;
+        ex._draftKey=st.session_key?'mvs_mcq_'+id+'_'+st.session_key:null;
+        if(st.duration_min) ex.duration_min=st.duration_min;
         if(st.seconds_left!=null) window._plDeadline=Date.now()+st.seconds_left*1000;
         if(st.saved_answers&&typeof st.saved_answers==='object') _plAns=Object.assign({}, st.saved_answers);
       }
-    }catch(e){ _plStart(id); }   // fallback: purana localStorage client timer — test kabhi block na ho
+        if(ex.test_type==='mcq' && ex._draftKey && st.seconds_left!==0){
+          try{ const draft=JSON.parse(sessionStorage.getItem(ex._draftKey));
+            if(draft && draft.answers) _plAns=Object.assign({},draft.answers);
+          }catch(_){}
+        }
+    }catch(e){
+      if(!valid()) return;
+      if(ex.test_type==='mcq') throw e;
+      _plStart(id);
+    }
     if(ex.medium==='Bilingual'){ _plMediumScreen(id); }
     else { _plMed=(ex.medium==='Hindi')?'hi':'en'; await _plRender(id); }
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){
+    if(!valid()) return;
+    window._examPlayerOpen=false; _plTestMode(false);
+    el.innerHTML=errHtml(e)+'<button class="btn btn-primary" onclick="openExamPlayer('+Number(id)+')">Retry opening test</button>';
+  }
 }
 /* test window over: view-only mode with paper + solutions */
 function _expiredView(el,ex,id){
@@ -29865,6 +30258,7 @@ async function _plRender(id){
   const isM=ex.test_type==='mcq';
   if(isM){ ex.questions.forEach(q=>{ const s=document.querySelector('input[name="pl-'+q.q_no+'"]:checked'); if(s)_plAns[q.q_no]=s.value; }); }
   if(_plMed==='hi'||_plMed==='hg'){ softSpin(el); await _plEnsureHi(); }
+  if(ex._valid && !ex._valid()) return;
   const biling=ex.medium==='Bilingual';
   const qs=ex.questions.map(q=>{
     const qBody=_qBodyHTML(_plQText(q), q.image_b64, q.alt_image_b64);
@@ -30024,7 +30418,7 @@ function _plTimerStart(ex){
   if(_plTimerI){ clearInterval(_plTimerI); _plTimerI=null; }
   if(!ex.duration_min)return;
   const tick=()=>{
-    const t=document.getElementById('pl-timer'); if(!t){ clearInterval(_plTimerI); _plTimerI=null; return; }
+    const t=document.getElementById('pl-timer'); if(!t || (ex._valid && !ex._valid())){ clearInterval(_plTimerI); _plTimerI=null; return; }
     let left=_plDurLeft(ex); if(left==null)return;
     const over=left<=0; if(over)left=0;
     const warn=(!over && left<=5*60000);   // 5 min se kam -> red blink
@@ -30038,24 +30432,44 @@ function _plTimerStart(ex){
       window._plAutoDone=true; clearInterval(_plTimerI); _plTimerI=null; _plAutoSubmit(ex.id);
     }
   };
-  tick(); _plTimerI=setInterval(tick,1000);
+  _plTimerI=setInterval(tick,1000); tick();
 }
 // ---- autosave (MCQ answers server pe, refresh pe wapas) + heartbeat ----
 function _plSaveSoon(){
-  if(!window._plSessionOn) return;
-  if(window._plSaveT) clearTimeout(window._plSaveT);
-  window._plSaveT=setTimeout(_plSaveNow,1500);
-}
-function _plSaveNow(){
   const ex=window._curExam;
-  if(!ex||ex.test_type!=='mcq'||!window._plSessionOn||window._plSubmitting) return;
-  const ans={};
-  for(const q of ex.questions){ const s=document.querySelector('input[name="pl-'+q.q_no+'"]:checked'); const v=(s?s.value:_plAns[q.q_no]); if(v!=null&&v!=='')ans[q.q_no]=v; }
-  api('/api/student/exam/'+ex.id+'/save','POST',{mcq_answers:ans})
-    .then(d=>{ if(!d)return; if(d.seconds_left!=null&&window._plDeadline!=null) window._plDeadline=Date.now()+d.seconds_left*1000;
-      if(d.expired&&!window._plAutoDone&&!window._plSubmitting){ window._plAutoDone=true; _plAutoSubmit(ex.id); } })
-    .catch(()=>{});   // network hiccup -> local timer chalta rahe
+  if(!ex || !window._plSessionOn || window._plSubmitting) return;
+  if(ex._draftKey){
+    try{ sessionStorage.setItem(ex._draftKey,JSON.stringify({answers:_plAns})); }catch(_){}
+  }
+  clearTimeout(window._plSaveT);
+  if(window._plDeadline!=null && window._plDeadline-Date.now()<5000) _plSaveNow();
+  else window._plSaveT=setTimeout(_plSaveNow,350);
 }
+async function _plSaveNow(){
+  const ex=window._curExam;
+  if(!ex || ex.test_type!=='mcq' || !window._plSessionOn || window._plSubmitting || (ex._valid && !ex._valid())) return;
+  if(ex._saving){ ex._saveAgain=true; return; }
+  ex._saving=true;
+  const ans=Object.assign({},_plAns);
+  try{
+    const d=await api('/api/student/exam/'+ex.id+'/save','POST',{mcq_answers:ans,session_key:ex._sessionKey});
+    if(!ex._valid() || !window._plSessionOn || window._plSubmitting) return;
+    if(!d || !d.ok) throw Error('Session closed');
+    if(!d.expired && ex._draftKey && JSON.stringify(ans)===JSON.stringify(_plAns)){
+      try{ sessionStorage.removeItem(ex._draftKey); }catch(_){}
+    }
+    if(d.seconds_left!=null && window._plDeadline!=null) window._plDeadline=Math.min(window._plDeadline,Date.now()+d.seconds_left*1000);
+    if(d.expired && !window._plAutoDone){ window._plAutoDone=true; _plAutoSubmit(ex.id); }
+  }catch(e){
+    if(ex._valid() && !window._plSubmitting && !ex._warned){
+      ex._warned=true; toast('Answers not synced. Check your connection before the timer ends.',true);
+    }
+  }finally{
+    ex._saving=false;
+    if(ex._saveAgain && ex._valid()){ ex._saveAgain=false; _plSaveNow(); }
+  }
+}
+window.addEventListener('online',()=>{ if(window._examPlayerOpen) _plSaveNow(); });
 // ---- time khatam: MCQ auto-submit (jo answer tab tak the) ----
 async function _plAutoSubmit(id){
   const ex=window._curExam; if(!ex||window._plSubmitting) return;
@@ -30065,7 +30479,7 @@ async function _plAutoSubmit(id){
     ex.questions.forEach(q=>{ const s=document.querySelector('input[name="pl-'+q.q_no+'"]:checked'); const v=(s?s.value:_plAns[q.q_no]);
       if(v!=null&&v!==''){ _plAns[q.q_no]=v; ans[q.q_no]=v; _plRev[q.q_no]=true; attempted.push(q.q_no); } else { skipped.push(q.q_no); } });
     try{ toast('Time is up — submitting your test automatically.'); }catch(e){}
-    return _plSubmitSend(id,{mcq_answers:ans,attempted,skipped});
+    return _plSubmitSend(id,{mcq_answers:ans,attempted,skipped,finalize_saved:true});
   }
   // subjective: file ke bina submit nahi ho sakta. File hai to submit, warna upload ka prompt.
   if(window._examFile){ window._plSubmitting=true; return _plSubmit(id); }
@@ -30094,6 +30508,11 @@ function _plReview(id){
     <div class="pl-rv-sum" id="pl-rv-sum"></div>
     <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="_plSubmit(${id})">Confirm & Submit Test</button>
   </div></div>`;
+  if(isM && ex.duration_min){
+    const timer=document.createElement('div'); timer.id='pl-timer'; timer.className='pl-timer';
+    el.querySelector('.pl-head').appendChild(timer);
+    _plTimerStart(ex);
+  }
   _plRvSum();
 }
 function _plRvSet(qno,att){
@@ -30124,7 +30543,7 @@ function _plReviewPdf(id){
   </div></div>`;
 }
 async function _plSubmit(id){
-  const ex=window._curExam; let body={};
+  const ex=window._curExam; if(ex.test_type==='mcq' && window._plSubmitting) return; let body={};
   let attempted=[], skipped=[];
   if(ex.has_qpdf){
     const N=ex.q_count||0;
@@ -30173,7 +30592,14 @@ function _plXhrSubmit(id, body, onprog){
     xhr.setRequestHeader('Authorization','Bearer '+TOKEN); xhr.setRequestHeader('Content-Type','application/json');
     xhr.timeout=180000;
     if(xhr.upload) xhr.upload.onprogress=function(e){ if(e.lengthComputable&&onprog) onprog(Math.round(e.loaded/e.total*100)); };
-    xhr.onload=function(){ if(xhr.status>=200&&xhr.status<300){ try{res(JSON.parse(xhr.responseText||'{}'));}catch(x){res({});} } else { var d=null; try{d=JSON.parse(xhr.responseText);}catch(x){} rej(new Error((d&&d.detail)||('HTTP '+xhr.status))); } };
+    xhr.onload=function(){
+      let data=null;
+      try{ data=JSON.parse(xhr.responseText); }catch(_){}
+      if(xhr.status>=200 && xhr.status<300 && data && ['graded','grading'].includes(data.status)){ res(data); return; }
+      const err=new Error((data&&data.detail)||'Submission not confirmed (HTTP '+xhr.status+')');
+      err.permanent=xhr.status>=400 && xhr.status<500 && ![408,429].includes(xhr.status);
+      rej(err);
+    };
     xhr.onerror=function(){ rej(new Error('Network error')); };
     xhr.ontimeout=function(){ rej(new Error('Timed out')); };
     xhr.send(JSON.stringify(body));
@@ -30181,6 +30607,9 @@ function _plXhrSubmit(id, body, onprog){
 }
 async function _plSubmitSend(id, body){
   const ex=window._curExam;
+  if(!ex || ex.id!==id || (ex._valid && !ex._valid()) || ex._sending) return;
+  ex._sending=true;
+  if(ex.test_type==='mcq') body.session_key=ex._sessionKey;
   // student ne jo language/medium chuna (en/hi/hg) wo attempt ke saath bhejo -> result usi
   // language me dikhega (pehle result hamesha Hindi/bilingual dikhta tha — bug).
   try{ if(body && typeof body==='object' && (body.lang==null||body.lang==='')) body.lang=_plMed; }catch(e){}
@@ -30193,21 +30622,30 @@ async function _plSubmitSend(id, body){
   let lastErr=null, r=null;
   for(let a=0;a<delays.length;a++){
     if(delays[a]){ _plProgLabel('Server is waking up \u2014 retrying in '+(delays[a]/1000)+'s (your answers are safe)\u2026'); await new Promise(x=>setTimeout(x,delays[a])); }
+    if(ex._valid && !ex._valid()) return;
     try{ r=await _plXhrSubmit(id, body, pct=>_plProgSet(Math.max(15,Math.min(96,pct)))); lastErr=null; break; }
-    catch(e){ lastErr=e; r=null; }
+    catch(e){ lastErr=e; r=null; if(e.permanent) break; }
   }
+  ex._sending=false;
+  if(ex._valid && !ex._valid()) return;
   if(lastErr||!r){
+    window._plSubmitting=false;
     el.innerHTML=errHtml(lastErr||new Error('Submit failed'))+`<div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
       <button class="btn btn-primary btn-sm" onclick="_plRetrySubmit()">Retry Submit</button>
       <button class="btn btn-ghost btn-sm" onclick="openExamPlayer(${id})">Reopen Test</button></div>
       <div style="text-align:center;color:var(--muted);font-size:.82rem;margin-top:8px">Your answers are safe \u2014 just tap <b>Retry Submit</b>.</div>`;
     return;
   }
+  if(ex._draftKey){ try{ sessionStorage.removeItem(ex._draftKey); }catch(_){} }
+  _apiForget('/api/student/exam'); _apiForget('/api/student/performance'); _apiForget('/api/student/workspace');
+  if(r.saved_snapshot){ toast('Time ended. The answers saved before the deadline were graded.'); }
+  if(r.attempted){ body.attempted=r.attempted; body.skipped=r.skipped||[]; _plRev={}; r.attempted.forEach(n=>{_plRev[n]=true;}); }
   _plProgSet(100);
   if(_plTimerI){ clearInterval(_plTimerI); _plTimerI=null; }
   if(window._plSaveT){ clearTimeout(window._plSaveT); window._plSaveT=null; }
   window._plSessionOn=false;
   window._plRetryBody=null; window._examPlayerOpen=false;
+  if(r.already_submitted){ _plTestMode(false); openExamResult(id); return; }
   try{ window._sHomeDataAt=0; }catch(e){}   // test attempt hua -> home ka "Do this next"/badges next buildHome par fresh
   _plTestMode(false);   // test submit ho gaya -> Thank-you/result pe bottom nav wapas
   let attM=0,skM=0;
@@ -30223,7 +30661,7 @@ async function _plSubmitSend(id, body){
     <div class="pl-thanks-msg">Thank you!</div>
     <div class="pl-thanks-note">Your answer sheet has been sent to <b>${esc(tName)}</b>.${allDone?' <b>Excellent</b> \u2014 you attempted every question!':''} Your result will be available soon \u2014 you can keep checking the <b>Result Status</b> tab.</div>
     ${statsHtml}
-    <div class="tx-pill a" style="margin-top:14px">CHECKING SOON</div>
+    <div class="tx-pill a" style="margin-top:14px">${r.status==='graded'?'GRADED':'CHECKING SOON'}</div>
     <button class="btn btn-primary" onclick="${r.status==='graded'?('openExamResult('+id+')'):'loadSTests()'}" style="margin-top:16px">${r.status==='graded'?'View Result':'Back to Tests'}</button></div>`;
 }
 window._plRetrySubmit=function(){ if(window._plRetryBody!=null && window._plRetryId!=null) _plSubmitSend(window._plRetryId, window._plRetryBody); };
@@ -30727,12 +31165,19 @@ async function markLectureDone(lectureId){
 
 async function loadSProgress(){
   const el=document.getElementById('s-progress-content');
+  const valid=_sRenderGuard(el);
   softSpin(el);
   try{
+    const [board,overview,d]=await Promise.all([
+      api('/api/student/batch-board'+_bq()).catch(()=>null),
+      api('/api/syllabus/overview').catch(()=>null),
+      api('/api/student/performance'+_bq())
+    ]);
+    if(!valid()) return;
     // ---------- 1) BATCH RANKING (podium + your rank + clickable list) ----------
     let rankSec='';
     try{
-      const bb=await api('/api/student/batch-board'+_bq());
+      const bb=board;
       window._sbbRows=bb.rows||[]; window._sbbMe=bb.me||null;
       if(_sbbRows.length){
         const medal=['#f59e0b','#a2946d','#b45309'];
@@ -30765,7 +31210,7 @@ async function loadSProgress(){
     // ---------- 2) SYLLABUS TRACKER PROGRESS (simple subject bars) ----------
     let sylSec='';
     try{
-      const ov=await api('/api/syllabus/overview');
+      const ov=overview;
       const subs=(ov.subjects||[]).filter(x=>x.calc);
       const rows=subs.map(s=>{
         const c=s.calc, paper=c.paper_marks||c.total_pe_marks||100;
@@ -30776,7 +31221,6 @@ async function loadSProgress(){
     }catch(e1){}
 
     // ---------- 3) STUDY SNAPSHOT (simple real numbers) ----------
-    const d=await api('/api/student/performance'+_bq());
     const snap=`<div class="card"><div class="card-header"><h3>Study Snapshot</h3></div><div class="card-body">
       <div class="ovv-grid">
         <div class="ovv-cell"><div class="ovv-num">${d.lectures.verified}/${d.lectures.total}</div><div class="ovv-lbl">Chapters Done</div></div>
@@ -30788,8 +31232,7 @@ async function loadSProgress(){
     </div></div>`;
 
     el.innerHTML=(rankSec||'')+(sylSec||'')+snap;
-    if(!rankSec&&!sylSec) el.innerHTML=snap;
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 function sbbCompare(sid){
   const rows=window._sbbRows||[], me=window._sbbMe;
@@ -36424,7 +36867,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     editor:{ assigned:{status:'editor_assigned'}, not_started:{status:'editor_assigned'}, editing:{status:'editing'},
              qc_pending:{status:'qc_pending'}, changes:{status:'qc_changes'} },
     youtuber:{ requests:{status:'creator_assigned'}, submitted:{status:'pm_review'}, published:{status:'uploaded'} },
-    graphics:{ new:{status:'new'}, in_progress:{status:'in_progress'}, changes:{status:'changes'}, approved:{status:'approved'} }
+    graphics:{ new:{status:'new'}, in_progress:{status:'in_progress'}, submitted:{status:'submitted'}, changes:{status:'changes'}, approved:{status:'approved'} }
   };
 
   // --- premium CSS (scoped to .prodapp) ---
@@ -37727,10 +38170,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     try{ if(typeof _saveSession==='function') _saveSession(); }catch(e){}
     document.querySelectorAll('.app').forEach(function(a){ a.classList.remove('active'); });
     var el=document.getElementById(portal+'-app'); el.classList.add('active');
-    try{ history.replaceState({mvs:1,app:portal+'-app',pg:'dashboard'},'', '/'+portal); }catch(e){}
+    // The first prodNav replaces the existing entry with the selected portal path.
     var hi=document.getElementById(portal+'-hi'); if(hi) hi.textContent=_greet()+', '+(NAME||'');
     var dt=document.getElementById(portal+'-date'); if(dt) dt.textContent=_today();
-    prodNav(portal,'dashboard');
+    _enterSection(portal);
     try{ _applyPushDeepLink(portal); }catch(e){}   // notification tap -> SAHI section (editor/graphics/PM/youtuber)
     try{ prodLoadProfilePhoto(portal); }catch(e){}
     // Editor/Graphics: agar aaj apne portal se koi kaam nahi dikha to ek baar leave check-in popup.
@@ -37743,7 +38186,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // v-perf/live: production team ki online presence UserSession me record karo taaki
     // Live Users + PM ke live-team me editors/graphics/PM/YouTuber dikhein (pehle sirf chat
     // presence touch hoti thi -> kabhi live nahi dikhte the). Turant + har 40s (_hbTimer).
-    try{ window._hbUrl='/api/'+portal+'/heartbeat'; window._hbPage='Dashboard'; api(window._hbUrl,'POST',{page:'Dashboard',active:true}).catch(function(){}); }catch(e){}
+    try{ window._hbUrl='/api/'+portal+'/heartbeat'; _startPortalHeartbeat(); api(window._hbUrl,'POST',{page:window._hbPage||'Dashboard',active:true}).catch(function(){}); }catch(e){}
     if(portal==='production'){ _prodNavBadges(); if(window._prodBadgeInt) clearInterval(window._prodBadgeInt); window._prodBadgeInt=setInterval(function(){ var pa=document.getElementById('production-app'); if(pa&&pa.classList.contains('active')&&!document.hidden) _prodNavBadges(); },20000);
       try{ _prodLivePoll(); if(window._prodLiveInt) clearInterval(window._prodLiveInt); window._prodLiveInt=setInterval(function(){ var pa=document.getElementById('production-app'); if(pa&&pa.classList.contains('active')&&!document.hidden) _prodLivePoll(); },20000); }catch(e){} }
     return Promise.resolve();
@@ -38054,17 +38497,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // Page-cache key WITH a filter signature, so a filtered Tasks view never restores another
   // filter's cached cards. Non-list pages get a stable signature (no filter) so they still cache.
   function _prodCacheKey(portal,page){
-    var sig='';
-    try{
-      if(portal==='production' && (page==='tasks'||page==='videos')){
-        var f=_flt(portal)||{}; var ds={};
-        try{ ds=window._pdfGet('prod')||{}; }catch(e){}
-        sig=[f.status||'',f.deadline||'',f.priority||'',f.creator_type||'',f.teacher_id||'',
-             (f.channel_id||f.channel||''),(f.video_type_id||f.video_type||''),(f.q||''),
-             (ds.range||''),(ds.from||''),(ds.to||''),(ds.field||'')].join('~');
-      }
-    }catch(e){}
-    return portal+'|'+page+(sig?('|'+sig):'');
+    const f=_flt(portal);
+    // Use the same query (including thumbnail, editor and pagination) as the
+    // loader. Editor and Graphics additionally have local text/teacher filters.
+    return JSON.stringify([portal,page,_prodQuery(portal),f.q||'',f.teacher||'']);
   }
   // --- nav dispatch ---
   window.prodNav=function(portal,page){
@@ -38074,13 +38510,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // TURANT dikhe (koi Loading/spinner nahi). Silent background refresh se data fresh ho jaata hai.
     // Live/canvas pages (chat, live tracker, live users, reports) ka HTML cache mat karo —
     // ye har baar fresh mount hone chahiye (warna live-poll/two-pane/canvas toot sakta hai).
-    var _PG_NOCACHE={chatmgr:1, tchatmgr:1, tracker:1, liveteam:1, reports:1};
+    // A snapshot is safe only if this screen will also mount fresh data. Never
+    // restore forms, uploads, reports, pay screens or an inactive chat as HTML.
+    const canSnapshot=p=>['tasks','videos','dashboard'].includes(p);
+    _prodSeqNext(portal);
     var _prevPage=(window._prodCurPage=window._prodCurPage||{})[portal];
     try{
-      if(_prevPage && _prevPage!==page && !_PG_NOCACHE[_prevPage]){
+      if(_prevPage && _prevPage!==page && canSnapshot(_prevPage)){
         var _ob=document.getElementById(portal+'-body');
         if(_ob){ var _oh=_ob.innerHTML||'';
-          if(_oh.length>60 && _oh.indexOf('p-load')<0 && _oh.indexOf('skel')<0){
+          if(_oh.length>60 && _oh.length<1200000 && !_ob.querySelector('.p-load,.spinner,.p-skel,.alert-danger')){
+            const keys=Object.keys(window._pgCache||{});
+            if(keys.length>=8) delete window._pgCache[keys[0]];
             (window._pgCache=window._pgCache||{})[_prodCacheKey(portal,_prevPage)]={html:_oh,ts:Date.now()};
           }
         }
@@ -38099,10 +38540,17 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // nahi karte -> sidebar load pe fully collapsed rehta hai (user ki request).
     var body=document.getElementById(portal+'-body'); if(!body) return;
     // cached section ho to TURANT restore karo (spinner nahi), warna Loading dikhao
-    var _ck=_prodCacheKey(portal,page), _cc=_PG_NOCACHE[page]?null:(window._pgCache||{})[_ck], _restored=false;
+    // Old renderers may still resolve after fast navigation. Give them only a
+    // detached section to write to, leaving the new screen untouched.
+    if(!window._prodSilent && _prevPage && _prevPage!==page){
+      const fresh=body.cloneNode(false);
+      fresh.style.overflowY='';
+      body.replaceWith(fresh); body=fresh;
+    }
+    var _ck=_prodCacheKey(portal,page), _cc=canSnapshot(page)?(window._pgCache||{})[_ck]:null, _restored=false;
     // NOTE: silent refresh (_prodSilent) ke dauraan cache restore NAHI karna (warna _refresh ->
     // prodNav fallback -> phir cache restore -> infinite loop). Tab seedha fresh render ho.
-    if(!window._prodSilent && _cc && _cc.html && (Date.now()-_cc.ts)<600000){ body.innerHTML=_cc.html; _restored=true; }
+    if(!window._prodSilent && _cc && _cc.html && (Date.now()-_cc.ts)<25000){ body.innerHTML=_cc.html; _restored=true; }
     else if(!window._prodSilent){ body.innerHTML='<div class="p-load">Loading...</div>'; }
     // Browser back/forward support: har section ek history entry banata hai (teacher/admin jaisa).
     // _navGuard true ho (popstate/restore) to sirf state sync karo, naya entry nahi.
@@ -38138,6 +38586,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(page==='ytb:urgent') return renderYtMy(portal,body,'urgent');
       if(page==='ytb:editing') return renderYtMy(portal,body,'editing');
       if(page==='ytb:ready') return renderYtMy(portal,body,'ready');
+      if(page==='ytb:uploaded'||page==='ytb:pending') return renderYtMy(portal,body,page.slice(4));
     }
     if(page.indexOf('gfx:')===0){ var gp=page.slice(4); var gf=_flt(portal); gf.status=''; gf.deadline=''; gf.priority=''; gf.gpreset=gp; return renderList(portal,body); }
     if(page.indexOf('edt:')===0){ var ep=page.slice(4); var ef=_flt(portal); ef.status=''; ef.deadline=''; ef.priority=''; ef.epreset=ep; return renderList(portal,body); }
@@ -38198,7 +38647,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var editFn=isChap?('prodChapSchedule('+(t.chapter_id||t.id)+')'):('prodUploadSchedule('+t.id+')');
     var tag=isChap?'<span style="display:inline-block;font-size:.58rem;font-weight:800;letter-spacing:.05em;background:rgba(143,61,102,.14);color:#8f3d66;padding:2px 7px;border-radius:999px;margin-right:6px;vertical-align:1px">CHAPTER</span>':'';
     return '<div class="ytw-item'+(pend?' usch-pend-item':'')+'" style="position:relative" onclick="'+open+'">'+
-      '<button title="Edit upload date" onclick="event.stopPropagation();'+editFn+'" style="position:absolute;top:6px;right:6px;border:1px solid var(--border);background:var(--surface-2);border-radius:8px;padding:3px 6px;cursor:pointer;color:var(--muted);display:inline-flex;align-items:center">'+ic('calendar')+'</button>'+
+      (portal==='youtuber'?'':'<button title="Edit upload date" onclick="event.stopPropagation();'+editFn+'" style="position:absolute;top:6px;right:6px;border:1px solid var(--border);background:var(--surface-2);border-radius:8px;padding:3px 6px;cursor:pointer;color:var(--muted);display:inline-flex;align-items:center">'+ic('calendar')+'</button>')+
       '<div class="ytw-it-t" style="padding-right:26px">'+tag+esc(t.title||'Untitled')+'</div>'+
       (m.length?'<div class="ytw-it-m"><span>'+m.join('</span><span>')+'</span></div>':'')+
       (t.upload_remarks?'<div class="usch-remline">'+ic('edit')+' '+esc(t.upload_remarks)+'</div>':'')+
@@ -39392,7 +39841,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       dr.innerHTML='<div class="p-modal" style="max-width:480px">'+
         '<div class="pd-head"><div class="h-title">Changes Required</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
         '<div class="p-modal-body">'+
-          '<div class="gfx-remark-box"><div class="gfx-remark-l">PM Remarks</div>'+esc(gx.remarks||'No remarks provided')+'</div>'+
+          '<div class="gfx-remark-box"><div class="gfx-remark-l">Review remarks</div>'+esc(gx.remarks||'No remarks provided')+'</div>'+
           prevHtml+attHtml+
         '</div>'+
         '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="prodDismiss()">Close</button><button class="p-btn" onclick="prodDismiss();gfxChat('+id+')">Chat with PM</button><button class="p-btn p-btn-primary" onclick="prodDismiss();gfxSubmitModal('+id+')">Submit New Thumbnail</button></div></div>'+
@@ -39505,7 +39954,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   window._chatOpen=function(){ return !!(document.getElementById('chat-scroll')||document.getElementById('chat-thread')); };
   // Global heartbeat: while the portal is open, tell the server we're active every ~25s so
   // teammates see us as "Online" even when we don't have a chat open.
-  try{ if(!window._hbTimer){ window._hbTimer=setInterval(function(){
+  function _startPortalHeartbeat(){ if(!window._hbTimer){ window._hbTimer=setInterval(function(){
     // Only count as "live" when the person is actually active — tab in focus AND interacted
     // recently. A backgrounded/minimised OR walked-away (idle) portal must NOT stay online
     // (warna 9 ghante purana khula tab bhi live dikhta tha).
@@ -39513,7 +39962,8 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var url=window._hbUrl;
     if(!url && window._chatPingUrl){ url=window._chatPingUrl; if(url.indexOf('/teacher/')>=0) url='/api/teacher/heartbeat'; else url=url.replace(/\/tasks\/\d+\/chat-ping.*/,'/heartbeat'); window._hbUrl=url; }
     if(url){ try{ api(url,'POST',{page:(window._hbPage||''),active:true}).catch(function(){}); }catch(e){} }
-  }, 40000); } }catch(e){}
+  }, 40000); } }
+  window._startPortalHeartbeat=_startPortalHeartbeat;
   window.ytcSend=function(){
     var cfg=window._chatCfg; if(!cfg) return;
     var inp=document.getElementById('chat-msg'); var msg=(inp&&inp.value||'').trim();
@@ -40004,14 +40454,55 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     document.body.appendChild(dr);
   }
   window._prodChatChooser=_prodChatChooser;
+  // Never mix the selection or review version from two rapidly opened tasks.
+  var _thumbRequest=0;
+  function _reviewRead(portal,url,show){
+    const seq=++_thumbRequest, session=_sessionEpoch;
+    const page=(window._prodCurPage||{})[portal];
+    const container=document.getElementById(portal+'-body');
+    const current=()=>seq===_thumbRequest && session===_sessionEpoch
+      && (window._prodCurPage||{})[portal]===page && container===document.getElementById(portal+'-body');
+    _apiForget(url);
+    return api(url).then(function(t){
+      if(current()) show(t);
+    }).catch(function(e){ if(current()) toast(e.message||'Could not load thumbnail',true); });
+  }
+  async function _reviewWrite(dialog,url,body,onSaved){
+    if(!dialog || dialog.dataset.saving==='1') return;
+    const session=_sessionEpoch;
+    dialog.dataset.saving='1';
+    body.review_token=dialog.dataset.reviewToken||'';
+    const controls=Array.from(dialog.querySelectorAll('.pd-foot button,textarea,input'));
+    const locked=controls.filter(c=>!c.disabled);
+    locked.forEach(c=>c.disabled=true);
+    toast('Saving…');
+    try{
+      await api(url,'POST',body);
+    }catch(e){
+      if(session===_sessionEpoch && dialog.isConnected){
+        dialog.dataset.saving='';
+        locked.forEach(c=>c.disabled=false);
+        if(e.status===409){
+          dialog.dataset.saving='stale';
+          dialog.querySelectorAll('.pd-foot button').forEach(c=>c.disabled=true);
+          toast('This review has changed. Close and reopen it for the latest submission.',true);
+        }else toast(e.message||'Save failed. Check the current review before retrying.',true);
+      }
+      return;
+    }
+    if(session!==_sessionEpoch) return;
+    if(dialog.isConnected) onSaved();
+    else toast('Thumbnail review saved.');
+  }
   window.pmThumbReview=function(id){
-    window._pmThumbImgs=[]; window._pmThumbId=id; window._pmDims={}; try{ _rateCss(); }catch(e){}
-    api(P.production.api+'/tasks/'+id).then(function(t){
+    return _reviewRead('production',P.production.api+'/tasks/'+id,function(t){
+      if(window._pmPasteH){ document.removeEventListener('paste',window._pmPasteH); window._pmPasteH=null; }
+      window._pmThumbImgs=[]; window._pmThumbId=id; window._pmDims={}; try{ _rateCss(); }catch(e){}
       var gx=t.graphics||{};
       var cands=(gx.thumbnail_candidates&&gx.thumbnail_candidates.length)?gx.thumbnail_candidates:((gx.thumbnail_url)?[gx.thumbnail_url]:[]);
       window._pmSelThumb=cands[0]||gx.thumbnail_url||'';
       var old=document.getElementById('prod-modal'); if(old) old.remove();
-      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
+      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal'; dr.dataset.reviewToken=t.review_token||'';
       var gal=cands.length?('<div class="p-field"><label>Submitted thumbnails <span style="color:var(--muted);font-weight:600">(tap a thumbnail or press Select)</span></label><div class="thumb-gal">'+cands.map(function(u,i){ return '<div class="thumb-cell'+(u===window._pmSelThumb?' sel':'')+'" data-url="'+esc(u)+'" onclick="pmSelectThumb(this)"><span class="thumb-n">Thumbnail '+(i+1)+'</span><span class="thumb-pick">\u2713</span><img loading="lazy" src="'+esc(u)+'"><button class="thumb-sel-full thsel" onclick="event.stopPropagation();pmSelectThumb(this.closest(\'.thumb-cell\'))">'+(u===window._pmSelThumb?'\u2713 Selected':'Select as final')+'</button><div class="thumb-vd"><button class="thumb-vd-btn" onclick="event.stopPropagation();prodLightbox(\''+esc(u)+'\')">\uD83D\uDC41 View</button><a class="thumb-vd-btn" href="'+esc(u)+'" download target="_blank" rel="noopener" onclick="event.stopPropagation()">\u2B07 Download</a></div></div>'; }).join('')+'</div></div>'):'<div class="p-empty">No image preview</div>';
       dr.innerHTML='<div class="p-modal" style="max-width:560px">'+
         '<div class="pd-head"><div class="h-title">Thumbnail Review</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
@@ -40036,16 +40527,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       fi.addEventListener('change',function(e){ Array.prototype.forEach.call(e.target.files||[],_pmAddFile); });
       window._pmPasteH=function(e){ var items=(e.clipboardData||{}).items||[]; for(var i=0;i<items.length;i++){ if(items[i].type&&items[i].type.indexOf('image')===0){ _pmAddFile(items[i].getAsFile()); e.preventDefault(); } } };
       document.addEventListener('paste',window._pmPasteH);
-    }).catch(function(e){ toast((e&&e.message)||'Could not load',true); });
+    });
   };
   window.pmSelectThumb=function(el){ if(!el) return; var url=el.getAttribute('data-url')||''; window._pmSelThumb=url; var box=el.parentNode; if(box) box.querySelectorAll('.thumb-cell').forEach(function(c){ var on=(c===el); c.classList.toggle('sel', on); var b=c.querySelector('.thsel'); if(b) b.textContent=on?'\u2713 Selected':'Select as final'; }); };
   window._pmSetStar=function(n){ window._pmStar=n; var box=document.getElementById('pm-stars'); if(box) box.querySelectorAll('.gfx-star').forEach(function(s){ s.classList.toggle('on', parseInt(s.getAttribute('data-n'),10)<=n); }); };
   window._pmDimSet=function(k,v){ window._pmDims=window._pmDims||{}; window._pmDims[k]=v; var bx=document.getElementById('pmd-'+k); if(bx) bx.querySelectorAll('.rc-st').forEach(function(s){ s.classList.toggle('on', parseInt(s.getAttribute('data-v'),10)<=v); }); };
-  function _pmAddFile(file){ if(!file) return; var rd=new FileReader(); rd.onload=function(){ if(window._pmThumbImgs.length<6){ window._pmThumbImgs.push(rd.result); var box=document.getElementById('pm-prev'); if(box) box.innerHTML=window._pmThumbImgs.map(function(s){ return '<div class="gfx-thumb" style="background-image:url('+s+')"></div>'; }).join(''); } }; rd.readAsDataURL(file); }
+  function _pmAddFile(file){ if(!file) return; var imgs=window._pmThumbImgs; var rd=new FileReader(); rd.onload=function(){ if(imgs!==window._pmThumbImgs) return; if(imgs.length<6){ window._pmThumbImgs.push(rd.result); var box=document.getElementById('pm-prev'); if(box) box.innerHTML=window._pmThumbImgs.map(function(s){ return '<div class="gfx-thumb" style="background-image:url('+s+')"></div>'; }).join(''); } }; rd.readAsDataURL(file); }
   window.pmThumbDecide=function(action){
     var _ta=document.getElementById('pm-th-remarks');
     var rem=((_ta||{}).value||'').trim();
     var id=window._pmThumbId;
+    var dialog=_ta && _ta.closest('#prod-modal');
+    if(!dialog || dialog.dataset.saving) return;
     var ep,body;
     function _needRem(){ if(_ta){ _ta.classList.add('p-area-req'); _ta.focus(); setTimeout(function(){ _ta.classList.remove('p-area-req'); },2500); } toast('Please add remarks \u2014 batao designer ko kya change karna hai',true); }
     if(action==='approve'){
@@ -40054,22 +40547,20 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       ep='/thumbnail-approve'; body={quality_rating:window._pmStar,quality_note:rem,selected_thumbnail:(window._pmSelThumb||''),dimensions:(window._pmDims||{})};
     }
     else if(action==='changes'){
-      // Smooth: mark for a new thumbnail in the background, then open the PM<->Graphics chat with the
-      // selected thumbnail pre-attached and the note pre-filled — PM edits and hits Send when ready.
-      if(window._pmPasteH){ document.removeEventListener('paste',window._pmPasteH); window._pmPasteH=null; }
-      var _selU=window._pmSelThumb||''; var _remU=rem||'';
-      api(P.production.api+'/tasks/'+id+'/thumbnail-changes','POST',{remarks:(rem||'Changes needed'),images:window._pmThumbImgs}).then(function(){ _apiBust(); }).catch(function(){});
-      prodDismiss();
-      window._chatPendingUrl=_selU; window._chatPendingMsg=_remU;
-      prodGfxChat(id);
-      return;
+      ep='/thumbnail-changes'; body={remarks:(rem||'Changes needed'),images:window._pmThumbImgs};
     }
     else { if(!rem){ _needRem(); return; } ep='/thumbnail-reject'; body={remarks:rem,images:window._pmThumbImgs}; }
-    if(window._pmPasteH){ document.removeEventListener('paste',window._pmPasteH); window._pmPasteH=null; }
-    prodDismiss(); toast('Saving\u2026');
-    api(P.production.api+'/tasks/'+id+ep,'POST',body).then(function(){
-      toast(action==='approve'?'Thumbnail approved':'Thumbnail rejected'); _apiBust(); _refresh('production');
-    }).catch(function(e){ toast((e&&e.message)||'Failed \u2014 try again',true); });
+    var selected=window._pmSelThumb||'';
+    return _reviewWrite(dialog,P.production.api+'/tasks/'+id+ep,body,function(){
+      prodDismiss();
+      if(action==='changes'){
+        window._chatPendingUrl=selected; window._chatPendingMsg=rem;
+        prodGfxChat(id);
+        return;
+      }
+      toast(action==='approve'?'Thumbnail approved':'Thumbnail rejected');
+      _refresh('production');
+    });
   };
   function _eventsBanner(events){
     return '<div class="ev-banner">'+events.map(function(e){
@@ -40106,8 +40597,8 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(portal==='youtuber' && r.cards){
         window._ytApprovalReq=!!r.approval_required;
         html+='<div id="yt-spotlight"></div>';
-        var YC=[['total_videos','Total Videos','videos','','video'],['uploaded','Uploaded','ytb:ready','good','upload'],
-                ['editing','Editing','ytb:editing','','edit'],['pending','Pending','videos','warn','clock'],
+        var YC=[['total_videos','Total Videos','videos','','video'],['uploaded','Uploaded','ytb:uploaded','good','upload'],
+                ['editing','Editing','ytb:editing','','edit'],['pending','Pending','ytb:pending','warn','clock'],
                 ['total_views','Total Views','ytviews','','eye'],['highest_views','Highest Views','ytviews','good','star'],
                 ['weekly_uploads','Weekly Uploads','ytviews','','calendar'],['monthly_uploads','Monthly Uploads','ytviews','','chart']];
         html+='<div class="pk-grid dashkpi">'+YC.map(function(x){
@@ -40115,15 +40606,14 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           return _pkc({icon:x[4],val:v,label:x[1],cls:x[3],onclick:'prodNav(\'youtuber\',\''+x[2]+'\')'});
         }).join('')+'</div>';
         body.innerHTML=html+'<div id="youtuber-work"></div>';
-        _ytLoadSpotlight();
         _loadWork('youtuber');
         return;
       }
       if(portal==='editor' && r.cards){
         var EC=[['assigned_today','To Start','edt:assigned','','calendar'],['editing_now','Editing Now','edt:editing','','edit'],
-                ['due_soon','Due Soon','edt:editing','warn','clock'],['overdue','Delayed','edt:overdue','urgent','alert'],
+                ['due_soon','Due Soon','edt:due_soon','warn','clock'],['overdue','Delayed','edt:overdue','urgent','alert'],
                 ['submitted','Submitted','edt:submitted','good','upload'],['changes','Changes Required','edt:changes','warn','edit'],
-                ['completed','Completed','edt:completed','good','check'],['ready_for_youtube','Ready for YouTube','edt:completed','good','video'],
+                ['completed','Completed','edt:completed','good','check'],['ready_for_youtube','Ready for YouTube','edt:ready_for_youtube','good','video'],
                 ['total_views','Total Views','uploads','','eye']]
         html+='<div class="pk-grid dashkpi">'+EC.map(function(x){
           var v=(x[0]==='total_views')?_num(r.cards[x[0]]||0):(r.cards[x[0]]||0);
@@ -40643,6 +41133,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     api(ep).then(function(r){
       if(_stale(portal,'dashboard')) return;
       var _all=r.videos||r.tasks||[];
+      if(portal==='youtuber' && wrap===document.getElementById('youtuber-work')) _ytLoadSpotlight(_all);
       var arr=_workFilter(portal, _all);
       wrap.innerHTML='<div class="p-sec">'+_workTitle(portal)+'</div>'+
         (arr.length?arr.map(function(t){ return _workCard(portal,t); }).join(''):'<div class="p-empty" style="padding:22px">All clear \u2014 nothing needs your attention right now.</div>');
@@ -40823,15 +41314,24 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   function _ytDlMs(t){ var d=(t&&t.deadline_iso)||''; if(!d) return null; var ms=new Date(String(d).replace(' ','T')).getTime(); return isNaN(ms)?null:ms; }  // parse exactly like _dlHuman so spotlight/weekly always match the app's other countdowns
   function _ytActive(tasks){ return (tasks||[]).filter(function(t){ return ['uploaded','completed'].indexOf(t.lifecycle||'')<0; }); }
   function _ytDueSorted(tasks){ return _ytActive(tasks).filter(function(t){return _ytDlMs(t)!=null;}).sort(function(a,b){ return _ytDlMs(a)-_ytDlMs(b); }); }
-  function _ytLoad(cb){ _ytCss(); api(P.youtuber.api+'/videos').then(function(r){ window._ytAll=(r&&r.videos)||[]; cb(window._ytAll); }).catch(function(){ cb(window._ytAll||[]); }); }
+  function _ytLoad(body,page,cb){
+    _ytCss();
+    var seq=_prodSeqNext('youtuber');
+    function current(){ return !_stale('youtuber',page) && seq===_prodSeqCur('youtuber'); }
+    return api(P.youtuber.api+'/videos').then(function(r){
+      if(current()) cb((r&&r.videos)||[]);
+    }).catch(function(e){
+      if(current()) body.innerHTML='<div class="p-empty">Could not load tasks. '+esc(e&&e.message||'Please retry.')+'</div>';
+    });
+  }
   function _ytCdText(ms){
     var s=Math.round((ms-Date.now())/1000); var over=s<0; s=Math.abs(s);
     var d=Math.floor(s/86400), h=Math.floor((s%86400)/3600), m=Math.floor((s%3600)/60), ss=s%60;
     return {txt:(d>0?(d+'d '+h+'h '+m+'m'):(h+':'+(m<10?'0':'')+m+':'+(ss<10?'0':'')+ss)), over:over};
   }
   // ---- Dashboard due-spotlight (earliest-due first, live timer, Next) ----
-  function _ytLoadSpotlight(){ var host=document.getElementById('yt-spotlight'); if(!host) return;
-    _ytLoad(function(tasks){ window._ytSpot=_ytDueSorted(tasks); window._ytSpotIdx=0; _ytSpotRender(); }); }
+  function _ytLoadSpotlight(tasks){ var host=document.getElementById('yt-spotlight'); if(!host) return;
+    _ytCss(); window._ytSpot=_ytDueSorted(tasks); window._ytSpotIdx=0; _ytSpotRender(); }
   window.ytSpotNext=function(){ var n=(window._ytSpot||[]).length; if(!n) return; window._ytSpotIdx=((window._ytSpotIdx||0)+1)%n; _ytSpotRender(); };
   window.ytSpotPrev=function(){ var n=(window._ytSpot||[]).length; if(!n) return; window._ytSpotIdx=((window._ytSpotIdx||0)-1+n)%n; _ytSpotRender(); };
   function _ytSpotRender(){
@@ -40874,7 +41374,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     return '<div class="ytf">'+
       '<div class="ytf-search">'+_YT_SVG_SEARCH+'<input id="'+scope+'-q" placeholder="Search title, channel, type..." oninput="'+apply+'"></div>'+
       '<select id="'+scope+'-ch" onchange="'+apply+'"><option value="">All channels</option></select>'+
-      '<button class="ytf-add" onclick="ytAddChannel()">+ Channel</button>'+
+      '<button class="ytf-add" onclick="ytCreatorAddChannel()">+ Channel</button>'+
       '<button class="ytf-clear" onclick="_ytBarClear(\''+scope+'\')">Clear</button></div>';
   }
   function _ytFilterList(tasks,scope){
@@ -40948,11 +41448,13 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // fill a channel <select> from the ACTUAL channels endpoint (union with any channels on tasks),
   // so channel names show even before there are tasks.
   function _ytFillChannels(selId, taskChannels){
+    var target=document.getElementById(selId); if(!target) return;
     var fill=function(names){
-      var sel=document.getElementById(selId); if(!sel) return;
+      var sel=document.getElementById(selId); if(sel!==target) return;
       (taskChannels||[]).forEach(function(c){ if(c && names.indexOf(c)<0) names.push(c); });
-      names.sort();
       var cur=sel.value;
+      if(cur && names.indexOf(cur)<0) names.push(cur);
+      names.sort();
       sel.innerHTML='<option value="">All channels</option>'+names.map(function(c){return '<option value="'+esc(c)+'">'+esc(c)+'</option>';}).join('');
       if(cur && names.indexOf(cur)>=0) sel.value=cur;
       window._ytChanCache=names.slice();
@@ -40961,7 +41463,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     api(P.youtuber.api+'/channels').then(function(r){ fill((r&&r.channels||[]).map(function(c){return c.name;})); }).catch(function(){ if(!window._ytChanCache) fill([]); });
   }
   // YouTuber apna channel naam khud add kare
-  window.ytAddChannel=function(){
+  window.ytCreatorAddChannel=function(){
     var old=document.getElementById('yt-ch-modal'); if(old) old.remove();
     var d=document.createElement('div'); d.id='yt-ch-modal'; d.className='p-modal-wrap';
     d.innerHTML='<div class="p-modal" style="max-width:420px">'+
@@ -40987,37 +41489,47 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }).catch(function(e){ if(btn){ btn.disabled=false; btn.textContent='Add Channel'; } toast((e&&e.message)||'Failed \u2014 try again',true); });
   };
   // ---- My Tasks: master search + channel filter + date filter (no status chips) ----
+  function _ytListUrl(preset){ return P.youtuber.api+'/videos'+(preset?('?filter='+encodeURIComponent(preset)):''); }
   function renderYtMy(portal,body,preset){
-    _ytCss(); body.innerHTML='<div class="p-load">Loading your tasks...</div>';
-    var titles={urgent:'Urgent Tasks',editing:'Editing Progress',ready:'Ready for YouTube'};
-    api(P.youtuber.api+'/videos'+(preset?('?filter='+encodeURIComponent(preset)):'')).then(function(r){
+    _ytCss(); if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading your tasks...</div>';
+    var titles={urgent:'Urgent Tasks',editing:'Editing Progress',ready:'Ready for YouTube',uploaded:'Uploaded',pending:'Pending'};
+    var page=preset?'ytb:'+preset:(window._prodCurPage[portal]||'videos');
+    var seq=_prodSeqNext(portal);
+    function current(){ return !_stale(portal,page) && seq===_prodSeqCur(portal); }
+    return api(_ytListUrl(preset)).then(function(r){
+      if(!current()) return;
       var tasks=(r&&r.videos)||[];
       window._ytMyRaw=tasks;
       var channels=[], seen={}; tasks.forEach(function(t){ var c=t.channel_name||''; if(c&&!seen[c]){seen[c]=1;channels.push(c);} }); channels.sort();
-      var head=preset?('<div class="p-sec">'+esc(titles[preset]||'Tasks')+' \u00b7 '+tasks.length+'</div>')
+      var head=preset?('<div class="p-sec">'+esc(titles[preset]||'Tasks')+' \u00b7 <span id="yt-preset-count">'+tasks.length+'</span></div>')
         :('<div class="yt-newbar" style="margin-bottom:14px"><button class="p-btn p-btn-primary" onclick="ytNewTask()">+ New Video</button> <span style="color:var(--muted);font-size:.84rem;margin-left:8px">Propose to PM, or assign an editor directly for urgent videos.</span></div>');
       body.innerHTML=head+
-        '<div id="yt-proj-sec"></div>'+
+        ((!preset||preset==='ready')?'<div id="yt-proj-sec"></div>':'')+
         '<div class="ytf">'+
         '<div class="ytf-search">'+_YT_SVG_SEARCH+'<input id="yt-q" placeholder="Search by title, channel, type..." oninput="_ytMyApply()"></div>'+
         '<select id="yt-ch" onchange="_ytMyApply()"><option value="">All channels</option></select>'+
         '<select id="yt-st" onchange="_ytMyApply()">'+_YT_STATUS_OPTS.map(function(o){return '<option value="'+o[0]+'">'+esc(o[1])+'</option>';}).join('')+'</select>'+
         '<select id="yt-dt" onchange="_ytMyApply()"><option value="">Any date</option><option value="today">Due today</option><option value="week">Next 7 days</option><option value="overdue">Delayed</option><option value="nodl">No deadline</option></select>'+
-        '<button class="ytf-add" onclick="ytAddChannel()">+ Channel</button>'+
+        '<button class="ytf-add" onclick="ytCreatorAddChannel()">+ Channel</button>'+
         '<button class="ytf-clear" onclick="_ytMyClear()">Clear</button></div>'+
-        '<div class="yt-my-count" id="yt-my-count"></div><div id="yt-my-grid"></div>';
+        '<div class="yt-my-count" id="yt-my-count"></div><div id="yt-my-grid" data-preset="'+esc(preset||'')+'"></div>';
       _ytFillChannels('yt-ch',channels);
       _ytMyApply();
       try{ _ytLoadProjectChapters(); }catch(e){}
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(current()) body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   }
   window._ytMyClear=function(){ ['yt-q','yt-ch','yt-st','yt-dt'].forEach(function(id){ var e=document.getElementById(id); if(e) e.value=''; }); _ytMyApply(); };
   // SILENT live sync for the youtuber My Tasks — re-fetch videos + re-render the grid ONLY (filters,
   // search, scroll and expanded cards all preserved). A newly-assigned video appears on its own.
   window._ytMyLiveSync=function(){
     var grid=document.getElementById('yt-my-grid'); if(!grid) return;
-    api(P.youtuber.api+'/videos').then(function(r){
+    var preset=grid.getAttribute('data-preset')||'', page=window._prodCurPage.youtuber;
+    if((preset?'ytb:'+preset:(page==='tasks'?'tasks':'videos'))!==page) return;
+    var seq=_prodSeqNext('youtuber');
+    return api(_ytListUrl(preset)).then(function(r){
+      if(_stale('youtuber',page)||seq!==_prodSeqCur('youtuber')||grid!==document.getElementById('yt-my-grid')) return;
       window._ytMyRaw=(r&&r.videos)||[];
+      var total=document.getElementById('yt-preset-count'); if(total) total.textContent=String(window._ytMyRaw.length);
       try{ var sel=document.getElementById('yt-ch'); if(sel){ var cur=sel.value; var chs=[],seen={}; window._ytMyRaw.forEach(function(t){ var c=t.channel_name||''; if(c&&!seen[c]){seen[c]=1;chs.push(c);} }); chs.sort(); _ytFillChannels('yt-ch',chs); sel.value=cur; } }catch(e){}
       try{ _ytMyApply(); }catch(e){}
       try{ _ytLoadProjectChapters(); }catch(e){}
@@ -41041,13 +41553,16 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         else if(ms==null) return false;
         else if(dt==='today'){ if(ms<ts||ms>=te) return false; }
         else if(dt==='week'){ if(ms<ts||ms>=tw) return false; }
-        else if(dt==='overdue'){ if(ms>=now) return false; }
+        else if(dt==='overdue'){ if(ms>=now||t.lifecycle==='uploaded'||t.lifecycle==='completed') return false; }
       }
       return true;
     });
     var _openM=(typeof _collectOpenCards==='function')?_collectOpenCards(grid):null;   // keep expanded cards open on silent sync / filter
-    grid.innerHTML=out.length?('<div class="ptc-grid">'+out.map(function(t){return _prodTaskCard('youtuber',t);}).join('')+'</div>')
-      :_pEmpty('list','No tasks match','Try a different channel or date, or clear the search.');
+    if(out.length){
+      var cards=grid.querySelector('.ptc-grid');
+      if(!cards){ grid.innerHTML='<div class="ptc-grid"></div>'; cards=grid.firstElementChild; }
+      _reconcileProdGrid(cards,'youtuber',out);
+    } else grid.innerHTML=_pEmpty('list','No tasks match','Try a different channel or date, or clear the search.');
     try{ if(_openM) _applyOpenCards(grid, _openM); }catch(e){}
     // live count — updates on every filter change ("5 videos · Shoot Pending")
     var _cnt=document.getElementById('yt-my-count');
@@ -41125,7 +41640,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // ---- Today (with search + channel filter) ----
   function renderYtToday(portal,body){
     _ytCss(); body.innerHTML='<div class="p-load">Loading today\u2019s tasks...</div>';
-    _ytLoad(function(tasks){
+    return _ytLoad(body,'yttoday',function(tasks){
       var t0=new Date(); t0.setHours(0,0,0,0); var s=t0.getTime(), e=s+86400000;
       window._ytTodayRaw=_ytActive(tasks).filter(function(t){ var ms=_ytDlMs(t); return ms!=null && ms>=s && ms<e; }).sort(function(a,b){return _ytDlMs(a)-_ytDlMs(b);});
       body.innerHTML='<div class="p-sec">Due Today \u00b7 '+window._ytTodayRaw.length+' task'+(window._ytTodayRaw.length===1?'':'s')+'</div>'+
@@ -41143,7 +41658,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // ---- Weekly (next 7 days, grouped horizontally + search/channel filter) ----
   function renderYtWeekly(portal,body){
     _ytCss(); body.innerHTML='<div class="p-load">Loading your week...</div>';
-    _ytLoad(function(tasks){
+    return _ytLoad(body,'ytweekly',function(tasks){
       var t0=new Date(); t0.setHours(0,0,0,0); var _we=t0.getTime()+7*86400000;
       window._ytWeekRaw=_ytActive(tasks);
       var weekTasks=window._ytWeekRaw.filter(function(t){ var ms=_ytDlMs(t); return ms!=null && ms>=t0.getTime() && ms<_we; });
@@ -41172,12 +41687,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   };
   // ---- YouTuber thumbnail review (apne task ke thumbnails — approve + rate / request changes) ----
   window.ytThumbReview=function(id){
-    api(P.youtuber.api+'/videos/'+id).then(function(t){
+    return _reviewRead('youtuber',P.youtuber.api+'/videos/'+id,function(t){
       var gx=t.graphics||{};
       var cands=(gx.thumbnail_candidates&&gx.thumbnail_candidates.length)?gx.thumbnail_candidates:((gx.thumbnail_url)?[gx.thumbnail_url]:[]);
       window._ytSelThumb=cands[0]||gx.thumbnail_url||''; window._ytThumbId=id; window._ytStar=0;
       var old=document.getElementById('yt-thumb-modal'); if(old) old.remove();
-      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='yt-thumb-modal';
+      var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='yt-thumb-modal'; dr.dataset.reviewToken=t.review_token||'';
       var gal=cands.length?('<div class="p-field"><label>Submitted thumbnail'+(cands.length>1?'s':'')+' <span style="color:var(--muted);font-weight:600">(tap to pick the final one)</span></label><div class="thumb-gal">'+cands.map(function(u,i){ return '<div class="thumb-cell'+(u===window._ytSelThumb?' sel':'')+'" data-url="'+esc(u)+'" onclick="ytSelectThumb(this)"><span class="thumb-n">Option '+(i+1)+'</span><span class="thumb-pick">\u2713</span><img loading="lazy" src="'+esc(u)+'"><button class="thumb-sel-full thsel" onclick="event.stopPropagation();ytSelectThumb(this.closest(\'.thumb-cell\'))">'+(u===window._ytSelThumb?'\u2713 Selected':'Select as final')+'</button><div class="thumb-vd"><button class="thumb-vd-btn" onclick="event.stopPropagation();prodLightbox(\''+esc(u)+'\')">\uD83D\uDC41 View</button><a class="thumb-vd-btn" href="'+esc(u)+'" download target="_blank" rel="noopener" onclick="event.stopPropagation()">\u2B07 Download</a></div></div>'; }).join('')+'</div></div>'):'<div class="p-empty">No thumbnail submitted yet.</div>';
       dr.innerHTML='<div class="p-modal" style="max-width:560px">'+
         '<div class="pd-head"><div class="h-title">Thumbnail Review</div><button class="pd-x" onclick="_ytThumbClose()">&times;</button></div>'+
@@ -41185,32 +41700,44 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           '<div class="p-field"><label>Rate the designer <span style="color:var(--muted);font-weight:600">(required to approve)</span></label><div class="gfx-stars" id="yt-stars">'+[1,2,3,4,5].map(function(n){ return '<span class="gfx-star" data-n="'+n+'" onclick="_ytSetStar('+n+')">\u2605</span>'; }).join('')+'</div></div>'+
           '<div class="p-field"><label>Remarks <span style="color:var(--muted);font-weight:600">(approve note, ya designer ko kya change karna hai)</span></label><textarea class="p-area" id="yt-th-remarks" placeholder="Optional note"></textarea></div>'+
         '</div>'+
-        '<div class="pd-foot"><div class="p-acts"><button class="p-btn p-btn-ok" onclick="ytThumbDecide(\'approve\')">Approve Selected</button>'+
-          '<button class="p-btn p-btn-warn" onclick="ytThumbDecide(\'changes\')">Request Changes</button></div></div>'+
+        '<div class="pd-foot"><div class="p-acts">'+(gx.status==='submitted'?'<button class="p-btn p-btn-ok" onclick="ytThumbDecide(\'approve\')">Approve Selected</button>':'<span>Awaiting a new submission</span>')+
+          '<button class="p-btn p-btn-warn" onclick="ytThumbDecide(\'changes\')">'+(gx.status==='changes'?'Update remarks':'Request Changes')+'</button></div></div>'+
       '</div>';
+      if(gx.status==='changes'){
+        dr.querySelector('#yt-th-remarks').value=gx.remarks||'';
+        dr.querySelector('#yt-stars').parentNode.style.display='none';
+      }
       dr.addEventListener('click',function(e){ if(e.target===dr) _ytThumbClose(); });
       document.body.appendChild(dr);
-    }).catch(function(e){ toast((e&&e.message)||'Could not load',true); });
+    });
   };
   window._ytThumbClose=function(){ var d=document.getElementById('yt-thumb-modal'); if(d) d.remove(); };
   window.ytSelectThumb=function(el){ if(!el) return; var url=el.getAttribute('data-url')||''; window._ytSelThumb=url; var box=el.parentNode; if(box) box.querySelectorAll('.thumb-cell').forEach(function(c){ var on=(c===el); c.classList.toggle('sel', on); var b=c.querySelector('.thsel'); if(b) b.textContent=on?'\u2713 Selected':'Select as final'; }); };
   window._ytSetStar=function(n){ window._ytStar=n; var box=document.getElementById('yt-stars'); if(box) box.querySelectorAll('.gfx-star').forEach(function(s){ s.classList.toggle('on', parseInt(s.getAttribute('data-n'),10)<=n); }); };
   window.ytThumbDecide=function(action){
     var _ta=document.getElementById('yt-th-remarks'); var rem=((_ta||{}).value||'').trim(); var id=window._ytThumbId;
+    var dialog=_ta && _ta.closest('#yt-thumb-modal');
+    if(!dialog || dialog.dataset.saving) return;
+    var ep,body;
     if(action==='approve'){
       if(!(window._ytStar>=1)){ toast('Pehle designer ko rate karo (1\u20135 stars)',true); var sb=document.getElementById('yt-stars'); if(sb){ sb.classList.add('stars-req'); setTimeout(function(){sb.classList.remove('stars-req');},1800);} return; }
-      _ytThumbClose(); toast('Saving\u2026');
-      api(P.youtuber.api+'/videos/'+id+'/thumbnail-approve','POST',{quality_rating:window._ytStar,quality_note:rem,selected_thumbnail:(window._ytSelThumb||'')}).then(function(){ toast('Thumbnail approved \u2713'); _apiBust(); try{ _refresh('youtuber'); }catch(e){} }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
-    } else {
-      if(!rem){ if(_ta){ _ta.classList.add('p-area-req'); _ta.focus(); setTimeout(function(){_ta.classList.remove('p-area-req');},2500);} toast('Batao designer ko kya change karna hai',true); return; }
-      _ytThumbClose(); toast('Saving\u2026');
-      api(P.youtuber.api+'/videos/'+id+'/thumbnail-changes','POST',{remarks:rem}).then(function(){ toast('Changes requested \u2014 designer ko bhej diya'); _apiBust(); try{ _refresh('youtuber'); }catch(e){} }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
+      ep='/thumbnail-approve'; body={quality_rating:window._ytStar,quality_note:rem,selected_thumbnail:(window._ytSelThumb||'')};
+    }else{
+      if(!rem){ _ta.focus(); toast('Batao designer ko kya change karna hai',true); return; }
+      ep='/thumbnail-changes'; body={remarks:rem};
     }
+    return _reviewWrite(dialog,P.youtuber.api+'/videos/'+id+ep,body,function(){
+      _ytThumbClose();
+      toast(action==='approve'?'Thumbnail approved':'Changes requested');
+      _refresh('youtuber');
+    });
   };
   // ---- Thumbnail Review / Changes sidebar page ----
   function renderYtThumbReviews(portal,body,mode){
     _ytCss(); body.innerHTML='<div class="p-load">Loading thumbnails...</div>';
-    api(P.youtuber.api+'/thumbnail-reviews').then(function(r){
+    var page=mode==='changes'?'ytthumbchg':'ytthumbs';
+    return api(P.youtuber.api+'/thumbnail-reviews').then(function(r){
+      if(_stale(portal,page)) return;
       var list=(mode==='changes')?(r.changes||[]):(r.pending||[]);
       var title=(mode==='changes')?'Thumbnail Changes':'Thumbnail Review';
       var sub=(mode==='changes')?'Thumbnails you sent back for changes':'New thumbnails submitted for your videos \u2014 approve & rate';
@@ -41224,7 +41751,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
             '<div class="ptc-acts"><button class="ptc-btn ptc-btn-review" onclick="event.stopPropagation();ytThumbReview('+t.id+')"><span class="rev-dot"></span>'+(mode==='changes'?'Re-review':'Review Thumbnail')+'</button></div></div></div>';
         }).join('')+'</div>')
         :_pEmpty('check',(mode==='changes')?'No pending changes':'No thumbnails to review','New thumbnails for your videos will show up here.'));
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(!_stale(portal,page)) body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   }
   function renderYtViews(portal,body){
     if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading views...</div>';
@@ -41254,13 +41781,23 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       }).join(''):'<div class="p-empty">No published videos yet.</div>';
       html+='</div></div>';
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load views. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(!_stale(portal,'ytviews')) body.innerHTML='<div class="p-empty">Could not load views. '+esc(e&&e.message||'')+'</div>'; });
   }
-  window.ytRefreshViews=function(){
-    var btn=document.getElementById('yv-refresh'); if(btn){ btn.disabled=true; btn.textContent='Refreshing...'; }
-    api(P.youtuber.api+'/refresh-views','POST').then(function(){ toast('Live views updated'); var body=document.getElementById('youtuber-body'); if(body) renderYtViews('youtuber',body); })
-      .catch(function(e){ toast((e&&e.message)||'Failed',true); if(btn){ btn.disabled=false; btn.textContent='Refresh live views'; } });
-  };
+  function _refreshCreativeViews(portal,page,btnId,render){
+    var btn=document.getElementById(btnId);
+    if(!btn||btn.disabled) return;
+    btn.disabled=true; btn.textContent='Refreshing...';
+    return api(P[portal].api+'/refresh-views','POST').then(function(r){
+      if(!r||!r.ok) throw new Error((r&&r.message)||'Could not refresh live views.');
+      if(_stale(portal,page)||document.getElementById(btnId)!==btn) return;
+      toast(r.updated?('Updated '+r.updated+' task(s)'+(r.missing?' · '+r.missing+' unavailable':'')):'No linked videos to refresh.');
+      var body=document.getElementById(portal+'-body');
+      if(body&&r.updated) return render(portal,body);
+    }).catch(function(e){
+      if(!_stale(portal,page)) toast((e&&e.message)||'Failed',true);
+    }).finally(function(){ btn.disabled=false; btn.textContent='Refresh live views'; });
+  }
+  window.ytRefreshViews=function(){ return _refreshCreativeViews('youtuber','ytviews','yv-refresh',renderYtViews); };
   // --- youtuber timeline (all their videos' recent milestones) ---
   function renderYtTimeline(portal,body){
     body.innerHTML='<div class="p-load">Loading timeline...</div>';
@@ -41274,7 +41811,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
           (v.deadline?'<div class="yt-tl-meta">Required by: '+esc(v.deadline)+'</div>':'')+'</div>';
       }).join('');
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load timeline.</div>'; });
+    }).catch(function(e){ if(!_stale(portal,'yttimeline')) body.innerHTML='<div class="p-empty">Could not load timeline.</div>'; });
   }
   // --- editor published videos + realtime views ---
   function renderEditorTasksUnified(portal,body){
@@ -41308,10 +41845,10 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }).catch(function(){ body.innerHTML='<div class="p-empty">Could not load project videos.</div>'; });
   }
   // ---- Project video card — full task-like experience (start / progress / pause / submit) ----
-  function _pjvState(v){ if((v.edit_state==='edited') && v.review_status==='changes') return 'changes'; return v.edit_state||'assigned'; }
+  function _pjvState(v){ return _edtChapState(v); }
   function _pjvDl(v){
     if(!v.deadline_iso) return v.deadline?('Deadline: '+esc(v.deadline)):'';
-    var ms=new Date(String(v.deadline_iso).replace(' ','T')).getTime(); if(isNaN(ms)) return 'Deadline: '+esc(v.deadline||'');
+    var ms=_edtDueMs(v.deadline_iso); if(isNaN(ms)) return 'Deadline: '+esc(v.deadline||'');
     var over=(ms<Date.now()) && _pjvState(v)!=='edited';
     return '<span class="pjv-dl'+(over?' over':'')+'">'+ic('clock')+' '+esc(v.deadline||'')+(over?' · delayed':'')+'</span>';
   }
@@ -41498,6 +42035,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     _gfxProjCss();
     if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading project thumbnails...</div>';
     return api(P.graphics.api+'/project-thumbnails').then(function(r){
+      if(_stale(portal,'projectthumbs')) return;
       var th=(r&&r.thumbnails)||[];
       if(!th.length){ body.innerHTML='<div class="p-empty"><h3>No project thumbnails assigned</h3><p>When a PM or admin assigns you a project video thumbnail, it will appear here.</p></div>'; return; }
       var cards=th.map(function(v){
@@ -41537,7 +42075,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         '</div>';
       }).join('');
       body.innerHTML='<div class="gpt-wrap"><div style="margin-bottom:14px"><h2 style="margin:0 0 4px">Project Thumbnails</h2><p style="margin:0;color:var(--muted);font-size:.85rem">Start designing, then submit one or more thumbnail options. The PM reviews and picks the final one.</p></div>'+cards+'</div>';
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load project thumbnails. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(!_stale(portal,'projectthumbs')) body.innerHTML='<div class="p-empty">Could not load project thumbnails. '+esc(e&&e.message||'')+'</div>'; });
   }
   window.gfxStartDesign=function(cid){
     api(P.graphics.api+'/project-thumbnails/'+cid+'/start','POST',{}).then(function(){ toast('Started \u2014 now submit your options'); _refresh('graphics'); }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
@@ -42414,8 +42952,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   }
   function renderGfxPerf(portal,body){
     _perfCss(); body.innerHTML='<div class="p-load">Loading performance...</div>';
+    var seq=_prodSeqNext(portal);
     return api(P.graphics.api+'/performance?period='+(window._gfxPerfPeriod||'month')).then(function(r){
-      if(_stale(portal,'performance')) return;
+      if(_stale(portal,'performance')||seq!==_prodSeqCur(portal)) return;
       var mv=r.rank_movement;
       var myrow=(r.ranking||[]).filter(function(x){return x.me;})[0]||{};
       var total=r.total_ranked||((r.ranking||[]).length);
@@ -42440,7 +42979,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       html+=_personalBests(r.personal_bests);
       html+=_perfBadges(r.badges);
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load performance. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(!_stale(portal,'performance')&&seq===_prodSeqCur(portal)) body.innerHTML='<div class="p-empty">Could not load performance. '+esc(e&&e.message||'')+'</div>'; });
   }
   // Graphics realtime views — the videos this designer made thumbnails for + their live views.
   function renderGfxViews(portal,body){
@@ -42470,13 +43009,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       }).join(''):'<div class="p-empty">No published videos yet. Once a video you made a thumbnail for is uploaded, its live views appear here.</div>';
       html+='</div></div>';
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(!_stale(portal,'gviews')) body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   }
-  window.gfxRefreshViews=function(){
-    var btn=document.getElementById('gv-refresh'); if(btn){ btn.disabled=true; btn.textContent='Refreshing...'; }
-    api(P.graphics.api+'/refresh-views','POST').then(function(){ toast('Live views updated'); var body=document.getElementById('graphics-body'); if(body) renderGfxViews('graphics',body); })
-      .catch(function(e){ toast((e&&e.message)||'Failed',true); if(btn){ btn.disabled=false; btn.textContent='Refresh live views'; } });
-  };
+  window.gfxRefreshViews=function(){ return _refreshCreativeViews('graphics','gviews','gv-refresh',renderGfxViews); };
   function renderProdNotifsPage(portal,body){
     body.innerHTML='<div class="p-load">Loading notifications...</div>';
     return api(P[portal].api+'/notifications').then(function(r){
@@ -43199,11 +43734,9 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(f.priority) p.push('priority='+encodeURIComponent(f.priority));
       if(f.q) p.push('q='+encodeURIComponent(f.q));
       try{ var _dq=(typeof window._pdfQS==='function')?window._pdfQS('prod'):''; if(_dq) p.push(_dq); }catch(e){}
-      // Pagination: growing-limit model — always fetch page 1 with the current limit (default
-      // 40, Load More grows it by 40, backend hard-caps at 100). Fetching from the top every
-      // time keeps results consistent and immune to offset drift on silent refresh / Load More.
+      // Grow the initial page to 100, then use ordinary bounded pages.
       p.push('size='+(f._size||40));
-      p.push('page=1');
+      p.push('page='+(f._size===100 && f._page ? f._page : 1));
     }
     return p.length?('?'+p.join('&')):'';
   }
@@ -44263,7 +44796,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // ===== Editor project CHAPTER as a premium task card (.ptc) — merged into My Tasks =====
   // Har assigned chapter = editor ke liye ek task. Dikhta task card jaisa, actions wahi
   // existing edtPv* (start/progress/pause/resume/submit/reopen) + per-chapter chat/timeline.
-  function _edtChapState(v){ if((v.edit_state==='edited') && (v.qc_status==='changes'||v.review_status==='changes')) return 'changes'; return v.edit_state||'assigned'; }
+  function _edtChapState(v){ if((v.edit_state==='edited') && (v.qc_status==='changes'||v.review_status==='changes'||v.edit_review_status==='changes')) return 'changes'; return v.edit_state||'assigned'; }
+  function _edtDueMs(iso){
+    var stamp=String(iso||'').replace(' ','T');
+    if(!stamp) return NaN;
+    return Date.parse(/[Zz]$|[+-]\d\d:?\d\d$/.test(stamp)?stamp:stamp+'+05:30');
+  }
   var _EDT_CHST={assigned:['ASSIGNED','#c99a2e'],editing:['EDITING IN PROGRESS','#7c4fc0'],paused:['EDITING PAUSED','#c99a2e'],edited:['IN QC REVIEW','#2a7fb8'],approved:['QC APPROVED','#2e9e6b'],changes:['CHANGES REQUIRED','#d1443a']};
   function _edtChapLc(st){ return {assigned:'editor_assigned',editing:'editing',paused:'editing_paused',edited:'editing_done',changes:'qc_changes'}[st]||'editor_assigned'; }
   // editor chapter actions (shared by the card + the detail drawer)
@@ -44373,7 +44911,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       : '<div class="ptc-head ptc-letter" style="background:linear-gradient(135deg,'+hcol+',rgba(0,0,0,.15))">'+esc(letter)+'</div>';
     var _blink=_cp?_cp[2]:(st==='assigned'||st==='changes');
     var badgeHtml='<span class="ptc-badge'+(_blink?' ptc-blink':'')+'" style="background:'+badge[1]+'">'+esc(badge[0])+'</span>';
-    var over=false; try{ if(v.deadline_iso && st!=='edited') over=(new Date(String(v.deadline_iso).replace(' ','T')).getTime()<Date.now()); }catch(e){}
+    var over=st!=='edited' && _edtDueMs(v.deadline_iso)<Date.now();
     var chips=[];
     // project chip: "(All Chapters)" jaisa redundant suffix hata do; lamba ho to .pw-proj
     // (inline-block) ellipsis saaf "…" ke saath cut karega — card kabhi toot-ke nahi dikhega.
@@ -44509,10 +45047,17 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     }
     if(epreset){
       if(epreset==='editing') return st==='editing'||st==='paused';
-      if(epreset==='ready'||epreset==='completed'||epreset==='submitted') return st==='edited';
+      var completed=st==='edited' && (v.qc_status==='approved'||['ready_for_youtube','uploaded','completed'].indexOf(v.lifecycle)>=0);
+      if(epreset==='completed') return completed;
+      if(epreset==='ready_for_youtube') return completed && v.lifecycle==='ready_for_youtube';
+      if(epreset==='submitted') return st==='edited' && !completed;
+      if(epreset==='ready') return false; // Chapters go straight to QC on submission.
       if(epreset==='changes') return st==='changes';
       if(epreset==='assigned'||epreset==='not_started') return st==='assigned';
-      if(epreset==='overdue'){ try{ return !!v.deadline_iso && (new Date(String(v.deadline_iso).replace(' ','T')).getTime()<Date.now()) && st!=='edited'; }catch(e){ return false; } }
+      if(epreset==='due_soon'||epreset==='overdue'){
+        var remaining=_edtDueMs(v.deadline_iso)-Date.now();
+        return st!=='edited' && (epreset==='overdue'?remaining<0:remaining>=0 && remaining<=86400000);
+      }
       return true;
     }
     return true;
@@ -44539,6 +45084,12 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     if(portal!=='production') return '';
     if(!total) return '';
     var f=_flt(portal); var lim=(f._size||40);
+    if(lim===100 && (total>100 || f._page>1)){
+      var page=f._page||1, count=Math.ceil(total/100);
+      function jump(n,label){return '<button class="p-btn" onclick="prodTaskPage('+n+')">'+label+'</button>';}
+      return '<div class="pl-foot">'+(page>1?jump(page-1,'Previous'):'')+
+        '<span>Page '+page+' of '+count+' · '+total+' tasks</span>'+(page<count?jump(page+1,'Next'):'')+'</div>';
+    }
     var capped=(lim>=100);
     var hasMore=(shown<total) && !capped;
     var right='';
@@ -44546,6 +45097,11 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     else if(capped && shown<total) right='<span class="pl-hint">Refine filters to see more</span>';
     return '<div class="pl-foot"><span class="pl-count">Showing <b>'+shown+'</b> of <b>'+total+'</b></span>'+right+'</div>';
   }
+  window.prodTaskPage=function(n){
+    var f=_flt('production'); f._page=Math.max(1,n); f._size=100;
+    var el=_prodScrollEl('production'); if(el) el.scrollTop=0;
+    return _prodLoadList('production',true);
+  };
   window.prodLoadMore=function(portal){
     var f=_flt(portal); f._size=Math.min(100,(f._size||40)+40);
     var btn=document.querySelector('#'+portal+'-results .pl-more'); if(btn){ btn.disabled=true; btn.textContent='Loading…'; }
@@ -44610,15 +45166,14 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   // ke card nikal do, naye card sahi position pe daal do.
   function _reconcileProdGrid(gridEl, portal, arr){
     var have={}; [].slice.call(gridEl.children).forEach(function(n){ var k=(n.getAttribute&&n.getAttribute('data-ptc')); if(k!=null) have[k]=n; });
-    var frag=document.createDocumentFragment();
     for(var i=0;i<arr.length;i++){
       var t=arr[i]; var id=String(t.id); var html=_prodTaskCard(portal,t); var sig=_prodHash(html);
       var cur=have[id]; var node=null;
       if(cur && cur.getAttribute('data-sig')===sig){ node=cur; delete have[id]; }   // unchanged -> reuse as-is
       else { var tmp=document.createElement('div'); tmp.innerHTML=html; node=tmp.firstElementChild; if(node) node.setAttribute('data-sig',sig); }
-      if(node) frag.appendChild(node);
+      // Unchanged nodes stay mounted. Editor chapter cards remain after regular tasks.
+      if(node && node!==gridEl.children[i]) gridEl.insertBefore(node,gridEl.children[i]||null);
     }
-    gridEl.appendChild(frag);
     for(var k in have){ var old=have[k]; if(old && old.parentNode===gridEl){ try{ gridEl.removeChild(old); }catch(e){} } }
   }
   function _prodLoadList(portal,silent){
@@ -44626,7 +45181,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     var f=_flt(portal);
     // Growing-limit pagination: a FRESH (non-silent) load resets the limit to 40. Load More and
     // silent background refreshes keep the current limit so an expanded view is not shrunk.
-    if(portal==='production' && !silent){ f._size=40; }
+    if(portal==='production' && !silent){ f._size=40; f._page=1; }
     var act=document.getElementById(portal+'-active'); if(act) act.innerHTML=_activeChips(portal);
     // date-filter button ko bhi active-chips ke saath sync rakho (silent reload par label stale na ho)
     if(portal==='production'){ try{ window._pdfResync('prod'); }catch(e){} }
@@ -44641,12 +45196,19 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
     // Non-blanking: skeleton only on a FRESH, non-silent load with nothing already shown.
     if(res && !(silent && hasRows)) res.innerHTML=_pSkelRows(4);
     var myseq=_prodSeqNext(portal);
+    var projectRequest=portal==='editor'?api(P.editor.api+'/project-videos').catch(function(){ return null; }):null;
+    function current(){ return myseq===_prodSeqCur(portal) && res && res===document.getElementById(portal+'-results'); }
     return api(d.api+'/'+key+_prodQuery(portal)).then(function(r){
-      if(myseq!==_prodSeqCur(portal)) return;   // a newer request started -> drop this stale one
+      if(!current()) return;
       var arr=r[key]||r.tasks||r.videos||[];
       if(!res) return;
       var backendTotal=(r && typeof r.total==='number')?r.total:null;
+      if(portal==='production' && !arr.length && backendTotal!==null && r.page>Math.max(1,Math.ceil(backendTotal/100))){
+        return window.prodTaskPage(Math.max(1,Math.ceil(backendTotal/100)));
+      }
       var _finish=function(extraCards){
+        if(!current()) return;
+        if(silent && _scEl) _scTop=_scEl.scrollTop; // keep scrolling while data loads
         var _openM=(typeof _collectOpenCards==='function')?_collectOpenCards(res):null;   // keep expanded cards open across the swap
         var extraHtml=(extraCards&&extraCards.html)||'', extraCount=(extraCards&&extraCards.count)||0;
         var pageCount=arr.length+extraCount;
@@ -44658,23 +45220,29 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
         // ---- SURGICAL silent refresh: grid pehle se mounted hai (aur koi extra chapter-cards nahi) to
         // poora innerHTML dobara set NAHI karte -> sirf badle cards replace -> na flicker, na scroll
         // jump, na "sab gayab". Yahi "khatarnak refresh" wala root cause tha.
-        if(silent && !extraCards && existingGrid && pageCount){
+        if(silent && existingGrid && pageCount && (!extraCards || existingGrid._chapterSig===_prodHash(extraHtml))){
           try{ var _cb=document.getElementById(portal+'-countbar'); if(_cb) _cb.innerHTML=countBar; }catch(e){}
           try{ _reconcileProdGrid(existingGrid, portal, arr); }
-          catch(e){ existingGrid.innerHTML=arr.map(function(t){ return _prodTaskCard(portal,t); }).join(''); }
+          catch(e){ existingGrid.innerHTML=arr.map(function(t){ return _prodTaskCard(portal,t); }).join('')+extraHtml; }
           try{ var _fth=document.getElementById(portal+'-listfoot'); if(_fth) _fth.innerHTML=foot; }catch(e){}
           try{ if(_openM) _applyOpenCards(res, _openM); }catch(e){}
           try{ _prodMarkOpenedCard(); }catch(e){}
+          if(portal==='editor'){ try{ window._edtPauseReqPopup(arr); _edtApplySearch(); }catch(e){} }
           if(portal==='graphics'){ try{ _gfxIndexTeachers(arr); _gfxRefreshTeacherOpts(); if((_flt('graphics').q||'')||(_flt('graphics').teacher||'')) _gfxApplyFilters(); }catch(e){} }
           if(_scEl){ try{ _scEl.scrollTop=_scTop; }catch(e){} }
           return;
         }
         // ---- fresh / first render (ya extra-card wali editor list): poora grid banao, hosts ke saath
-        var taskCards=arr.map(function(t){ return _prodTaskCard(portal,t); }).join('');
+        var signatures={};
+        var taskCards=arr.map(function(t){ var html=_prodTaskCard(portal,t); signatures[t.id]=_prodHash(html); return html; }).join('');
         var grid=pageCount?('<div class="ptc-grid">'+taskCards+extraHtml+'</div><div id="'+portal+'-listfoot">'+foot+'</div>'):_pEmpty('list','Nothing matches these filters','Try clearing filters or check another status.');
         res.innerHTML='<div id="'+portal+'-countbar">'+countBar+'</div>'+grid;
         // future surgical diffs ke liye har card pe stable signature tag kar do
-        try{ var _gEl=res.querySelector('.ptc-grid'); if(_gEl){ var _byId={}; [].slice.call(_gEl.children).forEach(function(n){ var k=(n.getAttribute&&n.getAttribute('data-ptc')); if(k!=null) _byId[k]=n; }); arr.forEach(function(t){ var n=_byId[String(t.id)]; if(n) n.setAttribute('data-sig', _prodHash(_prodTaskCard(portal,t))); }); } }catch(e){}
+        var _gEl=res.querySelector('.ptc-grid');
+        if(_gEl){
+          _gEl._chapterSig=_prodHash(extraHtml);
+          [].forEach.call(_gEl.children,function(n){ var id=n.getAttribute('data-ptc'); if(id!=null && signatures[id]) n.setAttribute('data-sig',signatures[id]); });
+        }
         try{ if(_openM) _applyOpenCards(res, _openM); }catch(e){}
         try{ _prodMarkOpenedCard(); }catch(e){}
         if(portal==='editor'){ try{ window._edtPauseReqPopup(arr); }catch(e){} try{ if((_flt('editor').q||'')) _edtApplySearch(); }catch(e){} }
@@ -44684,19 +45252,26 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       // Editor: assigned project CHAPTERS ko bhi same grid me premium cards ke roop me merge karo
       // (ek chapter = ek task), current status filter ke hisaab se. Fail ho to sirf tasks dikhao.
       if(portal==='editor'){
-        return api(P.editor.api+'/project-videos').then(function(pv){
-          if(myseq!==_prodSeqCur(portal)) return;   // stale guard on the secondary fetch too
+        return projectRequest.then(function(pv){
+          if(!current()) return;
+          var warning=res.querySelector('.editor-project-retry');
+          if(warning) warning.remove();
+          if(!pv){
+            _finish({html:'',count:0});
+            res.insertAdjacentHTML('afterbegin','<div class="editor-project-retry" role="status">Project videos could not load. <button class="p-btn" onclick="window.edtRetryProjects()">Retry</button></div>');
+            return;
+          }
           var vids=(pv&&pv.videos)||[];
           var ef=_flt('editor'); var fs=(ef.status||''), fe=(ef.epreset||'');
           vids=vids.filter(function(v){ return _edtChapMatch(v,fs,fe); });
           // whole-project assignments only in the unfiltered "All Tasks" view
           var whole=(!fs && !fe)?((pv&&pv.whole_projects)||[]):[];
           _finish({html:vids.map(_edtChapCard).join('')+whole.map(_edtWholeCard).join(''), count:vids.length+whole.length});
-        }).catch(function(){ _finish(null); });
+        });
       }
       _finish(null);
     }).catch(function(e){
-      if(myseq!==_prodSeqCur(portal)) return;
+      if(!current()) return;
       if(!res) return;
       // BUG FIX: pehle yahan `append` ko refer kiya jaata tha jo is function me declare hi nahi hai
       // -> har FAILED list-load par ReferenceError -> "Could not load" UI kabhi nahi dikhti aur
@@ -44710,18 +45285,22 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       }
     });
   }
+  window.edtRetryProjects=function(){ return _prodLoadList('editor',true); };
   // Silent live sync for the production family (production/editor/graphics/youtuber). Uses the
   // existing scroll-preserving, skeleton-less reload paths; never runs while a modal/chat is open
   // (the global _silentSafe gate guarantees that before this is called).
   window._prodLiveSync=function(portal){
     try{
-      if(portal==='youtuber'){ var g=document.getElementById('yt-my-grid'); if(g && typeof window._ytMyLiveSync==='function'){ window._ytMyLiveSync(); return; } }
+      if(portal==='youtuber'){ var g=document.getElementById('yt-my-grid'); if(g && typeof window._ytMyLiveSync==='function'){ _apiForget('/api/youtuber/videos'); window._ytMyLiveSync(); return; } }
       var res=document.getElementById(portal+'-results');
-      if(res && res.children.length && res.textContent.indexOf('Loading')<0){ _prodLoadList(portal, true); return; }
+      if(res && res.children.length && res.textContent.indexOf('Loading')<0){
+        _apiForget('/api/'+portal+'/tasks'); if(portal==='editor') _apiForget('/api/editor/project-videos');
+        _prodLoadList(portal, true); return; }
     }catch(e){}
   };
   window.prodKpiGo=function(portal,key){
     var nav=(KPI_NAV[portal]||{})[key]; if(!nav) return;
+    if(portal==='graphics'&&key==='new') return prodNav(portal,'gfx:new');
     // Har KPI card ko ek FILTER-PRESERVING "q:" page par bhejo. Pehle 'tasks' page par bhejte
     // the, par _prodSetPageFilter 'tasks' ka filter clear kar deta tha -> har card pe saare
     // tasks dikhte the. "q:" page filter ko locked rakhta hai.
@@ -44922,17 +45501,43 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   var BOARD_COLS=[['creator_submitted,pm_review','PM Review'],['approved,editor_assigned','Editor Assignment'],
     ['editing,editing_paused','Editing'],['qc_pending','QC'],['qc_changes,changes_required','Changes'],
     ['ready_for_youtube','Ready for YouTube'],['uploaded','Uploaded']];
-  function renderBoard(portal,body){
-    var _dq=(portal==='production'&&typeof window._pdfQS==='function')?window._pdfQS('prod'):'';
-    var _url=P[portal].api+((portal==='youtuber')?'/videos?size=200':'/tasks?size=200')+(_dq?('&'+_dq):'');
+  function _boardRequest(portal,body,kind,requested){
+    var dateQuery=(portal==='production'&&typeof window._pdfQS==='function')?window._pdfQS('prod'):'';
+    var key=kind+'|'+dateQuery;
+    var page=requested || (body._boardKey===key && body._boardPage) || 1;
+    var url=P[portal].api+(portal==='youtuber'?'/videos?size=200':'/tasks?size=100&page='+page);
+    var seq=_prodSeqNext(portal);
+    return {url:url+(dateQuery?'&'+dateQuery:''),
+      current:function(){ return seq===_prodSeqCur(portal) && !_stale(portal,kind); },
+      pager:function(result){
+        if(portal!=='production') return '';
+        body._boardKey=key; body._boardPage=page;
+        var count=Math.max(1,Math.ceil((result.total||0)/(result.size||100)));
+        if(count===1 && page===1) return '';
+        function button(n,label){ return '<button class="p-btn" onclick="prodBoardPage('+n+')">'+label+'</button>'; }
+        return '<div class="p-toolbar">'+(page>1?button(Math.min(count,page-1),'Previous'):'')+
+          '<span>Task page '+page+' of '+count+' · '+(result.total||0)+' tasks before grouping</span>'+
+          (page<count?button(page+1,'Next'):'')+'</div>';
+      }};
+  }
+  window.prodBoardPage=function(page){
+    var kind=(window._prodCurPage||{}).production;
+    var body=document.getElementById('production-body');
+    if(body && (kind==='board'||kind==='thumbboard')){
+      return (kind==='board'?renderBoard:renderThumbBoard)('production',body,page);
+    }
+  };
+  function renderBoard(portal,body,page){
+    var request=_boardRequest(portal,body,'board',page);
+    var _url=request.url;
     // Phase 2b: also pull project CHAPTERS so they appear in the board columns (PM/admin only).
     var _chP=(portal==='production')?api(P[portal].api+'/board-chapters').then(function(r){return r.chapters||[];}).catch(function(){return [];}):Promise.resolve([]);
     return Promise.all([api(_url), _chP]).then(function(res){
-      if(_stale(portal,'board')) return;
+      if(!request.current()) return;
       var r=res[0]||{}; var chaps=res[1]||[];
       window._boardChaps={}; chaps.forEach(function(c){ window._boardChaps[c.cid]=c; });
       var _dfBar=(portal==='production'&&typeof window.premDateFilter==='function')?('<div class="pb-datebar">'+window.premDateFilter('prod')+'</div>'):'';
-      var tasks=r.tasks||r.videos||[]; var html=_dfBar+(portal==='youtuber'?'':'<div class="p-toolbar"><button class="p-btn p-btn-primary" onclick="prodNewTask()">+ New Task</button><span style="font-size:.76rem;color:#8a7d5c;margin-left:10px">Purple = project chapters</span></div>')+'<div class="pb-cols">';
+      var tasks=r.tasks||r.videos||[]; var html=_dfBar+request.pager(r)+(portal==='youtuber'?'':'<div class="p-toolbar"><button class="p-btn p-btn-primary" onclick="prodNewTask()">+ New Task</button><span style="font-size:.76rem;color:#8a7d5c;margin-left:10px">Purple = project chapters</span></div>')+'<div class="pb-cols">';
       BOARD_COLS.forEach(function(col){
         var states=col[0].split(',');
         var items=tasks.filter(function(t){return states.indexOf(t.lifecycle)>=0;});
@@ -44949,7 +45554,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       });
       html+='</div>';
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load board. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(request.current()) body.innerHTML='<div class="p-empty">Could not load board. '+esc(e&&e.message||'')+'</div>'; });
   }
   window.prodBoardChap=function(cid){
     var c=(window._boardChaps||{})[cid]; if(!c){ toast('Chapter not found',true); return; }
@@ -46083,16 +46688,16 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
   };
 
   var THUMB_COLS=[['new','Assigned'],['in_progress','In Progress'],['submitted','Submitted \u00b7 Review'],['changes','Changes'],['approved','Done']];
-  function renderThumbBoard(portal,body){
+  function renderThumbBoard(portal,body,page){
     if(!window._prodSilent) body.innerHTML='<div class="p-load">Loading thumbnail board...</div>';
-    var _dq=(portal==='production'&&typeof window._pdfQS==='function')?window._pdfQS('prod'):'';
-    var _url=P[portal].api+((portal==='youtuber')?'/videos?size=200':'/tasks?size=200')+(_dq?('&'+_dq):'');
+    var request=_boardRequest(portal,body,'thumbboard',page);
+    var _url=request.url;
     return api(_url).then(function(r){
-      if(_stale(portal,'thumbboard')) return;
+      if(!request.current()) return;
       // only tasks that actually have a graphics/thumbnail task
       var withG=(r.tasks||r.videos||[]).filter(function(t){ var g=t.graphics; return g && (g.graphics_id || g.thumbnail_url || g.reference_image || (g.thumbnail_candidates&&g.thumbnail_candidates.length) || (g.status&&g.status!=='new')) && (t.creator_type!=='teacher' || true); });
       var _dfBar=(portal==='production'&&typeof window.premDateFilter==='function')?('<div class="pb-datebar">'+window.premDateFilter('prod')+'</div>'):'';
-      var html=_dfBar+'<div class="p-sec">Thumbnail Board</div><div class="pb-cols">';
+      var html=_dfBar+request.pager(r)+'<div class="p-sec">Thumbnail Board</div><div class="pb-cols">';
       THUMB_COLS.forEach(function(col){
         var items=withG.filter(function(t){ return (t.graphics.status||'new')===col[0]; });
         html+='<div class="pb-col"><h4><span>'+esc(col[1])+'</span><span>'+items.length+'</span></h4>'+
@@ -46108,7 +46713,7 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       });
       html+='</div>';
       body.innerHTML=html;
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load thumbnail board. '+esc(e&&e.message||'')+'</div>'; });
+    }).catch(function(e){ if(request.current()) body.innerHTML='<div class="p-empty">Could not load thumbnail board. '+esc(e&&e.message||'')+'</div>'; });
   }
 
   // --- PM team / workload ---
@@ -47147,9 +47752,18 @@ window.addEventListener('DOMContentLoaded', mvsSsoFromHash);
       if(page==='chatmgr'){ try{ if(typeof _cmLoad==='function') _cmLoad(true); }catch(e){} return; }
       // YouTuber My Tasks silent-refresh par bhi naya header (renderYtMy) — kabhi purana tabs wala
       // renderList na chale (refresh/restore par page 'tasks'/'videos' dono ho sakta hai).
-      if(portal==='youtuber' && (page==='videos'||page==='tasks')) return renderYtMy(portal,body);
+      if(portal==='youtuber' && (page==='videos'||page==='tasks'||page.indexOf('ytb:')===0)){
+        if(document.getElementById('yt-my-grid')) return window._ytMyLiveSync();
+        return renderYtMy(portal,body,page.indexOf('ytb:')===0?page.slice(4):'');
+      }
       if(page==='dashboard') return renderDashboard(portal,body);
-      if(page.indexOf('q:')===0){ var st=page.slice(2); var f=_flt(portal); if(st==='__overdue'){f.status='';f.deadline='overdue';f._locked=false;}else{f.status=st;f.deadline='';f._locked=true;} f.priority=''; return document.getElementById(portal+'-results')?_prodLoadList(portal,true):renderList(portal,body); }
+      if(page.indexOf('q:')===0 || (portal==='editor' && page.indexOf('edt:')===0)){
+        // prodNav already resolved special presets (today, pending creators, due soon).
+        // Preserve edits to filters on the mounted list during background refresh.
+        if(document.getElementById(portal+'-results')) return _prodLoadList(portal,true);
+        _prodSetPageFilter(portal,page);
+        return renderList(portal,body);
+      }
       if(page==='urgent'){ var fu=_flt(portal); fu.priority='urgent'; fu.status=''; fu.deadline=''; return document.getElementById(portal+'-results')?_prodLoadList(portal,true):renderList(portal,body); }
       if(page==='board') return renderBoard(portal,body);
       if(page==='thumbboard') return renderThumbBoard(portal,body);
@@ -49053,8 +49667,10 @@ function _apRoleMeta(k){ for(var i=0;i<_AP_ROLES.length;i++) if(_AP_ROLES[i].key
   function _ltFetch(showLoading){
     if(!_ltAlive()){ _ltStop(); return; }
     if(showLoading && !LT.host.querySelector('.lt-wrap')){ LT.host.innerHTML='<div class="p-load" style="padding:26px;text-align:center;color:var(--muted,#8a7d5c)">Loading live tracker...</div>'; }
-    api(LT.apiBase+'/team-tracker').then(function(r){ if(!_ltAlive()){ _ltStop(); return; } LT.data=r; _ltRender(r); })
-      .catch(function(e){ if(LT.host && LT.host.isConnected && !LT.host.querySelector('.lt-wrap')){ LT.host.innerHTML='<div class="lt-empty">Could not load the live tracker. '+_ltEsc(e&&e.message||'')+'</div>'; } });
+    const host=LT.host, seq=LT.seq=(LT.seq||0)+1, epoch=_sessionEpoch;
+    const current=()=>host===LT.host && seq===LT.seq && epoch===_sessionEpoch && _ltAlive();
+    api(LT.apiBase+'/team-tracker').then(function(r){ if(!current()) return; LT.data=r; _ltRender(r); })
+      .catch(function(e){ if(current() && !LT.host.querySelector('.lt-wrap')){ LT.host.innerHTML='<div class="lt-empty">Could not load the live tracker. '+_ltEsc(e&&e.message||'')+'</div>'; } });
   }
 
   function _ltTick(){
@@ -49081,7 +49697,7 @@ function _apRoleMeta(k){ for(var i=0;i<_AP_ROLES.length;i++) if(_AP_ROLES[i].key
     _ltStop();
     LT.host=host; LT.apiBase=apiBase; LT.portal=portal; LT.filter=LT.filter||''; LT.rootEl=null; LT.prevAlertIds=[]; LT._alertInit=false;
     _ltFetch(true);
-    LT.refInt=setInterval(function(){ if(!_ltAlive()){ _ltStop(); return; } if(!document.hidden) _ltFetch(false); }, 25000);
+    LT.refInt=setInterval(function(){ if(!_ltAlive()||!LT.host.getClientRects().length){ _ltStop(); return; } if(!document.hidden) _ltFetch(false); }, 25000);
     LT.tickInt=setInterval(_ltTick, 1000);
   };
   window._ltRefreshNow=function(){ _ltFetch(false); };
@@ -50972,8 +51588,11 @@ function _apaCard(o){ var cls='apa-card'+(o.cls?(' '+o.cls):''); return '<div cl
 function _apaBar(data,color){ if(!data||!data.length) return '<div style="color:#9c8f6e;padding:20px">No data</div>'; var max=Math.max.apply(null,data.map(function(d){return d.value||0;}).concat([1])); return '<div class="apa-bar-chart">'+data.map(function(d){ var h=Math.round((d.value||0)*100/max); return '<div class="apa-bcol"><div class="apa-bwrap"><div class="apa-bar" style="height:'+Math.max(2,h)+'%;background:linear-gradient(180deg,'+(color||'#e6ad4e')+','+(color||'#c99a2e')+')"><span class="apa-bv">'+(d.value||0)+'</span></div></div><div class="apa-bl">'+_ape(d.label)+'</div></div>'; }).join('')+'</div>'; }
 function _apaTrend(data){ if(!data||!data.length) return ''; var W=560,H=120,pad=14; var maxv=Math.max.apply(null,data.map(function(d){return Math.max(d.created||0,d.completed||0);}).concat([1])); var step=(W-2*pad)/(data.length-1||1); function pts(key){ return data.map(function(d,i){ return [pad+i*step, H-pad-((d[key]||0)*(H-2*pad)/maxv)]; }); } function path(p){ return p.map(function(q,i){ return (i?'L':'M')+q[0].toFixed(1)+' '+q[1].toFixed(1); }).join(' '); } var cr=pts('created'), cp=pts('completed'); var labels=data.map(function(d){ return '<span style="flex:1;text-align:center">'+_ape(d.label)+'</span>'; }).join(''); return '<svg viewBox="0 0 '+W+' '+H+'" width="100%" height="'+H+'"><path d="'+path(cr)+'" fill="none" stroke="#c9a24a" stroke-width="2.5"/><path d="'+path(cp)+'" fill="none" stroke="#2e9e6b" stroke-width="2.5"/>'+cr.map(function(q){return '<circle cx="'+q[0].toFixed(1)+'" cy="'+q[1].toFixed(1)+'" r="3" fill="#c9a24a"/>';}).join('')+cp.map(function(q){return '<circle cx="'+q[0].toFixed(1)+'" cy="'+q[1].toFixed(1)+'" r="3" fill="#2e9e6b"/>';}).join('')+'</svg><div style="display:flex;font-size:.66rem;color:#8a7d5c;margin-top:2px">'+labels+'</div><div style="display:flex;gap:16px;font-size:.74rem;margin-top:8px"><span style="color:#c9a24a;font-weight:700">\u25CF Created</span><span style="color:#2e9e6b;font-weight:700">\u25CF Completed</span></div>'; }
 
-function loadAProdBoard(){
+function loadAProdBoard(requestedPage){
   var el=document.getElementById('a-prodboard-content'); if(!el) return;
+  var page=el._boardPage=requestedPage||el._boardPage||1;
+  var seq=el._boardSeq=(el._boardSeq||0)+1;
+  function current(){ return seq===el._boardSeq && el===document.getElementById('a-prodboard-content'); }
   if(!el.querySelector('.apb-cols')) el.innerHTML='<div class="spinner"></div>';
   if(!document.getElementById('aprodboard-css')){
     var st=document.createElement('style'); st.id='aprodboard-css';
@@ -50997,10 +51616,12 @@ function loadAProdBoard(){
   var COLS=[['creator_submitted,pm_review','PM Review'],['approved,editor_assigned','Editor Assignment'],
     ['editing,editing_paused','Editing'],['qc_pending','QC'],['qc_changes,changes_required','Changes'],
     ['ready_for_youtube','Ready for YouTube'],['uploaded','Uploaded']];
-  api('/api/production/tasks?size=200').then(function(r){
-    var el2=document.getElementById('a-prodboard-content'); if(!el2) return;
+  var pending=api('/api/production/tasks?size=100&page='+page).then(function(r){
+    if(!current()) return;
+    var total=Number(r&&r.total)||0, last=Math.max(1,Math.ceil(total/100));
+    if(page>last) return loadAProdBoard(last);
     var tasks=(r&&r.tasks)||[];
-    var html='<div class="apb-cols">';
+    var html=_managerPager(page,total,false)+'<div class="apb-cols">';
     COLS.forEach(function(col){
       var states=col[0].split(','); var items=tasks.filter(function(t){return states.indexOf(t.lifecycle)>=0;});
       html+='<div class="apb-col"><h4><span>'+_ape(col[1])+'</span><span>'+items.length+'</span></h4>'+
@@ -51012,10 +51633,11 @@ function loadAProdBoard(){
         }).join(''):'<div class="apb-empty">Empty</div>')+'</div>';
     });
     html+='</div>';
-    el2.innerHTML=html;
-  }).catch(function(e){ var el2=document.getElementById('a-prodboard-content'); if(el2) el2.innerHTML='<div style="padding:16px;color:#c1443a">Could not load board.</div>'; });
+    el.innerHTML=html;
+  }).catch(function(e){ if(current()) el.innerHTML='<div style="padding:16px;color:#c1443a">Could not load board.</div>'; });
   if(window._aProdBoardTimer) clearTimeout(window._aProdBoardTimer);
   window._aProdBoardTimer=setTimeout(function(){ var pg=document.getElementById('a-page-prodboard'); if(pg&&pg.classList.contains('active')&&!document.hidden) loadAProdBoard(); }, 45000);
+  return pending;
 }
 
 function loadAProdMonitor(){
@@ -51669,6 +52291,9 @@ async function initTeacherCategories(){
 }
 
 function _tSetActiveCat(cat, reload){
+  if((window._tActiveCat||{}).id!==cat.id){
+    for(const k of Object.keys(window._pgLoadedAt)) if(k.startsWith('teacher|')) delete window._pgLoadedAt[k];
+  }
   window._tActiveCat={id:cat.id, internal_key:cat.internal_key,
     display_name:cat.display_name, features:(cat.features||[])};
   _applyTNavFeatures();
@@ -56353,6 +56978,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     return '<div class="s-tile" onclick="_sGo(\''+it.id+'\')"><div class="ti '+col+'">'+svg(it.id)+'</div>'+(it.badge?('<span class="tbg">'+esc(it.badge)+'</span>'):'')+'<div class="tl">'+esc(it.label)+'</div></div>';
   }
   function buildHome(app){
+    if(!app.classList.contains('active') || !TOKEN || ROLE!=='student') return;
     var el=ensureHome(app); if(!el) return;
     if(!el.querySelector('.s-hero')){   // build the shell ONLY once -> no flicker/reload on re-visit
     el.innerHTML=
@@ -56419,7 +57045,9 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   /* DPP + Doubts quick-action tiles ke NEW count badge — asli source se (workspace legacy se nahi).
      DPP = jo DPP submit nahi hue (pending). Doubts = teacher ne reply kiya par student ne dekha nahi. */
   function refreshDppDoubtBadges(app){
+    const epoch=_sBatchEpoch, session=_sessionEpoch;
     apiGet('/api/student/dpp-packs'+bq()).then(function(d){
+      if(epoch!==_sBatchEpoch || session!==_sessionEpoch) return;
       var packs=(d&&d.packs)||[]; var pend=0;
       packs.forEach(function(pk){ if(pk && !pk.submitted) pend++; });
       window._sTileBadges=window._sTileBadges||{};
@@ -56427,6 +57055,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       var a=document.getElementById('student-app'); if(a&&a.classList.contains('s-on-home')) renderTiles(a);
     }).catch(function(){});
     apiGet('/api/student/doubts').then(function(list){
+      if(epoch!==_sBatchEpoch || session!==_sessionEpoch) return;
       var n=0; try{ n=(typeof window._sDoubtNewCount==='function')?window._sDoubtNewCount(list||[]):0; }catch(e){}
       window._sTileBadges=window._sTileBadges||{};
       if(n>0) window._sTileBadges.doubts=(n>99?'99+':String(n)); else delete window._sTileBadges.doubts;
@@ -56586,15 +57215,16 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     }catch(e){}
   }
   function loadHomeData(app){
+    const valid=_sRenderGuard(app);
     // greeting + name
     safe(function(){ var g=document.getElementById('s-hgt'); if(g&&typeof window.greetingText==='function') g.textContent=window.greetingText(); });
     // student's own profile photo in the hero avatar
     safe(function(){ var a=document.getElementById('s-hav'); if(!a) return;
       if(window._myPhotoUrl){ a.style.backgroundImage='url('+window._myPhotoUrl+')'; a.textContent=''; return; }
-      var url=(typeof window._selfPhoto==='function')?window._selfPhoto('student'):'/api/student/photo';
-      if(typeof window._loadPhotoInto==='function') window._loadPhotoInto('s-hav', url);
+      // The top avatar loader updates the hero too when its request finishes.
     });
     apiGet('/api/student/profile').then(function(prof){ prof=prof||{};
+      if(!valid()) return;
       window._sHomeOK=true;                               // data load successful -> stop retry loop
       var nm=(prof.student_name||prof.name||'Student'); var first=String(nm).split(' ')[0]||'Student';
       window._sHomeName=nm; window._sHomeSub=(prof.batch_name?('NIOS · '+prof.batch_name):'MVS Student');
@@ -56604,19 +57234,23 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
     // stats: tests done, dpp done, batch rank
     apiGet('/api/student/performance'+bq()).then(function(perf){ perf=perf||{};
+      if(!valid()) return;
       var td=(perf.tests&&perf.tests.done!=null)?perf.tests.done:'—';
       var dd=(perf.dpp&&perf.dpp.done!=null)?perf.dpp.done:'—';
       var box=document.getElementById('s-stats'); if(!box) return;
+      box.style.display='';
       var html=statCard('c-blue','tests',td,'Tests Done','tests')+statCard('c-green','dpp',dd,'DPP Done','dpp');
       box.innerHTML=html+'<div class="s-stat" id="s-rankcard" onclick="_sGo(\'resultcard\')"><div class="si c-gold" style="'+gcol('c-gold')+'">'+svg('resultcard')+'</div><div class="sv" id="s-rankv">—</div><div class="sl">Batch Rank</div></div>';
-      apiGet('/api/student/batch-board'+bq()).then(function(bb){ if(bb&&bb.me&&bb.me.rank!=null){ var r=document.getElementById('s-rankv'); if(r) r.textContent='#'+bb.me.rank; } }).catch(function(){});
-    }).catch(function(){ var box=document.getElementById('s-stats'); if(box) box.style.display='none'; });
+      apiGet('/api/student/batch-board'+bq()).then(function(bb){ if(valid()&&bb&&bb.me&&bb.me.rank!=null){ var r=document.getElementById('s-rankv'); if(r) r.textContent='#'+bb.me.rank; } }).catch(function(){});
+    }).catch(function(){ var box=document.getElementById('s-stats'); if(valid()&&box) box.style.display='none'; });
 
     // continue (priority)
     apiGet('/api/student/workspace'+bq()).then(function(w){ w=w||{};
+      if(!valid()) return;
       // DPP + Tests tiles ke blink count badge (pending content) — Classes Material jaisa.
       safe(function(){ updateTileBadgesFromWs(w); var app3=document.getElementById('student-app'); if(app3) renderTiles(app3); });
       var p=w.priority; var cc=document.getElementById('s-continue');
+      if(cc && !(p && (p.label||p.title))) cc.innerHTML='';
       if(cc && p && (p.label||p.title)){
         var act=(p.action||p.kind||'materials');
         cc.innerHTML='<div class="s-lift"><div class="s-cont" onclick="(window.wsGo&&wsGo(\''+esc(act)+'\'))"><div class="ci">'+svg('tests')+'</div><div style="flex:1;min-width:0"><div class="cl">Do this next</div><div class="ct">'+esc(p.label||p.title)+'</div></div><div class="cgo"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div></div></div>';
@@ -56643,6 +57277,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
     // new for you — DEFAULT sirf AAJ ke naye material; upar calendar se kisi bhi din ka dekh sakte ho.
     apiGet('/api/student/materials-v2'+bq()).then(function(mats){ mats=mats||[];
+      if(!valid()) return;
       // _sMatNew (NEW/unseen materials) KHUD yahin compute karo — pehle ye main app ke dashboard
       // load par depend karta tha jo module ke home se alag/late chalta tha, isliye Classes Material
       // ki counting aur "New for you" blink 1-2 min late aata tha. Ab materials-v2 aate hi turant.
@@ -56667,7 +57302,9 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
     // today's classes — teacher photo + name + LIVE/Upcoming/Done status (premium)
     loadTeacherMap().then(function(tmap){ tmap=tmap||{};
+    if(!valid()) return;
     apiGet('/api/student/timetable-plan'+bq()).then(function(plan){ plan=plan||[];
+      if(!valid()) return;
       var today=safe(function(){ return (typeof window.istDateKey==='function')?window.istDateKey():new Date().toLocaleDateString('en-CA'); })||new Date().toLocaleDateString('en-CA');
       var list=plan.filter(function(e){ return e && e.date===today; });
       var wrap=document.getElementById('s-tt'), sec=document.getElementById('s-ttsec'); if(!wrap||!sec) return;
@@ -56810,7 +57447,11 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     if(window._sPrefetchedAt && (Date.now()-window._sPrefetchedAt)<120000) return;  // 2 min me dobara nahi
     window._sPrefetchedAt=Date.now();
     var paths=['/api/syllabus/me','/api/syllabus/overview','/api/syllabus/predicted/mine','/api/student/academic-calendar'];
-    var run=function(){ paths.forEach(function(p,i){ setTimeout(function(){ try{ apiGet(p); }catch(e){} }, i*450); }); };
+    const session=_sessionEpoch, epoch=_sBatchEpoch;
+    var run=function(){ paths.forEach(function(p,i){ setTimeout(function(){
+      if(session!==_sessionEpoch || epoch!==_sBatchEpoch || !TOKEN || document.hidden || window._examPlayerOpen) return;
+      apiGet(p).catch(function(){});
+    }, i*550); }); };
     try{ if(window.requestIdleCallback){ window.requestIdleCallback(function(){ run(); }, {timeout:4000}); } else { setTimeout(run, 1800); } }
     catch(e){ setTimeout(run, 1800); }
   }
@@ -56964,7 +57605,13 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     }).catch(function(){});
   }
   function showClassesPage(app){
-    try{ if(typeof window.sPage==='function') window.sPage('dashboard', null); }catch(e){}  // known hidden base page
+    if(!window.matchMedia('(max-width:'+BREAK+'px)').matches){ window.sPage('timetable',null); return; }
+    // Classes has its own entry. Loading Home underneath triggered unrelated calls
+    // and made reload/back return to Home even while the schedule was visible.
+    navPush('student-app','classes');
+    app.querySelectorAll('.page.active').forEach(p=>p.classList.remove('active'));
+    stopCountdown(); _setPage('Classes');
+    _curLoader=function(){ buildClasses(app); };
     app.classList.remove('s-on-home'); app.classList.add('s-on-classes');
     buildClasses(app); syncActive('classes');
     safe(function(){ var m=app.querySelector('.main'); if(m) m.scrollTop=0; try{ window.scrollTo(0,0); }catch(e){} });
@@ -57000,7 +57647,9 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var inp=o.querySelector('#s-srch-in'); if(inp) inp.addEventListener('input', function(){ renderSearch(inp.value); });
   }
   function loadSearchData(){ if(window._sSearchMats) return;
+    const epoch=_sBatchEpoch, session=_sessionEpoch;
     apiGet('/api/student/materials-v2'+bq()).then(function(mats){
+      if(epoch!==_sBatchEpoch || session!==_sessionEpoch) return;
       var seen={}; window._sSearchMats=(mats||[]).filter(function(m){return m&&(m.type==='notes'||m.type==='dpp');}).map(function(m){ return {title:String(m.title||m.name||m.chapter||''), subject:String(m.subject||'')}; }).filter(function(x){ if(!x.title) return false; var k=x.title.toLowerCase(); if(seen[k]) return false; seen[k]=1; return true; });
       var inp=document.getElementById('s-srch-in'); renderSearch(inp?inp.value:'');
     }).catch(function(){});
@@ -57021,6 +57670,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
   function wrapSPage(){ if(window._sPageWrapped || typeof window.sPage!=='function') return; var orig=window.sPage; window._sPageWrapped=true;
     window.sPage=function(page,el){ var r=orig.apply(this,arguments);
+      page=r||page;
       // KISI bhi section pe navigate hua (bottom-nav, back button, YA hardware/gesture back jo
       // popstate se sPage chalata hai) -> test-mode ka leftover HATAO taaki bottom-nav wapas aaye.
       // Pehle test se back karne par pl-testmode class atak jaati thi (skip-load ki wajah se
@@ -57041,13 +57691,8 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
   function init(){ var app=document.getElementById('student-app'); if(!app) return false;
     injectCss(); buildBar(app); addBackBtn(app); wrapSPage(); syncActive('dashboard'); setupNavObserver(app);
-    try{ app.classList.add('s-on-home'); buildHome(app);
-      // Hard-refresh pe token/nav late aate hain -> buildHome ko kai baar try karo jab tak data
-      // load na ho jaaye (_sHomeOK). Isse "refresh pe khaali home" (image 1) theek hota hai.
-      [600,1400,2600,4200,6500].forEach(function(ms){ setTimeout(function(){
-        if(app.classList.contains('s-on-home')){ renderTiles(app); refreshBell(app); if(!window._sHomeOK) buildHome(app); }
-      }, ms); });
-    }catch(e){ /* fallback: show original dashboard */ app.classList.remove('s-on-home'); }
+    // Install navigation only. The authenticated student's first actual Home visit
+    // starts data loading in wrapSPage. Staff pages must not prefetch student data.
     return true;
   }
   if(!init()){ var t=0; var iv=setInterval(function(){ if(init()||++t>60) clearInterval(iv); },500); document.addEventListener('DOMContentLoaded', init); }

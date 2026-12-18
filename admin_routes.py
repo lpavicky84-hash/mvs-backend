@@ -64,6 +64,7 @@ ADMIN_SECTION_MAP = {
     "ai-format-config": "subjects",
     "student": "students", "students": "students", "students-list": "students",
     "student-counts": "students", "reset-password": "students",
+    "students-paged": "students", "student-filter-counts": "students",
     "subjects": "subjects",
     "earnings": "payouts", "payout-task": "payouts", "payouts": "payouts", "payout-approvals": "payouts",
     "payout-adjust": "payouts", "passcode-resets": "payouts",
@@ -790,6 +791,43 @@ def _force_primary_batch(db, sp, requested_name):
 _BATCHFIX_ENGINE = "batchfix-v4 (all-pointers + tolerant-session)"
 
 
+# The worker-local ID/facet caches use one shared revision stored in the existing
+# settings table. Update it only in explicit admin write paths, in the same commit
+# as the data. No login, activity-ping or general transaction hooks.
+_STUDENT_REV_KEY = "admin_student_list_revision"
+
+
+def _student_revision(db):
+    from models import AppSetting
+    # Query the scalar, bypassing the ORM identity map. Missing means no edits yet.
+    return db.query(AppSetting.value).filter(AppSetting.key == _STUDENT_REV_KEY).scalar()
+
+
+def _commit_student_changes(db):
+    from models import AppSetting
+    # Flush the real edits first to keep the revision row locked only until commit.
+    db.flush()
+    key, rev = _STUDENT_REV_KEY, secrets.token_hex(16)
+    dialect = db.get_bind().dialect.name
+    table = AppSetting.__table__
+    if dialect in ("mysql", "mariadb"):
+        from sqlalchemy.dialects.mysql import insert
+        stmt = insert(table).values(key=key, value=rev).on_duplicate_key_update(value=rev)
+    elif dialect in ("sqlite", "postgresql"):
+        if dialect == "sqlite":
+            from sqlalchemy.dialects.sqlite import insert
+        else:
+            from sqlalchemy.dialects.postgresql import insert
+        stmt = insert(table).values(key=key, value=rev).on_conflict_do_update(
+            index_elements=[table.c.key], set_={"value": rev})
+    else:
+        db.merge(AppSetting(key=key, value=rev))
+        stmt = None
+    if stmt is not None:
+        db.execute(stmt)
+    db.commit()
+
+
 def _scan_realign_session_batch(db, apply=False):
     """Har student jiska exam_session ek month-session hai (April 2027 / October 2026),
     uska batch (DISPLAY + ACCESS dono) usi session ka hona chahiye. Legacy data mein session
@@ -859,7 +897,7 @@ def _scan_realign_session_batch(db, apply=False):
             except Exception:
                 pass
     if apply:
-        db.commit()
+        _commit_student_changes(db)
     try:
         total_students = db.query(StudentProfile).count()
         with_session = (db.query(StudentProfile)
@@ -1172,7 +1210,7 @@ def review_reschedule(
     return {"message": f"Reschedule {req.status}. The teacher has been notified."}
 
 # ===== TEACHER MANAGEMENT =====
-def _derive_subject_classes(profile, db):
+def _derive_subject_classes(profile, db, by_name=None):
     """Purane teachers jinka subject_classes save nahi hua — flat subjects list se
     subject+class pairs reconstruct karo (AvailableSubject table ki madad se).
     Jaise ["Painting","History","Painting"] -> Painting/10, History/12, Painting/12"""
@@ -1182,11 +1220,11 @@ def _derive_subject_classes(profile, db):
     flat = [x for x in (profile.subjects or []) if x]
     if not flat:
         return []
-    from models import AvailableSubject as _AS
-    rows = db.query(_AS).all()
-    by_name = {}
-    for r in rows:
-        by_name.setdefault((r.name or "").strip().lower(), []).append(str(r.class_level or ""))
+    if by_name is None:
+        from models import AvailableSubject as _AS
+        by_name = {}
+        for r in db.query(_AS.name, _AS.class_level):
+            by_name.setdefault((r.name or "").strip().lower(), []).append(str(r.class_level or ""))
     # AHEM: guess mat karo. Agar subject ka naam sirf EK class me hai to hi class
     # assign hoti hai. Economics/Hindi/Painting jaise naam dono classes me hote
     # hain — unke liye class blank rehti hai (admin Edit se sahi set karega).
@@ -1360,7 +1398,7 @@ def crash_import(payload: dict = Body(...), db: Session = Depends(get_db), _=Dep
         matched += 1
         per[pkey]["matched"] += 1
     if commit:
-        db.commit()
+        _commit_student_changes(db)
     return {"total": len(purchases), "matched": matched, "already": already,
             "unmatched": unmatched, "no_batch": no_batch, "skipped": skipped,
             "committed": bool(commit),
@@ -1602,11 +1640,11 @@ def admin_add_batch(payload: dict = Body(...), db: Session = Depends(get_db), _=
     except Exception:
         b.report_mode = "regular"
     db.add(b)
-    db.commit()
+    _commit_student_changes(db)
     return {"ok": True, "id": b.id, "code": b.code}
 
 
-@router.post("/batches/{bid}")
+@router.post("/batches/{bid:int}")
 def admin_update_batch(bid: int, payload: dict = Body(...), db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import Batch
     from datetime import datetime as _dt
@@ -1657,7 +1695,7 @@ def admin_update_batch(bid: int, payload: dict = Body(...), db: Session = Depend
             b.sort = int(payload.get("sort"))
         except Exception:
             pass
-    db.commit()
+    _commit_student_changes(db)
     return {"ok": True}
 
 
@@ -1804,7 +1842,7 @@ def _consolidate_session_dupes(db):
                 pass
     if merged:
         try:
-            db.commit()
+            _commit_student_changes(db)
         except Exception:
             db.rollback()
     return merged
@@ -1878,7 +1916,7 @@ def admin_merge_batch(src_id: int, payload: dict = Body(...),
     if not db.query(Batch).filter(Batch.id == target_id).first():
         raise HTTPException(status_code=404, detail="Target batch not found")
     res = _merge_batch_into(db, src_id, target_id)
-    db.commit()
+    _commit_student_changes(db)
     return {"ok": True, "moved_students": res.get("moved_students", 0),
             "moved_timetable": res.get("moved_timetable", 0),
             "moved_subjects": res.get("moved_subjects", 0),
@@ -1922,7 +1960,7 @@ def admin_delete_batch(bid: int, db: Session = Depends(get_db), _=Depends(get_ad
     db.query(StudentBatch).filter(StudentBatch.batch_id == bid).delete(synchronize_session=False)
     db.query(BatchSubject).filter(BatchSubject.batch_id == bid).delete(synchronize_session=False)
     db.delete(b)
-    db.commit()
+    _commit_student_changes(db)
     return {"ok": True, "deleted": nm}
 
 
@@ -1967,7 +2005,7 @@ def admin_student_add_batch(sid: int, payload: dict = Body(...), db: Session = D
         db.add(StudentBatch(student_id=sid, batch_id=bid, is_primary=is_first))
         if is_first:
             sp.batch_id = bid   # keep legacy primary in sync
-        db.commit()
+        _commit_student_changes(db)
     return {"ok": True}
 
 
@@ -1988,101 +2026,94 @@ def admin_student_remove_batch(sid: int, bid: int, db: Session = Depends(get_db)
                     sp.batch_id = nxt.batch_id
             elif sp:
                 sp.batch_id = None
-        db.commit()
+        _commit_student_changes(db)
     return {"ok": True}
 
 
 @router.get("/teachers")
 def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
-    teachers = db.query(User).filter(User.role == UserRole.teacher).all()
-    # --- non-NIOS category assignments for each teacher's card (additive) ---
-    cat_map = {}
-    nios_ids = set()
-    nios_known = False
+    from sqlalchemy import case
+    from models import AvailableSubject
+    # One pass per table. Do not load inline photos or fetch each teacher's access separately.
+    teachers = (db.query(User.id, User.user_id, User.name, User.is_active, TeacherProfile,
+                         (func.length(TeacherProfile.photo_b64) > 0).label("has_photo"))
+                .join(TeacherProfile, User.id == TeacherProfile.user_id)
+                .options(defer(TeacherProfile.photo_b64), defer(TeacherProfile.plain_password),
+                         defer(TeacherProfile.payout_passcode))
+                .filter(User.role == UserRole.teacher).order_by(User.id).all())
+    if not teachers:
+        return []
+    month_start = ist_today().replace(day=1)
+    stats = {pid: (total, month) for pid, total, month in
+             db.query(ClassEntry.teacher_id, func.count(ClassEntry.id),
+                      func.sum(case((ClassEntry.scheduled_date >= month_start, 1), else_=0)))
+             .filter(ClassEntry.status == ClassStatus.done).group_by(ClassEntry.teacher_id)}
+    allowed_ids = _students_allowed_ids(db)
+    by_name = {}
+    if any(not t.TeacherProfile.subject_classes and t.TeacherProfile.subjects for t in teachers):
+        for r in db.query(AvailableSubject.name, AvailableSubject.class_level):
+            by_name.setdefault((r.name or "").strip().lower(), []).append(str(r.class_level or ""))
+
+    # Mirror teacher_assigned_subjects for the whole roster. Keep active college
+    # categories with no subjects for legacy teachers without any assignments.
+    cat_map, nios_ids, has_assignments, active = {}, set(), set(), set()
+    nios_id = None
     try:
         from category_models import (Category, TeacherCategory, CategorySubject,
                                      TeacherCategorySubject)
-        nios_cat = db.query(Category).filter(Category.internal_key == "nios").first()
-        if nios_cat:
-            nios_known = True
-            nios_ids = {tc.teacher_id for tc in db.query(TeacherCategory).filter(
-                TeacherCategory.category_id == nios_cat.id,
-                TeacherCategory.status == "active").all()}
-        noncat = {c.id: c.display_name for c in db.query(Category).filter(
-            Category.internal_key != "nios").all()}
-        if noncat:
-            ids = list(noncat.keys())
-            subname = {s.id: s.name for s in db.query(CategorySubject).filter(
-                CategorySubject.category_id.in_(ids)).all()}
-            for tc in db.query(TeacherCategory).filter(
-                    TeacherCategory.category_id.in_(ids),
-                    TeacherCategory.status == "active").all():
-                cat_map.setdefault(tc.teacher_id, {}).setdefault(
-                    tc.category_id, {"category": noncat.get(tc.category_id, ""),
-                                     "subjects": []})
-            for x in db.query(TeacherCategorySubject).filter(
-                    TeacherCategorySubject.category_id.in_(ids)).all():
-                d = cat_map.setdefault(x.teacher_id, {}).setdefault(
-                    x.category_id, {"category": noncat.get(x.category_id, ""),
-                                    "subjects": []})
-                nm = subname.get(x.category_subject_id)
-                if nm:
-                    d["subjects"].append(nm)
+        cats = {c.id: c for c in db.query(Category.id, Category.internal_key, Category.display_name)}
+        nios_id = next((cid for cid, c in cats.items() if c.internal_key == "nios"), None)
+        for pid, cid in db.query(TeacherCategory.teacher_id, TeacherCategory.category_id).filter(
+                TeacherCategory.status == "active"):
+            active.add((pid, cid))
+            if cid == nios_id:
+                nios_ids.add(pid)
+        tx = TeacherCategorySubject
+        for pid, cid, sid, name in (db.query(tx.teacher_id, tx.category_id, CategorySubject.id,
+                                             CategorySubject.name)
+                                    .outerjoin(CategorySubject, CategorySubject.id == tx.category_subject_id)
+                                    .order_by(tx.id)):
+            has_assignments.add(pid)
+            if (pid, cid) not in active or cid == nios_id or cid not in cats or sid is None:
+                continue
+            c = cats[cid]
+            group = cat_map.setdefault(pid, {}).setdefault(cid, {
+                "category": c.display_name, "internal_key": c.internal_key, "subjects": []})
+            if (name or "").strip():
+                group["subjects"].append(name.strip())
+        for pid, cid in active:
+            if pid not in has_assignments and cid != nios_id and cid in cats:
+                cat_map.setdefault(pid, {})[cid] = {"category": cats[cid].display_name, "subjects": []}
     except Exception:
-        cat_map = {}
-        nios_ids = set()
+        cat_map, nios_ids, has_assignments, nios_id = {}, set(), set(), None
+
     result = []
     for t in teachers:
-        profile = t.teacher_profile
-        now = ist_now()
-        month_start = date(now.year, now.month, 1)
-        week_start = ist_today() - timedelta(days=ist_today().weekday())
-
-        if profile:
-            classes_done = db.query(ClassEntry).filter(
-                ClassEntry.teacher_id == profile.id,
-                ClassEntry.status == ClassStatus.done
-            ).count()
-            monthly_done = db.query(ClassEntry).filter(
-                ClassEntry.teacher_id == profile.id,
-                ClassEntry.status == ClassStatus.done,
-                ClassEntry.scheduled_date >= month_start
-            ).count()
-            # NIOS subjects: subject_classes se (Edit-modal + class ki sacchai) — isse
-            # English/12 (302) aur English/10 (202) ka class kabhi galat/mix nahi hota.
-            # College (non-NIOS) subjects + NIOS membership: Category Access se authoritative.
-            # Card NIOS ko in_nios par gate karta hai -> NIOS-off teacher ka stale NIOS nahi dikhta.
-            _sc = _derive_subject_classes(profile, db)
-            _cats = list(cat_map.get(profile.id, {}).values())
-            _in_nios = (profile.id in nios_ids) if nios_known else True
-            try:
-                from category_models import teacher_assigned_subjects as _tas
-                _info = _tas(db, profile.id)
-                if _info.get("has_any"):
-                    _in_nios = bool(_info.get("in_nios"))
-                    _cats = _info.get("cats", [])
-            except Exception:
-                pass
-            result.append({
-                "id": t.id,
-                "profile_id": profile.id,
-                "name": t.name,
-                "user_id": t.user_id,
-                "phone": profile.phone,
-                "has_photo": bool(profile.photo_b64),
-                "urgent_enabled": (getattr(profile, "urgent_enabled", True) is not False),
-                "is_active": t.is_active,
-                "subjects": profile.subjects,
-                "subject_classes": _sc,
-                "batch": profile.batch,
-                "total_classes_done": classes_done,
-                "monthly_classes_done": monthly_done,
-                "reschedule_this_month": profile.reschedule_count_this_month,
-                "reschedule_limit": 2,
-                "can_see_students": profile.id in _students_allowed_ids(db),
-                "categories": _cats,
-                "in_nios": _in_nios,
-            })
+        profile = t.TeacherProfile
+        classes_done, monthly_done = stats.get(profile.id, (0, 0))
+        _sc = _derive_subject_classes(profile, db, by_name)
+        _cats = list(cat_map.get(profile.id, {}).values())
+        _in_nios = profile.id in nios_ids if nios_id is not None or profile.id in has_assignments else True
+        result.append({
+            "id": t.id,
+            "profile_id": profile.id,
+            "name": t.name,
+            "user_id": t.user_id,
+            "phone": profile.phone,
+            "has_photo": bool(t.has_photo),
+            "urgent_enabled": (getattr(profile, "urgent_enabled", True) is not False),
+            "is_active": t.is_active,
+            "subjects": profile.subjects,
+            "subject_classes": _sc,
+            "batch": profile.batch,
+            "total_classes_done": classes_done,
+            "monthly_classes_done": monthly_done,
+            "reschedule_this_month": profile.reschedule_count_this_month,
+            "reschedule_limit": 2,
+            "can_see_students": profile.id in allowed_ids,
+            "categories": _cats,
+            "in_nios": _in_nios,
+        })
     return result
 
 
@@ -2347,7 +2378,7 @@ def add_student(req: RegisterRequest, db: Session = Depends(get_db), _=Depends(g
         sp.batch_id = _resolve_batch_id(db, _bn)
     except Exception:
         pass
-    db.commit()
+    _commit_student_changes(db)
     return {"message": f"Student {req.name} added successfully!"}
 
 # ===== TEACHER ACTIVITY MONITOR =====
@@ -4291,11 +4322,6 @@ def admin_declare_exam_ranking(exam_id: int, payload: dict = Body(default={}),
 def admin_student_counts(db: Session = Depends(get_db), _=Depends(get_admin)):
     """Subject counts SPLIT BY CLASS LEVEL — same-name subjects (English 202 vs
     English 302, Hindi, Data Entry Operations) alag alag cards me dikhte hain."""
-    import time as _time
-    _scc = globals().setdefault("_SCNT_CACHE", {})
-    _h = _scc.get("c")
-    if _h and (_time.time() - _h[0] < 30):
-        return _h[1]
     from models import StudentProfile, AvailableSubject
     import re as _re
     def _sk(name):
@@ -4303,10 +4329,8 @@ def admin_student_counts(db: Session = Depends(get_db), _=Depends(get_admin)):
         t = _re.sub(r"\((?:class\s*)?\d+(?:th)?\)", " ", t, flags=_re.I)
         t = _re.sub(r"[^a-z0-9]+", " ", t.lower())
         return " ".join(t.split()).strip()
-    from sqlalchemy.orm import load_only
-    # sirf 2 columns load karo (poori row nahi) — lakhs students pe memory bahut kam
-    students = db.query(StudentProfile).options(
-        load_only(StudentProfile.class_level, StudentProfile.subjects)).all()
+    # Read just the two scalar fields without building ORM profiles for every student.
+    students = db.query(StudentProfile.class_level, StudentProfile.subjects).all()
     code_map, class_map = {}, {}
     for a in db.query(AvailableSubject).all():
         code_map[(_sk(a.name), str(a.class_level or "").strip())] = a.code
@@ -5519,9 +5543,10 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
         # 2555). Ab same canon logic: light scan (id+subjects+class) se matching ids nikaalo, phir
         # us page ke full rows laao -> dono counts bilkul barabar, saare subjects ke liye.
         import time as _t2
-        _ckey = "%s|%s|%s|%s|%s|%s|%s" % (source, cls, session, medium, batch, q, sub)
+        revision = _student_revision(db)
+        _ckey = (source, cls, session, medium, batch, q, sub, blocked)
         _hit = _SPAGED_SUBJ_CACHE.get(_ckey)
-        if _hit and (_t2.time() - _hit[0] < 20):
+        if _hit and _hit[2] == revision and (_t2.time() - _hit[0] < 20):
             matched = _hit[1]
         else:
             light = qy.with_entities(StudentProfile.id, StudentProfile.subjects,
@@ -5535,14 +5560,13 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
                     pass
             if len(_SPAGED_SUBJ_CACHE) > 200:
                 _SPAGED_SUBJ_CACHE.clear()
-            _SPAGED_SUBJ_CACHE[_ckey] = (_t2.time(), matched)
+            _SPAGED_SUBJ_CACHE[_ckey] = (_t2.time(), matched, revision)
         total = len(matched)
         page_ids = matched[(page - 1) * page_size: (page - 1) * page_size + page_size]
         rows = []
         if page_ids:
-            _rmap = {sp.id: sp for sp in db.query(StudentProfile)
-                     .options(defer(StudentProfile.photo_b64), joinedload(StudentProfile.user))
-                     .filter(StudentProfile.id.in_(page_ids)).all()}
+            # Recheck every filter even when the matching IDs were cached.
+            _rmap = {sp.id: sp for sp in qy.filter(StudentProfile.id.in_(page_ids)).all()}
             rows = [_rmap[i] for i in page_ids if i in _rmap]
     else:
         if sub:
@@ -5566,7 +5590,7 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
     if _bids:
         try:
             from models import Batch as _B
-            _bmap = {b.id: b for b in db.query(_B).filter(_B.id.in_(set(_bids))).all()}
+            _bmap = {b.id: b for b in db.query(_B.id, _B.name, _B.session).filter(_B.id.in_(set(_bids)))}
         except Exception:
             _bmap = {}
     students = []
@@ -5609,16 +5633,19 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
 _SFC_CACHE = {}
 @router.get("/student-filter-counts")
 def student_filter_counts(source: str = "", session: str = "", medium: str = "", cls: str = "",
-                          db: Session = Depends(get_db), _=Depends(get_admin)):
+                          db: Session = Depends(get_db), _=Depends(get_admin), blocked: str = ""):
     """Filter dropdowns ke counts (batch/subject/class/session) — aggregate queries, tab ke
     hisaab se. 30s cache taaki baar-baar heavy scan na ho."""
     import time as _time
-    ckey = "%s|%s|%s|%s" % (source, session, medium, cls)
+    revision = _student_revision(db)
+    ckey = (source, session, medium, cls, blocked)
     hit = _SFC_CACHE.get(ckey)
-    if hit and (_time.time() - hit[0] < 30):
+    if hit and hit[2] == revision and (_time.time() - hit[0] < 30):
         return hit[1]
     from models import StudentProfile
     base = db.query(StudentProfile)
+    if (blocked or "").strip() in ("1", "true", "yes", "only"):
+        base = base.filter(StudentProfile.blocked.is_(True))
     if source: base = base.filter(StudentProfile.source == source)
     if medium: base = base.filter(StudentProfile.medium == medium)
     # CLASS facet ko class-filter se ALAG rakho (jaise session facet alag hai): warna ek class
@@ -5644,7 +5671,7 @@ def student_filter_counts(source: str = "", session: str = "", medium: str = "",
     # same-name batches MERGE ho jaate the (counting galat). Ab har batch_id (jo session-wise
     # unique hai) alag option banta hai -> "Lakshya Science — April 2027 · N".
     from models import Batch as _Batch
-    _bmap = {b.id: b for b in db.query(_Batch).all()}
+    _bmap = {b.id: b for b in db.query(_Batch.id, _Batch.name, _Batch.session)}
     _bagg = {}
     for bid, bname, c in (base.with_entities(StudentProfile.batch_id, StudentProfile.batch_name,
                                              func.count(StudentProfile.id))
@@ -5692,7 +5719,9 @@ def student_filter_counts(source: str = "", session: str = "", medium: str = "",
                 subj[k]["count"] += 1
         subjects = sorted(subj.values(), key=lambda a: (-a["count"], str(a["subject"]).lower()))
     res = {"total": total, "batches": batches, "classes": classes, "sessions": sessions, "none_session": none_session, "subjects": subjects}
-    _SFC_CACHE[ckey] = (_time.time(), res)
+    if len(_SFC_CACHE) >= 256:
+        _SFC_CACHE.clear()
+    _SFC_CACHE[ckey] = (_time.time(), res, revision)
     return res
 
 
@@ -5707,12 +5736,7 @@ def admin_session_batch_scan(db: Session = Depends(get_db), _=Depends(get_admin)
 def admin_session_batch_realign(db: Session = Depends(get_db), _=Depends(get_admin)):
     """APPLY: har mismatched student ka primary batch uske exam session wale batch par le
     jaata hai (add-on/crash course untouched, koi enrollment delete nahi). Idempotent."""
-    res = _scan_realign_session_batch(db, apply=True)
-    try:
-        _SFC_CACHE.clear()
-    except Exception:
-        pass
-    return res
+    return _scan_realign_session_batch(db, apply=True)
 
 
 @router.get("/students/session-batch-debug")
@@ -5835,7 +5859,7 @@ def admin_bulk_phone(payload: dict, db: Session = Depends(get_db), _=Depends(get
         db.add(StudentProfile(user_id=u.id, phone=phone, subjects=[], class_name="",
                               is_verified=True, plain_password=phone))
         try:
-            db.commit()          # durable now -> next flush sees it (concurrency-safe)
+            _commit_student_changes(db)          # durable now -> next flush sees it (concurrency-safe)
             created += 1
         except IntegrityError:
             db.rollback(); skipped += 1
@@ -6098,7 +6122,7 @@ def admin_bulk_import(payload: dict, db: Session = Depends(get_db), _=Depends(ge
             db.add(_AS(key="last_student_sheet_upload", value=datetime.utcnow().isoformat()))
     except Exception:
         pass
-    db.commit()
+    _commit_student_changes(db)
     return {"created": created, "updated": updated, "skipped": skipped,
             "duplicates": duplicates,
             "message": f"{created} new students, {updated} updated, {skipped} skipped (invalid phone), {len(duplicates)} duplicate(s) already on MVS Portal."}
@@ -6214,7 +6238,7 @@ def admin_bulk_import_basic(payload: dict, db: Session = Depends(get_db), _=Depe
             db.add(_AS(key="last_student_sheet_upload", value=datetime.utcnow().isoformat()))
     except Exception:
         pass
-    db.commit()
+    _commit_student_changes(db)
     return {"created": created, "skipped": skipped, "duplicates": duplicates,
             "message": (f"{created} new students added, {len(duplicates)} already existed (skipped), "
                         f"{skipped} invalid phone skipped. Each student picks their Batch and "
@@ -6393,7 +6417,7 @@ def edit_student(sid: int, payload: dict, db: Session = Depends(get_db), _=Depen
         _realign_one(db, sp)
     except Exception:
         pass
-    db.commit()
+    _commit_student_changes(db)
     return {"message": "Student updated"}
 
 @router.delete("/student/{sid}")
@@ -6451,7 +6475,7 @@ def delete_student(sid: int, db: Session = Depends(get_db), _=Depends(get_admin)
          .delete(synchronize_session=False), "StudentProfile")
     wipe(lambda: db.query(_U).filter(_U.id == uid)
          .delete(synchronize_session=False), "User")
-    db.commit()
+    _commit_student_changes(db)
 
     # Confirm: student row waqai gaya?
     still = db.query(_SP).filter(_SP.id == sid).first()
@@ -6487,7 +6511,7 @@ def admin_deactivate_student(sid: int, payload: dict = Body(...), db: Session = 
         sp.active_session_token = None
     except Exception:
         pass
-    db.commit()
+    _commit_student_changes(db)
     return {"message": "Student deactivated", "blocked": True, "reason": reason}
 
 
@@ -6502,7 +6526,7 @@ def admin_activate_student(sid: int, db: Session = Depends(get_db), _=Depends(ge
     sp.block_reason = None
     sp.blocked_at = None
     sp.blocked_by = None
-    db.commit()
+    _commit_student_changes(db)
     return {"message": "Student activated", "blocked": False}
 
 
@@ -7128,79 +7152,79 @@ LIVE_WINDOW_MIN = 3
 
 
 @router.get("/live-users")
-def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Who is online right now + counts. FAST: GROUP BY + sirf phone column.
-    Auto-refresh (har 15s) sirf LIVE list + counts laata hai; poori never/offline
-    list sirf tab click par (full=1) -> egress + memory churn kam."""
-    from models import UserSession, User, UserRole, StudentProfile, TeacherProfile
+def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get_admin),
+                     tab: str = "", page: int = 1, page_size: int = 100):
+    """All roles share one count universe. Fetch only online people during polling.
+    The app requests one page of Recent or Never. Keep full=1 without a tab
+    compatible with older clients that expect both lists in one response.
+    """
+    from models import UserSession as S
     now = datetime.now()
     cutoff = now - timedelta(minutes=LIVE_WINDOW_MIN)
+    page_size = min(200, max(1, page_size))
+    page = max(1, page)
+    active = (S.ended_at.is_(None), S.last_active >= cutoff)
+    # Resolve simultaneous devices by newest activity. Avoid fetching every old
+    # session, user and phone to show just the live badge.
+    current = {}
+    for row in (db.query(S.user_id, S.current_page, S.started_at, S.last_seen, S.last_active)
+                .filter(*active).order_by(S.last_active.desc(), S.id.desc())):
+        current.setdefault(row.user_id, row)
+    has_sessions = db.query(S.id).filter(S.user_id == User.id).exists()
+    never_query = db.query(User.id).filter(~has_sessions)
+    n_never = never_query.count()
+    total_users = db.query(func.count(User.id)).scalar() or 0
 
-    # login count + last_seen per user — GROUP BY (saari session rows load NAHI)
-    agg = (db.query(UserSession.user_id, func.count(UserSession.id), func.max(UserSession.last_seen))
-           .group_by(UserSession.user_id).all())
-    by_user = {uid: {"count": c, "last": last, "live": None} for uid, c, last in agg}
-
-    # sirf RECENT (live) sessions ka detail (chhota set — poori table nahi)
-    # ended_at set => logout ho chuka, live me mat dikhao. "Live" ab last_active pe (open tab
-    # nahi, actually active hona chahiye — background/idle ya purana client live nahi ginta).
-    for s in db.query(UserSession).filter(UserSession.last_active != None, UserSession.last_active >= cutoff,  # noqa: E711
-                                          UserSession.ended_at == None).all():
-        d = by_user.get(s.user_id)
-        if d and (d["live"] is None or (s.last_active and s.last_active > (d["live"].last_active or cutoff))):
-            d["live"] = s
-
-    # sirf un users ko load karo jinke sessions hain (logged-in) — poore 1 lakh users NAHI
-    uids = list(by_user.keys())
-    users = db.query(User).filter(User.id.in_(uids)).all() if uids else []
-
-    # phones — sirf inhi users ke (poori student table nahi)
-    phones = {}
-    if uids:
-        for uid, ph in db.query(StudentProfile.user_id, StudentProfile.phone).filter(StudentProfile.user_id.in_(uids)):
-            phones[uid] = ph
-        for uid, ph in db.query(TeacherProfile.user_id, TeacherProfile.phone).filter(TeacherProfile.user_id.in_(uids)):
-            phones.setdefault(uid, ph)
-
-    # never-logged-in count = total users - jinke sessions hain (COUNT only, load nahi)
-    total_users = db.query(func.count(User.id)).filter(
-        User.role.in_([UserRole.student, UserRole.teacher, UserRole.admin])).scalar() or 0
-
-    live, offline, never = [], [], []
-    n_never = max(0, total_users - len(uids))
-    n_offline = 0
-    for u in users:
-        role = getattr(u.role, "value", str(u.role))
-        d = by_user.get(u.id)
-        base = {"user_id": u.id, "name": u.name, "code": u.user_id, "role": role,
-                "phone": phones.get(u.id) or "", "logins": (d["count"] if d else 0)}
-        if not d or not d["last"]:
-            continue
-        base["last_seen"] = str(d["last"])[:16]
-        base["last_seen_min"] = int((now - d["last"]).total_seconds() // 60)
-        if d["live"]:
-            s = d["live"]
-            base["page"] = s.current_page or "\u2014"
-            base["duration_min"] = max(0, int((now - (s.started_at or s.last_seen)).total_seconds() // 60))
-            live.append(base)
+    def roster(kind):
+        cols = [User.id, User.name, User.user_id, User.role,
+                func.coalesce(StudentProfile.phone, TeacherProfile.phone, "").label("phone")]
+        if kind != "never":
+            hist = db.query(S.user_id.label("uid"), func.count(S.id).label("logins"),
+                            func.max(S.last_seen).label("last_seen"))
+            if kind == "live":
+                if not current:
+                    return []
+                hist = hist.filter(S.user_id.in_(current.keys()))
+            hist = hist.group_by(S.user_id).subquery()
+            q = db.query(*cols, hist.c.logins, hist.c.last_seen).join(hist, hist.c.uid == User.id)
+            if kind == "offline":
+                if current:
+                    q = q.filter(User.id.notin_(current.keys()))
+                q = q.order_by(hist.c.last_seen.desc(), User.id)
         else:
-            n_offline += 1
-            if full:
-                offline.append(base)
+            q = db.query(*cols).filter(~has_sessions).order_by(User.name, User.id)
+        q = (q.outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+              .outerjoin(TeacherProfile, TeacherProfile.user_id == User.id))
+        if kind != "live" and tab:
+            q = q.offset((page-1)*page_size).limit(page_size)
+        result = []
+        for u in q:
+            item = {"user_id": u.id, "name": u.name, "code": u.user_id,
+                    "role": getattr(u.role, "value", str(u.role)), "phone": u.phone,
+                    "logins": 0 if kind == "never" else u.logins}
+            if kind != "never":
+                item["last_seen"] = str(u.last_seen)[:16] if u.last_seen else ""
+                item["last_seen_min"] = max(0, int((now-(u.last_seen or now)).total_seconds()//60))
+            if kind == "live":
+                recent = current[u.id]
+                item["page"] = recent.current_page or "—"
+                start = recent.started_at or recent.last_seen or recent.last_active
+                item["duration_min"] = max(0, int((now-start).total_seconds()//60))
+            result.append(item)
+        return result
 
+    live = roster("live")
     live.sort(key=lambda x: -x["duration_min"])
-    counts = {"live": len(live), "students_live": sum(1 for x in live if x["role"] == "student"),
-              "teachers_live": sum(1 for x in live if x["role"] == "teacher"),
-              "admins_live": sum(1 for x in live if x["role"] == "admin"),
-              "editors_live": sum(1 for x in live if x["role"] == "editor"),
-              "graphics_live": sum(1 for x in live if x["role"] == "graphics"),
-              "youtubers_live": sum(1 for x in live if x["role"] == "youtuber"),
-              "pms_live": sum(1 for x in live if x["role"] == "production_manager"),
-              "never": n_never, "offline": n_offline}
-    if full:
-        offline.sort(key=lambda x: x["last_seen_min"])
-        never.sort(key=lambda x: x["name"])
-    return {"live": live, "offline": offline, "never": never, "counts": counts}
+    counts = {"live": len(live), "never": n_never, "offline": max(0, total_users-n_never-len(live))}
+    for key, role in (("students", "student"), ("teachers", "teacher"), ("admins", "admin"),
+                      ("editors", "editor"), ("graphics", "graphics"), ("youtubers", "youtuber"),
+                      ("pms", "production_manager")):
+        counts[key+"_live"] = sum(1 for item in live if item["role"] == role)
+    if tab in ("never", "offline"):
+        page = min(page, max(1, (counts[tab] + page_size - 1) // page_size))
+    return {"live": live, "counts": counts, "page": page, "page_size": page_size,
+            "offline": roster("offline") if full and tab in ("", "offline") else [],
+            "never": roster("never") if full and tab in ("", "never") else []}
 
 
 @router.get("/user/{user_id}/sessions")
@@ -7234,7 +7258,8 @@ def admin_user_sessions(user_id: int, db: Session = Depends(get_db), _=Depends(g
                     "minutes": mins, "page": s.current_page or "\u2014"})
     return {"name": u.name, "code": u.user_id,
             "role": getattr(u.role, "value", str(u.role)),
-            "logins": len(out), "sessions": out, "detail": detail}
+            "logins": (db.query(func.count(UserSession.id)).filter(UserSession.user_id == user_id).scalar()
+                       if len(out) == 60 else len(out)), "sessions": out, "detail": detail}
 
 
 # ==================================================== CLASS COMPLIANCE (missed / delayed)
@@ -7627,8 +7652,9 @@ def portal_overview(db: Session = Depends(get_db), _=Depends(get_admin)):
     import time as _time
     # 30s cache — students + dashboard dono is par depend karte hain
     _oc = globals().setdefault("_POV_CACHE", {})
+    revision = _student_revision(db)
     _hit = _oc.get("ov")
-    if _hit and (_time.time() - _hit[0] < 30):
+    if _hit and _hit[2] == revision and (_time.time() - _hit[0] < 30):
         return _hit[1]
     # COUNT queries — saare profiles load NAHI karta (1 lakh par bhi turant, RAM spike nahi)
     total = db.query(func.count(_SP.id)).scalar() or 0
@@ -7668,7 +7694,7 @@ def portal_overview(db: Session = Depends(get_db), _=Depends(get_admin)):
            "portal_reachable": portal_reachable,
            "pending_count": len(pending), "pending": pending[:300],
            "last_upload": last_upload}
-    _oc["ov"] = (_time.time(), res)
+    _oc["ov"] = (_time.time(), res, revision)
     return res
 
 
@@ -7720,7 +7746,7 @@ def delete_all_students(payload: dict, db: Session = Depends(get_db), _=Depends(
     wipe(lambda: db.query(_SP).delete(synchronize_session=False), "StudentProfile")
     wipe(lambda: db.query(_U).filter(_U.role == _UR.student)
          .delete(synchronize_session=False), "User")
-    db.commit()
+    _commit_student_changes(db)
 
     remaining = db.query(_SP).count()
     if remaining:
@@ -7926,7 +7952,7 @@ def sync_students_with_portal(payload: dict = None, db: Session = Depends(get_db
             pass
         moved.append({"name": sp.user.name if sp.user else "", "phone": sp.phone,
                       "user_id": sp.user.user_id if sp.user else ""})
-    db.commit()
+    _commit_student_changes(db)
     return {"checked": len(chunk), "moved": len(moved), "students": moved[:200],
             "last_id": last_id, "has_more": len(chunk) == limit, "total": total}
 
@@ -7979,7 +8005,7 @@ def backfill_session_from_portal(payload: dict = None, db: Session = Depends(get
             not_found += 1
         else:
             no_session += 1
-    db.commit()
+    _commit_student_changes(db)
     return {"checked": len(chunk), "filled": filled, "students": rows[:200],
             "not_found": not_found, "no_session": no_session,
             "last_id": last_id, "has_more": len(chunk) == limit, "total": total}
@@ -8032,7 +8058,7 @@ def backfill_medium_from_portal(payload: dict = None, db: Session = Depends(get_
             not_found += 1
         else:
             no_medium += 1
-    db.commit()
+    _commit_student_changes(db)
     return {"checked": len(chunk), "filled": filled, "students": rows[:200],
             "not_found": not_found, "no_medium": no_medium,
             "last_id": last_id, "has_more": len(chunk) == limit, "total": total}
@@ -8052,7 +8078,7 @@ def _student_requests_list(db):
         return []
 
 
-def _student_requests_save(db, lst):
+def _student_requests_save(db, lst, *, student_changed=False):
     from models import AppSetting
     import json as _json
     row = db.query(AppSetting).filter(AppSetting.key == "student_requests").first()
@@ -8060,7 +8086,10 @@ def _student_requests_save(db, lst):
         row = AppSetting(key="student_requests")
         db.add(row)
     row.value = _json.dumps(lst[-600:])
-    db.commit()
+    if student_changed:
+        _commit_student_changes(db)
+    else:
+        db.commit()
 
 
 def _has_pending_request(db, student_id, rtype):
@@ -8169,7 +8198,7 @@ def admin_student_request_review(rid: int, payload: dict = Body(...), db: Sessio
         rec["status"] = "rejected"
         rec["reason"] = reason
     rec["reviewed_at"] = _dt.utcnow().isoformat()
-    _student_requests_save(db, lst)   # commits sp + batch pointer changes too (same session)
+    _student_requests_save(db, lst, student_changed=(action == "approve"))
     if sp.user:
         if action == "approve":
             title = "\u2705 Request approved"

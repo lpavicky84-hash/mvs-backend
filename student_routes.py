@@ -187,7 +187,10 @@ def get_student_profile(user, db) -> StudentProfile:
     # ALAG row de deta tha -> isi wajah se EK hi student ko alag-alag device pe alag tests dikhte the
     # (22 / 10 / 7 / 3). Ab hamesha ek DETERMINISTIC canonical (sabse complete) profile chunte hain,
     # taaki har jagah bilkul same data dikhe. (Startup dedupe in duplicates ko merge bhi kar deta hai.)
-    rows = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).all()
+    # Most student routes use profile metadata only. An explicit photo read
+    # still loads the column lazily in the same request's session.
+    rows = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(
+        StudentProfile.user_id == user.id).all()
     if not rows:
         raise HTTPException(status_code=404, detail="Student profile not found")
     if len(rows) == 1:
@@ -326,7 +329,8 @@ def _enrolled_batches_ordered(db, sp):
     if not order:
         return ([_pb] if _pb else [])
     try:
-        bmap = {b.id: b for b in db.query(Batch).filter(Batch.id.in_(order), Batch.active != False).all()}
+        bmap = {b.id: b for b in db.query(Batch).options(defer(Batch.banner_b64)).filter(
+            Batch.id.in_(order), Batch.active != False).all()}
     except Exception:
         bmap = {}
     today = _date.today()
@@ -355,12 +359,13 @@ def _enrolled_batches_ordered(db, sp):
     return active_ids
 
 
-def _student_active_batch(db, sp):
+def _student_active_batch(db, sp, ordered=None):
     """Ek hi DETERMINISTIC 'current' batch id (har device/session pe same). sp.active_batch_id agar
     valid enrolled hai to wahi, warna priority-order ka pehla. Per-request cached."""
     if hasattr(sp, "_active_batch_cached"):
         return sp._active_batch_cached
-    ordered = _enrolled_batches_ordered(db, sp)
+    if ordered is None:
+        ordered = _enrolled_batches_ordered(db, sp)
     ab = getattr(sp, "active_batch_id", None)
     res = ab if (ab and ab in ordered) else (ordered[0] if ordered else None)
     try:
@@ -371,25 +376,18 @@ def _student_active_batch(db, sp):
 
 
 def _resolve_student_batch(db, sp, requested):
-    """Jis batch se scope karna hai uska id. Agar koi VALID enrolled batch explicitly requested hai
-    to wahi (aur use active_batch_id me PERSIST bhi karo -> doosre device/session bhi wahi default
-    lein = har jagah same tests). Warna server ka active/default batch."""
+    """Resolve a read without writing. A delayed GET for a previous batch must
+    never undo a more recent explicit POST /active-batch."""
     try:
         req = int(requested or 0)
     except Exception:
         req = 0
+    if not req:
+        return _student_active_batch(db, sp)
     ordered = _enrolled_batches_ordered(db, sp)
-    if req and req in ordered:
-        if getattr(sp, "active_batch_id", None) != req:
-            try:
-                sp.active_batch_id = req
-                sp._active_batch_cached = req
-                db.commit()
-            except Exception:
-                try: db.rollback()
-                except Exception: pass
+    if req in ordered:
         return req
-    return _student_active_batch(db, sp)
+    return _student_active_batch(db, sp, ordered)
 
 
 def _student_batch_ids(db, sp, only_batch_id=None):
@@ -805,7 +803,7 @@ def student_batch_welcome(batch: int = 0, db: Session = Depends(get_db), current
 
 
 @router.get("/my-batches")
-def student_my_batches(db: Session = Depends(get_db), current_user=Depends(get_student)):
+def student_my_batches(db: Session = Depends(get_db), current_user=Depends(get_student), compact: bool = False):
     """The batches this student belongs to (for the student-side batch selector)."""
     sp = get_student_profile(current_user, db)
     from models import Batch, StudentBatch
@@ -821,7 +819,10 @@ def student_my_batches(db: Session = Depends(get_db), current_user=Depends(get_s
     bids = _enrolled_batches_ordered(db, sp)
     # ACTIVE batches only — a student may still be enrolled in an archived/merged duplicate,
     # which must NOT show up as a second card.
-    bmap = {b.id: b for b in (db.query(Batch).filter(Batch.id.in_(bids), Batch.active != False).all() if bids else [])}
+    batch_query = db.query(Batch)
+    if compact:
+        batch_query = batch_query.options(defer(Batch.banner_b64))
+    bmap = {b.id: b for b in (batch_query.filter(Batch.id.in_(bids), Batch.active != False).all() if bids else [])}
     from datetime import date as _date
     _today = _date.today()
     out = []
@@ -841,18 +842,14 @@ def student_my_batches(db: Session = Depends(get_db), current_user=Depends(get_s
                     "session": getattr(bb, "session", "") or "",
                     "end_date": (_end.isoformat() if _end else ""),
                     "expired": bool(_end and _end < _today),
-                    "banner": getattr(bb, "banner_b64", "") or "",
+                    "banner": "" if compact else (getattr(bb, "banner_b64", "") or ""),
                     "message": getattr(bb, "welcome_message", "") or ""})
-    # SERVER source-of-truth active batch (har device pe same). Pehli baar deterministic default
-    # persist kar do taaki aage har session wahi dikhaye.
-    active = _student_active_batch(db, sp)
-    if active and getattr(sp, "active_batch_id", None) != active:
-        try:
-            sp.active_batch_id = active
-            db.commit()
-        except Exception:
-            try: db.rollback()
-            except Exception: pass
+    # Default is deterministic. Only an explicit switch should persist it.
+    active = _student_active_batch(db, sp, bids)
+    if active and active not in {b["id"] for b in out} and active in bmap:
+        # A hidden older session with the same course name has no selectable card.
+        key = (bmap[active].name or "").strip().lower()
+        active = next((b["id"] for b in out if (b["name"] or "").strip().lower() == key), active)
     return {"batches": out, "active_batch_id": active}
 
 
@@ -861,7 +858,16 @@ def student_set_active_batch(payload: dict = Body(...), db: Session = Depends(ge
     """Student batch switch kare to SERVER pe persist -> har doosre device/session bhi wahi batch
     default le (same tests har jagah). Sirf valid enrolled batch accept hota hai."""
     sp = get_student_profile(current_user, db)
-    eff = _resolve_student_batch(db, sp, payload.get("batch_id"))
+    try:
+        eff = int(payload.get("batch_id") or 0)
+    except (TypeError, ValueError):
+        eff = 0
+    if not eff or eff not in _enrolled_batches_ordered(db, sp):
+        raise HTTPException(status_code=400, detail="Please select an enrolled batch.")
+    if getattr(sp, "active_batch_id", None) != eff:
+        sp.active_batch_id = eff
+        db.commit()
+        sp._active_batch_cached = eff
     return {"ok": True, "active_batch_id": eff}
 
 def notify(db, user_id, title, message, notif_type, ref=None):
@@ -1363,7 +1369,7 @@ def _tp_subject_match(tp, want, want_code_key):
                 pass
     return key_match, name_match, classes
 
-def _teacher_for_subject(db, subject, cls=None):
+def _teacher_for_subject(db, subject, cls=None, candidates=None):
     """Subject ka SAHI teacher — CLASS-AWARE & bulletproof.
     - English Class-12 (code 302) aur English Class-10 (code 202) ALAG teachers.
     - Priority: (1) class+code exact match -> wahi teacher (authoritative).
@@ -1387,7 +1393,9 @@ def _teacher_for_subject(db, subject, cls=None):
         except Exception:
             want_code_key = None
     name_cands = []   # [(tp, classes_set)] jo is subject-naam ko padhate hain
-    for tp in db.query(TeacherProfile).all():
+    if candidates is None:
+        candidates = db.query(TeacherProfile).options(defer(TeacherProfile.photo_b64)).all()
+    for tp in candidates:
         km, nm_match, classes = _tp_subject_match(tp, want, want_code_key)
         if want_code_key and km:
             return tp                         # perfect class+code match — authoritative
@@ -2142,7 +2150,7 @@ def get_profile(db: Session = Depends(get_db), current_user=Depends(get_student)
     try:
         from models import Batch as _B
         if sp.batch_id:
-            _bb = db.query(_B).filter(_B.id == sp.batch_id).first()
+            _bb = db.query(_B.session).filter(_B.id == sp.batch_id).first()
             if _bb and (_bb.session or "").strip():
                 _bses = _bb.session.strip()
     except Exception:
@@ -2927,6 +2935,20 @@ def _my_submission(db, sp, parent_id):
         Material.material_type == "answer", Material.parent_id == parent_id,
         Material.student_id == sp.id).first()
 
+
+def _submission_index(db, sp, materials):
+    """Answer metadata in one query, with a stable choice for legacy duplicates."""
+    from models import Material
+    if not materials:
+        return {}
+    rows = db.query(Material.parent_id, Material.id, Material.marks).filter(
+        Material.material_type == "answer", Material.student_id == sp.id,
+        Material.parent_id.in_([m.id for m in materials])).order_by(Material.id).all()
+    by_parent = {}
+    for row in rows:
+        by_parent.setdefault(row.parent_id, row)
+    return by_parent
+
 @router.get("/dpp-list")
 def student_dpp_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
     from models import Material
@@ -2938,9 +2960,10 @@ def student_dpp_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_db)
     ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(subs),
                                    _mat_batch_filter(db, sp, batch),
                                    Material.material_type == "dpp").order_by(Material.created_at.desc()).all()
+    submitted = _submission_index(db, sp, ms)
     out = []
     for m in ms:
-        sub = _my_submission(db, sp, m.id)
+        sub = submitted.get(m.id)
         out.append({"id": m.id, "subject": m.subject, "chapter": m.chapter, "title": m.title,
                     "teacher_name": m.teacher_name, "date": str(m.created_at)[:10],
                     "submitted": bool(sub), "submission_id": sub.id if sub else None, "marks": sub.marks if sub else None})
@@ -2957,9 +2980,10 @@ def student_tests_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_d
     ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(subs),
                                    _mat_batch_filter(db, sp, batch),
                                    Material.material_type == "test").order_by(Material.created_at.desc()).all()
+    submitted = _submission_index(db, sp, ms)
     out = []
     for m in ms:
-        sub = _my_submission(db, sp, m.id)
+        sub = submitted.get(m.id)
         out.append({"id": m.id, "subject": m.subject, "chapter": m.chapter, "title": m.title,
                     "teacher_name": m.teacher_name, "duration_min": m.duration_min,
                     "date": str(m.created_at)[:10],
@@ -3071,15 +3095,22 @@ def student_my_teachers(db: Session = Depends(get_db), current_user=Depends(get_
     subs = sp.subjects or []
     out = []
     seen = set()
+    # One directory scan for all subjects. Avoid transferring photos or loading
+    # the associated user separately for every match.
+    candidates = db.query(
+        TeacherProfile.id, TeacherProfile.subjects, TeacherProfile.subject_classes,
+        TeacherProfile.gender, User.name, User.id.label("uid"),
+        (TeacherProfile.photo_b64.isnot(None) & (TeacherProfile.photo_b64 != "")).label("has_photo")
+    ).outerjoin(User, TeacherProfile.user_id == User.id).order_by(TeacherProfile.id).all() if subs else []
     for s in subs:
-        tp = _teacher_for_subject(db, s, _student_cls(sp))
-        if tp and tp.user:
+        tp = _teacher_for_subject(db, s, _student_cls(sp), candidates=candidates)
+        if tp and tp.uid is not None:
             key = (tp.id, s)
             if key in seen:
                 continue
             seen.add(key)
-            out.append({"teacher_id": tp.id, "name": tp.user.name, "subject": s,
-                        "has_photo": bool(tp.photo_b64),
+            out.append({"teacher_id": tp.id, "name": tp.name, "subject": s,
+                        "has_photo": bool(tp.has_photo),
                         "suffix": "Ma'am" if (tp.gender or "").lower() == "female" else "Sir"})
     return out
 
@@ -3577,9 +3608,20 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
             "reupload_remark": (getattr(att, "reupload_remark", None) if att else None),
             "already_submitted": bool(att and att.status == "graded") and not _reup}
 
+def _lock_exam_student(db, student_id):
+    """Serialize start, save and submit even before the first session exists.
+    Use current locking reads after this lock under MySQL REPEATABLE READ."""
+    if db.get_bind().dialect.name == "sqlite":
+        db.query(StudentProfile).filter(StudentProfile.id == student_id).update(
+            {StudentProfile.id: StudentProfile.id}, synchronize_session=False)
+    else:
+        db.query(StudentProfile.id).filter(StudentProfile.id == student_id).with_for_update().one()
+
+
 def _exam_session(db, exam_id, student_id):
     return (db.query(ExamSession)
-            .filter(ExamSession.exam_id == exam_id, ExamSession.student_id == student_id).first())
+            .filter(ExamSession.exam_id == exam_id, ExamSession.student_id == student_id)
+            .order_by(ExamSession.id.desc()).with_for_update().first())
 
 
 @router.post("/exam/{exam_id}/start")
@@ -3592,36 +3634,46 @@ def student_exam_start(exam_id: int, db: Session = Depends(get_db), current_user
     ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
-    # already submitted? (graded attempt, re-upload nahi) -> result dikhao
-    graded = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id,
-                                          ExamAttempt.student_id == sp.id,
-                                          ExamAttempt.status == "graded").first()
-    _reup = bool(getattr(graded, "reupload_allowed", False)) if graded else False
-    if graded and not _reup:
+    _lock_exam_student(db, sp.id)
+    graded = db.query(ExamAttempt).filter(
+        ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id,
+        ExamAttempt.status == "graded").order_by(ExamAttempt.id.desc()).with_for_update().first()
+    retake = bool(graded and graded.reupload_allowed)
+    if graded and not retake:
         return {"already_submitted": True}
     now = ist_now()
-    dur = int(ex.duration_min or 0)
-    sched = getattr(ex, "scheduled_at", None)
+    sched = None if retake else ex.scheduled_at
+    if sched and now < sched:
+        raise HTTPException(403, "The test has not started yet.")
+    dur = int(ex.duration_min or (60 if sched else 0))
+    deadline = (sched or now) + timedelta(minutes=dur) if dur else None
     sess = _exam_session(db, exam_id, sp.id)
     if sess is None:
-        sess = ExamSession(exam_id=exam_id, student_id=sp.id, started_at=now, duration_min=dur,
-                           expires_at=((sched + timedelta(minutes=dur)) if sched is not None
-                                       else ((now + timedelta(minutes=dur)) if dur else None)),
-                           answers={}, submitted=False)
+        if sched and deadline and now >= deadline:
+            raise HTTPException(403, "Test window is over")
+        sess = ExamSession(exam_id=exam_id, student_id=sp.id, submitted=False, answers={},
+                           duration_min=dur, started_at=now, expires_at=deadline)
         db.add(sess)
-        db.commit()
-        db.refresh(sess)
-    if sched is not None:
-        # scheduled test: deadline hamesha global window end (resume par bhi), per-student nahi
-        sess.expires_at = (sched + timedelta(minutes=dur)) if dur else None
-        db.commit()
+    elif sess.submitted:
+        if not retake and ex.test_type == "mcq":
+            return {"already_submitted": True}
+        # An allowed MCQ retake gets exactly one fresh timer and empty answers.
+        sess.submitted, sess.answers = False, {}
+        sess.duration_min, sess.started_at, sess.expires_at = dur, now, deadline
+    elif sched:
+        sess.expires_at = deadline
+    db.flush()
+    saved = dict(sess.answers or {})
+    session_key = str(sess.id) + "-" + sess.started_at.isoformat(timespec="seconds")
     exp = sess.expires_at
-    secs_left = (max(0, int((exp - now).total_seconds())) if exp is not None else None)
+    secs_left = (max(0, (exp - now).total_seconds()) if exp is not None else None)
+    db.commit()
     return {"already_submitted": False, "scheduled": (sched is not None),
+            "session_key": session_key,
             "server_now": now.isoformat(),
             "expires_at": (exp.isoformat() if exp else None),
             "seconds_left": secs_left, "duration_min": dur,
-            "saved_answers": (sess.answers or {})}
+            "saved_answers": saved}
 
 
 @router.post("/exam/{exam_id}/save")
@@ -3630,17 +3682,21 @@ def student_exam_save(exam_id: int, payload: dict = Body(...), db: Session = Dep
     """Autosave MCQ answers + heartbeat (Phase 6). Refresh par answers wapas; server se bacha hua
     time + expired flag. Ek hi writer (student) -> last-write-wins safe."""
     sp = get_student_profile(current_user, db)
-    now = ist_now()
+    _lock_exam_student(db, sp.id)
     sess = _exam_session(db, exam_id, sp.id)
+    now = ist_now()
     if not sess or sess.submitted:
         return {"ok": False, "server_now": now.isoformat()}
+    key = str(sess.id) + "-" + sess.started_at.isoformat(timespec="seconds")
+    if payload.get("session_key") and payload["session_key"] != key:
+        raise HTTPException(409, "Reopen the current test.")
+    exp = sess.expires_at
     ans = payload.get("mcq_answers")
-    if isinstance(ans, dict):
+    if isinstance(ans, dict) and (not exp or now < exp):
         sess.answers = ans
         sess.updated_at = now
         db.commit()
-    exp = sess.expires_at
-    secs_left = (max(0, int((exp - now).total_seconds())) if exp is not None else None)
+    secs_left = (max(0, (exp - now).total_seconds()) if exp is not None else None)
     expired = (exp is not None and now >= exp)
     return {"ok": True, "server_now": now.isoformat(),
             "seconds_left": secs_left, "expired": bool(expired)}
@@ -3653,19 +3709,55 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
-    # teacher ne is student ko dubara upload allow kiya? to purane gates (window/graded) bypass
-    _prev = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id).order_by(ExamAttempt.submitted_at.desc()).first()
-    _reup = bool(getattr(_prev, "reupload_allowed", False)) if _prev else False
-    _prev_remark = (getattr(_prev, "reupload_remark", None) if _prev else None)
-    graded = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id, ExamAttempt.status == "graded").first()
-    if graded and not _reup:
+    objective = ex.test_type == "mcq"
+    if objective:
+        _lock_exam_student(db, sp.id)
+    previous = db.query(ExamAttempt).filter(
+        ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
+    ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).with_for_update().all()
+    _prev = previous[0] if previous else None
+    _reup = bool(_prev and _prev.reupload_allowed)
+    _prev_remark = _prev.reupload_remark if _prev else None
+    if not _reup and any(row.status == "graded" for row in previous):
+        if objective:
+            # A retry after a lost HTTP response acknowledges the committed attempt.
+            return {"status": "graded", "already_submitted": True}
         raise HTTPException(400, "You have already submitted this test")
-    if getattr(ex, "scheduled_at", None) is not None and not _reup:
-        _end_utc = ex.scheduled_at + timedelta(minutes=ex.duration_min or 60) - timedelta(hours=5, minutes=30)
-        if datetime.utcnow() > _end_utc:
-            raise HTTPException(403, "Test window is over — submission closed")
+    _sess = _exam_session(db, exam_id, sp.id)
+    now = ist_now()
+    from_snapshot = False
+    if objective:
+        if not _sess or _sess.submitted:
+            raise HTTPException(409, "Open the test before submitting.")
+        key = str(_sess.id) + "-" + _sess.started_at.isoformat(timespec="seconds")
+        if payload.get("session_key") and payload["session_key"] != key:
+            raise HTTPException(409, "Reopen the current test.")
+        if not isinstance(payload.get("mcq_answers"), dict):
+            raise HTTPException(400, "Missing test answers.")
+        if _sess.expires_at and now >= _sess.expires_at:
+            from_snapshot = True
+    if ex.scheduled_at is not None and not _reup:
+        if now < ex.scheduled_at:
+            raise HTTPException(403, "The test has not started yet.")
+        if now > ex.scheduled_at + timedelta(minutes=ex.duration_min or 60):
+            # Only finalize a session that had already reached the scheduled
+            # deadline. No client answer or attempt metadata can change the score.
+            if not (objective and from_snapshot and payload.get("finalize_saved") is True):
+                raise HTTPException(403, "Test window is over — submission closed")
     qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
-    db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id).delete()
+    if objective:
+        answers = dict(_sess.answers or {}) if from_snapshot else payload["mcq_answers"]
+        answered = [q.q_no for q in qs if str(answers.get(str(q.q_no), "") or "").strip()]
+        answered_set = set(answered)
+        payload = dict(payload, mcq_answers=answers, attempted=answered,
+                       skipped=[q.q_no for q in qs if q.q_no not in answered_set])
+        _sess.answers = answers
+    if previous:
+        ids = [row.id for row in previous]
+        db.query(ExamResult).filter(ExamResult.attempt_id.in_(ids)).delete(synchronize_session=False)
+        for old in previous:
+            db.delete(old)
+        db.flush()
     att = ExamAttempt(exam_id=exam_id, student_id=sp.id, student_name=current_user.name, status="grading",
                       reupload_allowed=False, reupload_remark=_prev_remark,
                       attempted=(payload.get("attempted") if isinstance(payload.get("attempted"), list) else None),
@@ -3676,14 +3768,9 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     except Exception:
         att.view_lang = None
     db.add(att); db.flush()
-    # Phase 6: server timer session ko final mark karo (resume band) — ye commit submit ke saath persist hota hai
-    try:
-        _sess = _exam_session(db, exam_id, sp.id)
-        if _sess and not _sess.submitted:
-            _sess.submitted = True
-            _sess.updated_at = ist_now()
-    except Exception:
-        pass
+    if _sess and not _sess.submitted:
+        _sess.submitted = True
+        _sess.updated_at = now
     if not _reup:   # re-upload par dobara XP nahi (farming se bachao)
         try:
             _award_xp(db, sp.id, _XP_TEST, "test", "Attempted test: %s" % (ex.title or ex.subject or ""))
@@ -3699,7 +3786,8 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
         att.overall_feedback = _exam_verdict_line(att.verdict, teacher)
         _notify_exam_result(db, att, ex)
         db.commit()
-        return {"status": "graded", "message": _exam_thankyou(teacher), "teacher_name": teacher}
+        return {"status": "graded", "message": _exam_thankyou(teacher), "teacher_name": teacher,
+                "saved_snapshot": from_snapshot, "attempted": payload["attempted"], "skipped": payload["skipped"]}
     # subjective: store the sheet - the TEACHER checks it manually from their portal
     # (AI auto-checking is disabled to keep the system free of API costs)
     img = payload.get("answer_image_b64") or ""

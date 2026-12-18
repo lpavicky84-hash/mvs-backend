@@ -1717,7 +1717,7 @@ def comment_count_map(db, task_ids):
     return out
 
 
-def editing_time_state(db, t):
+def editing_time_state(db, t, prefetch=None):
     """Live active-editing time for a task.
 
     = accumulated closed-session seconds (t.editing_seconds)
@@ -1730,13 +1730,16 @@ def editing_time_state(db, t):
     acc = int(getattr(t, "editing_seconds", 0) or 0)
     running = False
     if (t.lifecycle or "") == "editing":
-        s = (db.query(EditingSession)
-             .filter(EditingSession.task_id == t.id,
-                     EditingSession.ended_at == None)          # noqa: E711
-             .order_by(EditingSession.started_at.desc()).first())
-        if s and s.started_at:
+        if prefetch is not None:
+            started = prefetch["started"].get(t.id)
+        else:
+            s = (db.query(EditingSession)
+                 .filter(EditingSession.task_id == t.id, EditingSession.ended_at == None)
+                 .order_by(EditingSession.started_at.desc()).first())
+            started = s.started_at if s else None
+        if started:
             running = True
-            gap = int((datetime.utcnow() - s.started_at).total_seconds())
+            gap = int((datetime.utcnow() - started).total_seconds())
             if gap > 0:
                 acc += gap
     return acc, running
@@ -1836,11 +1839,75 @@ def _task_is_short(t):
         return ("short" in _v) or ("reel" in _v)
 
 
-def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_count=None, thumb_map=None):
+def prefetch_task_cards(db, rows):
+    """Batch metadata for an already-authorised list. Never cache data across requests."""
+    from sqlalchemy import func
+    from models import CreativeEditingBrief as Brief
+    from video_tasks import _collab_all_ids
+    ids = [t.id for t in rows]
+    data = {k: {} for k in ("graphics", "staff", "teacher", "youtube", "approval",
+                             "briefs", "started", "versions")}
+    if not ids:
+        return data
+    data["graphics"] = {g.task_id: g for g in db.query(GraphicsTask)
+                        .filter(GraphicsTask.task_id.in_(ids)).all()}
+    staff = {i for t in rows for i in all_editor_ids(t)}
+    staff.update(g.graphics_id for g in data["graphics"].values() if g.graphics_id)
+    teachers = {i for t in rows for i in _collab_all_ids(t)}
+    creators = {t.youtuber_id for t in rows if t.youtuber_id}
+    for key, profile, wanted in (("teacher", TeacherProfile, teachers),
+                                 ("staff", ProductionStaffProfile, staff)):
+        if wanted:
+            data[key] = {pid: name or "" for pid, name in
+                         db.query(profile.id, User.name).join(User, User.id == profile.user_id)
+                         .filter(profile.id.in_(wanted)).all()}
+    if creators:
+        yp = YouTuberProfile
+        for pid, name, approval in (db.query(yp.id, User.name, yp.approval_required)
+                                     .outerjoin(User, User.id == yp.user_id)
+                                     .filter(yp.id.in_(creators)).all()):
+            data["youtube"][pid] = name or ""
+            data["approval"][pid] = bool(approval)
+    active = [t.id for t in rows if t.lifecycle == "editing"]
+    if active:
+        data["started"] = dict(db.query(EditingSession.task_id, func.max(EditingSession.started_at))
+                               .filter(EditingSession.task_id.in_(active), EditingSession.ended_at == None)
+                               .group_by(EditingSession.task_id).all())
+    edited = [t.id for t in rows if t.edited_link]
+    if edited:
+        for event in (db.query(ProductionEvent.task_id, ProductionEvent.meta, ProductionEvent.created_at)
+                      .filter(ProductionEvent.task_id.in_(edited),
+                              ProductionEvent.event.in_(["edited_video_submitted", "revision_submitted"]))
+                      .order_by(ProductionEvent.created_at, ProductionEvent.id).all()):
+            data["versions"].setdefault(event.task_id, []).append(event)
+    for brief in (db.query(Brief).filter(Brief.is_active == True, Brief.chapter_id == None,
+                                        Brief.video_task_id.in_(ids)).order_by(Brief.id.desc()).all()):
+        data["briefs"].setdefault(brief.video_task_id, brief)
+    return data
+
+
+def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_count=None, thumb_map=None,
+             prefetch=None):
     """Production-facing task serializer (no heavy base64 blobs)."""
     if g is None:
-        g = db.query(GraphicsTask).filter(GraphicsTask.task_id == t.id).first()
-    cname, ctype = creator_info(db, t)
+        g = (prefetch["graphics"].get(t.id) if prefetch is not None else
+             db.query(GraphicsTask).filter(GraphicsTask.task_id == t.id).first())
+
+    def staff_name(sid):
+        return prefetch["staff"].get(sid, "") if prefetch is not None else _name_for_staff(db, sid)
+
+    if prefetch is None:
+        cname, ctype = creator_info(db, t)
+        approval = needs_pm_approval(db, t)
+    else:
+        if t.creator_type == "youtuber":
+            cname, ctype = prefetch["youtube"].get(t.youtuber_id, ""), "YOUTUBER"
+        elif t.creator_type == "editor":
+            cname, ctype = staff_name(t.editor_id), "EDITOR"
+        else:
+            cname, ctype = prefetch["teacher"].get(t.teacher_id, ""), "TEACHER"
+        approval = (bool(t.approval_required) if t.approval_required is not None else
+                    prefetch["approval"].get(t.youtuber_id, True) if t.creator_type == "youtuber" else True)
     out = {
         "id": t.id,
         "ref_code": t.ref_code or ensure_ref_code(t),
@@ -1878,9 +1945,9 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
         # editing stage me ab editor_deadline lagta hai, teacher wala nahi)
         "deadline_flag": (lambda f: {"kind": f[0], "label": f[1]})(deadline_flag(t, deadline=current_stage_deadline(t))),
         "editor_id": t.editor_id,
-        "editor_name": _name_for_staff(db, t.editor_id),
+        "editor_name": staff_name(t.editor_id),
         "collab_editor_ids": collab_editor_ids(t),
-        "collab_editor_names": [_name_for_staff(db, _ei) for _ei in collab_editor_ids(t)],
+        "collab_editor_names": [staff_name(_ei) for _ei in collab_editor_ids(t)],
         "is_editor_collab": len(all_editor_ids(t)) > 1,
         "editor_instructions": (getattr(t, "editor_instructions", "") or ""),
         "editor_reference": (getattr(t, "editor_reference", "") or ""),
@@ -1899,7 +1966,7 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
         "teacher_reviewed_at": _dt(getattr(t, "teacher_reviewed_at", None)),   # stored UTC -> show IST
         # youtuber videos skip the teacher gate; teacher/collab videos need it
         "teacher_review_required": ((getattr(t, "creator_type", "") or "teacher") not in ("youtuber", "editor")),
-        "approval_required": needs_pm_approval(db, t),
+        "approval_required": approval,
         "on_hold": bool(t.on_hold),
         "cancelled": bool(t.cancelled),
         "youtube_url": t.youtube_url or "",
@@ -1912,7 +1979,7 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
         "published_at": _dt(t.published_at),
         "reference": t.reference or "",
         "reference_video": getattr(t, "reference_video", "") or "",
-        "remarks": t.remarks or "",
+        "remarks": "" if viewer == "editor" and t.remarks_audience == "pm" else (t.remarks or ""),
         "comment_count": (comment_count if comment_count is not None else _comment_count(db, t.id)),
         "submitted_link": t.submitted_link or "",
         "submitted_by_role": (getattr(t, "submitted_by_role", "") or ""),
@@ -1926,7 +1993,7 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
         "graphics": {
             "id": (g.id if g else None),
             "graphics_id": (g.graphics_id if g else None),
-            "graphics_name": (_name_for_staff(db, g.graphics_id) if g else ""),
+            "graphics_name": (staff_name(g.graphics_id) if g else ""),
             "status": (g.status if g else "new"),
             "thumbnail_url": (g.thumbnail_url if g else ""),
             "reference_image": (g.reference_image if g else ""),
@@ -1951,9 +2018,10 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
         _ed = getattr(t, "editor_deadline", None)
         out["deadline"] = _dt_raw(_ed)
         out["deadline_iso"] = (_ed.strftime("%Y-%m-%dT%H:%M:%S") if _ed else "")
-        out["deadline_flag"] = (lambda f: {"kind": f[0], "label": f[1]})(deadline_flag(t, deadline=_ed))
+        flag_deadline = None if t.lifecycle in ("qc_pending", "ready_for_youtube") else _ed
+        out["deadline_flag"] = (lambda f: {"kind": f[0], "label": f[1]})(deadline_flag(t, deadline=flag_deadline))
     # live editing timer: seconds keep counting while lifecycle == 'editing'
-    _live_secs, _editing_running = editing_time_state(db, t)
+    _live_secs, _editing_running = editing_time_state(db, t, prefetch)
     out["live_editing_seconds"] = _live_secs
     out["editing_running"] = _editing_running
     # ---- Urgent pause-request (PM -> editor) ----
@@ -1987,6 +2055,8 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
         # NOTE: ye TEACHER ids hain (primary + collab) — isliye _teacher_name se resolve karo,
         # _name_for_staff (ProductionStaffProfile) se nahi — warna naam blank aate.
         if len(_allids) > 1:
+            if prefetch is not None:
+                _tn = lambda db, i: prefetch["teacher"].get(i, "")
             out["collab_teacher_names"] = [(_tn(db, i) or ("Teacher #%s" % i)) for i in _allids]
             out["collab_teacher_list"] = [
                 {"id": i, "name": (_tn(db, i) or ("Teacher #%s" % i)),
@@ -1994,7 +2064,7 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
     except Exception:
         pass
     # edited-link version history (Version 1 / Version 2 ...) — shown in every portal
-    out["edited_versions"] = edited_versions_out(db, t) if t.edited_link else []
+    out["edited_versions"] = edited_versions_out(db, t, prefetch) if t.edited_link else []
     if not light:
         out["thumbnail_link"] = t.thumbnail_link or ""
         if viewer == "editor":
@@ -2033,7 +2103,9 @@ def task_out(db, t, g=None, timeline=False, light=False, viewer=None, comment_co
             out["creative_brief"] = None
     # brief summary is cheap + wanted on list cards too (light mode), so compute it outside `timeline`
     try:
-        out["creative_brief_summary"] = creative_brief_summary(db, get_active_creative_brief(db, video_task_id=t.id))
+        brief = (prefetch["briefs"].get(t.id) if prefetch is not None else
+                 get_active_creative_brief(db, video_task_id=t.id))
+        out["creative_brief_summary"] = creative_brief_summary(db, brief)
     except Exception:
         out["creative_brief_summary"] = None
     return out
@@ -2098,12 +2170,13 @@ def edit_submissions_out(db, t):
     return out
 
 
-def edited_versions_out(db, t):
+def edited_versions_out(db, t, prefetch=None):
     """All edited-video links the editor has submitted, oldest first, numbered Version 1..N.
     Powers the 'Edited Link' view (Version 1 / Version 2 ...) across editor, admin & production."""
-    rows = (db.query(ProductionEvent)
-            .filter(ProductionEvent.task_id == t.id,
-                    ProductionEvent.event.in_(["edited_video_submitted", "revision_submitted"]))
+    rows = (prefetch["versions"].get(t.id, []) if prefetch is not None else
+            db.query(ProductionEvent).filter(
+                ProductionEvent.task_id == t.id,
+                ProductionEvent.event.in_(["edited_video_submitted", "revision_submitted"]))
             .order_by(ProductionEvent.created_at.asc(), ProductionEvent.id.asc()).all())
     seq = []
     for e in rows:
@@ -2411,12 +2484,11 @@ def _active_single_rows(db):
     """Normal-kind, not-cancelled, not-old, active-or-legacy-blank lifecycle single videos —
     the population the deadline buckets scan."""
     from sqlalchemy import or_ as _or
-    from sqlalchemy.orm import defer as _defer
     _NS = _or(VideoTask.kind == None, VideoTask.kind == "", VideoTask.kind == "normal")  # noqa: E711
     _LC_OK = _or(VideoTask.lifecycle.in_(_ACTIVE_PIPELINE),
                  VideoTask.lifecycle == None, VideoTask.lifecycle == "")  # noqa: E711
-    return (db.query(VideoTask)
-            .options(_defer(VideoTask.thumbnail_b64))
+    return (db.query(VideoTask.id, VideoTask.lifecycle, VideoTask.status, VideoTask.deadline,
+                     VideoTask.editor_deadline, VideoTask.upload_date)
             .filter(VideoTask.cancelled == False, _NS, VideoTask.is_old == False,  # noqa: E712
                     _LC_OK).all())
 
@@ -2479,7 +2551,7 @@ _DL_UNSET = object()
 
 
 def deadline_flag(t, deadline=_DL_UNSET):
-    """Human-readable deadline signal for cards/filters (spec §38). Canonical UTC stored;
+    """Human-readable deadline signal for cards/filters (spec §38). Deadlines use local IST;
     labels are plain English, never raw timer text.
 
     ``deadline`` overrides ``t.deadline`` so a role can be judged against its own
@@ -2491,7 +2563,7 @@ def deadline_flag(t, deadline=_DL_UNSET):
         return ("none", "No deadline")
     if t.lifecycle in ("uploaded", "completed"):
         return ("done", "Completed")
-    now = datetime.utcnow()
+    now = ist_now()
     delta = (dl - now).total_seconds()
     ad = abs(delta)
     d = int(ad // 86400); h = int((ad % 86400) // 3600); m = int((ad % 3600) // 60)

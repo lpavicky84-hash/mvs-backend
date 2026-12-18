@@ -81,11 +81,14 @@ def teacher_app_flags(db: Session = Depends(get_db), current_user=Depends(get_cu
 
 
 @router.get("/tt-batches")
-def teacher_tt_batches(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+def teacher_tt_batches(db: Session = Depends(get_db), current_user=Depends(get_teacher), compact: bool = False):
     """Active batches for the teacher's timetable builder — 'Completed' batches are hidden
     (admin marks a session Completed to retire it from the dropdowns)."""
     from models import Batch
-    rows = db.query(Batch).filter(Batch.active == True).order_by(Batch.sort.asc(), Batch.id.asc()).all()
+    query = db.query(Batch).filter(Batch.active == True)
+    if compact:
+        query = query.options(defer(Batch.banner_b64))
+    rows = query.order_by(Batch.sort.asc(), Batch.id.asc()).all()
     rows = [b for b in rows if (getattr(b, "status", "") or "").strip().lower() != "completed"]
     return {"batches": [{"id": b.id, "name": b.name, "session": getattr(b, "session", "") or "",
                          "mode": getattr(b, "mode", "live") or "live",
@@ -93,7 +96,7 @@ def teacher_tt_batches(db: Session = Depends(get_db), current_user=Depends(get_t
                          "is_new": bool(getattr(b, "is_new", False)),
                          "standalone": (None if getattr(b, "standalone", None) is None else bool(b.standalone)),
                          "report_mode": ((getattr(b, "report_mode", None) or "").strip().lower() or "regular"),
-                         "banner": getattr(b, "banner_b64", "") or ""} for b in rows]}
+                         "banner": "" if compact else (b.banner_b64 or "")} for b in rows]}
 
 
 @router.get("/tt-chapters")
@@ -315,23 +318,11 @@ def teacher_dashboard(db: Session = Depends(get_db), current_user=Depends(get_te
     # Tests card = actual tests (Exam table — Objective + Mission 75, jo Tests page dikhata hai).
     # Purana legacy `tests` table khaali rehta tha, isliye card 0 dikhata tha.
     total_tests = db.query(Exam).filter(Exam.teacher_id == tp.id, Exam.is_active == True).count()
-    # unresolved = not-resolved PLUS resolved-but-new-follow-up (thread ka last msg student ka)
-    # SPEED: pehle ye saare doubts (blobs ke saath!) load karta tha + har resolved doubt par ALAG
-    # query (N+1 = sainkdo queries) -> dashboard 30s+ slow. Ab: non-resolved ka seedha COUNT, aur
-    # resolved doubts ki responses ek hi batched query me laake last-message-role nikaalo.
-    from models import DoubtResponse as _DR
-    _dbase = db.query(Doubt).filter(Doubt.teacher_id == tp.id, Doubt.assigned_to_admin == False)
-    unresolved = _dbase.filter(Doubt.status != DoubtStatus.resolved).count()
-    _res_ids = [rid for (rid,) in _dbase.filter(Doubt.status == DoubtStatus.resolved)
-                .with_entities(Doubt.id).all()]
-    if _res_ids:
-        _last_role = {}
-        for _i in range(0, len(_res_ids), 900):
-            for _did, _role in (db.query(_DR.doubt_id, _DR.role)
-                                .filter(_DR.doubt_id.in_(_res_ids[_i:_i + 900]))
-                                .order_by(_DR.doubt_id.asc(), _DR.created_at.asc(), _DR.id.asc())):
-                _last_role[_did] = _role   # loop end -> har doubt ka LAST response ka role
-        unresolved += sum(1 for _r in _last_role.values() if _r == "student")
+    # Same rule as teacher_doubt_stats and _doubt_needs_attention. Historical
+    # student replies no longer reopen a resolved thread.
+    unresolved = db.query(func.count(Doubt.id)).filter(
+        Doubt.teacher_id == tp.id, Doubt.assigned_to_admin.isnot(True),
+        Doubt.status == DoubtStatus.pending).scalar()
 
     return TeacherDashboard(
         total_done=total_done, total_pending=total_pending,
@@ -1303,9 +1294,13 @@ def resolve_doubt(
         doubt.answer_attach_name = (req.answer_attach_name or "attachment")[:250]
     doubt.status = DoubtStatus.resolved
     doubt.resolved_at = datetime.now()
+    resolved_at = ist_iso(doubt.resolved_at)
+    metrics = None
     try:
         import doubt_metrics as _dm
         doubt.sla_snapshot = _dm.sla_hours(db)   # forward-only: freeze SLA at resolve time
+        metrics = _dm.metrics_for(doubt.created_at, doubt.resolved_at, doubt.sla_snapshot,
+                                  doubt.sla_snapshot, _dm.office_cfg(db))
     except Exception:
         pass
 
@@ -1317,7 +1312,8 @@ def resolve_doubt(
                f"{doubt.subject} — {doubt.topic}: {current_user.name} has replied.",
                "doubt_resolved", ref=doubt.id)
     db.commit()
-    return {"message": "Doubt resolved! The student has been notified."}
+    return {"message": "Doubt resolved! The student has been notified.",
+            "resolved_at": resolved_at, "resolve_metrics": metrics}
 
 # ===== NOTIFICATIONS =====
 @router.get("/notifications")
@@ -2057,7 +2053,7 @@ async def upload_timetable_xlsx(
     return {"added": 0, "subjects": subjects_found, "preview": rows}
 
 # ===== TEACHER: EDIT TIMETABLE ENTRY TOPIC/PART =====
-def _crash_propagate(db, e, fields):
+def _crash_propagate(db, e, fields, *, staged=False):
     """Crash entry (part='Day N') ke diye hue fields ko same subject + same Day + same class
     ke doosre crash batches me copy karo. Isse Class-12 ke shared subjects (Data Entry, English,
     Home Science) ka chapter/youtube/completion EK BAAR set karo -> sabhi Class-12 crash batches
@@ -2071,7 +2067,8 @@ def _crash_propagate(db, e, fields):
             TimetableEntry.subject == e.subject,
             TimetableEntry.part == e.part,
             TimetableEntry.class_name == e.class_name,
-            TimetableEntry.id != e.id).all()
+            TimetableEntry.id != e.id,
+            TimetableEntry.archive_gen_id.is_(None) if staged else True).all()
         n = 0
         for s in sibs:
             if not (s.part and _re.match(r"^day\s*\d+$", (s.part or "").strip(), _re.I)):
@@ -2079,16 +2076,18 @@ def _crash_propagate(db, e, fields):
             for f in fields:
                 setattr(s, f, getattr(e, f))
             n += 1
-        if n:
+        if n and not staged:
             db.commit()
     except Exception:
+        if staged:
+            raise
         try:
             db.rollback()
         except Exception:
             pass
 
 
-def _report_group_siblings(db, e):
+def _report_group_siblings(db, e, *, strict=False):
     """SAME physical class ke doosre BATCH-entries: same teacher + same date + same time +
     same subject, par ALAG batch, live (archived nahi), chapter-type. Grouping SIRF tab jab
     subject+date+time EXACTLY match karein — alag time/subject/date kabhi merge nahi hote.
@@ -2122,10 +2121,12 @@ def _report_group_siblings(db, e):
             out.append(s)
         return out
     except Exception:
+        if strict:
+            raise
         return []
 
 
-def _group_propagate_completion(db, primary, payload):
+def _group_propagate_completion(db, primary, payload, *, staged=False):
     """Primary class ki report ko same-time sister batches me copy karo + unhe MIRROR mark karo.
     Mirror entry har batch me 'completed' dikhegi (students ko notes milenge) par teacher ke
     HOURS/CLASS-COUNT me count NAHI hogi -> ek physical class ek hi baar. Returns mirror ids."""
@@ -2133,7 +2134,7 @@ def _group_propagate_completion(db, primary, payload):
     if not hasattr(TimetableEntry, "mirror_of_id"):
         return []
     try:
-        sibs = _report_group_siblings(db, primary)
+        sibs = _report_group_siblings(db, primary, strict=staged)
         mids = []
         for s in sibs:
             if s.completed:          # kisi aur ne/pehle se complete -> chhedo mat
@@ -2150,10 +2151,12 @@ def _group_propagate_completion(db, primary, payload):
             s.remarks = primary.remarks
             s.mirror_of_id = primary.id
             mids.append(s.id)
-        if mids:
+        if mids and not staged:
             db.commit()
         return mids
     except Exception:
+        if staged:
+            raise
         try:
             db.rollback()
         except Exception:
@@ -2929,15 +2932,37 @@ def today_classes(db: Session = Depends(get_db), current_user=Depends(get_teache
         TimetableEntry.subject.in_(list(scope)), TimetableEntry.entry_date == today,
         or_(TimetableEntry.status==None, TimetableEntry.status!='pending')).all()
     es = _class_filter(tp, es)
-    mats = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(list(_subj_scope_for(db, Material, subs)))).all()
+    if not es:
+        return []
+    # Only today's chapters and lightweight matching fields. A different class,
+    # part, or batch must not silently turn the Upload Notes button into "Done".
+    chapters = {e.chapter or "" for e in es}
+    mats = (db.query(Material.subject, Material.chapter, Material.class_name, Material.part,
+                     Material.material_type, Material.batch_id).filter(
+        Material.subject.in_(list(_subj_scope_for(db, Material, subs))),
+        Material.archive_gen_id.is_(None),
+        Material.material_type.in_(("notes", "dpp")),
+        func.coalesce(Material.chapter, "").in_(chapters)).distinct())
+    by_chapter = {}
+    for m in mats:
+        by_chapter.setdefault((_subj_norm(m.subject), m.chapter or ""), []).append(m)
+    def _level(value):
+        return re.sub(r"\D", "", str(value or ""))
+    def _matches(m, entry):
+        if m.batch_id is not None and m.batch_id != entry.batch_id:
+            return False
+        if _level(m.class_name) and _level(entry.class_name) and _level(m.class_name) != _level(entry.class_name):
+            return False
+        return (not m.part or not entry.part or m.part.strip().lower() == entry.part.strip().lower())
     out = []
     _seen = set()
     # duplicate collapse me pending (incomplete) copy ko prefer karo — taaki teacher ko
     # "Submit Report" / "Upload Notes" ka action mile (complete karte hi baaki bhi mark honge).
     es = sorted(es, key=lambda x: 1 if getattr(x, "completed", False) else 0)
     for e in es:
-        notes = any(m.chapter == e.chapter and _subj_eq(m.subject, e.subject) and m.material_type == "notes" for m in mats)
-        dpp = any(m.chapter == e.chapter and _subj_eq(m.subject, e.subject) and m.material_type == "dpp" for m in mats)
+        kinds = {m.material_type for m in by_chapter.get((_subj_norm(e.subject), e.chapter or ""), [])
+                 if _matches(m, e)}
+        notes, dpp = "notes" in kinds, "dpp" in kinds
         # De-dupe: ek hi lecture jo alag-alag batch me copy ho (ya galti se do baar bane) —
         # teacher ko ek hi card dikhe. Same subject+class+part(Day N)+date+time = wahi class.
         # Complete karne pe _crash_propagate baaki batches me bhi mark kar deta hai.
@@ -2949,7 +2974,10 @@ def today_classes(db: Session = Depends(get_db), current_user=Depends(get_teache
         _seen.add(_k)
         d = _serialize_tt(e, scope.get(e.subject)); d["notes"] = notes; d["dpp"] = dpp
         out.append(d)
-    out.sort(key=lambda x: x.get("time") or "")
+    def _start(row):
+        start = _slot_start(row.get("time"))
+        return start if start is not None else 24 * 60
+    out.sort(key=_start)
     return out
 
 # ===== TEACHER: REQUEST EXTRA CLASS (needs admin approval) =====
@@ -3268,7 +3296,7 @@ def _dpp_sort_questions(questions, arrange):
     return [q for _, q in indexed]
 
 
-def _dpp_pack_out(db, pk, with_counts=True, qn=None):
+def _dpp_pack_out(db, pk, with_counts=True, qn=None, has_pdf=None):
     # qn = questions ka count. List endpoint ek lightweight batch-query se bhejta hai (heavy JSON
     # blob load kiye bina). None aaye to hi fallback me lazy-load karke count karte hain — warna
     # card par "0 Questions" dikhta tha (questions_n set hi nahi ho raha tha). created DPP ke liye.
@@ -3278,55 +3306,78 @@ def _dpp_pack_out(db, pk, with_counts=True, qn=None):
         except Exception:
             qn = 0
     qn = int(qn or 0)
+    if has_pdf is None:
+        has_pdf = bool(getattr(pk, "q_pdf", None))
     out = {"id": pk.id, "subject": pk.subject, "class_name": pk.class_name,
            "chapter": pk.chapter, "part": pk.part, "title": pk.title,
            "medium": pk.medium, "source": pk.source,
            "batch_id": getattr(pk, "batch_id", None),
            "group_key": _dpp_sig(pk),
            "questions_n": qn,
-           "has_questions": bool(getattr(pk, "q_pdf", None)) or qn > 0,
+           "has_questions": has_pdf or qn > 0,
            "created_at": pk.created_at.strftime("%d %b %Y") if pk.created_at else None}
     if with_counts:
-        from models import DppAnswer, DppEvent
-        subs = (db.query(DppAnswer).filter(DppAnswer.pack_id == pk.id,
-                                           DppAnswer.status != "staged").all())
-        out["submitted"] = len(subs)
-        out["checked"] = sum(1 for a in subs if a.status == "checked")
-        # NEW-blink (test jaisa): submission ids — frontend seen-set se naye submissions highlight karega
-        out["subs"] = [{"id": a.id, "checked": (a.status == "checked")} for a in subs]
-        # tracker: kitne DISTINCT students ne view / download kiya.
-        # FIX: created (in-app) DPP me student questions kholta hai par alag 'view' event
-        # kabhi miss ho jaata tha -> 6 submissions hone par bhi views=0 dikhta tha. Ab submit
-        # karne wale ko bhi viewer maana jaata hai (bina dekhe submit possible nahi).
-        view_ids = set(sid for (sid,) in db.query(DppEvent.student_id)
-                       .filter(DppEvent.pack_id == pk.id, DppEvent.event == "view").distinct().all())
-        sub_ids = set(a.student_id for a in subs if getattr(a, "student_id", None))
-        out["views"] = len(view_ids | sub_ids)
-        out["downloads"] = (db.query(DppEvent.student_id)
-                            .filter(DppEvent.pack_id == pk.id, DppEvent.event == "download")
-                            .distinct().count())
+        _dpp_add_counts(db, [out])
     return out
+
+
+def _dpp_add_counts(db, cards):
+    """Fetch card metadata in batches. Never hydrate students' answer files."""
+    from models import DppAnswer, DppEvent
+    by_id = {card["id"]: card for card in cards}
+    ids = list(by_id)
+    for offset in range(0, len(ids), 800):
+        chunk = ids[offset:offset + 800]
+        views = {pid: set() for pid in chunk}
+        for pid in chunk:
+            by_id[pid].update(subs=[], checked=0, downloads=0)
+        for pid, aid, sid, status in (
+                db.query(DppAnswer.pack_id, DppAnswer.id, DppAnswer.student_id, DppAnswer.status)
+                .filter(DppAnswer.pack_id.in_(chunk), DppAnswer.status != "staged")
+                .order_by(DppAnswer.pack_id, DppAnswer.id)):
+            card = by_id[pid]
+            card["subs"].append({"id": aid, "checked": status == "checked"})
+            if status == "checked":
+                card["checked"] += 1
+            if sid:
+                views[pid].add(sid)
+        for pid, sid, event in (
+                db.query(DppEvent.pack_id, DppEvent.student_id, DppEvent.event)
+                .filter(DppEvent.pack_id.in_(chunk), DppEvent.event.in_(("view", "download")))
+                .distinct()):
+            if event == "download":
+                by_id[pid]["downloads"] += 1
+            else:
+                views[pid].add(sid)
+        for pid in chunk:
+            card = by_id[pid]
+            card["submitted"] = len(card["subs"])
+            card["views"] = len(views[pid])
 
 
 @router.get("/dpp-packs")
 def teacher_dpp_packs(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     from models import DppPack
     tp = get_teacher_profile(current_user, db)
-    packs = (db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.teacher_id == tp.id)
-             .order_by(DppPack.created_at.desc()).all())
-    # questions-count ek hi lightweight query me (heavy JSON blob load kiye bina) — card ka
-    # "N Questions" isi se bharta hai. student list wala hi proven pattern (json_length + fallback).
-    from sqlalchemy import func as _func
-    qmap = {}
-    pack_ids = [pk.id for pk in packs]
-    if pack_ids:
-        try:
-            for pid, qn in db.query(DppPack.id,
-                                    _func.coalesce(_func.json_length(DppPack.questions), 0)).filter(DppPack.id.in_(pack_ids)):
-                qmap[pid] = int(qn or 0)
-        except Exception:
-            qmap = {}
-    return {"packs": [_dpp_pack_out(db, pk, qn=qmap.get(pk.id)) for pk in packs]}
+    # SQL computes both flags so the listing never lazy-loads one PDF per row.
+    # An older DB without JSON functions gets a single bulk fallback query.
+    dialect = db.get_bind().dialect.name
+    qcount = (func.json_length(DppPack.questions) if dialect in ("mysql", "mariadb")
+              else func.json_array_length(DppPack.questions))
+    query = (db.query(DppPack, func.length(DppPack.q_pdf))
+             .options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf))
+             .filter(DppPack.teacher_id == tp.id)
+             .order_by(DppPack.created_at.desc(), DppPack.id.desc()))
+    try:
+        rows = query.add_columns(qcount).all()
+    except Exception:
+        db.rollback()
+        rows = [(pk, size, len(questions or []))
+                for pk, size, questions in query.add_columns(DppPack.questions).all()]
+    cards = [_dpp_pack_out(db, pk, False, qn=qn or 0, has_pdf=bool(size))
+             for pk, size, qn in rows]
+    _dpp_add_counts(db, cards)
+    return {"packs": cards}
 
 
 @router.post("/dpp-pack/{pid}/copy")
@@ -4663,19 +4714,7 @@ def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), curren
         out.append(d)
     return out
 
-@router.post("/class/{entry_id}/complete")
-def teacher_complete_class(entry_id: int, payload: dict, background_tasks: BackgroundTasks = None,
-                           db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    from models import TimetableEntry
-    tp = get_teacher_profile(current_user, db)
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
-    # Guard: subject match YA teacher is entry ka owner ho (delete_tt_entry jaisa hi scope).
-    # Crash-course ki class teacher khud add karta hai (teacher_id=tp.id) — uska subject
-    # kabhi tp.subjects se exact match na kare (e.g. "Maths" vs "Mathematics", ya subjects
-    # baad me badle) to bhi apni class ki report submit kar sake. Pehle sirf subject check
-    # tha, isliye owned crash class pe "Class not found" aa raha tha.
-    if not e or (e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
-        raise HTTPException(status_code=404, detail="Class not found")
+def _set_class_report_fields(e, payload):
     e.completed = True
     e.completed_at = datetime.now()
     e.topic_covered = (payload.get("topic_covered") or e.chapter or "").strip() or None
@@ -4695,6 +4734,90 @@ def teacher_complete_class(entry_id: int, payload: dict, background_tasks: Backg
     e.homework = (payload.get("homework") or "").strip() or None
     e.dpp_given = bool(payload.get("dpp_given"))
     e.remarks = (payload.get("remarks") or "").strip() or None
+
+
+@router.post("/class/{entry_id}/report")
+def teacher_publish_report(entry_id: int, payload: dict, background_tasks: BackgroundTasks = None,
+                           db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    """One database commit for report, lecture, notes and batch mirrors.
+    The timetable row is the serialization point for repeat clicks and lost responses.
+    Existing /complete and /lecture remain available to older clients.
+    """
+    from models import TimetableEntry
+    pdf = payload.get("pdf_b64")
+    try:
+        if not isinstance(pdf, str) or b"%PDF-" not in base64.b64decode(pdf.split(",", 1)[-1], validate=True)[:1024]:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Please select a valid notes PDF")
+    if not str(payload.get("end_time") or "").strip():
+        raise HTTPException(400, "End time is required")
+    tp = get_teacher_profile(current_user, db)
+    try:
+        entry = (db.query(TimetableEntry).filter(TimetableEntry.id == entry_id,
+                 TimetableEntry.archive_gen_id.is_(None)).with_for_update().first())
+        if not entry or (entry.subject not in (tp.subjects or []) and entry.teacher_id != tp.id):
+            raise HTTPException(404, "Class not found")
+        if entry.mirror_of_id:
+            raise HTTPException(409, "This class is already linked to another report. Refresh the timetable.")
+        previous = (db.query(Lecture.id, Lecture.teacher_id).filter(
+                    Lecture.timetable_entry_id == entry_id, Lecture.is_active.is_(True),
+                    func.length(Lecture.pdf_b64) > 0).with_for_update().first())
+        if previous and entry.completed and previous.teacher_id == tp.id:
+            db.rollback()
+            return {"id": previous.id, "already_saved": True, "also_marked_batches": 0}
+        if previous:
+            raise HTTPException(409, "Existing lecture found. Check the class before submitting another report.")
+        # Support interrupted legacy submissions without changing the original completion.
+        recovering = bool(entry.completed)
+        mirrors = []
+        if not recovering:
+            _set_class_report_fields(entry, payload)
+            _crash_propagate(db, entry, ["chapter", "topic_covered", "completed", "completed_at"], staged=True)
+            mirrors = _group_propagate_completion(db, entry, payload, staged=True)
+            db.flush()  # material fan-out reads mirror_of_id, with autoflush disabled
+        subject = entry.subject or ""
+        chapter, part = entry.chapter or "", entry.part or ""
+        # Keep complete text on the timetable and material. Lecture cards have
+        # shorter VARCHAR display fields, especially for multi-chapter crash classes.
+        title = (chapter or "Lecture") + (" – " + part if part else "")
+        if len(title) > 200:
+            title = title[:199] + "…"
+        lecture = _save_lecture({
+            "subject": subject, "chapter": chapter or None, "part": part or None,
+            "title": title, "lecture_date": str(entry.entry_date) if entry.entry_date else None,
+            "timetable_entry_id": entry.id, "homework": entry.homework, "pdf_b64": pdf,
+            "pdf_filename": str(payload.get("pdf_filename") or "notes.pdf")[:200]
+        }, None, db, current_user, staged=True)
+        name = current_user.name or "Your teacher"
+        dpp_given = bool(entry.dpp_given)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    if not recovering:
+        _maybe_warn_late(db, tp, entry)
+    if background_tasks is not None:
+        if not recovering:
+            background_tasks.add_task(_notify_class_done, subject, chapter, part, name, dpp_given)
+        background_tasks.add_task(_notify_lecture_students, subject, title, name)
+    return {"id": lecture["id"], "also_marked_batches": len(mirrors), "recovered": recovering}
+
+
+@router.post("/class/{entry_id}/complete")
+def teacher_complete_class(entry_id: int, payload: dict, background_tasks: BackgroundTasks = None,
+                           db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    from models import TimetableEntry
+    tp = get_teacher_profile(current_user, db)
+    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
+    # Guard: subject match YA teacher is entry ka owner ho (delete_tt_entry jaisa hi scope).
+    # Crash-course ki class teacher khud add karta hai (teacher_id=tp.id) — uska subject
+    # kabhi tp.subjects se exact match na kare (e.g. "Maths" vs "Mathematics", ya subjects
+    # baad me badle) to bhi apni class ki report submit kar sake. Pehle sirf subject check
+    # tha, isliye owned crash class pe "Class not found" aa raha tha.
+    if not e or (e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
+        raise HTTPException(status_code=404, detail="Class not found")
+    _set_class_report_fields(e, payload)
     db.commit()
     _crash_propagate(db, e, ["chapter", "topic_covered", "completed", "completed_at"])   # shared crash completion
     # SAME-TIME MULTI-BATCH: ek physical class jo kai batches me hai -> report EK baar, baaki
@@ -6532,16 +6655,21 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
     _ensure_exam_columns(db)
     from models import ExamView, StudentProfile
     tp = get_teacher_profile(current_user, db)
-    rows = db.query(Exam).filter(Exam.teacher_id == tp.id, Exam.is_active == True).order_by(Exam.created_at.desc()).all()
-    ids = [e.id for e in rows]
+    rows = (db.query(Exam, func.length(Exam.q_pdf))
+            .options(defer(Exam.q_pdf), defer(Exam.s_pdf), defer(Exam.public_field_config))
+            .filter(Exam.teacher_id == tp.id, Exam.is_active == True)
+            .order_by(Exam.created_at.desc(), Exam.id.desc()).all())
+    ids = [e.id for e, _ in rows]
     views, downloads = {}, {}
     subs_map = {}   # exam_id -> [{id, name, g}]  (submissions summary for teacher NEW-blink tracking)
     nq_map = {}
     if ids:
         from models import User as _User
-        for v in db.query(ExamView).filter(ExamView.exam_id.in_(ids)).all():
+        for v in (db.query(ExamView.exam_id, ExamView.student_id, ExamView.action)
+                  .filter(ExamView.exam_id.in_(ids)).distinct()):
             (downloads if v.action == "download" else views).setdefault(v.exam_id, set()).add(v.student_id)
-        atts = db.query(ExamAttempt).filter(ExamAttempt.exam_id.in_(ids)).all()
+        atts = (db.query(ExamAttempt.id, ExamAttempt.exam_id, ExamAttempt.student_id, ExamAttempt.status)
+                .filter(ExamAttempt.exam_id.in_(ids)).order_by(ExamAttempt.id).all())
         _sids = {a.student_id for a in atts}
         name_map = {}
         if _sids:
@@ -6561,9 +6689,9 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
                          .filter(ExamQuestion.exam_id.in_(ids)).group_by(ExamQuestion.exam_id).all()):
             nq_map[_eid] = _c
     out = []
-    for e in rows:
+    for e, pdf_size in rows:
         _sl = subs_map.get(e.id, [])
-        _is_pdf = bool(getattr(e, "q_pdf", None))
+        _is_pdf = bool(pdf_size)
         _qc = int(getattr(e, "q_count", 0) or 0)
         # PDF / Mission 75 tests store the WHOLE paper as one gradeable placeholder row (manual
         # grading), so counting ExamQuestion rows shows "1". The real question count the teacher
@@ -7546,6 +7674,10 @@ def _lec_cls5(x):
 @router.post("/lecture")
 async def create_lecture(payload: dict = Body(...), background_tasks: BackgroundTasks = None,
                          db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    return _save_lecture(payload, background_tasks, db, current_user)
+
+
+def _save_lecture(payload, background_tasks, db, current_user, *, staged=False):
     """Publish a lecture report (summary + class notes). v98: verification
     questions removed — students mark the lecture done directly, so an empty
     question set is fine."""
@@ -7590,6 +7722,8 @@ async def create_lecture(payload: dict = Body(...), background_tasks: Background
             lec.lecture_date = _date.fromisoformat(ld)
         except Exception:
             pass
+    if staged and lec.chapter and len(lec.chapter) > 200:
+        lec.chapter = lec.chapter[:199] + "…"
     db.add(lec); db.flush()
 
     # Mirror the uploads into Materials so students find them under Study Material
@@ -7605,6 +7739,8 @@ async def create_lecture(payload: dict = Body(...), background_tasks: Background
             if _te2 is not None:
                 _mat_batch_id = getattr(_te2, "batch_id", None)
     except Exception:
+        if staged:
+            raise
         _mat_batch_id = None
     # Crash-course shared subjects (jaise Data Entry) Class-12 ke Science/Commerce/Arts — sab
     # ALAG crash batches hain. Report EK baar submit hoti hai (ek batch me), par notes SABHI
@@ -7620,13 +7756,16 @@ async def create_lecture(payload: dict = Body(...), background_tasks: Background
                 _TTE3.subject == _te2.subject,
                 _TTE3.part == _te2.part,
                 _TTE3.class_name == _te2.class_name,
-                _TTE3.id != _te2.id).all()
+                _TTE3.id != _te2.id,
+                _TTE3.archive_gen_id.is_(None) if staged else True).all()
             _seen_b = set([_mat_batch_id])
             for _s in _sibs:
                 _bid = getattr(_s, "batch_id", None)
                 if _bid is not None and _bid not in _seen_b and _re_sib.match(r"^day\s*\d+$", (_s.part or "").strip(), _re_sib.I):
                     _seen_b.add(_bid); _extra_batch_ids.append(_bid)
     except Exception:
+        if staged:
+            raise
         _extra_batch_ids = []
     # SAME-TIME MULTI-BATCH grouping: /complete ne is primary ke same-time sister entries ko
     # mirror_of_id = primary set kar diya. Un sibling batches me bhi notes/material jaana chahiye
@@ -7634,7 +7773,8 @@ async def create_lecture(payload: dict = Body(...), background_tasks: Background
     try:
         from models import TimetableEntry as _TTEm
         if _te2 is not None and hasattr(_TTEm, "mirror_of_id"):
-            _mirs = db.query(_TTEm).filter(_TTEm.mirror_of_id == _te2.id).all()
+            _mirs = db.query(_TTEm).filter(_TTEm.mirror_of_id == _te2.id,
+                _TTEm.archive_gen_id.is_(None) if staged else True).all()
             _seen2 = set([_mat_batch_id] + _extra_batch_ids)
             for _ms in _mirs:
                 _bid = getattr(_ms, "batch_id", None)
@@ -7642,11 +7782,14 @@ async def create_lecture(payload: dict = Body(...), background_tasks: Background
                     _seen2.add(_bid)
                     _extra_batch_ids.append(_bid)
     except Exception:
-        pass
+        if staged:
+            raise
     def _mk(kind, b64, fname):
         if not b64:
             return
         stored = __import__("r2_storage").normalize(b64, "materials", "application/pdf")
+        if staged and not stored:
+            raise HTTPException(503, "Notes could not be saved. Please retry.")
         # primary batch + sabhi sibling Class-12 crash batches — har ek me ek Material row
         # (stored content ek hi hai, sirf alag batch_id se link). Class-10 isme nahi aata.
         for _bid in ([_mat_batch_id] + _extra_batch_ids):
@@ -7671,6 +7814,9 @@ async def create_lecture(payload: dict = Body(...), background_tasks: Background
             correct=str(q.get("correct") if q.get("correct") is not None else ""),
             tolerance=(float(q["tolerance"]) if q.get("tolerance") not in (None, "") else None),
         ))
+    if staged:
+        db.flush()
+        return {"id": lec.id}
     db.commit(); db.refresh(lec)
 
     # notify students of this subject in the background (fast response)
@@ -7700,17 +7846,34 @@ def _notify_lecture_students(subject, title, teacher_name):
 def teacher_lectures(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     tp = get_teacher_profile(current_user, db)
     from models import LectureVerification
-    lecs = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.teacher_id == tp.id).order_by(Lecture.created_at.desc()).all()
+    lecs = (db.query(Lecture, func.length(Lecture.pdf_b64), func.length(Lecture.dpp_b64))
+            .options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64))
+            .filter(Lecture.teacher_id == tp.id).order_by(Lecture.created_at.desc(), Lecture.id.desc()).all())
+    if not lecs:
+        return []
+    ids = [lec.id for lec, _, _ in lecs]
+    questions, attempts, verified_counts = {}, {}, {}
+    for offset in range(0, len(ids), 800):
+        chunk = ids[offset:offset + 800]
+        questions.update(db.query(LectureQuestion.lecture_id, func.count(LectureQuestion.id))
+                         .filter(LectureQuestion.lecture_id.in_(chunk))
+                         .group_by(LectureQuestion.lecture_id).all())
+        for lid, status, count in (db.query(LectureVerification.lecture_id, LectureVerification.status,
+                                            func.count(LectureVerification.id))
+                                    .filter(LectureVerification.lecture_id.in_(chunk))
+                                    .group_by(LectureVerification.lecture_id, LectureVerification.status)):
+            attempts[lid] = attempts.get(lid, 0) + count
+            if status == "verified":
+                verified_counts[lid] = count
     out = []
-    for l in lecs:
-        nq = db.query(LectureQuestion).filter(LectureQuestion.lecture_id == l.id).count()
-        verified = db.query(LectureVerification).filter(
-            LectureVerification.lecture_id == l.id, LectureVerification.status == "verified").count()
-        attempted = db.query(LectureVerification).filter(LectureVerification.lecture_id == l.id).count()
+    for l, pdf_size, dpp_size in lecs:
+        nq = questions.get(l.id, 0)
+        verified = verified_counts.get(l.id, 0)
+        attempted = attempts.get(l.id, 0)
         out.append({"id": l.id, "title": l.title, "subject": l.subject, "chapter": l.chapter,
                     "date": str(l.lecture_date) if l.lecture_date else str(l.created_at)[:10],
                     "questions": nq, "verified": verified, "attempted": attempted,
-                    "has_pdf": bool(l.pdf_b64), "has_dpp": bool(l.dpp_b64), "is_active": l.is_active})
+                    "has_pdf": bool(pdf_size), "has_dpp": bool(dpp_size), "is_active": l.is_active})
     return out
 
 
@@ -10801,7 +10964,7 @@ def _tr_score(parts):
     return round(acc / tot, 1) if tot > 0 else 0.0
 
 
-def _tr_teacher_pe_and_coverage(db, tp, since):
+def _tr_teacher_pe_and_coverage(db, tp, syllabus_cache, dpp_ch, test_ch):
     """(total_PE_chapters, dpp_covered, test_covered) — teacher ke subjects ke
     verified syllabus PE chapters vs jinme DPP/Test diya. Sab defensive."""
     # teacher ke (subject, class) jode
@@ -10833,8 +10996,10 @@ def _tr_teacher_pe_and_coverage(db, tp, since):
             cands = [cl] if cl else ["12", "10"]
             for cc in cands:
                 try:
-                    code = _sr.subject_code_for_name(db, cc, s)
-                    subj = _sr.get_subject(db, cc, code) if code else None
+                    if (cc, key) not in syllabus_cache:
+                        code = _sr.subject_code_for_name(db, cc, s)
+                        syllabus_cache[cc, key] = _sr.get_subject(db, cc, code) if code else None
+                    subj = syllabus_cache[cc, key]
                 except Exception:
                     subj = None
                 if subj and subj.get("status") == "ready":
@@ -10847,132 +11012,102 @@ def _tr_teacher_pe_and_coverage(db, tp, since):
                     break
     except Exception:
         total_pe = 0
-    # distinct chapters jinme DPP diya (DppPack.chapter + purana DPP.reference)
-    dpp_ch = set()
-    try:
-        from models import DppPack
-        for pk in db.query(DppPack).filter(DppPack.teacher_id == tp.id,
-                                           DppPack.created_at >= since).all():
-            ch = (pk.chapter or "").strip().lower()
-            if ch:
-                dpp_ch.add(((pk.subject or "").strip().lower(), ch))
-    except Exception:
-        pass
-    try:
-        for d in db.query(DPP).filter(DPP.teacher_id == tp.id, DPP.is_active == True,
-                                      DPP.created_at >= since).all():
-            ref = (d.reference or "").strip().lower()
-            if ref:
-                dpp_ch.add(((d.subject or "").strip().lower(), ref))
-    except Exception:
-        pass
-    # distinct chapters jinme Test/Exam diya
-    test_ch = set()
-    try:
-        for ex in db.query(Exam).filter(Exam.teacher_id == tp.id,
-                                        Exam.created_at >= since).all():
-            ch = (getattr(ex, "chapter", "") or "").strip().lower()
-            # "... \u27E6S:...\u27E7" schedule tag hata do
-            ch = re.sub(r"\s*\u27e6s:[^\u27e7]*\u27e7\s*", "", ch).strip()
-            if ch:
-                test_ch.add(((ex.subject or "").strip().lower(), ch))
-    except Exception:
-        pass
     return total_pe, len(dpp_ch), len(test_ch)
 
 
 def _teacher_rank_rows(db, days=90):
-    since = datetime.utcnow() - timedelta(days=days)
-    from models import TeacherWorkPolicy
-    disabled_ids = {r.teacher_id for r in db.query(TeacherWorkPolicy).filter(
-        TeacherWorkPolicy.disabled == True).all()}
-    try:
-        from models import VideoTask
-    except Exception:
-        VideoTask = None
-    rows = []
-    for tp in db.query(TeacherProfile).all():
-        u = db.query(User).filter(User.id == tp.user_id).first()
-        if not u:
-            continue
+    """Read activity by source, keeping the same windows and teacher scoring rules."""
+    from collections import defaultdict
+    from models import TeacherWorkPolicy, DppPack, TimetableEntry, VideoTask
+    from sqlalchemy import case
 
-        # ---- DPP / Test coverage (syllabus PE chapters) ----
-        total_pe, dpp_cov_n, test_cov_n = _tr_teacher_pe_and_coverage(db, tp, since)
+    since = datetime.utcnow() - timedelta(days=days)
+    profiles = (db.query(TeacherProfile.id, TeacherProfile.subjects, TeacherProfile.subject_classes,
+                         TeacherProfile.batch, User.name, User.user_id)
+                .join(User, User.id == TeacherProfile.user_id).all())
+    if not profiles:
+        return []
+    disabled_ids = {tid for tid, in db.query(TeacherWorkPolicy.teacher_id)
+                    .filter(TeacherWorkPolicy.disabled == True)}
+    # Deduplicate normalized chapters across both generations of DPP records.
+    dpps, exams = defaultdict(set), defaultdict(set)
+    sources = (
+        (dpps, db.query(DppPack.teacher_id, DppPack.subject, DppPack.chapter)
+                 .filter(DppPack.created_at >= since)),
+        (dpps, db.query(DPP.teacher_id, DPP.subject, DPP.reference)
+                 .filter(DPP.is_active == True, DPP.created_at >= since)),
+        (exams, db.query(Exam.teacher_id, Exam.subject, Exam.chapter)
+                  .filter(Exam.created_at >= since)),
+    )
+    for bucket, query in sources:
+        for tid, subject, chapter in query.yield_per(500):
+            ch = (chapter or "").strip().lower()
+            if bucket is exams:
+                ch = re.sub(r"\s*\u27e6s:[^\u27e7]*\u27e7\s*", "", ch).strip()
+            if ch:
+                bucket[tid].add(((subject or "").strip().lower(), ch))
+
+    # The date filter excludes NULL dates. Only linked timetable rows count
+    # towards delivery, but unlinked active lectures still count as attendance.
+    lectures = (db.query(Lecture.teacher_id, func.count(Lecture.id),
+                         func.sum(case((Lecture.lecture_date > TimetableEntry.entry_date, 1), else_=0)))
+                .join(TimetableEntry, TimetableEntry.id == Lecture.timetable_entry_id)
+                .filter(Lecture.lecture_date >= since.date(), TimetableEntry.entry_date.isnot(None))
+                .group_by(Lecture.teacher_id))
+    delivered = {tid: (n-int(late), int(late)) for tid, n, late in lectures}
+    punches = dict(db.query(TeacherAttendance.teacher_id, func.count(func.distinct(TeacherAttendance.att_date)))
+                   .filter(TeacherAttendance.att_date >= since.date(), TeacherAttendance.punch_in.isnot(None))
+                   .group_by(TeacherAttendance.teacher_id).all())
+    reports = {}
+    if disabled_ids:
+        reports = dict(db.query(Lecture.teacher_id, func.count(func.distinct(Lecture.lecture_date)))
+                       .filter(Lecture.teacher_id.in_(disabled_ids), Lecture.is_active == True,
+                               Lecture.lecture_date >= since.date()).group_by(Lecture.teacher_id).all())
+
+    doubts = (db.query(Doubt.teacher_id, func.count(Doubt.id),
+                       func.sum(case((Doubt.status == DoubtStatus.pending, 1), else_=0)))
+              .filter(Doubt.assigned_to_admin == False, Doubt.created_at >= since)
+              .group_by(Doubt.teacher_id))
+    counts = {tid: (total, int(pending)) for tid, total, pending in doubts}
+
+    # Task credit historically includes the full history, independent of days.
+    # Keep Python's exact string comparisons across databases with different collations.
+    tasks = defaultdict(lambda: [0, 0, 0, 0])
+    for t in db.query(VideoTask.teacher_id, VideoTask.proposal_ok, VideoTask.submitted_at,
+                      VideoTask.on_time, VideoTask.proposed_by).yield_per(500):
+        stats = tasks[t.teacher_id]
+        if (t.proposal_ok or "") != "pending":
+            stats[3] += 1
+        if t.submitted_at and t.on_time is True:
+            stats[0] += 1
+        elif t.submitted_at and t.on_time is False:
+            stats[1] += 1
+        if t.proposal_ok == "approved" and str(t.proposed_by or "").lower() not in ("admin", "system", ""):
+            stats[2] += 1
+
+    rows = []
+    syllabus_cache = {}
+    for tp in profiles:
+        total_pe, dpp_cov_n, test_cov_n = _tr_teacher_pe_and_coverage(
+            db, tp, syllabus_cache, dpps[tp.id], exams[tp.id])
         dpp_cov = _tr_coverage(dpp_cov_n, total_pe)
         test_cov = _tr_coverage(test_cov_n, total_pe)
-
-        # ---- Lectures: SIRF scheduled+reported classes ka on-time (timetable link) ----
-        ontime = delayed = 0
-        try:
-            from models import TimetableEntry
-            lecs = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.teacher_id == tp.id,
-                                            Lecture.lecture_date >= since.date()).all()
-            for l in lecs:
-                te = None
-                if getattr(l, "timetable_entry_id", None):
-                    te = db.query(TimetableEntry).filter(
-                        TimetableEntry.id == l.timetable_entry_id).first()
-                if not te or not te.entry_date:
-                    continue   # bina schedule-link wali class on-time me count NAHI hoti
-                cd = l.lecture_date or (te.completed_at.date() if te.completed_at else None)
-                if cd and cd > te.entry_date:
-                    delayed += 1
-                else:
-                    ontime += 1
-        except Exception:
-            pass
-        lec_score = _tr_lectures(ontime, delayed)   # None if no scheduled+reported class
-
-        # ---- Attendance: present DAYS ----
-        if tp.id in disabled_ids:
-            present = len({l.lecture_date for l in db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(
-                Lecture.teacher_id == tp.id, Lecture.is_active == True,
-                Lecture.lecture_date != None,
-                Lecture.lecture_date >= since.date()).all()})
-            att_src = "reports"
-        else:
-            att_rows = db.query(TeacherAttendance).filter(
-                TeacherAttendance.teacher_id == tp.id,
-                TeacherAttendance.att_date >= since.date()).all()
-            present = len({a.att_date for a in att_rows if a.punch_in})
-            att_src = "punch"
+        ontime, delayed = delivered.get(tp.id, (0, 0))
+        lec_score = _tr_lectures(ontime, delayed)
+        att_src = "reports" if tp.id in disabled_ids else "punch"
+        present = (reports if tp.id in disabled_ids else punches).get(tp.id, 0)
         att_score = _tr_present(present, days)
-
-        # ---- Doubts: PENALTY-ONLY (sirf pending ghatate hain; koi doubt/pending nahi -> N/A) ----
-        received = db.query(Doubt).filter(Doubt.teacher_id == tp.id,
-                                          Doubt.assigned_to_admin == False,
-                                          Doubt.created_at >= since).count()
-        pending = db.query(Doubt).filter(Doubt.teacher_id == tp.id,
-                                         Doubt.assigned_to_admin == False,
-                                         Doubt.status == DoubtStatus.pending,
-                                         Doubt.created_at >= since).count()
-        doubt_score = _tr_doubt(received, pending)          # None when nothing pending
+        received, pending = counts.get(tp.id, (0, 0))
+        doubt_score = _tr_doubt(received, pending)
         doubt_display = 100 if pending <= 0 else (doubt_score if doubt_score is not None else 0)
-
-        # ---- Tasks / projects (production): on-time + proposal bonus; none assigned -> N/A ----
-        t_ontime = t_delayed = t_proposed_ok = t_assigned = 0
-        if VideoTask is not None:
-            try:
-                tasks = db.query(VideoTask).filter(VideoTask.teacher_id == tp.id).all()
-                for t in tasks:
-                    if (t.proposal_ok or "") != "pending":
-                        t_assigned += 1
-                    if t.submitted_at and t.on_time is True:
-                        t_ontime += 1
-                    elif t.submitted_at and t.on_time is False:
-                        t_delayed += 1
-                    if (t.proposal_ok == "approved") and \
-                       (str(t.proposed_by or "").lower() not in ("admin", "system", "")):
-                        t_proposed_ok += 1
-            except Exception:
-                pass
+        t_ontime, t_delayed, t_proposed_ok, t_assigned = tasks[tp.id]
         task_score = _tr_task(t_ontime, t_delayed, t_proposed_ok, t_assigned)
 
         parts = {"dpp": dpp_cov, "test": test_cov, "lectures": lec_score,
                  "attendance": att_score, "doubts": doubt_score, "tasks": task_score}
         rows.append({
-            "teacher_id": tp.id, "name": u.name or "", "user_id": u.user_id or "",
-            "photo": getattr(u, "photo_b64", None) or "",
+            "teacher_id": tp.id, "name": tp.name or "", "user_id": tp.user_id or "",
+            "photo": "",
             "subjects": tp.subjects or [], "batch": tp.batch or "",
             "attendance_source": att_src,
             "score": _tr_score(parts),

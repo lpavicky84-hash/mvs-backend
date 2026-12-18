@@ -2,12 +2,12 @@
 Active editing time is measured from real EditingSession rows (excludes idle/paused)."""
 from fastapi import APIRouter, Depends, HTTPException, Body, Request
 from sqlalchemy.orm import Session, defer
-from sqlalchemy import func, or_, and_
+from sqlalchemy import func, or_, and_, case
 from datetime import datetime, date, timedelta
 
 from database import get_db
 from security import get_editor
-from models import VideoTask, EditingSession, ProductionStaffProfile, TaskReview
+from models import VideoTask, EditingSession, ProductionStaffProfile, TaskReview, ist_now
 import production_core as pc
 import performance_core as PC
 
@@ -69,7 +69,8 @@ def editor_project_videos(db: Session = Depends(get_db), me=Depends(get_editor))
     sp = _me_staff(db, me)
     from models import VideoTaskChapter as _VC
     from video_tasks import _chapter_lifecycle as _vt_life, _chapter_lifecycle_label as _vt_life_label
-    proj_rows = db.query(VideoTask).filter(VideoTask.cancelled == False,
+    proj_rows = db.query(VideoTask.id, VideoTask.title, VideoTask.subject, VideoTask.kind,
+                         VideoTask.channel_name, VideoTask.deadline, VideoTask.project_editor_id).filter(VideoTask.cancelled == False,
                                            VideoTask.kind.in_(["one_shot", "rapid_revision", "project"])).all()
     pmap = {t.id: t for t in proj_rows}
     vids = []
@@ -115,7 +116,7 @@ def editor_project_videos(db: Session = Depends(get_db), me=Depends(get_editor))
                 "deadline_req": pc._dt_raw(getattr(c, "deadline_req", None)),
             })
     whole = [{"project_id": t.id, "title": t.title or t.subject or "Project",
-              "subject": t.subject or "", "kind": t.kind, "deadline": pc._dt(t.deadline)}
+              "subject": t.subject or "", "kind": t.kind, "deadline": pc._dt_raw(t.deadline)}
              for t in proj_rows if getattr(t, "project_editor_id", None) == sp.id]
     return {"videos": vids, "whole_projects": whole,
             "count": len(vids), "whole_count": len(whole)}
@@ -526,47 +527,91 @@ def _close_open_session(db, sp, t):
 
 
 # ============================================================ DASHBOARD
+def _editor_buckets(now):
+    """The dashboard and the opened list must have identical single-task filters."""
+    lifecycle = VideoTask.lifecycle
+    legacy = and_(or_(lifecycle == None, lifecycle == "", lifecycle == "creator_assigned"),
+                  VideoTask.status.in_(["editing_soon", "approved"]))
+    active = or_(lifecycle == None,
+                 ~lifecycle.in_(["uploaded", "completed", "ready_for_youtube", "qc_pending"]))
+    deadline = VideoTask.editor_deadline  # local IST, unlike UTC editing sessions
+    return {
+        "assigned": or_(lifecycle.in_(["editor_assigned", "editing_soon", "approved"]), legacy),
+        "editing": lifecycle.in_(["editing", "editing_paused"]),
+        "ready": lifecycle == "editing_done",
+        "changes": lifecycle == "qc_changes",
+        "submitted": lifecycle == "qc_pending",
+        "completed": lifecycle.in_(["ready_for_youtube", "uploaded", "completed"]),
+        "ready_for_youtube": lifecycle == "ready_for_youtube",
+        "overdue": and_(active, deadline < now),
+        "due_soon": and_(active, deadline >= now, deadline <= now + timedelta(hours=24)),
+        "due_today": and_(active, func.date(deadline) == now.date()),
+    }
+
+
+def _add_chapter_counts(db, sp, cards, now):
+    """Mirror the chapter cards in My Tasks, including collaborators and QC changes."""
+    from models import VideoTaskChapter as C
+    rows = (db.query(C.editor_id, C.collab_editor_ids, C.edit_state, C.qc_status,
+                     C.review_status, C.edit_review_status, C.lifecycle,
+                     func.coalesce(C.editor_deadline, C.deadline, VideoTask.deadline).label("due"))
+            .join(VideoTask, VideoTask.id == C.task_id)
+            .filter(VideoTask.cancelled == False, VideoTask.kind.in_(["one_shot", "rapid_revision", "project"]),
+                    or_(C.editor_id == sp.id, C.collab_editor_ids.like("%" + str(sp.id) + "%"))).all())
+    for c in rows:
+        if not pc.editor_can_access(c, sp.id):
+            continue
+        state = c.edit_state or "assigned"
+        if state == "edited" and "changes" in (c.qc_status, c.review_status, c.edit_review_status):
+            state = "changes"
+        if state == "edited":
+            if c.qc_status == "approved" or c.lifecycle in ("ready_for_youtube", "uploaded", "completed"):
+                cards["completed"] += 1
+                if c.lifecycle == "ready_for_youtube":
+                    cards["ready_for_youtube"] += 1
+            else:
+                cards["submitted"] += 1
+            continue
+        if state in ("editing", "paused"):
+            cards["editing_now"] += 1
+        elif state == "changes":
+            cards["changes"] += 1
+        elif state == "assigned":
+            cards["assigned_today"] += 1
+        if c.due and c.due < now:
+            cards["overdue"] += 1
+        elif c.due and c.due <= now + timedelta(hours=24):
+            cards["due_soon"] += 1
+
+
 @router.get("/dashboard")
 def editor_dashboard(db: Session = Depends(get_db), me=Depends(get_editor)):
     sp = _me_staff(db, me)
-    now = datetime.utcnow()
-    today = date.today()
-    from sqlalchemy import or_ as _or
-    # COLLAB FIX: editor ki apni videos = primary (editor_id) + collab (collab_editor_ids).
-    # collab ids ko pehle EXACT nikaalo (LIKE 7, 17/70 ko bhi match karti) taaki niche ke saare
-    # .count()/.filter() precise rahein aur dusre editor ki video galti se count na ho.
-    _collab_cand = db.query(VideoTask).filter(
-        VideoTask.cancelled == False,
-        VideoTask.collab_editor_ids.like('%' + str(sp.id) + '%')).all()
-    _collab_ids = [t.id for t in _collab_cand
-                   if pc.editor_can_access(t, sp.id) and getattr(t, "editor_id", None) != sp.id]
-    _mine = (VideoTask.editor_id == sp.id)
-    if _collab_ids:
-        _mine = _or(VideoTask.editor_id == sp.id, VideoTask.id.in_(_collab_ids))
-    base = db.query(VideoTask).filter(VideoTask.cancelled == False, _mine)
-
-    def c(*st):
-        return base.filter(VideoTask.lifecycle.in_(st)).count()
-
-    # legacy/admin-assigned tasks: lifecycle blank par status set (editing_soon/approved) —
-    # inhe bhi "to start" me count karo warna dashboard 0 dikhata hai jabki My Tasks me task hai
-    _legacy_ready = and_(or_(VideoTask.lifecycle == None, VideoTask.lifecycle == "",
-                             VideoTask.lifecycle == "creator_assigned"),
-                         VideoTask.status.in_(["editing_soon", "approved"]))
-
-    month_start = datetime(now.year, now.month, 1)
-    edited_m = base.filter(VideoTask.lifecycle.in_(["ready_for_youtube", "uploaded", "completed"]),
-                           VideoTask.updated_at >= month_start).count()
+    now = ist_now()
+    candidates = db.query(VideoTask.id, VideoTask.editor_id, VideoTask.collab_editor_ids).filter(
+        VideoTask.cancelled == False, VideoTask.collab_editor_ids.like('%' + str(sp.id) + '%')).all()
+    collabs = [t.id for t in candidates if t.editor_id != sp.id and pc.editor_can_access(t, sp.id)]
+    mine = or_(VideoTask.editor_id == sp.id, VideoTask.id.in_(collabs)) if collabs else VideoTask.editor_id == sp.id
+    base = db.query(VideoTask).filter(VideoTask.cancelled == False, mine)
+    buckets = _editor_buckets(now)
+    month_start_utc = datetime(now.year, now.month, 1) - timedelta(hours=5, minutes=30)
+    summary = base.with_entities(
+        func.coalesce(func.sum(VideoTask.yt_views), 0),
+        func.count(case((and_(buckets["completed"], VideoTask.updated_at >= month_start_utc), 1))),
+        *(func.count(case((condition, 1))) for condition in buckets.values())).one()
+    counts = dict(zip(buckets, summary[2:]))
+    edited_m = summary[1]
     total_secs = db.query(func.coalesce(func.sum(EditingSession.duration_seconds), 0)).filter(
         EditingSession.editor_id == sp.id).scalar() or 0
     # appreciation / achievements (§23) — from real task data, no shaming
-    done_tasks = base.filter(VideoTask.lifecycle.in_(
+    done_tasks = base.with_entities(VideoTask.editor_deadline, VideoTask.deadline,
+                                    VideoTask.editing_done_at, VideoTask.quality_rating).filter(VideoTask.lifecycle.in_(
         ["editing_done", "qc_pending", "ready_for_youtube", "uploaded", "completed"])).all()
     ontime = 0; total_done = 0; ratings = []
     for tk in done_tasks:
         total_done += 1
         _tkdl = getattr(tk, "editor_deadline", None) or tk.deadline
-        if _tkdl and tk.editing_done_at and tk.editing_done_at <= _tkdl:
+        if _tkdl and tk.editing_done_at and tk.editing_done_at + timedelta(hours=5, minutes=30) <= _tkdl:
             ontime += 1
         if getattr(tk, "quality_rating", None):
             ratings.append(tk.quality_rating)
@@ -586,34 +631,14 @@ def editor_dashboard(db: Session = Depends(get_db), me=Depends(get_editor)):
             badges.insert(0, "Top Performer")
     except Exception:
         rank = 0
-    today0 = datetime(now.year, now.month, now.day)
-    soon = now + timedelta(hours=24)
-    _not_done = ["uploaded", "completed", "ready_for_youtube", "qc_pending"]
-    total_views = db.query(func.coalesce(func.sum(VideoTask.yt_views), 0)).filter(
-        VideoTask.cancelled == False, _mine).scalar() or 0
     cards = {
-        "assigned_today": base.filter(or_(VideoTask.lifecycle.in_(["editor_assigned", "editing_soon", "approved"]), _legacy_ready)).count(),
-        "editing_now": c("editing", "editing_paused"),
-        "due_soon": base.filter(VideoTask.editor_deadline != None, VideoTask.editor_deadline >= now,
-                                VideoTask.editor_deadline <= soon,
-                                ~VideoTask.lifecycle.in_(_not_done)).count(),
-        "overdue": base.filter(VideoTask.editor_deadline != None, VideoTask.editor_deadline < now,
-                               ~VideoTask.lifecycle.in_(_not_done)).count(),
-        "submitted": c("qc_pending"),
-        "changes": c("qc_changes"),
-        "completed": c("ready_for_youtube", "uploaded", "completed"),
-        "ready_for_youtube": c("ready_for_youtube"),
-        "total_views": int(total_views),
+        "assigned_today": counts["assigned"], "editing_now": counts["editing"],
+        "due_soon": counts["due_soon"], "overdue": counts["overdue"],
+        "submitted": counts["submitted"], "changes": counts["changes"],
+        "completed": counts["completed"], "ready_for_youtube": counts["ready_for_youtube"],
+        "total_views": int(summary[0]),
     }
-    # Phase 2a: include this editor's PROJECT-CHAPTER work in their own dashboard counts
-    try:
-        from models import VideoTaskChapter as _VCe
-        _cb = db.query(_VCe).filter(_VCe.editor_id == sp.id)
-        cards["assigned_today"] += _cb.filter(_VCe.edit_state.in_(["", "assigned"])).count()
-        cards["editing_now"] += _cb.filter(_VCe.edit_state.in_(["editing", "paused"])).count()
-        cards["completed"] += _cb.filter(_VCe.edit_state == "edited").count()
-    except Exception:
-        pass
+    _add_chapter_counts(db, sp, cards, now)
     return {
         "greeting_name": me.name,
         "events": pc.active_events_for(db, "editor"),
@@ -621,17 +646,10 @@ def editor_dashboard(db: Session = Depends(get_db), me=Depends(get_editor)):
                          "badges": badges, "total_done": total_done, "rank": rank},
         "cards": cards,
         "kpis": {
-            "assigned": base.filter(or_(VideoTask.lifecycle == "editor_assigned", _legacy_ready)).count(),
-            "not_started": base.filter(or_(VideoTask.lifecycle == "editor_assigned", _legacy_ready)).count(),
-            "editing": c("editing", "editing_paused"),
-            "qc_pending": c("qc_pending"),
-            "changes": c("qc_changes"),
-            "completed": c("ready_for_youtube", "uploaded", "completed"),
-            "due_today": base.filter(VideoTask.editor_deadline != None,
-                                     func.date(VideoTask.editor_deadline) == today,
-                                     ~VideoTask.lifecycle.in_(["uploaded", "completed", "ready_for_youtube"])).count(),
-            "overdue": base.filter(VideoTask.editor_deadline != None, VideoTask.editor_deadline < now,
-                                   ~VideoTask.lifecycle.in_(["uploaded", "completed", "ready_for_youtube"])).count(),
+            "assigned": counts["assigned"], "not_started": counts["assigned"],
+            "editing": counts["editing"], "qc_pending": counts["submitted"],
+            "changes": counts["changes"], "completed": counts["completed"],
+            "due_today": counts["due_today"], "overdue": counts["overdue"],
         },
         "monthly": {
             "videos_edited": edited_m,
@@ -662,27 +680,13 @@ def editor_tasks(status: str = "", filter: str = "", db: Session = Depends(get_d
     q = db.query(VideoTask).filter(VideoTask.cancelled == False,
                                    _or(VideoTask.editor_id == sp.id,
                                        VideoTask.collab_editor_ids.like('%' + str(sp.id) + '%')))
-    now = datetime.utcnow()
+    buckets = _editor_buckets(ist_now())
     preset = (filter or "").lower()
-    if preset == "editing":
-        q = q.filter(VideoTask.lifecycle.in_(["editing", "editing_paused"]))
-    elif preset == "ready":            # ready for submission (editing done, not yet submitted)
-        q = q.filter(VideoTask.lifecycle == "editing_done")
-    elif preset == "changes":
-        q = q.filter(VideoTask.lifecycle == "qc_changes")
-    elif preset == "completed":
-        q = q.filter(VideoTask.lifecycle.in_(["ready_for_youtube", "uploaded", "completed"]))
-    elif preset == "submitted":
-        q = q.filter(VideoTask.lifecycle == "qc_pending")
-    elif preset == "assigned":
-        q = q.filter(VideoTask.lifecycle.in_(["editor_assigned", "editing_soon", "approved"]))
-    elif preset == "overdue":
-        # editor is judged against the EDITOR deadline, not the teacher deadline
-        q = q.filter(VideoTask.editor_deadline != None, VideoTask.editor_deadline < now,
-                     ~VideoTask.lifecycle.in_(["uploaded", "completed", "ready_for_youtube", "qc_pending"]))
+    if preset in buckets:
+        q = q.filter(buckets[preset])
     if status:
         if status == "editor_assigned":
-            q = q.filter(VideoTask.lifecycle.in_(["editor_assigned", "editing_soon", "approved"]))
+            q = q.filter(buckets["assigned"])
         else:
             q = q.filter(VideoTask.lifecycle == status)
     rows = q.options(defer(VideoTask.thumbnail_b64)).order_by(VideoTask.updated_at.desc()).all()
@@ -690,7 +694,9 @@ def editor_tasks(status: str = "", filter: str = "", db: Session = Depends(get_d
     rows = [t for t in rows if pc.editor_can_access(t, sp.id)]
     _ccm = pc.comment_count_map(db, [t.id for t in rows])
     _tm = pc.thumb_map_for(db, [t.id for t in rows])
-    _outs = [pc.task_out(db, t, light=True, viewer="editor", comment_count=_ccm.get(t.id, 0), thumb_map=_tm) for t in rows]
+    cards = pc.prefetch_task_cards(db, rows)
+    _outs = [pc.task_out(db, t, light=True, viewer="editor", comment_count=_ccm.get(t.id, 0),
+                         thumb_map=_tm, prefetch=cards) for t in rows]
     try:
         from video_tasks import _vtc_unread_bulk
         _un = _vtc_unread_bulk(db, getattr(me, "id", None), [t.id for t in rows])
@@ -706,7 +712,8 @@ def editor_review_alerts(db: Session = Depends(get_db), me=Depends(get_editor)):
     """Edited videos where the TEACHER requested changes — drives the dashboard popup."""
     from sqlalchemy import or_ as _or
     sp = _me_staff(db, me)
-    rows = db.query(VideoTask).filter(
+    rows = db.query(VideoTask.id, VideoTask.title, VideoTask.teacher_reviewer_name,
+                    VideoTask.teacher_review_note, VideoTask.editor_id, VideoTask.collab_editor_ids).filter(
         VideoTask.cancelled == False,
         _or(VideoTask.editor_id == sp.id, VideoTask.collab_editor_ids.like('%' + str(sp.id) + '%')),
         VideoTask.teacher_review_status == "changes",

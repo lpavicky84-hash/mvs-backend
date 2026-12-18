@@ -1210,7 +1210,7 @@ def _file_etag(path):
         return None
 
 def _cached_file(request, path, media_type, immutable=False):
-    et = _file_etag(path)
+    et = ('W/"' + _js_version() + '"') if path == _APP_JS_FILE else _file_etag(path)
     # immutable=True sirf VERSIONED url (?v=<hash>) ke liye: har deploy par url badalta hai, isliye
     # 1-saal immutable cache 100% safe hai -> CLOUDFLARE ise edge par cache kar leta hai -> har
     # fresh load/deploy par ye 3MB JS Railway se NAHI, Cloudflare se aata hai -> Railway EGRESS ~0.
@@ -1231,7 +1231,7 @@ def _serve_app_js(request: _Request):
         # ?v=<version> ke saath aaya (HTML hamesha versioned src deta hai) -> immutable long-cache
         # (Cloudflare cache -> egress ~0). Bina version wale bare hit par revalidate (safety: kabhi
         # stale JS na serve ho).
-        _versioned = bool((request.query_params.get("v") or "").strip())
+        _versioned = (request.query_params.get("v") == _js_version())
         return _cached_file(request, _APP_JS_FILE, "application/javascript", immutable=_versioned)
     return JSONResponse(status_code=404, content={"detail": "mvs_app.js not found"})
 
@@ -1647,7 +1647,7 @@ def _serve_public_test(token: str, request: _Request):
 # Problem: browser/proxy purani cached mvs_app.js serve kar deta tha -> deploy ke baad bhi
 # purana UI dikhta (admin pe purane KPI, youtuber refresh pe purana layout). Fix: portal HTML
 # ko serve karte waqt /mvs_app.js ko ?v=<js-version> ke saath stamp karo. Har deploy par JS ki
-# mtime/size badalti hai -> ?v= badalta hai -> browser GUARANTEED nayi JS fetch karta hai.
+# content badalta hai -> ?v= badalta hai -> browser GUARANTEED nayi JS fetch karta hai.
 # Per-portal page cache. 'base' = js-versioned HTML (shared), 'pages' = path -> head-injected HTML.
 _PORTAL_HTML_CACHE = {"ver": None, "base": None, "pages": {}}
 
@@ -1659,19 +1659,37 @@ _PORTAL_APPLE_TITLES = {"/teacher": "MVS Teacher", "/admin": "MVS Admin",
                         "/production": "MVS Production", "/editor": "MVS Editor",
                         "/youtuber": "MVS Studio", "/graphics": "MVS Graphics"}
 
-def _js_version():
+from functools import lru_cache as _lru_cache
+import hashlib as _hashlib
+
+
+@_lru_cache(maxsize=8)
+def _asset_digest(path, mtime_ns, size, ctime_ns):
+    # A repeat request only performs stat(). The content hash is shared across
+    # workers even when build timestamps differ or two revisions have equal sizes.
+    with open(path, "rb") as asset:
+        return _hashlib.sha256(asset.read()).hexdigest()[:20]
+
+
+def _asset_version(path):
     try:
-        st = os.stat(_APP_JS_FILE)
-        return "%x-%x" % (int(st.st_mtime), st.st_size)
-    except Exception:
+        stat = os.stat(path)
+        return _asset_digest(path, stat.st_mtime_ns, stat.st_size, stat.st_ctime_ns)
+    except OSError:
         return "0"
+
+
+def _js_version():
+    return _asset_version(_APP_JS_FILE)
+
 
 def _portal_html_versioned(start="/"):
     """Portal HTML with cache-busted app-JS AND a PORTAL-SPECIFIC manifest link in the STATIC
     head. PWABuilder/iOS crawler JS nahi chalata — isliye jis portal URL se app banta hai,
     wahan served HTML me manifest ka start_url usi portal ka hona chahiye, warna har app
     student portal khol deta hai. Runtime par mvs_app.js bhi isi ko sync rakhta hai."""
-    ver = _js_version()
+    js_ver = _js_version()
+    ver = js_ver + "-" + _asset_version(_PORTAL_FILE)
     c = _PORTAL_HTML_CACHE
     if c["ver"] != ver:
         c["ver"] = ver
@@ -1687,7 +1705,7 @@ def _portal_html_versioned(start="/"):
                 base = f.read()
         except Exception:
             return None, ver
-        base = base.replace('src="/mvs_app.js"', 'src="/mvs_app.js?v=' + ver + '"')
+        base = base.replace('"/mvs_app.js"', '"/mvs_app.js?v=' + js_ver + '"')
         c["base"] = base
     # root/student -> plain manifest (start_url "/"); baaki har portal -> ?start=<path>
     man_href = "/manifest.webmanifest" if s in ("/", "/student") else ("/manifest.webmanifest?start=" + s)

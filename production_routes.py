@@ -17,6 +17,7 @@ from models import (
     ist_now,
 )
 import production_core as pc
+from graphics_routes import locked_thumbnail, thumbnail_review_token, check_thumbnail_review, reopen_thumbnail
 
 router = APIRouter(prefix="/api/production", tags=["Production"])
 
@@ -96,7 +97,7 @@ def _apply_new_deadline(t, payload, require=False):
 @router.get("/dashboard")
 def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     now = datetime.utcnow()
-    today = date.today()
+    today = ist_now().date()
     # Pipeline KPIs (aur nav badges) SINGLE-VIDEO tasks ke liye hain — projects (one_shot /
     # rapid_revision / project) apne section me count hote hain. Isliye special kinds yahan
     # se hata do, warna PM Review list khali dikhe par badge me count aa jaata tha.
@@ -172,7 +173,10 @@ def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
                              VideoTask.lifecycle == None, VideoTask.lifecycle == ""))       # noqa: E711
                  .order_by(VideoTask.upload_date.asc()).all())
     _pend_tm = pc.thumb_map_for(db, [t.id for t in pend_rows])
-    pending_yt = [pc.task_out(db, t, light=True, thumb_map=_pend_tm) for t in pend_rows]
+    pending_meta = pc.prefetch_task_cards(db, pend_rows)
+    pending_comments = pc.comment_count_map(db, [t.id for t in pend_rows])
+    pending_yt = [pc.task_out(db, t, light=True, thumb_map=_pend_tm, prefetch=pending_meta,
+                              comment_count=pending_comments.get(t.id, 0)) for t in pend_rows]
     return {"greeting_name": me.name, "date": today.isoformat(),
             "kpis": kpis, "secondary": secondary,
             "events": pc.active_events_for(db, "all"),
@@ -181,7 +185,57 @@ def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
 
 
 # ============================================================ TASK LIST
-_PM_COUNTS_CACHE = {}   # count-bar ke per-status counts ka short cache (status/page switch fast)
+def _yt_manager_scope(query, search, creator, channel, video_type, status, bucket):
+    """Manager controls operate on the entire date selection, before pagination."""
+    from sqlalchemy import case
+    t = VideoTask
+    scope = (query.outerjoin(YouTuberProfile, YouTuberProfile.id == t.youtuber_id)
+             .outerjoin(User, User.id == YouTuberProfile.user_id))
+    name = func.trim(func.coalesce(User.name, ""))
+    kind = func.coalesce(func.nullif(func.trim(t.video_type), ""), "Uncategorized")
+    lc = func.coalesce(t.lifecycle, "")
+    done = lc.in_(["uploaded", "completed"])
+    production = or_(lc.in_(["editor_assigned", "editing_soon", "editing", "editing_paused",
+                             "editing_done", "qc_approved", "qc_changes", "ready_for_youtube"]),
+                     and_(lc == "approved", t.editor_id != None))
+    to_shoot = lc.in_(["creator_assigned", "creator_working"])
+    review = lc == "qc_pending"
+    due = case((lc.in_(sorted(pc._STAGE_NO_COUNTDOWN)), None),
+               (lc.in_(sorted(pc._STAGE_EDITOR_ACTIVE)), t.editor_deadline),
+               (lc.in_(sorted(pc._STAGE_UPLOAD)), t.upload_date), else_=t.deadline)
+    checks = {"done": done, "prod": production, "toshoot": to_shoot, "editdone": review,
+              "new": and_(~or_(done, production, to_shoot, review), func.coalesce(t.is_old, False) == False),
+              "over": due < ist_now()}
+    metrics = [func.count(t.id)] + [func.count(case((condition, 1))) for condition in checks.values()]
+    totals = dict.fromkeys(["all", *checks], 0)
+    creators = []
+    for row in scope.with_entities(name, *metrics).group_by(name).all():
+        counts = dict(zip(totals, row[1:]))
+        for k in totals:
+            totals[k] += counts[k]
+        if row[0]:
+            creators.append(dict(name=row[0], total=counts["all"], done=counts["done"], over=counts["over"]))
+    types = dict(scope.with_entities(kind, func.count(t.id)).group_by(kind).all())
+    if creator:
+        scope = scope.filter(name == creator.strip())
+    if channel:
+        scope = scope.filter(func.trim(t.channel_name) == channel.strip())
+    if video_type:
+        scope = scope.filter(kind == video_type.strip())
+    if status:
+        stages = {"shoot_pending": ["created", "creator_assigned", "creator_working"],
+                  "editing_soon": ["editor_assigned", "editing_soon"]}
+        scope = scope.filter(lc.in_(stages.get(status, [status])))
+    if bucket in checks:
+        scope = scope.filter(checks[bucket])
+    if search.strip():
+        word = search.strip().lower()
+        scope = scope.filter(or_(*(func.lower(col).contains(word, autoescape=True)
+                                  for col in (name, t.title, t.ref_code, t.subject, t.series_name,
+                                              t.channel_name, t.video_type))))
+    return scope, dict(stats=totals, creators=creators, types=types), (name, metrics)
+
+
 @router.get("/tasks")
 def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
              graphics_id: int = 0, priority: str = "", q: str = "",
@@ -189,7 +243,9 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
              channel_id: int = 0, video_type: str = "", video_type_id: int = 0,
              date_field: str = "", date_range: str = "", date_from: str = "",
              date_to: str = "", thumb: str = "", page: int = 1, size: int = 40,
-             db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+             db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
+             yt_manager: bool = False, yt_search: str = "", yt_creator: str = "",
+             yt_channel: str = "", yt_type: str = "", yt_status: str = "", yt_bucket: str = ""):
     # READ-ONLY: this endpoint NEVER writes. Legacy admin->lifecycle healing runs once at
     # startup (production_core.repair_legacy_production_state), not here.
     #
@@ -354,72 +410,45 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
     # / Weekly / Monthly / Custom). IST-correct per column storage. Independent of deadline-state.
     for _dc in pc.date_range_clauses(date_field, date_range, date_from, date_to):
         query = query.filter(_dc)
-    # ---- PER-STATUS COUNTS for the premium count bar (computed from ALL non-status filters) ----
-    # One cheap COUNT per status key on the shared base query; the grand total is every card that
-    # matches the current teacher/channel/type/thumb/date/search selection across all statuses.
-    # SPEED: ye counts `status` ya `page` par depend NAHI karte — sirf non-status filters par.
-    # Pehle har status-tab click aur har page par 10 COUNT queries dobara chalti thi (Task Manager
-    # slow). Ab inhe non-status filters ke hisaab se 20s cache karo -> status switch + paging instant.
-    import time as _tc
-    _cc_key = "|".join(str(x) for x in [
-        creator_type, teacher_id, editor_id, graphics_id, priority, q, deadline,
-        channel, channel_id, video_type, video_type_id, date_field, date_range,
-        date_from, date_to, thumb])
-    _cc_hit = _PM_COUNTS_CACHE.get(_cc_key)
-    if _cc_hit and (_tc.time() - _cc_hit[0] < 20):
-        _counts, _counts_total = _cc_hit[1], _cc_hit[2]
-    else:
-        _ckeys = ["shoot_pending", "pm_review", "approved", "editor_assigned", "editing",
-                  "qc_pending", "ready_for_youtube", "uploaded", "changes_required"]
-        _counts = {}
-        for _k in _ckeys:
-            _cf = pc.stage_filter(_k)
-            try:
-                _counts[_k] = (query.filter(_cf).count() if _cf is not None else 0)
-            except Exception:
-                _counts[_k] = 0
-        try:
-            _counts_total = query.count()
-        except Exception:
-            _counts_total = 0
-        if len(_PM_COUNTS_CACHE) > 300:
-            _PM_COUNTS_CACHE.clear()
-        _PM_COUNTS_CACHE[_cc_key] = (_tc.time(), _counts, _counts_total)
-    # now narrow to the selected status for the actual page
-    if status:
-        _sf = pc.stage_filter(status)
-        if _sf is not None:
-            query = query.filter(_sf)
-    total = query.count()
+    manager = None
+    if yt_manager and creator_type == "youtuber":
+        query, manager, series_meta = _yt_manager_scope(
+            query, yt_search, yt_creator, yt_channel, yt_type, yt_status, yt_bucket)
+    # One aggregate snapshot for all counts. A process cache used to mix thumbnail
+    # review/changes with the main list and show stale totals after edits.
+    from sqlalchemy import case
+    keys = ["shoot_pending", "pm_review", "approved", "editor_assigned", "editing",
+            "qc_pending", "ready_for_youtube", "uploaded", "changes_required"]
+    counts = [func.count(case((pc.stage_filter(k), 1))) for k in keys]
+    snapshot = query.with_entities(func.count(VideoTask.id), *counts).one()
+    _counts_total, _counts = snapshot[0], dict(zip(keys, snapshot[1:]))
+    _sf = pc.stage_filter(status)
+    total = _counts_total
+    if _sf is not None:
+        query = query.filter(_sf)
+        total = _counts[status] if status in _counts else query.count()
     # base64 thumbnail column ka CONTENT list me load MAT karo (RAM + speed) — thumbnail
     # ka URL alag se thumb_map se aata hai.
     rows = (query.options(defer(VideoTask.thumbnail_b64))
-            .order_by(VideoTask.updated_at.desc())
+            .order_by(VideoTask.updated_at.desc(), VideoTask.id.desc())
             .offset(max(0, page - 1) * size).limit(size).all())
 
-    # Collab info for list cards (parses the task's JSON fields — no extra DB queries).
-    try:
-        from video_tasks import _collab_all_ids as _cai, _collab_vmap as _cvm
-    except Exception:
-        _cai = _cvm = None
-
-    _cc_map = pc.comment_count_map(db, [t.id for t in rows])   # 1 query, was 1 COUNT per task
-    _thumb_map = pc.thumb_map_for(db, [t.id for t in rows])    # thumbnail URLs — base64 load kiye bina
-
-    def _task_out_collab(t):
-        o = pc.task_out(db, t, light=True, comment_count=_cc_map.get(t.id, 0), thumb_map=_thumb_map)
-        if _cai:
-            try:
-                allids = _cai(t)
-                vmap = _cvm(t) or {}
-                o["is_collab"] = len(allids) > 1
-                o["collab_total"] = len(allids)
-                o["collab_verified"] = sum(1 for i in allids if vmap.get(str(i)))
-            except Exception:
-                pass
-        return o
-
-    _outs = [_task_out_collab(t) for t in rows]
+    ids = [t.id for t in rows]
+    if manager is not None:
+        names = {(t.series_name or "").strip() for t in rows} - {""}
+        manager["series"] = []
+        if names:
+            creator_name, metrics = series_meta
+            series = func.trim(VideoTask.series_name)
+            grouped = (query.with_entities(series, creator_name, metrics[0], metrics[1], metrics[-1])
+                       .filter(series.in_(names)).group_by(series, creator_name).all())
+            manager["series"] = [dict(name=s, creator=c, total=n, done=d, over=o)
+                                 for s, c, n, d, o in grouped]
+    _cc_map = pc.comment_count_map(db, ids)
+    _thumb_map = pc.thumb_map_for(db, ids)
+    cards = pc.prefetch_task_cards(db, rows)
+    _outs = [pc.task_out(db, t, light=True, comment_count=_cc_map.get(t.id, 0),
+                         thumb_map=_thumb_map, prefetch=cards) for t in rows]
     try:
         from video_tasks import _vtc_unread_bulk
         _uid = getattr(me, "id", None)
@@ -433,7 +462,8 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
     _has_more = (page * size) < total
     return {"total": total, "page": page, "size": size, "page_size": size,
             "has_more": _has_more, "returned": len(_outs), "tasks": _outs,
-            "counts": _counts, "counts_total": _counts_total}
+            "counts": _counts, "counts_total": _counts_total,
+            **({"yt_manager": manager} if manager is not None else {})}
 
 
 @router.get("/tasks/{tid}/comments")
@@ -626,7 +656,9 @@ def pm_submit_link(tid: int, payload: dict = Body(...), db: Session = Depends(ge
 @router.get("/tasks/{tid}")
 def pm_task_detail(tid: int, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     t = _task(db, tid)
-    out = pc.task_out(db, t, timeline=True)
+    g = pc.graphics_task(db, t)
+    out = pc.task_out(db, t, g=g, timeline=True)
+    out["review_token"] = thumbnail_review_token(g)
     # single-item view: attach the editor's photo so the recording-feedback modal shows the avatar
     try:
         if out.get("recording_feedback"):
@@ -1503,10 +1535,8 @@ def assign_graphics(tid: int, payload: dict = Body(...),
 @router.post("/tasks/{tid}/thumbnail-approve")
 def thumbnail_approve(tid: int, payload: dict = Body(default={}),
                       db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    t = _task(db, tid)
-    g = pc.graphics_task(db, t)
-    if not g or g.status != "submitted":
-        raise HTTPException(400, "No submitted thumbnail to approve")
+    t, g = locked_thumbnail(db, tid)
+    check_thumbnail_review(g, payload, "approve")
     # VALIDATE first (rating + mandatory remark) — never half-mutate the row then reject.
     try:
         _rt0 = int(payload.get("quality_rating") or 0)
@@ -1580,17 +1610,20 @@ def thumbnail_changes(tid: int, payload: dict = Body(...),
     remarks = (payload.get("remarks") or "").strip()
     if not remarks:
         raise HTTPException(400, "Remarks are required")
-    t = _task(db, tid)
-    g = pc.graphics_task(db, t)
-    if not g:
-        raise HTTPException(400, "No thumbnail task")
+    t, g = locked_thumbnail(db, tid)
+    if g.status == "changes" and g.remarks == remarks and not (
+            payload.get("images") or payload.get("reference") or payload.get("reference_image")):
+        return {"ok": True}
+    check_thumbnail_review(g, payload, "changes")
+    reopen_thumbnail(t, g)
+    if g.status != "changes":
+        g.revision_count = (g.revision_count or 0) + 1
     g.status = "changes"
     g.remarks = remarks
     # optional additional reference from the PM
     _ref = (payload.get("reference") or payload.get("reference_image") or "").strip()
     if _ref:
         g.reference_image = _ref
-    g.revision_count = (g.revision_count or 0) + 1
     rv = TaskReview(task_id=t.id, kind="thumbnail", reviewer_user_id=me.id,
                     decision="changes", remarks=remarks, revision_no=g.revision_count)
     db.add(rv); db.flush()
@@ -1615,10 +1648,9 @@ def thumbnail_reject(tid: int, payload: dict = Body(...),
     remarks = (payload.get("remarks") or "").strip()
     if not remarks:
         raise HTTPException(400, "Remarks are required for rejection")
-    t = _task(db, tid)
-    g = pc.graphics_task(db, t)
-    if not g:
-        raise HTTPException(400, "No thumbnail task")
+    t, g = locked_thumbnail(db, tid)
+    check_thumbnail_review(g, payload, "reject")
+    reopen_thumbnail(t, g)
     g.revision_count = (g.revision_count or 0) + 1
     rv = TaskReview(task_id=t.id, kind="thumbnail", reviewer_user_id=me.id,
                     decision="rejected", remarks=remarks, revision_no=g.revision_count)
@@ -1627,6 +1659,7 @@ def thumbnail_reject(tid: int, payload: dict = Body(...),
     g.status = "new"            # back to the start of the thumbnail sub-flow
     g.remarks = remarks
     g.thumbnail_url = ""        # clear working thumbnail (history kept in attachments)
+    g.thumbnail_candidates = ""
     g.drive_link = ""
     pc.log_event(db, t, me, "thumbnail_rejected", new_state=t.lifecycle, meta={"note": remarks[:200]})
     if g.graphics_id:

@@ -2,12 +2,16 @@
 Approval ON/OFF (creator default + per-video override) decides whether a submitted
 video goes to PM review or straight into production."""
 from fastapi import APIRouter, Depends, HTTPException, Body
-from sqlalchemy.orm import Session, defer
+from sqlalchemy import case, func
+from sqlalchemy.orm import Session, defer, joinedload, load_only
+
+from creative_views import refresh_task_views
+from graphics_routes import locked_thumbnail, thumbnail_review_token, check_thumbnail_review, reopen_thumbnail
 from datetime import datetime, timedelta
 
 from database import get_db
 from security import get_youtuber
-from models import VideoTask, YouTuberProfile
+from models import VideoTask, YouTuberProfile, ist_now
 import production_core as pc
 
 router = APIRouter(prefix="/api/youtuber", tags=["YouTuber"])
@@ -45,71 +49,62 @@ def yt_chat_inbox(db: Session = Depends(get_db), me=Depends(get_youtuber)):
     return {"conversations": _chat_inbox(db, me, "youtuber")}
 
 
+_UPLOADED = ("uploaded", "completed")
+_EDITING = ("editor_assigned", "editing_soon", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes")
+_PENDING = ("created", "creator_assigned", "creator_working", "creator_submitted",
+            "pm_review", "changes_required", "approved")
+
+
+def _upload_windows():
+    # published_at is stored in UTC. Compute week/month boundaries in India.
+    today = ist_now().replace(hour=0, minute=0, second=0, microsecond=0)
+    offset = timedelta(hours=5, minutes=30)
+    return today - timedelta(days=today.weekday()) - offset, today.replace(day=1) - offset
+
+
 @router.get("/dashboard")
 def yt_dashboard(db: Session = Depends(get_db), me=Depends(get_youtuber)):
     yp = _me_yt(db, me)
-    base = db.query(VideoTask).filter(VideoTask.creator_type == "youtuber", VideoTask.cancelled == False,
-                                      VideoTask.youtuber_id == yp.id)
+    week0, month0 = _upload_windows()
+    lc = VideoTask.lifecycle
+    uploaded = lc.in_(_UPLOADED)
 
-    def c(*st):
-        return base.filter(VideoTask.lifecycle.in_(st)).count()
+    def count_if(condition):
+        return func.count(case((condition, 1)))
 
-    now = datetime.utcnow()
-    today0 = datetime(now.year, now.month, now.day)
-    week0 = today0 - timedelta(days=today0.weekday())
-    month0 = datetime(now.year, now.month, 1)
-    all_tasks = base.all()
-    total_views = sum(int(t.yt_views or 0) for t in all_tasks)
-    highest = max((int(t.yt_views or 0) for t in all_tasks), default=0)
-    _uploaded = ["uploaded", "completed"]
-    _editing = ["editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes"]
-    _pending = ["created", "creator_assigned", "creator_working", "creator_submitted",
-                "pm_review", "changes_required", "approved"]
-    weekly_uploads = base.filter(VideoTask.lifecycle.in_(_uploaded),
-                                 VideoTask.published_at != None,
-                                 VideoTask.published_at >= week0).count()
-    monthly_uploads = base.filter(VideoTask.lifecycle.in_(_uploaded),
-                                  VideoTask.published_at != None,
-                                  VideoTask.published_at >= month0).count()
-    return {
-        "greeting_name": me.name,
-        "events": pc.active_events_for(db, "youtuber"),
-        "approval_required": bool(yp.approval_required),
-        "cards": {
-            "total_videos": len(all_tasks),
-            "uploaded": c(*_uploaded),
-            "editing": c(*_editing),
-            "pending": c(*_pending),
-            "total_views": total_views,
-            "highest_views": highest,
-            "weekly_uploads": weekly_uploads,
-            "monthly_uploads": monthly_uploads,
-        },
-        "kpis": {
-            "requests": c("creator_assigned", "creator_working"),
-            "pending_submission": c("creator_assigned", "creator_working", "changes_required"),
-            "submitted": c("creator_submitted", "pm_review"),
-            "in_production": c("approved", "editor_assigned", "editing", "editing_paused",
-                               "editing_done", "qc_pending", "qc_changes", "ready_for_youtube"),
-            "qc": c("qc_pending", "qc_changes"),
-            "published": c("uploaded", "completed"),
-        },
-    }
+    # One pass, no per-metric query and no video/thumbnail objects.
+    cards = db.query(
+        func.count(VideoTask.id).label("total_videos"),
+        count_if(uploaded).label("uploaded"),
+        count_if(lc.in_(_EDITING)).label("editing"),
+        count_if(lc.in_(_PENDING)).label("pending"),
+        func.coalesce(func.sum(VideoTask.yt_views), 0).label("total_views"),
+        func.coalesce(func.max(VideoTask.yt_views), 0).label("highest_views"),
+        count_if(uploaded & (VideoTask.published_at >= week0)).label("weekly_uploads"),
+        count_if(uploaded & (VideoTask.published_at >= month0)).label("monthly_uploads"),
+        count_if(lc.in_(("creator_assigned", "creator_working"))).label("requests"),
+        count_if(lc.in_(("creator_assigned", "creator_working", "changes_required"))).label("pending_submission"),
+        count_if(lc.in_(("creator_submitted", "pm_review"))).label("submitted"),
+        count_if(lc.in_(_EDITING + ("approved", "ready_for_youtube"))).label("in_production"),
+        count_if(lc.in_(("qc_pending", "qc_changes"))).label("qc"),
+    ).filter(VideoTask.creator_type == "youtuber", VideoTask.cancelled == False,
+             VideoTask.youtuber_id == yp.id).one()
+    cards = {k: int(v) for k, v in cards._mapping.items()}
+    kpis = {k: cards.pop(k) for k in ("requests", "pending_submission", "submitted", "in_production", "qc")}
+    kpis["published"] = cards["uploaded"]
+    return {"greeting_name": me.name, "events": pc.active_events_for(db, "youtuber"),
+            "approval_required": bool(yp.approval_required), "cards": cards, "kpis": kpis}
 
 
 @router.get("/views")
 def yt_views(db: Session = Depends(get_db), me=Depends(get_youtuber)):
     """Realtime views for THIS YouTuber's videos only. Reuses the shared yt_views data."""
     yp = _me_yt(db, me)
-    now = datetime.utcnow()
-    today0 = datetime(now.year, now.month, now.day)
-    week0 = today0 - timedelta(days=today0.weekday())
-    month0 = datetime(now.year, now.month, 1)
-    tasks = db.query(VideoTask).filter(VideoTask.creator_type == "youtuber", VideoTask.cancelled == False,
-                                       VideoTask.youtuber_id == yp.id).all()
-    _uploaded = ["uploaded", "completed"]
-    _editing = ["editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes"]
-    uploaded = [t for t in tasks if t.lifecycle in _uploaded and t.youtube_url]
+    week0, month0 = _upload_windows()
+    tasks = db.query(VideoTask.id, VideoTask.title, VideoTask.lifecycle, VideoTask.youtube_url,
+                     VideoTask.yt_video_id, VideoTask.video_type, VideoTask.yt_views, VideoTask.published_at).filter(
+        VideoTask.creator_type == "youtuber", VideoTask.cancelled == False, VideoTask.youtuber_id == yp.id).all()
+    uploaded = [t for t in tasks if t.lifecycle in _UPLOADED and t.youtube_url]
     total_views = sum(int(t.yt_views or 0) for t in uploaded)
     videos = []
     for t in uploaded:
@@ -124,8 +119,8 @@ def yt_views(db: Session = Depends(get_db), me=Depends(get_youtuber)):
     return {
         "total_videos": len(tasks),
         "uploaded": len(uploaded),
-        "editing": sum(1 for t in tasks if t.lifecycle in _editing),
-        "pending": len(tasks) - len(uploaded) - sum(1 for t in tasks if t.lifecycle in _editing),
+        "editing": sum(1 for t in tasks if t.lifecycle in _EDITING),
+        "pending": sum(1 for t in tasks if t.lifecycle in _PENDING),
         "total_views": total_views,
         "highest_views": videos[0]["views"] if videos else 0,
         "weekly_uploads": sum(1 for t in uploaded if t.published_at and t.published_at >= week0),
@@ -140,33 +135,17 @@ def yt_refresh_views(db: Session = Depends(get_db), me=Depends(get_youtuber)):
     """Refresh realtime views for THIS YouTuber's uploaded videos. Reuses the shared
     YouTube fetch + snapshot system (no duplicate API)."""
     yp = _me_yt(db, me)
-    try:
-        from video_tasks import _yt_get_key, _yt_fetch_views
-        from models import VideoViewSnapshot
-    except Exception:
-        return {"ok": False, "updated": 0}
-    rows = db.query(VideoTask).filter(VideoTask.creator_type == "youtuber", VideoTask.cancelled == False,
-                                      VideoTask.youtuber_id == yp.id,
-                                      VideoTask.yt_video_id != None,
-                                      VideoTask.yt_video_id != "").all()
-    idmap = {t.yt_video_id: t for t in rows if t.yt_video_id}
-    if not idmap:
-        return {"ok": True, "updated": 0}
-    updated = 0
-    try:
-        key = _yt_get_key(db)
-        got = _yt_fetch_views(list(idmap.keys()), key)
-        for vid, views in (got or {}).items():
-            t = idmap.get(vid)
-            if t is not None:
-                t.yt_views = views
-                t.yt_views_at = datetime.utcnow()
-                db.add(VideoViewSnapshot(task_id=t.id, views=views))
-                updated += 1
-        db.commit()
-    except Exception:
-        db.rollback()
-    return {"ok": True, "updated": updated}
+    return refresh_task_views(db, db.query(VideoTask).filter(
+        VideoTask.creator_type == "youtuber", VideoTask.youtuber_id == yp.id))
+
+
+def _video_cards(db, rows):
+    ids = [t.id for t in rows]
+    comments = pc.comment_count_map(db, ids)
+    thumbs = pc.thumb_map_for(db, ids)
+    prefetch = pc.prefetch_task_cards(db, rows)
+    return [pc.task_out(db, t, light=True, comment_count=comments.get(t.id, 0),
+                        thumb_map=thumbs, prefetch=prefetch) for t in rows]
 
 
 @router.get("/videos")
@@ -178,19 +157,20 @@ def yt_videos(status: str = "", filter: str = "", db: Session = Depends(get_db),
     if preset == "proposal":
         q = q.filter(VideoTask.lifecycle.in_(["created", "creator_assigned", "creator_working", "pm_review", "changes_required"]))
     elif preset == "urgent":
-        q = q.filter(VideoTask.priority == "urgent",
+        q = q.filter(VideoTask.priority.in_(("urgent", "most_urgent")),
                      ~VideoTask.lifecycle.in_(["uploaded", "completed"]))
     elif preset == "editing":
-        q = q.filter(VideoTask.lifecycle.in_(["editor_assigned", "editing", "editing_paused",
-                                              "editing_done", "qc_pending", "qc_changes"]))
+        q = q.filter(VideoTask.lifecycle.in_(_EDITING))
+    elif preset == "uploaded":
+        q = q.filter(VideoTask.lifecycle.in_(_UPLOADED))
+    elif preset == "pending":
+        q = q.filter(VideoTask.lifecycle.in_(_PENDING))
     elif preset == "ready":
         q = q.filter(VideoTask.lifecycle == "ready_for_youtube")
     if status:
         q = q.filter(VideoTask.lifecycle == status)
     rows = q.options(defer(VideoTask.thumbnail_b64)).order_by(VideoTask.updated_at.desc()).all()
-    _ccm = pc.comment_count_map(db, [t.id for t in rows])
-    _tm = pc.thumb_map_for(db, [t.id for t in rows])
-    return {"videos": [pc.task_out(db, t, light=True, comment_count=_ccm.get(t.id, 0), thumb_map=_tm) for t in rows]}
+    return {"videos": _video_cards(db, rows)}
 
 
 @router.get("/videos/{tid}")
@@ -198,7 +178,10 @@ def yt_video_detail(tid: int, db: Session = Depends(get_db), me=Depends(get_yout
     yp = _me_yt(db, me)
     t = _my_task(db, yp, tid)
     # Creators get a clean timeline — internal churn hidden, milestones shown.
-    return pc.task_out(db, t, timeline=True)
+    g = pc.graphics_task(db, t)
+    out = pc.task_out(db, t, g=g, timeline=True)
+    out["review_token"] = thumbnail_review_token(g)
+    return out
 
 
 @router.get("/upload-schedule")
@@ -211,8 +194,7 @@ def yt_upload_schedule(db: Session = Depends(get_db), me=Depends(get_youtuber)):
                     _or(VideoTask.upload_date != None,
                         VideoTask.lifecycle.in_(["ready_for_youtube", "uploaded"])))
             .order_by(VideoTask.upload_date.asc()).all())
-    _tm = pc.thumb_map_for(db, [t.id for t in rows])
-    return {"tasks": [pc.task_out(db, t, light=True, thumb_map=_tm) for t in rows]}
+    return {"tasks": _video_cards(db, rows)}
 
 
 @router.get("/thumbnail-reviews")
@@ -220,21 +202,13 @@ def yt_thumbnail_reviews(db: Session = Depends(get_db), me=Depends(get_youtuber)
     """Creator ke apne tasks jinke thumbnail review ke liye pending hain (ya changes me)."""
     from models import GraphicsTask
     yp = _me_yt(db, me)
-    tids = [r[0] for r in db.query(VideoTask.id).filter(
-        VideoTask.youtuber_id == yp.id, VideoTask.cancelled == False)]
-    if not tids:
-        return {"pending": [], "changes": []}
-    gts = db.query(GraphicsTask).filter(GraphicsTask.task_id.in_(tids)).all()
-    pend = [g.task_id for g in gts if g.status == "submitted"]
-    chg = [g.task_id for g in gts if g.status == "changes"]
-
-    def _out(ids):
-        if not ids:
-            return []
-        rows = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(VideoTask.id.in_(ids)).order_by(VideoTask.updated_at.desc()).all()
-        _tm = pc.thumb_map_for(db, ids)
-        return [pc.task_out(db, t, light=True, thumb_map=_tm) for t in rows]
-    return {"pending": _out(pend), "changes": _out(chg)}
+    rows = db.query(VideoTask).join(GraphicsTask, GraphicsTask.task_id == VideoTask.id).options(
+        defer(VideoTask.thumbnail_b64)).filter(
+        VideoTask.youtuber_id == yp.id, VideoTask.cancelled == False,
+        GraphicsTask.status.in_(("submitted", "changes"))).order_by(VideoTask.updated_at.desc()).all()
+    cards = _video_cards(db, rows)
+    return {"pending": [c for c in cards if c["graphics"]["status"] == "submitted"],
+            "changes": [c for c in cards if c["graphics"]["status"] == "changes"]}
 
 
 @router.post("/videos/{tid}/thumbnail-approve")
@@ -243,20 +217,18 @@ def yt_thumbnail_approve(tid: int, payload: dict = Body(default={}),
     """Creator apne task ki thumbnail approve + rate kare (PM jaisa). Rating 1-5 zaroori."""
     from models import ProductionStaffProfile, TaskReview
     yp = _me_yt(db, me)
-    t = _my_task(db, yp, tid)
-    g = pc.graphics_task(db, t)
-    if not g or g.status != "submitted":
-        raise HTTPException(400, "No submitted thumbnail to review")
+    t, g = locked_thumbnail(db, tid, creator_id=yp.id)
+    check_thumbnail_review(g, payload, "approve")
     _sel = (payload.get("selected_thumbnail") or "").strip()
-    if _sel:
-        g.thumbnail_url = _sel
-    t.thumbnail_link = g.thumbnail_url or t.thumbnail_link
     try:
         rt = int(payload.get("quality_rating") or 0)
     except Exception:
         rt = 0
     if not (1 <= rt <= 5):
         raise HTTPException(400, "A 1\u20135 star rating is required to approve the thumbnail")
+    if _sel:
+        g.thumbnail_url = _sel
+    t.thumbnail_link = g.thumbnail_url or t.thumbnail_link
     g.status = "approved"
     g.approved_at = datetime.utcnow()
     g.quality_rating = rt
@@ -282,15 +254,20 @@ def yt_thumbnail_approve(tid: int, payload: dict = Body(default={}),
 def yt_thumbnail_changes(tid: int, payload: dict = Body(...),
                          db: Session = Depends(get_db), me=Depends(get_youtuber)):
     """Creator thumbnail me changes maange (graphics ko wapas)."""
-    from models import ProductionStaffProfile
+    from models import ProductionStaffProfile, TaskReview
     yp = _me_yt(db, me)
-    t = _my_task(db, yp, tid)
-    g = pc.graphics_task(db, t)
-    if not g:
-        raise HTTPException(400, "No thumbnail task")
+    t, g = locked_thumbnail(db, tid, creator_id=yp.id)
     rem = (payload.get("remarks") or "Changes needed").strip()
+    if g.status == "changes" and (g.remarks or "") == rem:
+        return {"ok": True}
+    check_thumbnail_review(g, payload, "changes")
+    reopen_thumbnail(t, g)
+    if g.status != "changes":
+        g.revision_count = (g.revision_count or 0) + 1
     g.status = "changes"
-    g.revision_count = (g.revision_count or 0) + 1
+    g.remarks = rem
+    db.add(TaskReview(task_id=t.id, kind="thumbnail", reviewer_user_id=me.id,
+                      decision="changes", remarks=rem, revision_no=g.revision_count or 0))
     pc.log_event(db, t, me, "thumbnail_changes", new_state=t.lifecycle,
                  meta={"note": rem + " (creator requested changes)"})
     if g.graphics_id:
@@ -1019,7 +996,8 @@ def yt_project_chapters(db: Session = Depends(get_db), me=Depends(get_youtuber))
     import video_tasks as _vt
     yp = _me_yt(db, me)
     # ONLY this youtuber's own project videos — never other creators'/teachers' projects.
-    rows = db.query(VideoTask).filter(VideoTask.cancelled == False,  # noqa: E712
+    rows = db.query(VideoTask).options(load_only(VideoTask.id, VideoTask.title, VideoTask.subject,
+                                      VideoTask.channel_name)).filter(VideoTask.cancelled == False,  # noqa: E712
                                       VideoTask.creator_type == "youtuber",
                                       VideoTask.youtuber_id == yp.id,
                                       VideoTask.kind.in_(["one_shot", "rapid_revision", "project"])).all()
@@ -1037,18 +1015,15 @@ def yt_project_chapters(db: Session = Depends(get_db), me=Depends(get_youtuber))
                 _sids.add(c.graphics_id)
         _nm = {}
         if _sids:
-            for s in db.query(_SP).filter(_SP.id.in_(list(_sids))).all():
+            from models import User
+            for s in db.query(_SP).options(load_only(_SP.id), joinedload(_SP.user).load_only(User.name)).filter(_SP.id.in_(list(_sids))).all():
                 _nm[s.id] = (s.user.name if s.user else "") or ("#%d" % s.id)
         for c in chs:
             lc = _vt._chapter_lifecycle(c)
             if lc not in ("ready_for_youtube", "uploaded", "completed"):
                 continue
             t = tmap.get(c.task_id)
-            cname = ""
-            try:
-                cname, _ = pc.creator_info(db, t)
-            except Exception:
-                pass
+            cname = me.name or ""
             out.append({
                 "chapter_id": c.id, "project_id": c.task_id,
                 "project_title": (t.title or t.subject or "Project") if t else "Project",
@@ -1060,7 +1035,7 @@ def yt_project_chapters(db: Session = Depends(get_db), me=Depends(get_youtuber))
                 "edited_link": (getattr(c, "edited_link", "") or ""),
                 "thumbnail_link": (getattr(c, "thumbnail_link", "") or ""),
                 "channel_name": (getattr(t, "channel_name", "") or "") if t else "",
-                "upload_date": pc._dt(getattr(c, "upload_date", None)),
+                "upload_date": pc._dt_raw(getattr(c, "upload_date", None)),
                 "upload_remarks": (getattr(c, "upload_remarks", "") or ""),
                 "youtube_url": (getattr(c, "youtube_url", "") or ""),
             })
