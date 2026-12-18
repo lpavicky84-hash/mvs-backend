@@ -333,73 +333,96 @@ def student_att_dl(aid: int, db: Session = Depends(get_db), current_user=Depends
 
 # ============================== ADMIN ==============================
 def _backfill_paid_threads(db):
-    """Har paid student (response=yes) ke liye thread ensure karo — purane purchases bhi
-    admin ki Services Chat list mein dikhein, taaki admin unhe chat kar sake."""
-    from service_chat_models import ServiceChatThread
+    """Ensure missing threads for historical purchases only when opening the list."""
+    from sqlalchemy import and_
+    from service_chat_models import ServiceChatThread as T
     from models import MVSServiceInteraction as MI, MVSService, StudentProfile
     try:
-        existing = set()
-        for sv, st in db.query(ServiceChatThread.service_id, ServiceChatThread.student_id).all():
-            existing.add((sv, st))
-        paid = db.query(MI).filter(MI.response == "yes").all()
-        title_map, created = {}, False
-        for r in paid:
+        # A paid interaction can carry a large screenshot. Fetch just the fields
+        # needed to build missing threads, without loading profiles or thumbnails.
+        missing = (db.query(MI.service_id, MI.student_id, MI.student_name,
+                            MI.student_phone, MI.student_class, StudentProfile.user_id,
+                            MVSService.title)
+                   .select_from(MI)
+                   .outerjoin(T, and_(T.service_id.is_not_distinct_from(MI.service_id),
+                                      T.student_id.is_not_distinct_from(MI.student_id)))
+                   .outerjoin(StudentProfile, StudentProfile.id == MI.student_id)
+                   .outerjoin(MVSService, MVSService.id == MI.service_id)
+                   .filter(MI.response == "yes", T.id.is_(None)).order_by(MI.id))
+        rows = {}
+        for r in missing:
             key = (r.service_id, r.student_id)
-            if key in existing:
-                continue
-            existing.add(key)
-            if r.service_id not in title_map:
-                s = db.query(MVSService).filter(MVSService.id == r.service_id).first()
-                title_map[r.service_id] = (s.title if s else "")
-            sp = db.query(StudentProfile).filter(StudentProfile.id == r.student_id).first()
-            db.add(ServiceChatThread(
-                service_id=r.service_id, student_id=r.student_id,
-                student_user_id=(sp.user_id if sp else None),
-                student_name=(r.student_name or "Student"),
-                student_phone=(r.student_phone or ""), student_class=(r.student_class or ""),
-                service_title=title_map.get(r.service_id, ""), enabled=True))
-            created = True
-        if created:
+            if key not in rows:
+                rows[key] = dict(service_id=r.service_id, student_id=r.student_id,
+                                 student_user_id=r.user_id, student_name=r.student_name or "Student",
+                                 student_phone=r.student_phone or "", student_class=r.student_class or "",
+                                 service_title=r.title or "", enabled=True)
+        if rows:
+            db.execute(T.__table__.insert(), list(rows.values()))
             db.commit()
     except Exception:
-        try: db.rollback()
-        except Exception: pass
+        db.rollback()
+
+
+def _online_chat_users(db):
+    """Batch the same latest-session lookup used by _student_online."""
+    from sqlalchemy import select, func
+    from models import UserSession as S
+    from service_chat_models import ServiceChatThread as T
+    owners = (select(T.student_user_id.label("uid"))
+              .where(T.student_user_id.is_not(None)).distinct().subquery())
+    # Use the (user_id, last_seen) index. A newer login can have an older
+    # last_active, so MAX(last_active) across all logins would be incorrect.
+    seen = (select(func.coalesce(S.last_active, S.last_seen))
+            .where(S.user_id == owners.c.uid)
+            .order_by(S.last_seen.desc()).limit(1).scalar_subquery())
+    values = db.execute(select(owners.c.uid, seen)).all()
+    now = _dt.now()
+    return {uid for uid, at in values
+            if uid and at and (now - at).total_seconds() < _ONLINE_WINDOW}
 
 
 @router.get("/api/admin/service-chats")
-def admin_service_chats(db: Session = Depends(get_db), _=Depends(get_admin)):
-    """WhatsApp-style list: every paid student (thread), recent first."""
-    from service_chat_models import ServiceChatThread, ServiceChatMsg
+def admin_service_chats(db: Session = Depends(get_db), _=Depends(get_admin), badge: bool = False):
+    """Return the paid-student list or just its unread count for sidebar polling."""
+    from sqlalchemy import func
+    from service_chat_models import ServiceChatThread as T, ServiceChatMsg as M
+    unread = (db.query(func.count(M.id).label("unread")).select_from(T)
+              .join(M, M.thread_id == T.id)
+              .filter(M.sender_role == "student", M.id > func.coalesce(T.admin_last_read_id, 0)))
+    if badge:
+        # Missing historical threads have no messages. Polling must never create them.
+        return {"total_unread": unread.scalar()}
+
     _backfill_paid_threads(db)
-    out = []
+    counts = unread.add_columns(M.thread_id).group_by(M.thread_id).subquery()
+    # Plain DESC already puts NULLs last on MySQL and SQLite.
     try:
-        # NOTE: no .nullslast() — MySQL doesn't support the NULLS LAST keyword (it 500s).
-        # On MySQL a DESC sort already places NULLs last, so plain desc() is correct + portable.
-        threads = db.query(ServiceChatThread).order_by(
-            ServiceChatThread.last_msg_at.desc(),
-            ServiceChatThread.id.desc()).all()
+        threads = (db.query(T, func.coalesce(counts.c.unread, 0))
+                   .outerjoin(counts, counts.c.thread_id == T.id)
+                   .order_by(T.last_msg_at.desc(), T.id.desc()).all())
     except Exception:
-        try: db.rollback()
-        except Exception: pass
-        threads = []
-    for t in threads:
+        db.rollback()
+        return {"chats": [], "total_unread": 0}
+    out = []
+    for t, count in threads:
+        out.append({
+            "thread_id": t.id, "service_id": t.service_id,
+            "student_id": t.student_id, "student_name": t.student_name or "Student",
+            "student_phone": t.student_phone or "", "student_class": t.student_class or "",
+            "service_title": t.service_title or "", "enabled": bool(t.enabled),
+            "last_text": t.last_msg_text or "", "last_sender": t.last_sender or "",
+            "last_at": _ist(t.last_msg_at), "unread": count, "online": False})
+    if threads:
+        # Presence is best-effort. Keep the thread list available if sessions
+        # are unavailable, and don't trigger per-object reloads after rollback.
         try:
-            unread = db.query(ServiceChatMsg).filter(
-                ServiceChatMsg.thread_id == t.id,
-                ServiceChatMsg.sender_role == "student",
-                ServiceChatMsg.id > (t.admin_last_read_id or 0)).count()
-            online, _last = _student_online(db, t.student_user_id)
-            out.append({
-                "thread_id": t.id, "service_id": t.service_id,
-                "student_id": t.student_id, "student_name": t.student_name or "Student",
-                "student_phone": t.student_phone or "", "student_class": t.student_class or "",
-                "service_title": t.service_title or "", "enabled": bool(t.enabled),
-                "last_text": t.last_msg_text or "", "last_sender": t.last_sender or "",
-                "last_at": _ist(t.last_msg_at), "unread": unread, "online": online})
+            online = _online_chat_users(db)
+            for (t, _count), row in zip(threads, out):
+                row["online"] = t.student_user_id in online
         except Exception:
-            continue
-    total_unread = sum(x["unread"] for x in out)
-    return {"chats": out, "total_unread": total_unread}
+            db.rollback()
+    return {"chats": out, "total_unread": sum(x["unread"] for x in out)}
 
 
 def _admin_status(db, t):

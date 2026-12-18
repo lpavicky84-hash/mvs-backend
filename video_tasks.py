@@ -8,7 +8,9 @@ import json
 import re
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, Body
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Body
+from threading import Lock
+import time
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 from sqlalchemy import text, or_, func
@@ -3224,16 +3226,32 @@ def _vt_sweep(db):
         db.rollback()
 
 
-def _vt_sweep_inner(db):
+def _vt_sweep_inner(db, *, admin=False):
     now = _now_ist()
-    acts = db.query(VideoTask).filter(VideoTask.status == "assigned", NOT_YOUTUBER).all()
+    if admin:
+        # Skip future, undated and already warned tasks. Resolve the recipients
+        # in the same read and never load thumbnails or staff profile images.
+        from sqlalchemy import and_
+        from sqlalchemy.orm import load_only
+        acts = (db.query(VideoTask, TeacherProfile.user_id)
+                .join(TeacherProfile, TeacherProfile.id == VideoTask.teacher_id)
+                .options(load_only(VideoTask.id, VideoTask.title, VideoTask.deadline,
+                                   VideoTask.warned_24h, VideoTask.warned_overdue))
+                .filter(VideoTask.status == "assigned", NOT_YOUTUBER,
+                        or_(and_(VideoTask.deadline < now, VideoTask.warned_overdue.isnot(True)),
+                            and_(VideoTask.deadline > now, VideoTask.deadline <= now + timedelta(days=1),
+                                 VideoTask.warned_24h.isnot(True)))).all())
+    else:
+        tasks = db.query(VideoTask).filter(VideoTask.status == "assigned", NOT_YOUTUBER).all()
+        acts = ((task, None) for task in tasks)
     changed = False
-    for t in acts:
+    for t, uid in acts:
         if not t.deadline:
             continue
         secs = (t.deadline - now).total_seconds()
-        tp = _teacher_profile(db, t.teacher_id)
-        uid = tp.user_id if tp else None
+        if not admin:
+            tp = _teacher_profile(db, t.teacher_id)
+            uid = tp.user_id if tp else None
         if not uid:
             continue
         if 0 < secs <= 86400 and not t.warned_24h:
@@ -3334,7 +3352,7 @@ def _thumb_id_set(db, ids):
     return out
 
 
-def _vt_batch_maps(db, ids):
+def _vt_batch_maps(db, ids, *, skip_history=False):
     """N+1 KILLER: _task_out ke saare per-task lookups ko EK-EK batched query me badal deta hai.
     Returns (cc_map, staff_map, gt_map, ev_map):
       cc_map   {task_id: comment_count}          — creator-visible comments ka count
@@ -3368,10 +3386,14 @@ def _vt_batch_maps(db, ids):
     # latest GraphicsTask per task — id asc iterate, overwrite -> final = highest id (latest)
     try:
         from models import GraphicsTask as _GT
-        for g in (db.query(_GT).filter(_GT.task_id.in_(ids)).order_by(_GT.id.asc())):
+        for g in (db.query(_GT.id, _GT.task_id, _GT.status, _GT.deadline,
+                           _GT.graphics_id, _GT.thumbnail_url, _GT.drive_link)
+                  .filter(_GT.task_id.in_(ids)).order_by(_GT.id.asc())):
             gt_map[g.task_id] = g
     except Exception:
         gt_map = {}
+    if skip_history:
+        return cc_map, staff_map, gt_map, ev_map
     # saare ProductionEvents ek query me (already sorted asc) -> per-task timeline map
     try:
         from models import ProductionEvent as _PE
@@ -3384,7 +3406,7 @@ def _vt_batch_maps(db, ids):
 
 
 def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=None,
-              staff_map=None, gt_map=None, ev_map=None):
+              staff_map=None, gt_map=None, ev_map=None, skip_history=False):
     # staff_map {production_staff_profile_id: name}, gt_map {task_id: latest GraphicsTask},
     # ev_map {task_id: [ProductionEvent...]} — list endpoints N+1 khatam karne ke liye ye maps
     # ek-ek query me bhar ke pass karte hain. None ho to purana per-task query fallback chalta hai.
@@ -3403,6 +3425,9 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
         if tname_map is not None:
             return tname_map.get(tid, "")
         return _teacher_name(db, tid)
+    # An empty batched event list means no events. None means no batch was
+    # supplied and the legacy detail route must perform its own lookup.
+    has_file = (t.id in thumb_set) if thumb_set is not None else bool(t.thumbnail_b64)
     now = _now_ist()
     secs_left = int((t.deadline - now).total_seconds()) if t.deadline else None
     out = {
@@ -3410,7 +3435,7 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
         "teacher": _tn(t.teacher_id),
         "channel_id": t.channel_id, "channel": t.channel_name or "",
         "video_type": getattr(t, "video_type", "") or "",
-        "has_thumbnail": ((t.id in thumb_set) if thumb_set is not None else bool(t.thumbnail_b64)) or bool(t.thumbnail_link),
+        "has_thumbnail": has_file or bool(t.thumbnail_link),
         "thumbnail_link": t.thumbnail_link or "",
         "reference": t.reference or "", "remarks": t.remarks or "",
         "proposal_slide": (getattr(t, "proposal_slide", "") or ""),
@@ -3463,7 +3488,7 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
         # legacy/admin tasks (blank lifecycle) bhi sabhi stepwise events dikhayein —
         # deadline change, editor assign, editing, approve, upload sab. _full_hist_out
         # khud _hist_out par fall back karta hai jab kuch na ho.
-        "history": _full_hist_out(db, t, events=(ev_map.get(t.id) if ev_map is not None else None)),
+        "history": [] if skip_history else _full_hist_out(db, t, events=(ev_map.get(t.id, []) if ev_map is not None else None)),
     }
     # ---- collab (multi-teacher) info
     _allids = _collab_all_ids(t)
@@ -3482,8 +3507,7 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
     out["submitted_by"] = _sub_by or (t.teacher_id if t.submitted_at else None)
     out["submitted_by_name"] = _tn(out["submitted_by"]) if out["submitted_by"] else ""
     if with_thumb:
-        _hasb64 = (t.id in thumb_set) if thumb_set is not None else bool(t.thumbnail_b64 or "")
-        out["thumb_url"] = ("/api/vt-thumb/%d" % t.id) if _hasb64 else ""
+        out["thumb_url"] = ("/api/vt-thumb/%d" % t.id) if has_file else ""
     # ---- thumbnail (graphics) status so the creator knows if a thumbnail is coming
     out["thumbnail_required"] = bool(getattr(t, "thumbnail_required", False))
     # ---- production assignment info (so admin/PM cards can assign editor & graphics)
@@ -3546,7 +3570,7 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
                 # thumbnail credited onto the task) -> use the task's own final thumbnail so an
                 # approved thumbnail is never dropped.
                 if _gfinal and not _gurl:
-                    _gurl = ("/api/vt-thumb/%d" % t.id) if (t.thumbnail_b64 or "") else (t.thumbnail_link or "")
+                    _gurl = ("/api/vt-thumb/%d" % t.id) if has_file else (t.thumbnail_link or "")
                 out["thumbnail"] = {
                     "status": _gstatus,
                     "designer": designer,
@@ -3564,7 +3588,7 @@ def _task_out(db, t, with_thumb=True, tname_map=None, cc_map=None, thumb_set=Non
     # thumbnail_link seedha use hota hai). Graphics ka thumbnail object pehle se set ho (assigned/
     # pending/approved) to OVERRIDE nahi karte -> uska apna approval flow chalta rehta hai.
     if not out.get("thumbnail"):
-        _adm_url = ("/api/vt-thumb/%d" % t.id) if (t.thumbnail_b64 or "") else (t.thumbnail_link or "")
+        _adm_url = ("/api/vt-thumb/%d" % t.id) if has_file else (t.thumbnail_link or "")
         if _adm_url:
             out["thumbnail"] = {
                 "status": "approved", "designer": "", "deadline": "",
@@ -3613,9 +3637,9 @@ def vt_thumb(tid: int, db: Session = Depends(get_db)):
 
 
 def _special_out(db, t, tname_map=None, ch_map=None,
-                 cc_map=None, staff_map=None, gt_map=None, ev_map=None):
+                 cc_map=None, staff_map=None, gt_map=None, ev_map=None, thumb_set=None, summary=False):
     """One Shot / Rapid Revision task — chapters ke saath progress + NEW blink."""
-    out = _task_out(db, t, with_thumb=False, tname_map=tname_map,
+    out = _task_out(db, t, with_thumb=False, tname_map=tname_map, thumb_set=thumb_set, skip_history=summary,
                     cc_map=cc_map, staff_map=staff_map, gt_map=gt_map, ev_map=ev_map)
     if ch_map is not None:
         chs = ch_map.get(t.id, [])   # pre-fetched in one batched query by the caller
@@ -3645,7 +3669,10 @@ def _special_out(db, t, tname_map=None, ch_map=None,
             except Exception:
                 pass
     # v91: chapter-level change flag — link add/update/remove admin_seen ke baad hua ho
-    out["chapters"] = [{
+    # The summary keeps only the fields needed for merging legacy duplicates.
+    # No per-chapter lifecycle, media or rendering data is fetched in that mode.
+    out["chapters"] = ([{"title": c.title, "link": c.link or "", "review_status": _ch_review(c)}
+                        for c in chs] if summary else [{
         "id": c.id, "title": c.title, "link": c.link or "",
         "submitted_at": c.submitted_at.strftime("%d %b %Y, %I:%M %p") if c.submitted_at else "",
         "edit_status": _ch_status(c),
@@ -3672,7 +3699,7 @@ def _special_out(db, t, tname_map=None, ch_map=None,
         "vintage": (getattr(c, "vintage", "") or ""),
         "changed": bool(getattr(c, "changed_at", None) and (not asa or c.changed_at > asa)),
         "changed_at": c.changed_at.strftime("%d %b %Y, %I:%M %p") if getattr(c, "changed_at", None) else "",
-    } for c in chs]
+    } for c in chs])
     out["project_editor_id"] = _pe
     out["project_editor_name"] = _snm.get(_pe, "") if _pe else ""
     done = sum(1 for c in chs if _ch_approved(c))
@@ -3690,7 +3717,6 @@ def _special_out(db, t, tname_map=None, ch_map=None,
 def vt_task_rank_rows(db):
     """Task completion ranking — on-time delivery rate. Collab tasks kisi ek teacher ko
     nahi, ek alag 'Collab' row me (click par saare teacher naam)."""
-    rows = []
     from sqlalchemy.orm import defer as _defer
     from sqlalchemy import func as _f
     # photo_b64 (bada blob) list me load NAHI karte -> tez. Existence alag halki query se.
@@ -3717,6 +3743,24 @@ def vt_task_rank_rows(db):
                .filter(VideoTask.proposal_ok != "pending", NOT_SPECIAL,
                        VideoTask.cancelled.isnot(True)).all()):
         _by_tid.setdefault(_t.teacher_id, []).append(_t)
+    return _score_task_ranks(tps, _name, _photo_ids, _by_tid)
+
+
+def _admin_task_ranks(db, task_rows):
+    """Reuse the Admin statistics projection, never read teacher portraits."""
+    tps = (db.query(TeacherProfile.id, User.name,
+                    (func.length(TeacherProfile.photo_b64) > 0).label("has_photo"))
+           .outerjoin(User, User.id == TeacherProfile.user_id).all())
+    names = {tp.id: tp.name or ("Teacher #%d" % tp.id) for tp in tps}
+    photo_ids = {tp.id for tp in tps if tp.has_photo}
+    by_tid = {}
+    for task in task_rows:
+        by_tid.setdefault(task.teacher_id, []).append(task)
+    return _score_task_ranks(tps, names, photo_ids, by_tid)
+
+
+def _score_task_ranks(tps, _name, _photo_ids, _by_tid):
+    rows = []
     collab_seen = set()
     collab_all = []
     for tp in tps:
@@ -4188,12 +4232,82 @@ def vt_mark_collab_teacher(task_id: int, payload: dict = Body(...),
                                  "not_completed": bool(ncmap.get(str(i)))} for i in allids]}
 
 
+_ADMIN_TASK_JOB_LOCK = Lock()
+_ADMIN_TASK_RUNNING = set()
+
+
+def _admin_task_job(job):
+    """Run after the response on an independent, short-lived DB session."""
+    from database import SessionLocal
+    with _ADMIN_TASK_JOB_LOCK:
+        if job in _ADMIN_TASK_RUNNING:
+            return
+        _ADMIN_TASK_RUNNING.add(job)
+    try:
+        with SessionLocal() as db:
+            if job == "reminders":
+                _vt_sweep_inner(db, admin=True)
+                return
+            from sqlalchemy.orm import defer
+            teacher_ids = [tid for (tid,) in db.query(TeacherProfile.id)]
+            for tid in teacher_ids:
+                try:
+                    tp = db.get(TeacherProfile, tid, options=[defer(TeacherProfile.photo_b64)])
+                    if tp is not None:
+                        _ensure_special_teacher(db, tp)
+                except Exception:
+                    db.rollback()
+    except Exception:
+        import logging
+        logging.getLogger(__name__).exception("Admin task maintenance failed (%s)", job)
+    finally:
+        with _ADMIN_TASK_JOB_LOCK:
+            _ADMIN_TASK_RUNNING.discard(job)
+
+
+def _after_admin_read(background_tasks, job):
+    global _VT_SWEEP_LAST
+    if background_tasks is None:
+        return
+    now = time.time()
+    with _ADMIN_TASK_JOB_LOCK:
+        if job in _ADMIN_TASK_RUNNING:
+            return
+        if job == "reminders":
+            if now - globals().get("_VT_SWEEP_LAST", 0) < 90:
+                return
+            _VT_SWEEP_LAST = now
+        else:
+            if now - _SPECIAL_ENSURE_TS[0] < 300:
+                return
+            _SPECIAL_ENSURE_TS[0] = now
+        background_tasks.add_task(_admin_task_job, job)
+
+
+def _admin_task_rows(q, *, summary=False):
+    """Fetch only fields used by _task_out. The thumbnail stays in the DB."""
+    from sqlalchemy.orm import load_only
+    fields = """id title teacher_id channel_id channel_name video_type thumbnail_link
+        reference remarks proposal_slide proposal_slide_name proposal_refs proposal_slides
+        proposal_media_note reference_video deadline status proposed_by proposal_ok is_old
+        submitted_link submitted_at edited_link lifecycle on_time reviewed review_remarks
+        reject_count no_resubmit kind subject weekly_quota weekly_day item_source streaming
+        youtube_url yt_video_id upload_date upload_remarks yt_views yt_views_at created_at
+        updated_at collab_teacher_ids collab_verified collab_not_completed submitted_by
+        thumbnail_required editor_id graphics_id collab_editor_ids admin_seen_at last_link_at
+        project_editor_id""".split()
+    if not summary:
+        fields.append("status_history")
+    return q.options(load_only(*(getattr(VideoTask, k) for k in fields))).add_columns(
+        (func.length(VideoTask.thumbnail_b64) > 0).label("has_thumb")).all()
+
+
 @router.get("/admin/video-tasks", dependencies=[Depends(_admin_section_guard)])
 def vt_admin_list(teacher_id: int = 0, status: str = "", channel_id: int = 0,
                   video_type: str = "",
-                  db: Session = Depends(get_db), _=Depends(get_admin)):
-    _seed_channels(db)
-    _vt_sweep(db)
+                  db: Session = Depends(get_db), _=Depends(get_admin),
+                  background_tasks: BackgroundTasks = None):
+    _after_admin_read(background_tasks, "reminders")
     q = db.query(VideoTask).filter(VideoTask.proposal_ok != "pending", NOT_SPECIAL, NOT_YOUTUBER,
                                    VideoTask.cancelled.isnot(True))
     if teacher_id:
@@ -4204,27 +4318,24 @@ def vt_admin_list(teacher_id: int = 0, status: str = "", channel_id: int = 0,
         q = q.filter(VideoTask.channel_id == channel_id)
     if video_type:
         q = q.filter(VideoTask.video_type == video_type)
-    from sqlalchemy.orm import defer as _defer
-    tasks = q.options(_defer(VideoTask.thumbnail_b64)).order_by(VideoTask.created_at.desc()).all()
-    props = (db.query(VideoTask).options(_defer(VideoTask.thumbnail_b64))
-             .filter(VideoTask.proposal_ok == "pending", NOT_YOUTUBER,
-                     VideoTask.cancelled.isnot(True))
-             .order_by(VideoTask.created_at.desc()).all())
-    urgent = (db.query(VideoTask).options(_defer(VideoTask.thumbnail_b64))
-              .filter(VideoTask.kind == "urgent", NOT_YOUTUBER,
-                      VideoTask.cancelled.isnot(True))
-              .order_by(VideoTask.created_at.desc()).all())
-    _tnm = _all_teacher_names(db)   # ek query — per-task teacher-name N+1 khatam
-    _allids = [t.id for t in tasks] + [t.id for t in props] + [t.id for t in urgent]
-    _ts = _thumb_id_set(db, _allids)
+    tasks = _admin_task_rows(q.order_by(VideoTask.created_at.desc()))
+    props = _admin_task_rows(db.query(VideoTask).filter(
+        VideoTask.proposal_ok == "pending", NOT_YOUTUBER, VideoTask.cancelled.isnot(True)
+    ).order_by(VideoTask.created_at.desc()))
+    urgent = _admin_task_rows(db.query(VideoTask).filter(
+        VideoTask.kind == "urgent", NOT_YOUTUBER, VideoTask.cancelled.isnot(True)
+    ).order_by(VideoTask.created_at.desc()))
+    _tnm = _all_teacher_names(db)
+    _allids = [t.id for group in (tasks, props, urgent) for t, _ in group]
+    _ts = {t.id for group in (tasks, props, urgent) for t, has in group if has}
     # N+1 KILLER: comment-count, editor/graphics naam, graphics-task, aur status-history —
     # sab ek-ek batched query me (pehle har task ke liye alag -> 30-45s; ab turant).
     _cc, _sm, _gm, _em = _vt_batch_maps(db, _allids)
     _mk = lambda t: _task_out(db, t, tname_map=_tnm, thumb_set=_ts,
                               cc_map=_cc, staff_map=_sm, gt_map=_gm, ev_map=_em)
-    return {"tasks": [_mk(t) for t in tasks],
-            "proposals": [_mk(t) for t in props],
-            "urgent": [_mk(t) for t in urgent]}
+    return {"tasks": [_mk(t) for t, _ in tasks],
+            "proposals": [_mk(t) for t, _ in props],
+            "urgent": [_mk(t) for t, _ in urgent]}
 
 
 @router.get("/admin/video-tasks/badge", dependencies=[Depends(_admin_section_guard)])
@@ -4232,29 +4343,27 @@ def vt_admin_badge(db: Session = Depends(get_db), _=Depends(get_admin)):
     """v115: halka sidebar badge count — Task Manager page khole bina bhi naya
     proposal ya review-pending submission ka indicator dikhe (dashboard load +
     notification poll pe refresh hota hai)."""
-    checking = (db.query(VideoTask)
-                .filter(VideoTask.proposal_ok != "pending", NOT_SPECIAL, NOT_YOUTUBER,
-                        VideoTask.status == "submitted",
-                        VideoTask.reviewed.isnot(True),
-                        VideoTask.cancelled.isnot(True))
-                .count())
-    proposals = db.query(VideoTask).filter(VideoTask.proposal_ok == "pending", NOT_YOUTUBER,
-                                           VideoTask.cancelled.isnot(True)).count()
-    urgent = (db.query(VideoTask)
-              .filter(VideoTask.kind == "urgent", NOT_YOUTUBER,
-                      VideoTask.status != "uploaded",
-                      VideoTask.cancelled.isnot(True))
-              .count())
+    from sqlalchemy import and_, case
+    def count_if(*rules):
+        return func.count(case((and_(*rules), 1)))
+    checking, proposals, urgent = db.query(
+        count_if(VideoTask.proposal_ok != "pending", NOT_SPECIAL,
+                 VideoTask.status == "submitted", VideoTask.reviewed.isnot(True)),
+        count_if(VideoTask.proposal_ok == "pending"),
+        count_if(VideoTask.kind == "urgent", VideoTask.status != "uploaded")
+    ).filter(NOT_YOUTUBER, VideoTask.cancelled.isnot(True)).one()
     return {"checking": checking, "proposals": proposals,
             "urgent": urgent,
             "count": checking + proposals}
 
 
 @router.get("/admin/video-tasks/stats", dependencies=[Depends(_admin_section_guard)])
-def vt_admin_stats(db: Session = Depends(get_db), _=Depends(get_admin)):
-    _seed_channels(db)
-    _vt_sweep(db)
-    tasks = (db.query(VideoTask)
+def vt_admin_stats(db: Session = Depends(get_db), _=Depends(get_admin),
+                   background_tasks: BackgroundTasks = None):
+    _after_admin_read(background_tasks, "reminders")
+    tasks = (db.query(VideoTask.id, VideoTask.teacher_id, VideoTask.collab_teacher_ids,
+                      VideoTask.status, VideoTask.deadline, VideoTask.submitted_at,
+                      VideoTask.on_time, VideoTask.video_type)
              .filter(VideoTask.proposal_ok != "pending", NOT_SPECIAL, NOT_YOUTUBER,
                      VideoTask.cancelled.isnot(True)).all())
     now = _now_ist()
@@ -4267,14 +4376,14 @@ def vt_admin_stats(db: Session = Depends(get_db), _=Depends(get_admin)):
     delayed = sum(1 for t in tasks
                   if (_live_on_time(t) is False) or
                   ((t.status or "") in VT_OPEN_STATUSES and t.deadline and t.deadline < now))
-    ranks = vt_task_rank_rows(db)
+    ranks = _admin_task_ranks(db, tasks)
     top = ranks[0] if ranks else None
     most_delayed = None
     if ranks:
         md = max(ranks, key=lambda r: r["delayed"])
         if md["delayed"] > 0:
             most_delayed = md
-    proposals = db.query(VideoTask).filter(VideoTask.proposal_ok == "pending", NOT_YOUTUBER).count()
+    proposals = db.query(func.count(VideoTask.id)).filter(VideoTask.proposal_ok == "pending", NOT_YOUTUBER, VideoTask.cancelled.isnot(True)).scalar()
     by_type = {}
     for t in tasks:
         k = (getattr(t, "video_type", "") or "").strip() or "Uncategorized"
@@ -4995,22 +5104,36 @@ def vt_admin_project_chapters(subject: str = "", class_level: str = "",
 _SPECIAL_ENSURE_TS = [0.0]   # process-wide throttle for the special-tasks self-heal (see vt_admin_special)
 
 
-def _special_payload(db, kind):
-    tasks = (db.query(VideoTask).filter(VideoTask.kind == kind, NOT_YOUTUBER,
-                                        VideoTask.cancelled.isnot(True))
-             .order_by(VideoTask.created_at.asc()).all())
-    _tnm = _all_teacher_names(db)
-    # BATCH chapters for ALL tasks in ONE query (was: 1 query per task inside _special_out)
-    _tids = [t.id for t in tasks]
-    _chm = {}
-    if _tids:
-        for c in (db.query(VideoTaskChapter).filter(VideoTaskChapter.task_id.in_(_tids))
-                  .order_by(VideoTaskChapter.sort.asc(), VideoTaskChapter.id.asc()).all()):
-            _chm.setdefault(c.task_id, []).append(c)
-    # N+1 KILLER (special tasks bhi): comment/staff/graphics/history batched maps
-    _cc, _sm, _gm, _em = _vt_batch_maps(db, _tids)
-    outs = [_special_out(db, t, tname_map=_tnm, ch_map=_chm,
-                         cc_map=_cc, staff_map=_sm, gt_map=_gm, ev_map=_em) for t in tasks]
+def _special_payload(db, kind, summary=False):
+    kinds = ("one_shot", "rapid_revision", "project") if kind == "all" else (kind,)
+    records = _admin_task_rows(db.query(VideoTask).filter(
+        VideoTask.kind.in_(kinds), NOT_YOUTUBER, VideoTask.cancelled.isnot(True)
+    ).order_by(VideoTask.created_at.asc()), summary=summary)
+    ids = [t.id for t, _ in records]
+    thumbs = {t.id for t, has in records if has}
+    names = _all_teacher_names(db)
+    chapters = {}
+    if ids:
+        C = VideoTaskChapter
+        q = (db.query(C.task_id, C.title, C.link, C.review_status)
+             if summary else db.query(C))
+        for c in q.filter(C.task_id.in_(ids)).order_by(C.sort.asc(), C.id.asc()):
+            chapters.setdefault(c.task_id, []).append(c)
+    cc, staff, graphics, events = _vt_batch_maps(db, ids, skip_history=summary)
+    grouped = {k: [] for k in kinds}
+    for t, _ in records:
+        grouped[str(t.kind).strip().lower()].append(_special_out(
+            db, t, tname_map=names, ch_map=chapters, cc_map=cc, staff_map=staff,
+            gt_map=graphics, ev_map=events, thumb_set=thumbs, summary=summary))
+    payload = {k: _merge_special_cards(items) for k, items in grouped.items()}
+    if summary:
+        for group in payload.values():
+            for row in group["tasks"]:
+                row["chapters"] = []
+    return payload if kind == "all" else payload[kind]
+
+
+def _merge_special_cards(outs):
     # v115: read-side guarantee — same teacher + same (normalized) subject ke
     # duplicate cards UI me kabhi na dikhen. DB self-heal _dedupe_special karta
     # hai; ye sirf display merge hai (kuch write nahi hota).
@@ -5049,28 +5172,14 @@ def _special_payload(db, kind):
 
 
 @router.get("/admin/video-tasks/special", dependencies=[Depends(_admin_section_guard)])
-def vt_admin_special(kind: str = "one_shot",
-                     db: Session = Depends(get_db), _=Depends(get_admin)):
-    """One Shot / Rapid Revision tasks sabhi teachers ke — chapters + progress +
-    NEW blink (last_link_at > admin_seen_at). kind=all pe dono ek saath."""
+def vt_admin_special(kind: str = "one_shot", db: Session = Depends(get_db),
+                     _=Depends(get_admin), summary: bool = False,
+                     background_tasks: BackgroundTasks = None):
+    """Return the current snapshot. Repair work runs after the HTTP response."""
     if kind not in ("one_shot", "rapid_revision", "project", "all"):
         raise HTTPException(400, "Invalid kind")
-    # self-heal (ensure each teacher's special task rows exist) is WRITE-heavy — running it on
-    # EVERY admin read cost seconds. Throttle to once per 5 min process-wide; teachers' own
-    # portals also ensure theirs, so the guarantee stays while the read gets fast.
-    import time as _tt
-    if _tt.time() - _SPECIAL_ENSURE_TS[0] > 300:
-        for tp in db.query(TeacherProfile).all():
-            try:
-                _ensure_special_teacher(db, tp)
-            except Exception:
-                db.rollback()
-        _SPECIAL_ENSURE_TS[0] = _tt.time()
-    if kind == "all":
-        return {"one_shot": _special_payload(db, "one_shot"),
-                "rapid_revision": _special_payload(db, "rapid_revision"),
-                "project": _special_payload(db, "project")}
-    return _special_payload(db, kind)
+    _after_admin_read(background_tasks, "special")
+    return _special_payload(db, kind, summary=summary)
 
 
 @router.post("/admin/video-tasks/{task_id}/seen", dependencies=[Depends(_admin_section_guard)])

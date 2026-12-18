@@ -858,10 +858,12 @@ def _log_event(db, category_id, teacher_id, submission_id, actor_id, actor_role,
         pass
 
 
-def _sub_dict(db, m, with_versions=False, teacher_name=None):
+def _sub_dict(db, m, with_versions=False, teacher_name=None, subject_names=None):
     from category_models import MaterialVersion, CategorySubject
     subj = None
-    if m.category_subject_id:
+    if subject_names is not None:
+        subj = subject_names.get(m.category_subject_id)
+    elif m.category_subject_id:
         s = db.query(CategorySubject).filter(CategorySubject.id == m.category_subject_id).first()
         subj = s.name if s else None
     d = {"id": m.id, "title": m.title, "material_type": m.material_type or "",
@@ -1109,15 +1111,26 @@ def teacher_resubmit_json(sid: int, data: dict = Body(...), db: Session = Depend
 # ---- Admin ----
 @router.get("/api/admin/material-submissions")
 def admin_review_queue(category_id: int = 0, status: str = "",
-                       db: Session = Depends(get_db), _=Depends(admin_guard)):
-    from category_models import MaterialSubmission
+                       db: Session = Depends(get_db), _=Depends(admin_guard), badge: bool = False):
+    from category_models import MaterialSubmission, CategorySubject
     from models import TeacherProfile, User
     q = db.query(MaterialSubmission)
     if category_id:
         q = q.filter(MaterialSubmission.category_id == category_id)
     if status:
         q = q.filter(MaterialSubmission.status == status)
-    subs = q.order_by(MaterialSubmission.updated_at.desc()).limit(300).all()
+    if badge:
+        # Match the same 300-entry review window as the material checker.
+        from sqlalchemy import func
+        status_rows = q.with_entities(MaterialSubmission.status).order_by(
+            MaterialSubmission.updated_at.desc(), MaterialSubmission.id.desc()).limit(300).subquery()
+        count = db.query(func.count()).select_from(status_rows).filter(
+            status_rows.c.status.in_(["submitted", "resubmitted", "under_review", "changes_required"])).scalar()
+        return {"pending": int(count or 0)}
+    subs = q.order_by(MaterialSubmission.updated_at.desc(), MaterialSubmission.id.desc()).limit(300).all()
+    subject_ids = {m.category_subject_id for m in subs if m.category_subject_id}
+    subjects = dict(db.query(CategorySubject.id, CategorySubject.name).filter(
+        CategorySubject.id.in_(subject_ids)).all()) if subject_ids else {}
     # teacher names
     tids = list({m.teacher_id for m in subs})
     names = {}
@@ -1126,7 +1139,7 @@ def admin_review_queue(category_id: int = 0, status: str = "",
             User, User.id == TeacherProfile.user_id).filter(
             TeacherProfile.id.in_(tids)).all()
         names = {r[0]: r[1] for r in rows}
-    return {"submissions": [_sub_dict(db, m, teacher_name=names.get(m.teacher_id, ""))
+    return {"submissions": [_sub_dict(db, m, teacher_name=names.get(m.teacher_id, ""), subject_names=subjects)
                             for m in subs]}
 
 

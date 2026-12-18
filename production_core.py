@@ -2714,10 +2714,11 @@ def editor_rank_and_streak(db, sp):
 # One read-only snapshot of the whole production team: who is editing what right now,
 # for how long (live), what is paused, what is queued, and completed counts/lists.
 # Safe for PM, admin and youtuber portals (no payout/financial data exposed).
-def _tt_editor_brief(db, t, now):
-    live, running = editing_time_state(db, t)
-    since = None
-    if running:
+def _tt_editor_brief(db, t, now, prefetch=None):
+    live, running = editing_time_state(db, t, prefetch)
+    if running and prefetch is not None:
+        since = prefetch["started"][t.id]
+    elif running:
         s = (db.query(EditingSession)
              .filter(EditingSession.task_id == t.id, EditingSession.ended_at == None)  # noqa: E711
              .order_by(EditingSession.started_at.desc()).first())
@@ -2753,12 +2754,13 @@ def _tt_chapter_brief(db, c, now):
             live = max(0, int((now - _started).total_seconds()))
         except Exception:
             live = 0
-    ptitle = ""
-    try:
-        t = db.query(VideoTask).filter(VideoTask.id == c.task_id).first()
-        ptitle = ((t.subject or t.title or "") if t else "")
-    except Exception:
-        ptitle = ""
+    ptitle = getattr(c, "parent_title", None)
+    if ptitle is None:
+        try:
+            t = db.query(VideoTask).filter(VideoTask.id == c.task_id).first()
+            ptitle = ((t.subject or t.title or "") if t else "")
+        except Exception:
+            ptitle = ""
     lc = ("editing" if est == "editing" else ("editing_paused" if est == "paused"
           else ("editing_done" if est == "edited" else "editor_assigned")))
     return {
@@ -2774,8 +2776,8 @@ def _tt_chapter_brief(db, c, now):
     }
 
 
-def _tt_graphics_brief(db, g, now):
-    t = db.query(VideoTask).filter(VideoTask.id == g.task_id).first()
+def _tt_graphics_brief(db, g, now, task=None):
+    t = task if task is not None else db.query(VideoTask).filter(VideoTask.id == g.task_id).first()
     st = g.status or ""
     overdue = bool(g.deadline and g.deadline < now and st != "approved")
     return {
@@ -2788,7 +2790,85 @@ def _tt_graphics_brief(db, g, now):
     }
 
 
-def build_team_tracker(db):
+def _tt_admin_batch(db, now, month_start, done, queued):
+    """Batch the Admin snapshot. Rank in SQL to keep only 10 recent completions per person.
+
+    Counts intentionally include all matching history. The existing brief builders
+    and the main tracker below still own status, alert and elapsed time calculations.
+    """
+    from collections import defaultdict
+    from types import SimpleNamespace
+    from sqlalchemy import and_, case, func, or_
+    from sqlalchemy.orm import joinedload, load_only
+    from models import VideoTaskChapter as C
+    S, V, G, E = ProductionStaffProfile, VideoTask, GraphicsTask, EditingSession
+    staff = defaultdict(list)
+    for sp in db.query(S).options(
+            load_only(S.id, S.staff_role, S.recommended_load, S.user_id),
+            joinedload(S.user).load_only(User.name)).filter(
+            S.staff_role.in_(["editor", "graphics"]), S.is_active == True).order_by(S.id):
+        staff[sp.staff_role].append(sp)
+    editors = db.query(S.id).filter(S.staff_role == "editor", S.is_active == True)
+    designers = db.query(S.id).filter(S.staff_role == "graphics", S.is_active == True)
+
+    def count_if(condition):
+        return func.count(case((condition, 1)))
+
+    active = and_(V.cancelled == False, V.editor_id.in_(editors))
+    finished = V.lifecycle.in_(done)
+    counts = {r[0]: r[1:] for r in db.query(
+        V.editor_id, count_if(finished), count_if(and_(finished, V.updated_at >= month_start)),
+        count_if(and_(V.editor_deadline < now, ~finished))).filter(active).group_by(V.editor_id)}
+    # An editor may have many completed tasks but only one visible current task.
+    bucket = case((finished, "done"), (V.lifecycle.in_(queued), "queue"),
+                  (V.lifecycle.in_(["editing_done", "qc_pending"]), "review"),
+                  else_=V.lifecycle)
+    sort_time = case((V.lifecycle == "editing", V.editing_started_at),
+                     (V.lifecycle.in_(queued), None), else_=V.updated_at)
+    rank = func.row_number().over(partition_by=[V.editor_id, bucket], order_by=[
+        case((V.lifecycle.in_(queued), V.editor_deadline)).asc(), sort_time.desc(), V.id])
+    rows = db.query(V.id, V.editor_id, V.lifecycle, V.title, V.ref_code, V.priority,
+        V.editing_progress, V.editor_deadline, V.editing_started_at, V.editing_seconds,
+        bucket.label("bucket"), rank.label("pos")).filter(
+        active, V.lifecycle.in_(done + queued + ["editing", "editing_paused", "editing_done", "qc_pending"])).subquery()
+    videos = defaultdict(lambda: defaultdict(list))
+    for t in db.query(rows).filter(
+            or_(rows.c.bucket != "done", rows.c.pos <= 10),
+            or_(rows.c.bucket != "editing", rows.c.pos == 1)).order_by(rows.c.editor_id, rows.c.pos):
+        videos[t.editor_id][t.bucket].append(t)
+    started = {}
+    current = [items["editing"][0].id for items in videos.values() if items["editing"]]
+    for offset in range(0, len(current), 800):
+        for tid, start in db.query(E.task_id, E.started_at).filter(
+                E.task_id.in_(current[offset:offset+800]), E.ended_at == None).order_by(E.started_at.desc()):
+            started.setdefault(tid, start)
+    chapters = defaultdict(list)
+    # Legacy tracker counts assigned project chapters even for a cancelled parent.
+    for c in db.query(C.id, C.task_id, C.editor_id, C.title, C.edit_state, C.deadline,
+            C.editing_started_at, C.edited_at, C.editing_progress,
+            func.coalesce(func.nullif(V.subject, ""), V.title, "").label("parent_title")).outerjoin(
+            V, V.id == C.task_id).filter(C.editor_id.in_(editors)).order_by(C.id):
+        chapters[c.editor_id].append(c)
+
+    design = and_(V.cancelled == False, G.graphics_id.in_(designers))
+    totals = {r[0]: r[1:] for r in db.query(G.graphics_id, func.count(G.id),
+        count_if(G.approved_at >= month_start)).join(V, V.id == G.task_id).filter(
+        design, G.status == "approved").group_by(G.graphics_id)}
+    when = case((G.status == "in_progress", G.started_at), (G.status == "approved", G.approved_at))
+    rank = func.row_number().over(partition_by=[G.graphics_id, G.status], order_by=[when.desc(), G.id])
+    rows = db.query(G.task_id, G.graphics_id, G.status, G.priority, G.started_at, G.deadline,
+                    V.title, V.ref_code, rank.label("pos")).join(V, V.id == G.task_id).filter(
+        design, G.status.in_(["in_progress", "new", "changes", "submitted", "approved"])).subquery()
+    graphics = defaultdict(lambda: defaultdict(list))
+    for g in db.query(rows).filter(
+            or_(rows.c.status != "approved", rows.c.pos <= 10),
+            or_(rows.c.status != "in_progress", rows.c.pos == 1)).order_by(rows.c.graphics_id, rows.c.pos):
+        graphics[g.graphics_id][g.status].append(g)
+    return SimpleNamespace(staff=staff, counts=counts, videos=videos, sessions={"started": started},
+                           chapters=chapters, totals=totals, graphics=graphics)
+
+
+def build_team_tracker(db, *, admin_compact=False):
     now = datetime.utcnow()
     month_start = datetime(now.year, now.month, 1)
     DONE = ["ready_for_youtube", "uploaded", "completed"]
@@ -2797,28 +2877,39 @@ def build_team_tracker(db):
     editors = []
     alerts = []
     s_editing = s_idle = s_paused = s_overdue = s_queued = s_need = 0
-    for sp in (db.query(ProductionStaffProfile)
+    batch = _tt_admin_batch(db, now, month_start, DONE, QUEUE) if admin_compact else None
+    staff = batch.staff["editor"] if batch else (db.query(ProductionStaffProfile)
                .filter(ProductionStaffProfile.staff_role == "editor",
                        ProductionStaffProfile.is_active == True)  # noqa: E712
-               .order_by(ProductionStaffProfile.id.asc()).all()):
-        base = db.query(VideoTask).filter(VideoTask.cancelled == False,  # noqa: E712
-                                          VideoTask.editor_id == sp.id)
-        cur_t = (base.filter(VideoTask.lifecycle == "editing")
-                 .order_by(VideoTask.editing_started_at.desc()).first())
-        current = _tt_editor_brief(db, cur_t, now) if cur_t else None
-        paused = [_tt_editor_brief(db, t, now) for t in
-                  base.filter(VideoTask.lifecycle == "editing_paused").order_by(VideoTask.updated_at.desc()).all()]
-        queue = [_tt_editor_brief(db, t, now) for t in
-                 base.filter(VideoTask.lifecycle.in_(QUEUE)).order_by(VideoTask.editor_deadline.asc()).all()]
-        queue.sort(key=lambda x: 0 if x["priority"] == "urgent" else 1)  # urgent first (stable: keeps deadline order)
-        review = [_tt_editor_brief(db, t, now) for t in
-                  base.filter(VideoTask.lifecycle.in_(["editing_done", "qc_pending"])).order_by(VideoTask.updated_at.desc()).all()]
+               .order_by(ProductionStaffProfile.id.asc()).all())
+    for sp in staff:
+        if batch:
+            tasks = batch.videos[sp.id]
+            def editor_briefs(key):
+                return [_tt_editor_brief(db, t, now, batch.sessions) for t in tasks[key]]
+            current = next(iter(editor_briefs("editing")), None)
+            paused, queue, review = editor_briefs("editing_paused"), editor_briefs("queue"), editor_briefs("review")
+            queue.sort(key=lambda x: 0 if x["priority"] == "urgent" else 1)
+        else:
+            base = db.query(VideoTask).filter(VideoTask.cancelled == False,  # noqa: E712
+                                              VideoTask.editor_id == sp.id)
+            cur_t = (base.filter(VideoTask.lifecycle == "editing")
+                     .order_by(VideoTask.editing_started_at.desc()).first())
+            current = _tt_editor_brief(db, cur_t, now) if cur_t else None
+            paused = [_tt_editor_brief(db, t, now) for t in
+                      base.filter(VideoTask.lifecycle == "editing_paused").order_by(VideoTask.updated_at.desc()).all()]
+            queue = [_tt_editor_brief(db, t, now) for t in
+                     base.filter(VideoTask.lifecycle.in_(QUEUE)).order_by(VideoTask.editor_deadline.asc()).all()]
+            queue.sort(key=lambda x: 0 if x["priority"] == "urgent" else 1)  # urgent first (stable: keeps deadline order)
+            review = [_tt_editor_brief(db, t, now) for t in
+                      base.filter(VideoTask.lifecycle.in_(["editing_done", "qc_pending"])).order_by(VideoTask.updated_at.desc()).all()]
         # --- Phase 2a bridge: fold PROJECT-CHAPTER editing into this editor's live load ---
         # (additive + guarded: a chapter the editor is editing now shows them as "editing",
         #  not "free". Never throws into the main tracker.)
         try:
             from models import VideoTaskChapter as _VC
-            for _c in db.query(_VC).filter(_VC.editor_id == sp.id).all():
+            project_rows = batch.chapters[sp.id] if batch else db.query(_VC).filter(_VC.editor_id == sp.id).all()
+            for _c in project_rows:
                 _est = (getattr(_c, "edit_state", "") or "")
                 if _est == "editing":
                     if current is None:
@@ -2833,20 +2924,26 @@ def build_team_tracker(db):
                     queue.append(_tt_chapter_brief(db, _c, now))
         except Exception:
             pass
-        completed_recent = [_tt_editor_brief(db, t, now) for t in
-                            base.filter(VideoTask.lifecycle.in_(DONE)).order_by(VideoTask.updated_at.desc()).limit(10).all()]
-        completed_count = base.filter(VideoTask.lifecycle.in_(DONE)).count()
-        completed_month = base.filter(VideoTask.lifecycle.in_(DONE), VideoTask.updated_at >= month_start).count()
-        # Phase 2a: also credit finished PROJECT CHAPTERS (edited / uploaded) to this editor
-        try:
-            from models import VideoTaskChapter as _VCd
-            _cb = db.query(_VCd).filter(_VCd.editor_id == sp.id)
-            completed_count += _cb.filter(_VCd.edit_state == "edited").count()
-            completed_month += _cb.filter(_VCd.edited_at != None, _VCd.edited_at >= month_start).count()  # noqa: E711
-        except Exception:
-            pass
-        overdue_count = base.filter(VideoTask.editor_deadline != None, VideoTask.editor_deadline < now,  # noqa: E711
-                                    ~VideoTask.lifecycle.in_(DONE)).count()
+        if batch:
+            completed_recent = editor_briefs("done")
+            completed_count, completed_month, overdue_count = batch.counts.get(sp.id, (0, 0, 0))
+            completed_count += sum(c.edit_state == "edited" for c in batch.chapters[sp.id])
+            completed_month += sum(1 for c in batch.chapters[sp.id] if c.edited_at and c.edited_at >= month_start)
+        else:
+            completed_recent = [_tt_editor_brief(db, t, now) for t in
+                                base.filter(VideoTask.lifecycle.in_(DONE)).order_by(VideoTask.updated_at.desc()).limit(10).all()]
+            completed_count = base.filter(VideoTask.lifecycle.in_(DONE)).count()
+            completed_month = base.filter(VideoTask.lifecycle.in_(DONE), VideoTask.updated_at >= month_start).count()
+            # Phase 2a: also credit finished PROJECT CHAPTERS (edited / uploaded) to this editor
+            try:
+                from models import VideoTaskChapter as _VCd
+                _cb = db.query(_VCd).filter(_VCd.editor_id == sp.id)
+                completed_count += _cb.filter(_VCd.edit_state == "edited").count()
+                completed_month += _cb.filter(_VCd.edited_at != None, _VCd.edited_at >= month_start).count()  # noqa: E711
+            except Exception:
+                pass
+            overdue_count = base.filter(VideoTask.editor_deadline != None, VideoTask.editor_deadline < now,  # noqa: E711
+                                        ~VideoTask.lifecycle.in_(DONE)).count()
         active_count = (1 if current else 0) + len(paused) + len(queue) + len(review)
         rec = sp.recommended_load or 5
         status = ("editing" if current else ("paused" if paused else
@@ -2891,25 +2988,37 @@ def build_team_tracker(db):
 
     graphics = []
     g_working = g_idle = 0
-    for sp in (db.query(ProductionStaffProfile)
+    staff = batch.staff["graphics"] if batch else (db.query(ProductionStaffProfile)
                .filter(ProductionStaffProfile.staff_role == "graphics",
                        ProductionStaffProfile.is_active == True)  # noqa: E712
-               .order_by(ProductionStaffProfile.id.asc()).all()):
-        gbase = db.query(GraphicsTask).filter(
-            GraphicsTask.graphics_id == sp.id,
-            GraphicsTask.task_id.in_(db.query(VideoTask.id).filter(VideoTask.cancelled == False)))  # noqa: E712
-        cur_g = gbase.filter(GraphicsTask.status == "in_progress").order_by(GraphicsTask.started_at.desc()).first()
-        current = _tt_graphics_brief(db, cur_g, now) if cur_g else None
-        queue = [_tt_graphics_brief(db, g, now) for g in gbase.filter(GraphicsTask.status == "new").all()]
-        changes = [_tt_graphics_brief(db, g, now) for g in gbase.filter(GraphicsTask.status == "changes").all()]
-        submitted = [_tt_graphics_brief(db, g, now) for g in gbase.filter(GraphicsTask.status == "submitted").all()]
+               .order_by(ProductionStaffProfile.id.asc()).all())
+    for sp in staff:
+        if batch:
+            work = batch.graphics[sp.id]
+            def graphics_briefs(key):
+                return [_tt_graphics_brief(db, g, now, task=g) for g in work[key]]
+            current = next(iter(graphics_briefs("in_progress")), None)
+            queue, changes, submitted = graphics_briefs("new"), graphics_briefs("changes"), graphics_briefs("submitted")
+        else:
+            gbase = db.query(GraphicsTask).filter(
+                GraphicsTask.graphics_id == sp.id,
+                GraphicsTask.task_id.in_(db.query(VideoTask.id).filter(VideoTask.cancelled == False)))  # noqa: E712
+            cur_g = gbase.filter(GraphicsTask.status == "in_progress").order_by(GraphicsTask.started_at.desc()).first()
+            current = _tt_graphics_brief(db, cur_g, now) if cur_g else None
+            queue = [_tt_graphics_brief(db, g, now) for g in gbase.filter(GraphicsTask.status == "new").all()]
+            changes = [_tt_graphics_brief(db, g, now) for g in gbase.filter(GraphicsTask.status == "changes").all()]
+            submitted = [_tt_graphics_brief(db, g, now) for g in gbase.filter(GraphicsTask.status == "submitted").all()]
         for lst in (queue, changes):
             lst.sort(key=lambda x: 0 if x["priority"] == "urgent" else 1)
-        completed_recent = [_tt_graphics_brief(db, g, now) for g in
-                            gbase.filter(GraphicsTask.status == "approved").order_by(GraphicsTask.approved_at.desc()).limit(10).all()]
-        completed_count = gbase.filter(GraphicsTask.status == "approved").count()
-        completed_month = gbase.filter(GraphicsTask.status == "approved", GraphicsTask.approved_at != None,  # noqa: E711
-                                       GraphicsTask.approved_at >= month_start).count()
+        if batch:
+            completed_recent = graphics_briefs("approved")
+            completed_count, completed_month = batch.totals.get(sp.id, (0, 0))
+        else:
+            completed_recent = [_tt_graphics_brief(db, g, now) for g in
+                                gbase.filter(GraphicsTask.status == "approved").order_by(GraphicsTask.approved_at.desc()).limit(10).all()]
+            completed_count = gbase.filter(GraphicsTask.status == "approved").count()
+            completed_month = gbase.filter(GraphicsTask.status == "approved", GraphicsTask.approved_at != None,  # noqa: E711
+                                           GraphicsTask.approved_at >= month_start).count()
         active_count = (1 if current else 0) + len(queue) + len(changes) + len(submitted)
         rec = sp.recommended_load or 5
         status = ("working" if current else ("changes" if changes else

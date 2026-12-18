@@ -1480,7 +1480,7 @@ def _subj_scope_for(db, model, subjects):
         pass
     return scope
 
-def _subj_class_digits(db, subject):
+def _subj_class_digits(db, subject, *, admin_classes=None):
     """Subject ka official class '10'/'12' — admin ke AvailableSubject se pehle,
     phir NIOS registry fallback. Subject DONO classes me ho (English/Hindi/DEO)
     ya pata na chale -> None (tab caller jo class di hai use rakhe).
@@ -1490,15 +1490,18 @@ def _subj_class_digits(db, subject):
     if not norm:
         return None
     classes = set()
-    try:
-        from models import AvailableSubject
-        for r in db.query(AvailableSubject).filter(AvailableSubject.is_active == True).all():
-            if _subj_norm(r.name) == norm:
-                c = str(r.class_level or "").strip()
-                if c in ("10", "12"):
-                    classes.add(c)
-    except Exception:
-        pass
+    if admin_classes is not None:
+        classes = admin_classes.get(norm, set())
+    else:
+        try:
+            from models import AvailableSubject
+            for r in db.query(AvailableSubject).filter(AvailableSubject.is_active == True).all():
+                if _subj_norm(r.name) == norm:
+                    c = str(r.class_level or "").strip()
+                    if c in ("10", "12"):
+                        classes.add(c)
+        except Exception:
+            pass
     if len(classes) == 1:
         return next(iter(classes))
     if len(classes) > 1:
@@ -8055,9 +8058,14 @@ def teacher_my_report_pdf(period: str = "month", db: Session = Depends(get_db),
 # counts and the actual student lists behind those counts. Shared shape so the
 # teacher portal and the admin portal render from the same renderer.
 
-def _material_tree(db, subjects=None, only_batch=None, tp=None):
+def _material_tree(db, subjects=None, only_batch=None, tp=None, *, admin_summary=False):
     from models import Material, MaterialView, StudentProfile
     q = db.query(Material).options(defer(Material.content_b64)).filter(Material.material_type != "answer")
+    if admin_summary:
+        q = q.with_entities(Material.id, Material.subject, Material.chapter, Material.part,
+                            Material.material_type, Material.category, Material.title,
+                            Material.filename, Material.teacher_name, Material.class_name,
+                            Material.created_at)
     if subjects is not None:
         if not subjects:
             return []
@@ -8091,7 +8099,34 @@ def _material_tree(db, subjects=None, only_batch=None, tp=None):
     mats = q.order_by(Material.created_at.desc()).all()
     ids = [m.id for m in mats]
     views, downloads = {}, {}
-    if ids:
+    admin_classes = None
+    if ids and admin_summary:
+        from models import AvailableSubject
+        from sqlalchemy import case, func
+        # Only return distinct counts for the selected batch. All non-download
+        # actions share one view bucket. Include a legacy NULL ID once per bucket,
+        # exactly as the original set of student IDs did.
+        is_download = case((MaterialView.action == "download", 1), else_=0)
+        sid = MaterialView.student_id
+        unique = func.count(func.distinct(sid)) + case(
+            (func.count(sid) < func.count(MaterialView.id), 1), else_=0)
+        grouped = (db.query(MaterialView.material_id, is_download.label("is_download"), unique)
+                   .filter(MaterialView.material_id.in_(q.with_entities(Material.id)))
+                   .group_by(MaterialView.material_id, "is_download"))
+        for mid, downloaded, count in grouped:
+            (downloads if downloaded else views)[mid] = int(count)
+        # Build the active subject index once rather than loading that table
+        # for every individual subject in the Admin tree.
+        admin_classes = {}
+        try:
+            for name, level in (db.query(AvailableSubject.name, AvailableSubject.class_level)
+                                .filter(AvailableSubject.is_active == True)):
+                level = str(level or "").strip()
+                if level in ("10", "12"):
+                    admin_classes.setdefault(_subj_norm(name), set()).add(level)
+        except Exception:
+            admin_classes = {}
+    elif ids:
         for v in db.query(MaterialView).filter(MaterialView.material_id.in_(ids)).all():
             d = downloads if v.action == "download" else views
             d.setdefault(v.material_id, set()).add(v.student_id)
@@ -8118,7 +8153,8 @@ def _material_tree(db, subjects=None, only_batch=None, tp=None):
         nm = _cn(m.subject)
         if nm not in _fixed_cls:
             try:
-                _fixed_cls[nm] = _subj_class_digits(db, m.subject)
+                _fixed_cls[nm] = (_subj_class_digits(db, m.subject, admin_classes=admin_classes)
+                                  if admin_summary else _subj_class_digits(db, m.subject))
             except Exception:
                 _fixed_cls[nm] = None
     def _ecd(m):
@@ -8160,7 +8196,8 @@ def _material_tree(db, subjects=None, only_batch=None, tp=None):
             "filename": m.filename or "", "teacher_name": m.teacher_name or "",
             "class_name": getattr(m, "class_name", "") or "",
             "date": str(m.created_at)[:10] if m.created_at else "",
-            "views": len(views.get(m.id, ())), "downloads": len(downloads.get(m.id, ())),
+            "views": views.get(m.id, 0) if admin_summary else len(views.get(m.id, ())),
+            "downloads": downloads.get(m.id, 0) if admin_summary else len(downloads.get(m.id, ())),
         })
     # v130: editor se bane DPP (DppPack, source='created') bhi Classes Material tree
     # me dikhein taaki wahin se download ho. Poora block guarded — koi error aaye to

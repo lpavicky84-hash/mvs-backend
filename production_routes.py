@@ -2422,8 +2422,46 @@ def pm_live_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     return {"people": people, "counts": counts}
 
 
+def _admin_team_snapshot(db):
+    """Return the standard team fields using grouped reads for the Admin directory."""
+    from sqlalchemy import case
+    def n(condition):
+        return func.count(case((condition, 1)))
+    V, G, S, Y = VideoTask, GraphicsTask, ProductionStaffProfile, YouTuberProfile
+    now, today = datetime.utcnow(), date.today()
+    done = ["ready_for_youtube", "uploaded", "completed"]
+    editing = ["editor_assigned", "editing", "editing_paused", "editing_done", "qc_pending", "qc_changes"]
+    es = {r[0]: r[1:] for r in db.query(V.editor_id, n(V.lifecycle.in_(editing)), n(V.lifecycle.in_(done)),
+          n(and_(V.editor_deadline < now, ~V.lifecycle.in_(done))),
+          n(func.date(V.editor_deadline) == today)).filter(V.cancelled == False).group_by(V.editor_id)}
+    gs = {r[0]: (r[1], r[2], 0, 0) for r in db.query(G.graphics_id,
+          n(G.status.in_(["new", "in_progress", "changes"])), n(G.status == "approved"))
+          .join(V, V.id == G.task_id).filter(V.cancelled == False).group_by(G.graphics_id)}
+    ys = {r[0]: r[1:] for r in db.query(V.youtuber_id,
+          n(V.lifecycle.in_(["creator_assigned", "creator_working", "changes_required"])),
+          n(V.lifecycle.in_(["creator_submitted", "pm_review"])),
+          n(V.lifecycle.in_(["approved", *editing, "ready_for_youtube"])),
+          n(V.lifecycle.in_(["uploaded", "completed"]))).filter(
+          V.creator_type == "youtuber", V.cancelled == False).group_by(V.youtuber_id)}
+    result = {"editors": [], "graphics": [], "youtubers": []}
+    for sid, role, recommended, name in db.query(S.id, S.staff_role, S.recommended_load, User.name).outerjoin(
+            User, User.id == S.user_id).filter(S.is_active == True, S.staff_role.in_(["editor", "graphics"])):
+        active, completed, overdue, due = (es if role == "editor" else gs).get(sid, (0,0,0,0))
+        result["editors" if role == "editor" else "graphics"].append({
+            "id": sid, "name": name or "", "active": active, "recommended": recommended or 5,
+            "completed": completed, "overdue": overdue, "due_today": due})
+    for sid, approval, name in db.query(Y.id, Y.approval_required, User.name).outerjoin(
+            User, User.id == Y.user_id).filter(Y.is_active == True):
+        pending, submitted, in_progress, published = ys.get(sid, (0,0,0,0))
+        result["youtubers"].append({"id": sid, "name": name or "", "approval_required": bool(approval),
+            "pending": pending, "submitted": submitted, "in_production": in_progress, "published": published})
+    return result
+
+
 @router.get("/team")
-def pm_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_compact: bool = False):
+    if admin_compact and getattr(me, "role", None) == UserRole.admin:
+        return _admin_team_snapshot(db)
     now = datetime.utcnow()
     today = date.today()
     def staff_block(role):
@@ -2469,10 +2507,10 @@ def pm_team(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
 
 
 @router.get("/team-tracker")
-def pm_team_tracker(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+def pm_team_tracker(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), admin_compact: bool = False):
     """Live snapshot of the whole team — current/paused/queued/completed per editor and
     graphics designer, with live active-editing time. Read-only."""
-    return pc.build_team_tracker(db)
+    return pc.build_team_tracker(db, admin_compact=admin_compact and getattr(me, "role", None) == UserRole.admin)
 
 
 # ============================================================ PEOPLE (dropdowns)
@@ -2995,7 +3033,21 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     _done = ["uploaded", "completed"]
     _editing_states = ["editor_assigned", "editing", "editing_paused", "editing_done"]
 
-    all_active = db.query(VideoTask).filter(VideoTask.cancelled == False).all()
+    from collections import defaultdict
+    from sqlalchemy import case
+    V, G, S, Y = VideoTask, GraphicsTask, ProductionStaffProfile, YouTuberProfile
+    all_active = db.query(V.id, V.creator_type, V.teacher_id, V.youtuber_id, V.editor_id, V.title,
+        V.ref_code, V.lifecycle, V.deadline, V.submitted_at, V.editing_done_at, V.editing_started_at,
+        V.quality_rating, V.youtube_url, V.yt_views).filter(V.cancelled == False).all()
+    edits, videos, graphics = defaultdict(list), defaultdict(list), defaultdict(list)
+    for task in all_active:
+        edits[task.editor_id].append(task)
+        if task.creator_type == "youtuber":
+            videos[task.youtuber_id].append(task)
+    for row in db.query(G.graphics_id, G.status, G.started_at, G.approved_at, G.quality_rating):
+        graphics[row.graphics_id].append(row)
+    staff = db.query(S.id, S.staff_role, User.name).outerjoin(User, User.id == S.user_id).filter(
+        S.staff_role.in_(["graphics", "editor"])).all()
 
     def has(t, *st):
         return t.lifecycle in st
@@ -3016,11 +3068,11 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     # ---- TEACHERS (assigned / submitted / approved / reshoot / overdue / output) ----
     teacher_tasks = [t for t in all_active if (t.creator_type or "teacher") == "teacher"]
     # BATCH teacher names for the DISTINCT teachers (was 1 query PER task = N+1)
-    _atids = list({t.teacher_id for t in teacher_tasks if t.teacher_id})
+    _atids = list({t.teacher_id for t in all_active if t.teacher_id})
     _aname = {}
-    if _atids:
+    for offset in range(0, len(_atids), 800):
         for _tid, _nm in db.query(TeacherProfile.id, User.name).join(
-                User, TeacherProfile.user_id == User.id).filter(TeacherProfile.id.in_(_atids)):
+                User, TeacherProfile.user_id == User.id).filter(TeacherProfile.id.in_(_atids[offset:offset + 800])):
             _aname[_tid] = _nm or ""
     tmap = {}
     for t in teacher_tasks:
@@ -3042,16 +3094,16 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     teachers_total = {k: sum(r[k] for r in teachers) for k in ("assigned", "submitted", "approved", "reshoot", "overdue", "output")}
 
     # ---- GRAPHICS (assigned / completed / approval_pending / changes / rating / turnaround) ----
-    gfx = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.staff_role == "graphics").all()
+    gfx = [p for p in staff if p.staff_role == "graphics"]
     gfx_rows = []
     for sp in gfx:
-        gts = db.query(GraphicsTask).filter(GraphicsTask.graphics_id == sp.id).all()
+        gts = graphics[sp.id]
         completed_g = [g for g in gts if g.status == "approved"]
         turns = [((g.approved_at - g.started_at).total_seconds() / 3600.0)
                  for g in completed_g if g.started_at and g.approved_at]
         ratings = [g.quality_rating for g in completed_g if g.quality_rating]
         gfx_rows.append({
-            "name": sp.user.name if sp.user else "",
+            "name": sp.name or "",
             "assigned": len(gts),
             "completed": len(completed_g),
             "approval_pending": sum(1 for g in gts if g.status == "submitted"),
@@ -3065,16 +3117,16 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
                  "rating": round(sum(r["rating"] for r in gfx_rows if r["rating"]) / max(1, sum(1 for r in gfx_rows if r["rating"])), 1) if any(r["rating"] for r in gfx_rows) else 0}
 
     # ---- EDITORS (assigned / active / completed / changes / overdue / quality / turnaround) ----
-    eds = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.staff_role == "editor").all()
+    eds = [p for p in staff if p.staff_role == "editor"]
     ed_rows = []
     for sp in eds:
-        ets = [t for t in all_active if t.editor_id == sp.id]
+        ets = edits[sp.id]
         completed_e = [t for t in ets if t.lifecycle in ["editing_done", "qc_pending", "ready_for_youtube", "uploaded", "completed"]]
         turns = [((t.editing_done_at - t.editing_started_at).total_seconds() / 3600.0)
                  for t in ets if t.editing_started_at and t.editing_done_at and t.editing_done_at >= t.editing_started_at]
         ratings = [t.quality_rating for t in ets if t.quality_rating]
         ed_rows.append({
-            "name": sp.user.name if sp.user else "",
+            "name": sp.name or "",
             "assigned": len(ets),
             "active": sum(1 for t in ets if t.lifecycle in ["editing", "editing_paused"]),
             "completed": len(completed_e),
@@ -3088,12 +3140,13 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     ed_total["quality"] = round(sum(r["quality"] for r in ed_rows if r["quality"]) / max(1, sum(1 for r in ed_rows if r["quality"])), 1) if any(r["quality"] for r in ed_rows) else 0
 
     # ---- YOUTUBERS (proposed / assigned / active / completed / uploaded / views) ----
-    yts = db.query(YouTuberProfile).all()
+    yts = db.query(Y.id, User.name).outerjoin(User, Y.user_id == User.id).all()
+    creator_names = {yp.id: yp.name or "" for yp in yts}
     yt_rows = []
     for yp in yts:
-        yts_tasks = [t for t in all_active if (t.creator_type or "") == "youtuber" and t.youtuber_id == yp.id]
+        yts_tasks = videos[yp.id]
         yt_rows.append({
-            "name": yp.user.name if yp.user else "",
+            "name": yp.name or "",
             "proposed": sum(1 for t in yts_tasks if t.lifecycle in ["created", "pm_review"]),
             "assigned": len(yts_tasks),
             "active": sum(1 for t in yts_tasks if t.lifecycle in _editing_states + ["editing", "editing_paused", "qc_pending", "qc_changes"]),
@@ -3111,11 +3164,9 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
             od_h = (now - t.deadline).total_seconds() / 3600.0
             cname = ""
             if (t.creator_type or "") == "youtuber" and t.youtuber_id:
-                yp = db.query(YouTuberProfile).filter(YouTuberProfile.id == t.youtuber_id).first()
-                cname = (yp.user.name if (yp and yp.user) else "")
+                cname = creator_names.get(t.youtuber_id, "")
             elif t.teacher_id:
-                tp = db.query(TeacherProfile).filter(TeacherProfile.id == t.teacher_id).first()
-                cname = (tp.user.name if (tp and tp.user) else "")
+                cname = _aname.get(t.teacher_id, "")
             delays.append({"id": t.id, "title": t.title or "", "ref_code": t.ref_code or "",
                            "stage": pc.LC.get(t.lifecycle, t.lifecycle), "creator": cname,
                            "overdue_hours": round(od_h, 1)})
@@ -3131,15 +3182,16 @@ def admin_analytics(days: int = 30, db: Session = Depends(get_db), me=Depends(ge
     }
 
     # ---- TREND (weekly created vs completed, last 8 weeks) ----
-    trend = []
-    for w in range(7, -1, -1):
-        wk_start = now - timedelta(days=(w + 1) * 7)
-        wk_end = now - timedelta(days=w * 7)
-        c_created = db.query(VideoTask).filter(VideoTask.cancelled == False,
-                                               VideoTask.created_at >= wk_start, VideoTask.created_at < wk_end).count()
-        c_done = db.query(VideoTask).filter(VideoTask.published_at != None,
-                                            VideoTask.published_at >= wk_start, VideoTask.published_at < wk_end).count()
-        trend.append({"label": wk_end.strftime("%d %b"), "created": c_created, "completed": c_done})
+    # The original published metric includes cancelled videos, the created metric does not.
+    windows = [(now - timedelta(days=(w + 1) * 7), now - timedelta(days=w * 7))
+               for w in range(7, -1, -1)]
+    cols = []
+    for first, end in windows:
+        cols.extend([func.count(case((and_(V.cancelled == False, V.created_at >= first, V.created_at < end), 1))),
+                     func.count(case((and_(V.published_at >= first, V.published_at < end), 1)))])
+    totals = db.query(*cols).filter(or_(V.created_at >= windows[0][0], V.published_at >= windows[0][0])).one()
+    trend = [{"label": end.strftime("%d %b"), "created": totals[i*2], "completed": totals[i*2+1]}
+             for i, (_, end) in enumerate(windows)]
 
     return {
         "task_health": task_health,
