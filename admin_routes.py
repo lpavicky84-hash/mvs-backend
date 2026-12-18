@@ -12145,24 +12145,31 @@ def admin_public_test_export(exam_id: int, db: Session = Depends(get_db), _=Depe
 # Admin jo notification bheje uske view counts + kaun-kaun ne dekha (teacher wale jaisa).
 @router.get("/notify-log")
 def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin)):
-    from models import Notification
-    rows = (db.query(Notification)
-            .filter(Notification.sender_role == "admin",
-                    Notification.batch_key.isnot(None))
-            .order_by(Notification.created_at.desc()).all())
-    batches = {}
-    for n in rows:
-        b = batches.get(n.batch_key)
-        if not b:
-            from models import _notif_clean
-            b = {"batch_key": n.batch_key, "title": _notif_clean(n.title), "message": _notif_clean(n.message),
-                 "label": n.batch_label or "Everyone", "sent": 0, "viewed": 0,
-                 "created_at": ist_iso(n.created_at)}  # IST offset — warna UTC time dikhta tha
-            batches[n.batch_key] = b
-        b["sent"] += 1
-        if n.is_read:
-            b["viewed"] += 1
-    return sorted(batches.values(), key=lambda b: b["created_at"] or "", reverse=True)
+    # SPEED FIX: pehle har broadcast ki SAARI rows (ek broadcast = ~10k rows) Python me load
+    # karke gin raha tha -> 10 broadcast = ~1 lakh rows -> modal "Loading..." par atak jaata.
+    # Ab aggregation SQL me GROUP BY batch_key -> sirf ek row PER BATCH wapas aati hai.
+    from models import Notification, _notif_clean
+    q = (db.query(
+            Notification.batch_key,
+            func.max(Notification.title).label("title"),
+            func.max(Notification.message).label("message"),
+            func.max(Notification.batch_label).label("label"),
+            func.count(Notification.id).label("sent"),
+            func.sum(Notification.is_read).label("viewed"),
+            func.max(Notification.created_at).label("created_at"),
+         )
+         .filter(Notification.sender_role == "admin",
+                 Notification.batch_key.isnot(None))
+         .group_by(Notification.batch_key))
+    out = []
+    for bk, title, message, label, sent, viewed, created in q.all():
+        out.append({"batch_key": bk,
+                    "title": _notif_clean(title), "message": _notif_clean(message),
+                    "label": label or "Everyone",
+                    "sent": int(sent or 0), "viewed": int(viewed or 0),
+                    "created_at": ist_iso(created)})  # IST offset — warna UTC time dikhta tha
+    out.sort(key=lambda b: b["created_at"] or "", reverse=True)
+    return out
 
 
 @router.get("/notify-log/{batch_key}")
