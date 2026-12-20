@@ -4257,6 +4257,321 @@ body:has(#student-app.active) #modal .empx-f .empx-l{background:none}
 body:has(#student-app.active) #modal .empx-f .empx-ic{background:var(--su-soft)}
 
 </style>
+<style id="et-student-reviews">
+/* Exam Tutor. Body portals are siblings of the app, so bind to the active session.
+   Keep the theme switch CSS-only. No reload, observer or overlay reskin for staff. */
+body.et-student-session{
+ --et-ink:#0d2941;--et-card:#fff;--et-muted:#52677a;--et-line:#dbe7eb;--et-accent:#00776b;--et-soft:#e0f5ef;--et-bg:#f3f8f9;
+ --et-focus:#008e7f;--et-action:linear-gradient(110deg,#006c67,#00776b);
+}
+body.et-student-session.dark{
+ --et-ink:#e9f4fe;--et-card:#122b3c;--et-muted:#b0c7d7;--et-line:#2c4657;--et-accent:#75e1c8;--et-soft:#173f40;--et-bg:#081b2a;--et-focus:#88eddb;
+}
+body.et-student-session :is(#modal,#mvc-sheet,#wait-test-ov,#dlapp-sheet,#ios-install,#bw-ov,#exp-ov){
+ --text:var(--et-ink);--text-muted:var(--et-muted);--border:var(--et-line);--card:var(--et-card);--bg-card:var(--et-card);--bg:var(--et-bg);--panel:var(--et-card);
+ --primary:var(--et-accent);--primary-dark:var(--et-accent);--primary-50:var(--et-soft);--secondary:var(--et-accent);--accent:var(--et-accent);
+ --sidebar:#0b263b;--glass-bg:var(--et-card);--glass-brd:var(--et-line);--shadow:0 4px 16px #071f3210;
+ color:var(--et-ink);color-scheme:light;
+}
+body.et-student-session.dark :is(#modal,#mvc-sheet,#wait-test-ov,#dlapp-sheet,#ios-install,#bw-ov,#exp-ov){color-scheme:dark}
+body.et-student-session #modal{background:rgba(5,23,39,.51);backdrop-filter:none;-webkit-backdrop-filter:none;overscroll-behavior:contain;padding:16px}
+body.et-student-session.dark #modal{background:rgba(0,9,19,.74)}
+body.et-student-session #modal .modal{background:var(--et-card);border:1px solid var(--et-line);color:var(--et-ink);box-shadow:0 26px 76px -22px #03182863}
+body.et-student-session #modal .modal-header,body.et-student-session #modal .modal-footer{background:var(--et-card);border-color:var(--et-line);flex:none}
+body.et-student-session #modal .modal-header h3{color:var(--et-ink);overflow-wrap:anywhere;line-height:1.3;margin:0;font-size:1.16rem;font-weight:800;letter-spacing:-.025em}
+body.et-student-session #modal .modal-close{flex:none;display:grid;place-items:center;width:40px;height:40px;line-height:1;font-size:24px;padding:0;background:var(--et-bg);border:1px solid var(--et-line);border-radius:14px;color:var(--et-muted)}
+body.et-student-session #modal :is(.modal-close:hover,.btn-ghost:not(:disabled):hover){background:var(--et-soft)!important;color:var(--et-accent)!important;border-color:var(--et-accent)}
+body.et-student-session #modal .btn-ghost{background:var(--et-card);border:1px solid var(--et-line);color:var(--et-ink);box-shadow:none}
+body.et-student-session #modal :is(.btn-primary,.et-report #modal-footer .btn),
+body.et-student-session :is(#wait-test-ok,#dlapp-sheet .dla-go,#mvc-sheet .mvc-app,#mvc-sheet .mvc-store,#ios-install .btn-primary,#bw-ov .btn-primary,#exp-ov .btn-primary){
+ background:var(--et-action)!important;color:white!important;border:0!important;box-shadow:none!important;text-shadow:none!important;transform:none!important
+}
+body.et-student-session #modal :is(.btn-primary,.et-report #modal-footer .btn):not(:disabled):is(:hover,:focus-visible,:active){background:#065c59!important;color:#fff!important;filter:none!important;transform:none!important}
+body.et-student-session #modal .btn-primary svg{color:inherit!important;stroke:currentColor!important}
+body.et-student-session #modal :focus-visible,body.et-student-session #student-app .et-reviews :focus-visible{outline:3px solid var(--et-focus);outline-offset:2px}
+body.et-student-session #modal :is(input,textarea,select).input{color:var(--et-ink);background-color:var(--et-bg);border-color:var(--et-line)}
+body.et-student-session #modal select.input{appearance:auto;-webkit-appearance:auto;background-image:none;padding-right:12px}
+body.et-student-session #modal :is(input,textarea,select).input:focus{border-color:var(--et-accent);box-shadow:0 0 0 3px var(--et-soft)}
+body.et-student-session #modal :is(.modal,.modal-body){overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--et-line) transparent}
+body.et-student-session #modal ::-webkit-scrollbar-thumb{background:var(--et-line);border-radius:9px}
+body.et-student-session #modal .et-report{
+ display:flex;flex-direction:column;overflow:hidden;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);min-height:0;min-width:0;border-radius:24px;
+}
+body.et-student-session #modal .et-report.et-wide{width:100%!important;max-width:690px!important}
+body.et-student-session #modal .et-report .modal-header{display:flex;align-items:center;gap:10px;padding:16px 22px;justify-content:space-between}
+body.et-student-session #modal .et-report #modal-body{min-width:0;min-height:0;overflow-y:auto;padding:20px 22px;max-height:none;flex:1 1 auto;overflow-wrap:anywhere}
+body.et-student-session #modal .et-report #modal-footer{padding:13px 22px;display:flex;justify-content:flex-end}
+body.et-student-session #modal .et-report #modal-footer .btn{font-size:.94rem;min-width:100px;min-height:44px;font-weight:750;border-radius:13px}
+body.et-student-session #modal .ev-full p{white-space:pre-wrap;line-height:1.75;margin:12px 0 0;color:var(--et-ink);font-size:.97rem}
+body.et-student-session #modal .ev-full b{color:var(--et-accent)}
+body.et-student-session :is(#wait-test-ov [role=dialog],#bw-ov .bw-card,#exp-ov .exp-card,#ios-install>div,#mvc-sheet .mvc-sh){
+ background:var(--et-card)!important;max-height:calc(100vh - 40px);max-height:calc(100dvh - 40px);overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;
+}
+body.et-student-session #wait-test-ov [role=dialog] :is(div,b){color:var(--et-ink)!important}
+body.et-student-session #wait-test-ov [role=dialog]>div:nth-child(3){color:var(--et-muted)!important}
+body.et-student-session #wait-test-ov [role=dialog]>div:first-child,
+body.et-student-session #dlapp-sheet :is(.dla-lang.on,.dla-num){background:var(--et-soft)!important;color:var(--et-accent)!important;border-color:var(--et-accent)!important}
+body.et-student-session #dlapp-sheet .dla-grip{background:var(--et-line)!important}
+@media(max-width:700px){
+ body.et-student-session #modal{padding:0;align-items:flex-end}
+ body.et-student-session #modal .et-report{width:100%!important;max-width:100%!important;border-radius:23px 23px 0 0;max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px - env(safe-area-inset-top))}
+ body.et-student-session #modal .et-report.et-wide{max-width:100%!important}
+ body.et-student-session #modal .et-report .modal-header{padding:12px 15px}
+ body.et-student-session #modal .et-report #modal-body{padding:14px}
+ body.et-student-session #modal .et-report #modal-footer{padding:10px 14px calc(12px + env(safe-area-inset-bottom))}
+ body.et-student-session #modal .et-report #modal-footer .btn{width:100%}
+}
+@media(max-height:500px){
+ body.et-student-session #modal .et-report .modal-header,body.et-student-session #modal .et-report #modal-footer{padding-block:5px}
+ body.et-student-session #modal .et-report #modal-body{padding-block:12px}
+}
+@media(prefers-reduced-motion:reduce){body.et-student-session :is(#modal,#s-testisec) *{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+body.et-student-session #modal .et-report:focus{outline:none}
+body.et-student-session #modal .et-report #modal-footer .btn-ghost:not(:only-child){background:var(--et-soft)!important;color:var(--et-accent)!important}
+body.et-student-session #modal .et-report #modal-footer .btn:not(:only-child){flex:1 1 0;min-width:0;max-width:175px}
+body.et-student-session #modal .et-report #modal-footer .btn-ghost:not(:only-child):hover{background:var(--et-bg)!important}
+/* The timetable ring measures lectures. The chapter dialog measures chapters. */
+#student-app #s-tline-wrap .ov2-av:not(.photo){background:#baf4e5;color:#094c49}
+#student-app #s-tline-wrap .ov2-av.photo:hover{border-color:#85efd8}
+#student-app #s-tline-wrap .ov2-ring svg circle:nth-of-type(2){stroke:#7ef6d4}
+#student-app #s-tline-wrap .ov2-ringtxt .l{opacity:1;color:#c0f3e7;letter-spacing:.04em}
+#student-app #s-tline-wrap .ov2-tile:not(.static):is(:hover,:focus-visible){box-shadow:0 0 0 2px #80ecd72c;border-color:#86efd9;transform:none}
+
+/* Home. Highlight one review at phone width and let wide screens show three. */
+#student-app .et-reviews{margin:20px 0 8px;min-width:0;max-width:100%;container:voices / inline-size;color:var(--et-ink)}
+#student-app .s-home .et-reviews{margin:14px 16px 4px}
+#student-app .et-reviews [hidden],#student-app .et-reviews[hidden]{display:none!important}
+#student-app .et-reviews header,#student-app .ev-by,#student-app .ev-tools,#student-app .ev-empty{display:flex;align-items:center;gap:10px}
+#student-app .et-reviews header{justify-content:space-between;flex-wrap:wrap;gap:2px 6px;margin:0 0 4px}
+#student-app .et-reviews h3{font-size:1.1rem;letter-spacing:-.04em;line-height:1.3;font-weight:800;color:var(--et-ink);margin:0}
+#student-app .et-reviews button{border:0;font-family:inherit;color:inherit;background:none;cursor:pointer;box-shadow:none;padding:0;transform:none}
+#student-app .et-reviews .ev-share,#student-app .ev-empty button{display:inline-flex;align-items:center;justify-content:center;gap:6px;font-size:.8rem;min-height:42px;font-weight:750;color:var(--et-accent);letter-spacing:-.02em}
+#student-app .ev-share svg{width:15px;height:15px}
+#student-app .ev-empty{justify-content:space-between;background:var(--et-card);border-radius:17px;color:var(--et-muted);font-size:.86rem;line-height:1.6;padding:14px 18px;border:1px solid var(--et-line);overflow-wrap:anywhere}
+#student-app .ev-empty button{flex:none}
+#student-app .ev-track{display:flex;position:relative;overflow-x:auto;overscroll-behavior-x:contain;gap:14px;scroll-snap-type:x mandatory;scrollbar-width:none;padding:3px 0;margin:0}
+#student-app .ev-track::-webkit-scrollbar{display:none}
+#student-app .ev-track .ev-card{
+ --ev-tone:#c0fae6;--ev-ink:#00584e;
+ scroll-snap-align:start;position:relative;isolation:isolate;overflow:hidden;display:flex;flex-direction:column;align-items:stretch;gap:15px;
+ flex:1 0 100%;width:100%;min-width:0;box-sizing:border-box;padding:21px 22px 14px;text-align:left;color:#fff;
+ background:radial-gradient(ellipse at 100% 25%,#14827866,transparent 76%),linear-gradient(122deg,#09233d 4%,#074b51);
+ border-radius:20px;border:1px solid #317779;line-height:1.5;
+}
+#student-app .ev-track .ev-card:nth-child(3n+2){--ev-tone:#d7e6ff;--ev-ink:#164184;background:radial-gradient(ellipse at 100% 20%,#365f9c99,transparent 74%),linear-gradient(120deg,#132848,#163e67);border-color:#476e9a}
+#student-app .ev-track .ev-card:nth-child(3n+3){--ev-tone:#ede5ff;--ev-ink:#553588;background:radial-gradient(ellipse at 100% 20%,#6f52ba70,transparent 70%),linear-gradient(122deg,#192548,#423473);border-color:#63578c}
+#student-app .ev-card:before{content:'';width:157px;height:141px;position:absolute;right:0;top:0;background:radial-gradient(circle at calc(100% - 19px) -8px,transparent 91px,#d6fff61f 92px,#d6fff609 93px 114px,#d6fff605 115px 138px,transparent 139px);z-index:-1;pointer-events:none}
+#student-app .et-reviews .ev-track .ev-card:is(:hover,:focus-visible){outline:2px solid var(--ev-tone);outline-offset:-4px}
+#student-app .ev-by{width:100%;gap:12px}
+#student-app .ev-by>div{min-width:0;flex:1}
+#student-app .ev-by strong{display:block;font-size:15px;color:white;font-weight:800;letter-spacing:-.015em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#student-app .ev-avatar{display:grid;place-items:center;flex:none;width:43px;height:43px;border-radius:50%;background:var(--ev-tone) center/cover;color:var(--ev-ink);font-size:14px;font-weight:800;box-shadow:0 0 0 3px #ffffff19}
+#student-app .ev-stars{display:flex;gap:3px;margin-top:4px;color:#ffdb86}
+#student-app .ev-stars svg{width:14px;height:14px;color:inherit}
+#student-app .ev-quote{width:36px;align-self:flex-start;color:var(--ev-tone);opacity:.87}
+#student-app .ev-body{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:4;overflow:hidden;line-height:1.64;font-size:.93rem;color:#f4faff;letter-spacing:.002em;font-weight:500;overflow-wrap:anywhere}
+#student-app .ev-read{display:inline-flex;align-items:center;gap:4px;margin-top:auto;font-size:12px;font-weight:750;color:var(--ev-tone)}
+#student-app .ev-read svg{width:15px}
+#student-app .ev-tools{margin:6px 0 0;gap:8px}
+#student-app .ev-tools button{height:40px;width:40px;display:grid;place-items:center;border-radius:50%;background:var(--et-card);color:var(--et-ink);border:1px solid var(--et-line)}
+#student-app .ev-tools button:is(:hover,:focus-visible){background:var(--et-soft);color:var(--et-accent)}
+#student-app .ev-tools .ev-motion{background:transparent;border:0;color:var(--et-muted)}
+#student-app .ev-page{margin-left:auto;margin-right:3px;font-size:12px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--et-muted)}
+#student-app .ev-dots{display:flex;gap:5px;align-items:center}
+#student-app .ev-dots i{display:block;height:6px;width:6px;border-radius:6px;background:var(--et-muted);opacity:.36}
+#student-app .ev-dots i.on{width:20px;background:var(--et-accent);opacity:1}
+@container voices (min-width:575px){#student-app .ev-track .ev-card{flex-basis:calc((100% - 14px)/2)}}
+@container voices (min-width:926px){#student-app .ev-track .ev-card{flex-basis:calc((100% - 28px)/3)}}
+@container voices (max-width:325px){
+ #student-app .et-reviews h3{font-size:15.5px}
+ #student-app .et-reviews .ev-share{font-size:11.5px;gap:4px}
+ #student-app .ev-track .ev-card{padding:16px}
+ #student-app .ev-track .ev-body{font-size:14px}
+ #student-app .ev-tools{gap:4px}
+ #student-app .ev-dots{gap:3px}
+}
+#student-app .s-home .s-morebar{background:linear-gradient(110deg,#0d2941,#09565c)!important;cursor:pointer}
+#student-app .s-home .s-morebar:after{background:radial-gradient(ellipse,#69eed32b,transparent 70%)!important}
+#student-app .s-home .s-morebar .mi{background:#c5f8ec!important;box-shadow:none}
+#student-app .s-home .s-morebar .mi svg{stroke:#00645b!important}
+#student-app .s-home .s-morebar .mg svg{stroke:white!important}
+#student-app .s-home .s-new-empty{color:var(--et-muted);background:var(--et-card);line-height:1.5;border-color:var(--et-line);padding:14px}
+#student-app .s-home .s-newcal{color:var(--et-ink);border-color:var(--et-line);box-shadow:none;min-height:36px}
+/* The fixed phone nav has its own clearance on .main. */
+@media(max-width:900px){
+ #student-app.s-on-home .s-home{padding-bottom:0}
+ #student-app .s-home .s-morebar .mt .b{font-size:11.5px;line-height:1.4;color:#d2e7ed}
+ #student-app .s-home .s-morebar:focus-visible{outline:3px solid var(--et-focus);outline-offset:2px}
+ #student-app #s-new .s-ni :is(.nt,.s-nib.view){background:var(--et-soft)!important}
+ #student-app #s-new .s-ni :is(.nt,.s-nib.view) svg{stroke:var(--et-accent)!important}
+ #student-app #s-new .s-ni .s-nib.dl{background:var(--et-action)!important}
+ #student-app #s-new .s-ni .s-nib.dl svg{stroke:white!important}
+ #student-app #s-new .s-ni .s-nbadge{animation:none!important;background:#ae2544}
+ #student-app #s-new .s-ni .nb .t{overflow-wrap:anywhere;flex-wrap:wrap;line-height:1.45}
+}
+@media(max-width:365px){#student-app #s-new .s-ni .nt{display:none}}
+
+/* Exam Tutor · student timetable chapter detail */
+body.et-student-session #modal .etc-chapters {
+  --etc-done:#046552;--etc-done-bg:#ddf7ef;
+  --etc-on:#1c53a4;--etc-on-bg:#e5efff;
+  --etc-next:#465f73;--etc-next-bg:#eef3f7;
+  color:var(--et-ink);line-height:1.4;min-width:0;container-type:inline-size;
+}
+body.dark.et-student-session #modal .etc-chapters {
+  --etc-done:#8df5d5;--etc-done-bg:#123d3b;
+  --etc-on:#afd4ff;--etc-on-bg:#203b59;
+  --etc-next:#c9daea;--etc-next-bg:#253a4b;
+}
+#modal .etc-overview {
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+  padding:16px 20px;border-radius:17px;color:#fff;
+  background:linear-gradient(105deg,#0a263e 8%,#0c3c4e 55%,transparent 86%),radial-gradient(circle,#85e8d844 1px,transparent 1.2px) 0 0/12px 12px,#065955;
+}
+#modal .etc-subject {font-weight:800;font-size:1.32rem;line-height:1.22;overflow-wrap:anywhere;letter-spacing:-.02em;color:#fff}
+#modal .etc-count {font-size:.88rem;font-weight:500;color:#c4e6e8;margin-top:5px}
+#modal .etc-ring {display:grid;place-items:center;position:relative;width:66px;height:66px;flex:none;font-weight:800;font-size:1rem;background:#0a424b;border-radius:50%;color:#fff}
+#modal .etc-ring svg {position:absolute;inset:0;width:100%;height:100%}
+#modal .etc-chapters #chl-tabs {
+  display:grid;grid-template-columns:.77fr 1.2fr 1fr 1.07fr;gap:6px;padding:14px 0 12px;
+  position:relative;top:0;z-index:1;background:var(--et-card)
+}
+#modal .etc-chapters #chl-tabs button {
+  font:inherit;font-size:.825rem;font-weight:700;cursor:pointer;padding:8px 5px;
+  min-width:0;min-height:44px;line-height:1.3;display:flex;justify-content:center;
+  align-items:center;gap:5px;color:var(--et-ink);background:var(--et-card);
+  border:1px solid var(--et-line);border-radius:12px;box-shadow:none;
+}
+#modal .etc-chapters #chl-tabs button span {background:var(--et-soft);padding:2px 5px;min-width:21px;line-height:1.4;font-size:.77rem;border-radius:7px;font-variant-numeric:tabular-nums}
+#modal .etc-chapters #chl-tabs button:hover {border-color:var(--et-accent)}
+#modal .etc-chapters #chl-tabs button:focus-visible {outline:3px solid var(--et-accent);outline-offset:2px}
+#modal .etc-chapters #chl-tabs button[aria-pressed=true] {background:#006a61;color:#fff;border-color:#006a61}
+body.dark #modal .etc-chapters #chl-tabs button[aria-pressed=true] {background:#07594e;color:#fff;border-color:#64d7c3}
+#modal .etc-chapters #chl-tabs button[aria-pressed=true] span {color:#fff;background:rgba(255,255,255,.14)}
+#modal .etc-chapters #chl-list {display:grid;list-style:none;margin:0;padding:0;gap:8px}
+#modal .etc-row {
+  --tone:var(--etc-next);--tone-bg:var(--etc-next-bg);
+  display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;
+  column-gap:12px;row-gap:4px;margin:0;padding:14px;list-style:none;
+  background:var(--et-card);border:1px solid var(--et-line);border-radius:15px;
+}
+#modal .etc-row[data-state=done] {--tone:var(--etc-done);--tone-bg:var(--etc-done-bg)}
+#modal .etc-row[data-state=ongoing] {--tone:var(--etc-on);--tone-bg:var(--etc-on-bg);border-color:#80a8da;background:linear-gradient(100deg,var(--tone-bg) -165%,var(--et-card) 85%)}
+#modal .etc-icon {grid-column:1;grid-row:1/3;background:var(--tone-bg);color:var(--tone);display:grid;place-items:center;width:36px;height:36px;border-radius:50%}
+#modal .etc-name {grid-column:2;grid-row:1;overflow-wrap:anywhere;font-size:.975rem;line-height:1.4;color:var(--et-ink);font-weight:750}
+#modal .etc-status {grid-column:3;grid-row:1/3;padding:5px 10px;border-radius:99px;font-size:.76rem;line-height:1.35;font-weight:700;color:var(--tone);background:var(--tone-bg)}
+#modal .etc-meta {grid-column:2;grid-row:2;color:var(--et-muted);font-size:.825rem;font-weight:500;overflow-wrap:anywhere}
+#modal .etc-track {width:min(100%,220px);height:5px;border-radius:9px;overflow:hidden;margin-top:10px;background:var(--tone-bg)}
+#modal .etc-track span {display:block;height:100%;border-radius:9px;background:var(--tone)}
+#modal .etc-empty:not([hidden]) {text-align:center;padding:26px 12px;color:var(--et-muted);font-size:.925rem;background:var(--et-bg);border-radius:14px}
+@container (max-width:32rem) {
+  #modal .etc-chapters #chl-tabs {grid-template-columns:repeat(2,minmax(0,1fr));padding:10px 0}
+  #modal .etc-overview {padding:14px;gap:8px}
+  #modal .etc-ring {width:56px;height:56px;font-size:.875rem}
+  #modal .etc-subject {font-size:1.11rem}
+  #modal .etc-count {font-size:.81rem}
+  #modal .etc-row {grid-template-columns:auto minmax(0,1fr);gap:5px 9px;padding:12px}
+  #modal .etc-icon {width:28px;height:28px;grid-row:1;grid-column:1}
+  #modal .etc-icon svg {width:16px;height:16px}
+  #modal .etc-status {grid-area:1/2;justify-self:start;padding:0;background:none;font-size:.78rem}
+  #modal .etc-name {grid-column:1/-1;grid-row:2;font-size:.92rem}
+  #modal .etc-meta {grid-column:1/-1;grid-row:3;font-size:.805rem}
+}
+@supports not (container-type:inline-size) {
+  #modal .etc-chapters #chl-tabs {grid-template-columns:repeat(2,minmax(0,1fr))}
+  #modal .etc-row {grid-template-columns:1fr auto}
+  #modal .etc-icon {display:none}
+  #modal .etc-status {grid-column:2;grid-row:1}
+  #modal .etc-name {grid-column:1}
+  #modal .etc-meta {grid-column:1/-1}
+}
+/* Anchor the filters at the actual edge of the scroller, without leaving a
+   strip above them where chapter text could peek through on long lists. */
+@supports selector(:has(*)) {
+  @media (min-height:561px) {
+    body.et-student-session #modal #modal-body:has(>.etc-chapters) {padding-top:0!important}
+    #modal #modal-body > .etc-chapters {padding-top:16px}
+    #modal .etc-chapters #chl-tabs {position:sticky}
+  }
+}
+
+/* Exam Tutor student DPP and test rankings. Modal lives outside #student-app. */
+body.et-student-session #modal .et-ranking{font-size:.93rem;color:var(--et-ink);overflow-wrap:anywhere}
+body.et-student-session #modal .et-ranking [hidden]{display:none!important}
+body.et-student-session #modal .et-ranking button{font:inherit;color:inherit;cursor:pointer;border:0;background:none;padding:0;box-shadow:none}
+body.et-student-session #modal .et-ranking button:focus-visible{outline:3px solid var(--et-accent);outline-offset:2px}
+body.et-student-session #modal .et-ranking .rk-scope{display:flex;gap:5px;background:var(--et-bg);padding:4px;border:1px solid var(--et-line);border-radius:15px;margin:0}
+body.et-student-session #modal .et-ranking .rk-scope button{display:flex;align-items:center;justify-content:center;flex:1;gap:7px;padding:6px 3px;border-radius:11px;color:var(--et-muted);font-weight:750;font-size:.86rem;min-height:43px}
+body.et-student-session #modal .et-ranking .rk-scope button.on{background:linear-gradient(105deg,#075e60,#00776b);color:#fff;box-shadow:0 3px 8px #073d4626}
+body.et-student-session #modal .et-ranking svg{display:inline-block;width:17px;height:17px;flex:none;color:inherit}
+body.et-student-session #modal .etr-heading{margin:17px 0 14px}
+body.et-student-session #modal .etr-heading h3{font-size:1.07rem;letter-spacing:-.02em;color:var(--et-ink);margin:0;line-height:1.38}
+body.et-student-session #modal .etr-heading p,body.et-student-session #modal .etr-tip{color:var(--et-muted);font-size:.81rem;margin:4px 0 0;line-height:1.55}
+body.et-student-session #modal .etr-note{margin:15px 0 0;text-align:center;border:1px solid var(--et-line);background:var(--et-bg);padding:22px 14px;border-radius:16px;color:var(--et-muted);line-height:1.5}
+body.et-student-session #modal .etr-note svg{vertical-align:middle}
+body.et-student-session #modal .etr-board{position:relative;isolation:isolate;overflow:hidden;padding:14px 3% 0;background:radial-gradient(ellipse at 50% 103%,#0f766f,transparent 67%),linear-gradient(111deg,#0b223e,#0d4352);border:1px solid #719ea64a;border-radius:18px;color:white}
+body.et-student-session #modal .etr-board:before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(circle,#e4fcff36 .85px,transparent 1px) center/15px 15px;mask-image:linear-gradient(80deg,black,transparent 37%,transparent 65%,black)}
+body.et-student-session #modal .etr-rule{display:flex;align-items:center;justify-content:center;gap:7px;color:#dcfff7;font-weight:650;font-size:.8rem;line-height:1.4;text-align:center}
+body.et-student-session #modal .etr-rule svg{color:#ffda8e}
+body.et-student-session #modal .etr-podium{display:flex;gap:2%;align-items:flex-end;justify-content:center;margin:16px auto 0;max-width:518px}
+body.et-student-session #modal .et-ranking .etr-place{--medal:#ffdc91;display:flex;flex-direction:column;align-items:center;gap:7px;flex:1;min-width:0;max-width:35%;color:white;line-height:1.35;text-align:center}
+body.et-student-session #modal .et-ranking .etr-place-2{--medal:#ccdef0;order:-1}
+body.et-student-session #modal .et-ranking .etr-place-3{--medal:#fab991}
+body.et-student-session #modal .et-ranking button.etr-place:focus-visible{outline-offset:-1px;outline-color:white;border-radius:8px}
+body.et-student-session #modal button.etr-place:hover .etr-name{text-decoration:underline}
+body.et-student-session #modal .etr-icon{display:grid;place-items:center;width:43px;height:43px;background:#10384c;color:white;box-shadow:0 0 0 3px #ffffff20;border:2px solid var(--medal);border-radius:50%;font-size:.88rem;font-weight:800}
+body.et-student-session #modal .etr-place-1 .etr-icon{width:51px;height:51px;font-size:1.02rem;background:#ffdf96;color:#142f42;border-color:#ffefc5;box-shadow:0 0 0 4px #fff1be26,0 0 26px #ffd58436}
+body.et-student-session #modal .etr-name{display:block;font-size:.84rem;font-weight:700;width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:white}
+body.et-student-session #modal .etr-pod-score{margin-top:-4px;font-weight:750;font-size:.83rem;color:#fff}
+body.et-student-session #modal .etr-pod-score small{color:#e4f7fb;font-size:.76rem}
+body.et-student-session #modal .etr-base{width:100%;height:54px;padding-top:5px;font-weight:850;font-size:1.08rem;color:var(--medal);border-top:3px solid var(--medal);border-radius:10px 10px 0 0;background:linear-gradient(#ffffff22,#ffffff04)}
+body.et-student-session #modal .etr-place-2 .etr-base{height:42px}
+body.et-student-session #modal .etr-place-3 .etr-base{height:34px}
+body.et-student-session #modal .etr-summary{display:flex;gap:8px;flex-wrap:wrap;align-items:center;justify-content:space-between;margin:17px 0 10px;font-size:.93rem}
+body.et-student-session #modal .etr-summary span{display:inline-flex;align-items:center;gap:5px;padding:5px 10px;border-radius:8px;background:var(--et-soft);color:var(--et-accent);font-size:.82rem;font-weight:650}
+body.et-student-session #modal .etr-summary b{font-weight:850;color:inherit}
+body.et-student-session #modal .etr-tip{margin:-4px 0 12px}
+body.et-student-session #modal .etr-list{border:1px solid var(--et-line);border-radius:14px;overflow:hidden}
+body.et-student-session #modal .et-ranking .etr-row{display:flex;align-items:center;width:100%;text-align:left;gap:11px;padding:11px 13px;line-height:1.45;background:var(--et-card)}
+body.et-student-session #modal .et-ranking .etr-row+.etr-row{border-top:1px solid var(--et-line)}
+body.et-student-session #modal .et-ranking .etr-row.etr-me{background:var(--et-soft)}
+body.et-student-session #modal .et-ranking button.etr-row:hover{background:var(--et-bg)}
+body.et-student-session #modal .et-ranking button.etr-row:focus-visible{outline-offset:-3px}
+body.et-student-session #modal .etr-num{min-width:2.1em;font-weight:750;font-size:.82rem;color:var(--et-muted);text-align:center;font-variant-numeric:tabular-nums}
+body.et-student-session #modal .etr-avatar{display:grid;place-items:center;flex:none;width:37px;height:37px;border-radius:50%;font-size:.82rem;font-weight:750;background:linear-gradient(130deg,#103452,#057f77);color:#fff}
+body.et-student-session #modal .etr-person{flex:1;min-width:0;font-weight:750;font-size:.91rem;overflow-wrap:anywhere}
+body.et-student-session #modal .etr-person small{display:block;font-size:.77rem;font-weight:500;color:var(--et-muted);margin-top:1px}
+body.et-student-session #modal .etr-status{display:inline-flex;gap:5px;align-items:center;font-size:.75rem;font-weight:650;background:var(--et-bg);color:var(--et-muted);padding:5px 8px;border-radius:9px}
+body.et-student-session #modal .etr-status svg{width:14px;height:14px}
+body.et-student-session #modal .etr-status.is-checked{color:var(--et-accent);background:var(--et-soft)}
+body.et-student-session #modal .etr-score{font-weight:850;color:var(--et-accent)}
+body.et-student-session #modal .etr-score small{font-size:.8rem;color:var(--et-muted)}
+body.et-student-session #modal .et-ranking button.etr-more{display:block;margin:12px auto 0;padding:10px 16px;min-height:44px;font-weight:700;font-size:.87rem;background:var(--et-soft);color:var(--et-accent);border-radius:12px}
+body.et-student-session #modal .trk-cmp-head{gap:12px;flex-wrap:wrap}
+body.et-student-session #modal .trk-cmp-cell{overflow-wrap:anywhere;min-width:0}
+body.et-student-session #modal .trk-cmp-score{color:var(--et-accent)}
+body.et-student-session #modal .trk-cmp-who,body.et-student-session #modal .trk-sugg-note{color:var(--et-muted);font-size:.85rem;line-height:1.5}
+body.et-student-session #modal .trk-cmp-diff,body.et-student-session #modal .trk-sugg{color:var(--et-accent);background:var(--et-soft);border-color:var(--et-line)}
+body.et-student-session #modal .trk-cmp-diff.behind{background:var(--et-bg);color:var(--et-ink)}
+@media(max-width:530px){
+ body.et-student-session #modal .et-ranking .etr-row{gap:8px;padding:11px 8px}
+ body.et-student-session #modal .etr-avatar{display:none}
+ body.et-student-session #modal .etr-status{font-size:.73rem;padding:4px 6px}
+ body.et-student-session #modal .etr-name{font-size:.75rem}
+ body.et-student-session #modal .etr-person{font-size:.85rem}
+ body.et-student-session #modal .etr-person small{font-size:.74rem}
+ body.et-student-session #modal .etr-heading h3{font-size:.97rem}
+ body.et-student-session #modal .etr-board{border-radius:15px}
+ body.et-student-session #modal .et-ranking .rk-scope button{font-size:.8rem}
+ body.et-student-session #modal .trk-cmp-diff{order:1;width:100%;text-align:center}
+}
+@media(max-width:400px){
+ body.et-student-session #modal .etr-status svg,body.et-student-session #modal .et-ranking .rk-scope button svg{display:none}
+ body.et-student-session #modal .etr-rule,body.et-student-session #modal .etr-summary span{font-size:.76rem}
+}
+
+
+</style>
 </head>
 <body><!-- INSTANT BOOT SPLASH: app/JS load hone tak black screen ki jagah brand splash dikhe (iOS PWA fix) -->
 <div id="boot-splash" style="position:fixed;inset:0;z-index:99999;pointer-events:none;background:linear-gradient(160deg,#16233f,#0d1830 55%,#070c1a);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:'Segoe UI',system-ui,Arial">

@@ -1672,12 +1672,16 @@ async function doLogin(){
 // previous workspace setting when leaving, including an expired session.
 let _etPreviousMode=null;
 function _etEnterTheme(){
+  document.body.classList.add('et-student-session');
   if(_etPreviousMode===null) _etPreviousMode=document.body.classList.contains('dark');
   try{ _etDark=localStorage.getItem('et_login_theme')==='dark'; }catch(e){}
   document.body.classList.toggle('dark',_etDark);
   setThemeIcon();
 }
 function _etLeaveTheme(){
+  document.body.classList.remove('et-student-session');
+  _etReviews.reset();
+  _etModalReturn=null;
   if(_etPreviousMode===null) return;
   document.body.classList.toggle('dark',_etPreviousMode);
   _etPreviousMode=null;
@@ -3894,7 +3898,48 @@ function initials(name){ const p=(name||'U').trim().split(' '); return ((p[0]||'
 
 // Modal helpers
 function _deEnt(s){ if(s==null) return ''; return String(s).replace(/&amp;/g,'&').replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#0?39;/g,"'").replace(/&#x27;/gi,"'"); }
-function showModal(title,bodyHtml,footerHtml){ const _mm=document.querySelector('#modal .modal'); if(_mm)_mm.classList.remove('cx','modal-fs'); const _cs=document.querySelector('.cx-sub'); if(_cs)_cs.remove(); document.getElementById('modal-title').textContent=_deEnt(title); document.getElementById('modal-body').innerHTML=bodyHtml; document.getElementById('modal-footer').innerHTML=footerHtml||''; document.getElementById('modal').classList.add('open'); }
+// Contain keyboard navigation inside read-only student reports. Other shared
+// dialogs (tests, editing, chat) keep their existing close/draft handlers.
+document.addEventListener('keydown',e=>{
+  if(e.defaultPrevented || !['Escape','Tab'].includes(e.key) || !document.body.classList.contains('et-student-session')) return;
+  const modal=document.querySelector('#modal.open > .et-report');
+  if(!modal) return;
+  if(e.key==='Escape'){e.preventDefault();closeModal();return;}
+  const stops=Array.from(modal.querySelectorAll('button:not(:disabled),a[href],[tabindex="0"]')).filter(b=>b.getClientRects().length);
+  const index=stops.indexOf(document.activeElement);
+  if(stops.length && (index<0 || (e.shiftKey?index===0:index===stops.length-1))){
+    e.preventDefault();stops[e.shiftKey?stops.length-1:0].focus();
+  }
+});
+var _etModalReturn=null;
+function showModal(title,bodyHtml,footerHtml){
+  const wrap=document.getElementById('modal'), panel=wrap.querySelector('.modal');
+  const student=document.body.classList.contains('et-student-session');
+  if(student && !wrap.classList.contains('open')) _etModalReturn=document.activeElement;
+  panel.classList.remove('cx','modal-fs','et-report','et-wide');
+  panel.removeAttribute('tabindex');
+  const sub=document.querySelector('.cx-sub');if(sub) sub.remove();
+  document.getElementById('modal-title').textContent=_deEnt(title);
+  const body=document.getElementById('modal-body');
+  body.innerHTML=bodyHtml;
+  document.getElementById('modal-footer').innerHTML=footerHtml||'';
+  wrap.classList.add('open');
+  if(student){
+    const close=panel.querySelector('.modal-close');
+    panel.setAttribute('role','dialog');
+    panel.setAttribute('aria-modal','true');
+    panel.setAttribute('aria-labelledby','modal-title');
+    close?.setAttribute('aria-label','Close dialog');
+    const report=body.querySelector('.et-ranking,.etc-chapters,.ev-full,.trk-cmp-head');
+    if(report){
+      panel.classList.add('et-report');
+      if(!report.matches('.ev-full')) panel.classList.add('et-wide');
+      else panel.classList.remove('et-wide');
+      panel.tabIndex=-1;panel.focus({preventScroll:true});
+    }else panel.classList.remove('et-wide');
+    panel.scrollTop=body.scrollTop=0;
+  }
+}
 function closeModal(){
   if(_etEl('sso-reg-status')){window._ssoToken=''; window._ssoProfile=null;}
   if(ROLE==='admin'){
@@ -3908,6 +3953,10 @@ function closeModal(){
   try{ if(document.getElementById('ex-qs')) _saveQDraft(); }catch(e){}
   try{ if(window._qDraftTimer){ clearInterval(window._qDraftTimer); window._qDraftTimer=null; } }catch(e){}
   document.getElementById('modal').classList.remove('open');
+  if(_etModalReturn){
+    const from=_etModalReturn;_etModalReturn=null;
+    if(from.isConnected && document.body.classList.contains('et-student-session')) from.focus?.({preventScroll:true});
+  }
   if(window._afterModalCb){ var cb=window._afterModalCb; window._afterModalCb=null; setTimeout(cb,240); } }
 
 function stopCountdown(){ if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null;} }
@@ -23519,6 +23568,7 @@ function _selBatchChange(bid,openingHome=false){
 // invalidate karo — kept flag hatao + content blank karo — taaki agli baar navigate karne pe
 // stale jhalak na dikhe, seedha naye batch ka data aaye.
 function _sResetBatchPages(){
+  _etReviews.reset();
   document.getElementById('bw-ov')?.remove();
   window._sTeachMap=null; window._sHomeMats=null; window._sHomeOK=false;
   window._tcPlan=[]; _tcMode='today'; _tcDate=null;
@@ -29026,7 +29076,7 @@ function sPage(page,el){
     if(!_pgSkipLoad('student',page) || (page==='dashboard' && !_sPhone() && !pg.querySelector('#s-quick'))) _sLoadPage(page);
     else if(page==='dashboard'){
       if(_sPhone()) window._sBuildHome?.(document.getElementById('student-app'));
-      else loadStudentLiveBanner();
+      else {loadStudentLiveBanner(); _etReviews.mount(document.getElementById('s-dashboard-content'));}
     }
   }
   return page;
@@ -29774,6 +29824,169 @@ function _etNext(box,p){
   }
   box.innerHTML=`<button class="et-next" onclick="wsGo('${act}')"><span class="et-glyph">${ic(act==='mvc'?'play':act==='tests'?'clipboard':'book')}</span><span><small>Up next</small><b>${esc(p.label||p.title||'Open activity')}</b></span>${_etArrow}</button>`;
 }
+// One student-only feedback rail, shared by both responsive Home layouts.
+// Use only the curated feed. Never substitute a student's private feedback history.
+const _etReviews=(()=>{
+  let root,account,pending,dispose,signature='',num=0;
+  const path='/api/student/testimonials';
+  const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
+  const icon=d=>'<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="'+d+'"/></svg>';
+  const pause=icon('M9 6v12M15 6v12'), play=icon('M7 5l11 7-11 7z');
+  const left=icon('m14.5 6-6 6 6 6'),right=icon('m9.5 6 6 6-6 6');
+  const share='<button class="ev-share" type="button">'+icon('m15 5 4 4M4 20l4-1L21 6l-4-4L4 15z')+'Share feedback</button>';
+  const heading='<header><h3>Student voices</h3>'+share+'</header>';
+  function reset(){
+    ++num;
+    dispose?.();dispose=null;
+    root?.remove();root=null;signature='';pending=null;account=null;
+  }
+  function paint(items,error){
+    const key=error?'failed':JSON.stringify(items);
+    if(signature===key) return;
+    dispose?.();dispose=null;
+    const node=root;
+    node.innerHTML=heading;
+    node.querySelector('.ev-share').onclick=()=>sPage('feedback');
+    node.hidden=false;
+    if(!items.length){
+      node.insertAdjacentHTML('beforeend',error?
+        '<div class="ev-empty" role="status">Reviews couldn’t load.<button type="button">Try again</button></div>':
+        '<div class="ev-empty">What helped you learn this week? Share your experience with us.</div>');
+      const again=node.querySelector('.ev-empty button');
+      if(again) again.onclick=()=>{delete _apiCache['GET '+path];mount(node.parentElement);};
+      signature=key;return;
+    }
+    node.insertAdjacentHTML('beforeend',`<div class="ev-track" aria-label="Featured reviews" role="group"></div>
+      <div class="ev-tools" hidden>
+        <button type="button" class="ev-motion"></button><div class="ev-dots" aria-hidden="true"></div>
+        <span class="ev-page" aria-live="off"></span>
+        <button type="button" aria-label="Previous review">${left}</button>
+        <button type="button" aria-label="Next review">${right}</button>
+      </div>`);
+    const track=node.querySelector('.ev-track'),tools=node.querySelector('.ev-tools');
+    const [motion,prev,next]=tools.querySelectorAll('button');
+    const page=tools.querySelector('.ev-page'),dots=tools.querySelector('.ev-dots');
+    const photo=el=>_loadPhotoInto(el.id,'/api/student/testimonial-photo/'+el.dataset.photo).catch(()=>{});
+    const photos=window.IntersectionObserver?new IntersectionObserver(records=>{
+      for(const r of records) if(r.isIntersecting && r.target.isConnected){
+        photos.unobserve(r.target);photo(r.target);
+      }
+    },{rootMargin:'100px'}):null;
+    items.forEach(({name,review,rating,id,has_photo},i)=>{
+      const card=document.createElement('button');
+      card.className='ev-card';card.type='button';
+      const stars=Array.from({length:5},(_,j)=>'<svg viewBox="0 0 24 24" aria-hidden="true" fill="'+(j<rating?'currentColor':'none')+'" stroke="currentColor" stroke-width="1.7"><path d="M12 2l3 6.25 7 1-5 4.9 1.2 7L12 18l-6.2 3.15L7 14.15 2 9.25l7-1z"/></svg>').join('');
+      card.innerHTML=`<div class="ev-by"><span class="ev-avatar" aria-hidden="true"></span>
+        <div><strong></strong><span class="ev-stars" role="img" aria-label="${rating} out of 5">${rating?stars:''}</span></div>
+        <svg aria-hidden="true" class="ev-quote" viewBox="0 0 36 30" fill="currentColor"><path d="M0 27V17Q0 5 14 2v6q-7 2-7 8h7v11zm20 0V17Q20 5 34 2v6q-7 2-7 8h7v11z"/></svg></div>
+        <span class="ev-body"></span><span class="ev-read" aria-hidden="true">Read review ${right}</span>`;
+      card.querySelector('strong').textContent=name;
+      card.querySelector('.ev-body').textContent=review;
+      const av=card.querySelector('.ev-avatar');
+      av.textContent=name.split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
+      track.append(card);
+      if(has_photo && Number.isSafeInteger(+id) && +id>0){
+        av.id='et-rev-av-'+i;av.dataset.photo=String(+id);
+        if(photos) photos.observe(av);else photo(av);
+      }
+      card.onclick=()=>{
+        setPaused(true);
+        showModal('Student review','<div class="ev-full"><b></b><p></p></div>','<button class="btn btn-primary" onclick="closeModal()">Close</button>');
+        const body=document.querySelector('#modal-body .ev-full');
+        body.querySelector('b').textContent=name+(rating?'  ·  '+rating+'/5':'');
+        body.querySelector('p').textContent=review;
+      };
+    });
+    let paused=reduced.matches, visible=!window.IntersectionObserver, timer=0, frame=0, slots=0;
+    function position(){
+      const step=track.children[1]?track.children[1].offsetLeft-track.firstElementChild.offsetLeft:track.clientWidth;
+      const last=step>0?Math.max(0,Math.round((track.scrollWidth-track.clientWidth)/step)):0;
+      return {step,last,index:Math.min(last,Math.max(0,Math.round(track.scrollLeft/(step||1))))};
+    }
+    function update(){
+      frame=0;
+      const {last,index}=position();
+      tools.hidden=!last;
+      if(!last) return;
+      if(slots!==last+1){
+        slots=last+1;dots.innerHTML=slots<=9?'<i></i>'.repeat(slots):'';
+      }
+      Array.from(dots.children).forEach((dot,i)=>dot.classList.toggle('on',i===index));
+      const end=items.length-last+index;
+      page.textContent=(index+1)+(end>index+1?'–'+end:'')+' / '+items.length;
+    }
+    function move(delta){
+      const {last,index,step}=position();
+      if(last) track.scrollTo({left:step*((index+delta+last+1)%(last+1)),behavior:reduced.matches?'auto':'smooth'});
+    }
+    function schedule(){
+      clearInterval(timer);
+      if(visible&&!paused&&!document.hidden&&items.length>1) timer=setInterval(()=>{
+        if(!node.isConnected){clearInterval(timer);return;}
+        if(document.hidden||_sCurrentPage()!=='dashboard'||document.querySelector('#modal.open')||
+            node.contains(document.activeElement)||node.matches(':hover')) return;
+        move(1);
+      },7000);
+    }
+    function setPaused(value){
+      paused=value;motion.innerHTML=paused?play:pause;
+      motion.setAttribute('aria-label',paused?'Play reviews':'Pause reviews');schedule();
+    }
+    motion.onclick=()=>{setPaused(!paused);if(!paused) motion.blur();};
+    prev.onclick=()=>{setPaused(true);move(-1);};
+    next.onclick=()=>{setPaused(true);move(1);};
+    track.onpointerdown=()=>setPaused(true);
+    track.onkeydown=e=>{
+      if(e.key==='ArrowLeft'||e.key==='ArrowRight'){
+        e.preventDefault();setPaused(true);
+        (e.target.closest('button')?.[e.key==='ArrowLeft'?'previousElementSibling':'nextElementSibling'])?.focus();
+      }
+    };
+    track.onscroll=()=>{if(!frame) frame=requestAnimationFrame(update);};
+    const observer=window.IntersectionObserver?new IntersectionObserver(entries=>{
+      visible=entries[0].isIntersecting;schedule();
+    },{threshold:.3}):null;
+    observer?.observe(track);
+    const size=window.ResizeObserver?new ResizeObserver(update):null;
+    size?.observe(track);
+    const stopMotion=()=>{if(reduced.matches) setPaused(true);};
+    reduced.addEventListener?.('change',stopMotion);
+    document.addEventListener('visibilitychange',schedule);
+    setPaused(paused);update();signature=key;
+    dispose=()=>{
+      observer?.disconnect();size?.disconnect();photos?.disconnect();
+      document.removeEventListener('visibilitychange',schedule);reduced.removeEventListener?.('change',stopMotion);
+      clearInterval(timer);cancelAnimationFrame(frame);
+    };
+  }
+  function mount(host){
+    if(!host || ROLE!=='student' || !TOKEN) return;
+    const identity=[_sessionEpoch,_sBatchEpoch].join('/');
+    if(identity!==account){reset();account=identity;}
+    if(!root){
+      root=document.createElement('section');root.id='s-testisec';
+      root.className='et-reviews';root.hidden=true;
+      root.setAttribute('aria-label','Student testimonials');
+    }
+    if(root.parentElement!==host) host.insertBefore(root,host.querySelector(':scope > .s-pad'));
+    if(pending) return;
+    const cycle=++num;
+    const valid=()=>cycle===num && ROLE==='student' && root?.isConnected && identity===[_sessionEpoch,_sBatchEpoch].join('/');
+    const retry=root.querySelector('.ev-empty button');
+    if(retry) retry.disabled=true;
+    pending=api(path,'GET',null,true).then(data=>{
+      if(!valid()) return;
+      if(!Array.isArray(data?.testimonials)){delete _apiCache['GET '+path];throw new Error('Invalid review response');}
+      const items=data.testimonials.filter(t=>t && ![false,0,'0'].includes(t.testimonial) && ![false,0,'0'].includes(t.show_as_testimonial) && typeof t.review==='string' && t.review.trim())
+        .map(t=>({id:t.id,has_photo:t.has_photo,name:String(t.name||'').trim()||'Student',review:t.review.trim(),rating:Math.min(5,Math.max(0,Math.round(+t.rating)||0))}));
+      paint(items,false);
+    }).catch(()=>{if(valid()) paint([],true);}).finally(()=>{
+      if(cycle===num){pending=null;if(retry) retry.disabled=false;}
+    });
+  }
+  return {mount,reset};
+})();
+
 async function loadSDashboard(){
   _restoreSelBatch();
   document.getElementById('s-batch').textContent=window._sBatch||'Student';
@@ -29789,6 +30002,7 @@ async function loadSDashboard(){
       <div id="s-overview" aria-live="polite">Loading progress…</div></div>
       <div class="et-low"><button onclick="sPage('acalendar')">${ic('calendar')} Academic calendar ${_etArrow}</button><button onclick="openMVC()">${ic('play')} Open classes app ${_etArrow}</button></div>`;
   }
+  _etReviews.mount(el);
   setIf(el.querySelector('#et-greeting'),_etWelcome(false));
   const list=[['qbank','book','Study material','Books & notes','jade'],['materials','folder','Class materials','Latest uploads','blue'],
     ['dpp','edit','DPP practice','Daily questions','amber'],['tests','clipboard','Tests','Attempt or review','purple'],
@@ -31734,8 +31948,131 @@ function examCardHTML(e, isNew){
 }
 
 /* ================= TEST RANKING (podium + list + compare) ================= */
+// Student ranking dialogs use the session GET cache and keep scope controls mounted.
+// A late response must never repaint a different dialog or another scope.
+function _etStudentRanking(kind,id,scope){
+  const test=kind==='exam', title=test?'Test Ranking':'DPP Ranking';
+  const session=_sessionEpoch, batch=_sBatchEpoch;
+  const button=(value,icon,label)=>`<button type="button" data-scope="${value}">${ic(icon)}${label}</button>`;
+  showModal(title,
+    `<section class="et-ranking ${test?'et-test-rank':'et-dpp-rank'}">
+      <div class="rk-scope" role="group" aria-label="Ranking scope">${button('class','users','Your Class')}${button('all','chart','All Students')}</div>
+      <div class="etr-result"></div>
+    </section>`,
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const root=document.querySelector('#modal-body .et-ranking'), panel=root.querySelector('.etr-result');
+  const tabs=root.querySelectorAll('[data-scope]');
+  let seq=0, selected='';
+  const current=()=>root.isConnected && root.closest('#modal.open') && session===_sessionEpoch && batch===_sBatchEpoch && ROLE==='student';
+  tabs.forEach(b=>b.onclick=()=>{ if(b.dataset.scope!==selected) load(b.dataset.scope); });
+
+  async function load(which){
+    if(!current()) return;
+    selected=which;
+    const request=++seq;
+    tabs.forEach(b=>{
+      const on=b.dataset.scope===which;
+      b.classList.toggle('on',on);
+      b.setAttribute('aria-pressed',String(on));
+    });
+    root.parentElement.scrollTop=0;
+    // Avoid briefly collapsing a tall list into a single line during a scope change.
+    panel.style.minHeight=Math.min(panel.offsetHeight,root.parentElement.clientHeight)+'px';
+    panel.setAttribute('aria-busy','true');
+    panel.innerHTML='<div class="etr-note" role="status">Loading rankings…</div>';
+    try{
+      const data=await api('/api/student/'+kind+'/'+encodeURIComponent(id)+'/ranking?scope='+which);
+      if(request!==seq || !current()) return;
+      if(!data || (data.scope && data.scope!==which) || (!data.locked && !Array.isArray(data.rows))) throw new Error('Invalid ranking response');
+      draw(data,which==='all');
+    }catch(e){
+      if(request!==seq || !current()) return;
+      panel.innerHTML='<div class="etr-note" role="alert">Couldn’t load rankings. <button type="button" class="etr-more">Try again</button></div>';
+      panel.querySelector('button').onclick=()=>load(which);
+    }finally{
+      if(request===seq){ panel.style.minHeight=''; panel.removeAttribute('aria-busy'); }
+    }
+  }
+
+  function draw(data,all){
+    const item=(test?data.exam:data.pack)||{};
+    const cls=String(item.class_name||'').trim().replace(/^(class\s*)+/i,'');
+    const detail=[item.subject,cls?'Class '+cls:'',item.chapter,test?'':(item.part || (item.chapter?'Whole chapter':''))].filter(Boolean);
+    const heading=`<div class="etr-heading"><h3>${esc(item.title || (test?'Test':'DPP'))}</h3>${detail.length?'<p>'+esc(detail.join(' · '))+'</p>':''}</div>`;
+    const rows=data.rows||[];
+    if(data.locked || !rows.length){
+      const note=data.locked
+        ? (data.mode==='off'?'Rankings are turned off for this test. You can still see your marks in your result.':'Rankings will appear when your teacher publishes them.')
+        : (test?'No evaluated copies yet. Rankings appear after grading.':'No submissions yet. The first submission will rank first.');
+      if(data.locked) root.querySelector('.rk-scope').hidden=true;
+      panel.innerHTML=heading+`<div class="etr-note" role="status">${ic('clock')} ${note}</div>`;
+      return;
+    }
+    const mine=r=>test&&!all ? data.me_id!=null && r.student_id===data.me_id : !!r.me;
+    const me=rows.find(mine);
+    const name=r=>String(r.name||'').trim()||'Student';
+    const score=r=>esc(r.marks)+'<small> / '+esc(item.total_marks??0)+'</small>';
+    const person=r=>esc(name(r))+(mine(r)?' (you)':'');
+    const avatars=r=>esc(initials(name(r)).toUpperCase());
+    const canOpen=r=>test&&!all && r.student_id!=null;
+    const pod=rows.slice(0,3).map((r,i)=>{
+      const tag=canOpen(r)?'button':'div';
+      return `<${tag} class="etr-place etr-place-${i+1}" ${canOpen(r)?'type="button" data-index="'+i+'"':''}>
+        <span class="etr-icon" aria-hidden="true">${avatars(r)}</span>
+        <span class="etr-name">${person(r)}</span>
+        ${test?'<span class="etr-pod-score">'+score(r)+'</span>':''}
+        <span class="etr-base">#${esc(r.rank)}</span>
+      </${tag}>`;
+    }).join('');
+    const total=rows.length+' '+(test?'result':'submission')+(rows.length===1?'':'s');
+    const advice=test?'Highest marks rank first':'Earliest submission ranks first';
+    panel.innerHTML=heading+
+      `<div class="etr-board">
+        <div class="etr-rule">${ic('trophy')} ${advice}</div>
+        <div class="etr-podium">${pod}</div>
+      </div>
+      <div class="etr-summary"><strong>${total}</strong>${me?'<span>Your rank <b>#'+esc(me.rank)+'</b>'+(test?' · '+score(me):'')+'</span>':''}</div>
+      ${test&&!all&&me?'<div class="etr-tip">Select a classmate to compare your marks.</div>':''}
+      <div class="etr-list"></div>
+      <button type="button" class="etr-more" hidden>Show more</button>`;
+    const list=panel.querySelector('.etr-list'), more=panel.querySelector('.etr-more');
+    function row(r,i){
+      const tag=canOpen(r)?'button':'div';
+      const checked=r.status==='checked';
+      const sub=[all&&r.batch,test?(r.attempted!=null?r.attempted+' questions attempted':''):r.submitted_at].filter(Boolean).join(' · ');
+      return `<${tag} class="etr-row${mine(r)?' etr-me':''}" ${canOpen(r)?'type="button" data-index="'+i+'"':''}>
+        <span class="etr-num">#${esc(r.rank)}</span>
+        <span class="etr-avatar" aria-hidden="true">${avatars(r)}</span>
+        <span class="etr-person">${person(r)}${sub?'<small>'+esc(sub)+'</small>':''}</span>
+        ${test?'<span class="etr-score">'+score(r)+'</span>':
+          '<span class="etr-status'+(checked?' is-checked':'')+'">'+(checked?ic('check')+' Checked':ic('clock')+' Submitted')+'</span>'}
+      </${tag}>`;
+    }
+    // Bound DOM work on big cross-batch leaderboards. Keep server ranks and order.
+    let shown=0;
+    function append(){
+      const next=rows.slice(shown,shown+40);
+      list.insertAdjacentHTML('beforeend',next.map((r,i)=>row(r,shown+i)).join(''));
+      shown+=next.length;
+      more.hidden=shown>=rows.length;
+      if(!more.hidden) more.textContent='Show more ('+(rows.length-shown)+' left)';
+    }
+    more.onclick=append;
+    append();
+    panel.onclick=test&&!all ? e=>{
+      const b=e.target.closest('button[data-index]');
+      if(!b || !current()) return;
+      const r=rows[Number(b.dataset.index)];
+      if(r && canOpen(r)) rankClick(r.student_id,data);
+    }:null;
+  }
+  return load(scope==='all'?'all':'class');
+}
+
+
 async function openExamRanking(examId,role,scope){
   role=role||ROLE||'student';
+  if(role==='student') return _etStudentRanking('exam',examId,scope);
   scope=scope||'class';
   showModal('Test Ranking','<div class="spinner"></div>','');
   try{
@@ -31831,9 +32168,9 @@ async function _rankDeclare(examId,undo,role){
     toast(undo?'Ranking hidden from students':'Ranking declared — students can see it now'); openExamRanking(examId,role); }
   catch(e){ toast((e&&e.message)||'Could not update',true); }
 }
-function rankClick(sid){
-  const d=window._rankData; if(!d) return;
-  const role=window._rankRole;
+function rankClick(sid,studentResult){
+  const d=studentResult||window._rankData; if(!d) return;
+  const role=studentResult?'student':window._rankRole;
   const r=(d.rows||[]).find(x=>x.student_id===sid); if(!r) return;
   const total=d.exam.total_marks||0;
   if(role==='student'&&d.me_id&&(d.rows||[]).some(x=>x.student_id===d.me_id)){
@@ -31847,10 +32184,10 @@ function rankClick(sid){
     const attL=(r.attempted!=null&&me.attempted!=null)?`<div class="sdet-row"><span>Questions attempted</span><b>${r.attempted} vs ${me.attempted} (you)</b></div>`:'';
     showModal(`${esc(r.name)} — Rank #${r.rank}`,
       `<div class="trk-cmp-head"><div class="trk-cmp-cell"><div class="trk-cmp-score">${me.marks}</div><div class="trk-cmp-who">You &middot; Rank #${me.rank}</div></div>
-        <div class="trk-cmp-diff ${ahead?'behind':'ahead'}">${ahead?gap+' marks behind':Math.abs(gap)+' marks ahead'}</div>
+        <div class="trk-cmp-diff ${ahead?'behind':'ahead'}">${gap===0?'Same marks':ahead?gap+' marks behind':Math.abs(gap)+' marks ahead'}</div>
         <div class="trk-cmp-cell"><div class="trk-cmp-score">${r.marks}</div><div class="trk-cmp-who">${esc(r.name)} &middot; Rank #${r.rank}</div></div></div>
       <div class="sdet-grid" style="grid-template-columns:1fr;margin-top:6px">${attL}</div>
-      ${ahead?`<div class="trk-sugg"><b>&#128161; Rank #${r.rank} tak kaise pahunche:</b><div class="trk-sugg-note">Aapko <b>${gap} marks</b> more needed. Review the solutions, note your mistakes, and strengthen those topics in the next test — practising every question closes the gap.</div></div>`
+      ${gap===0?`<div class="trk-sugg">You both scored the same marks.</div>`:ahead?`<div class="trk-sugg"><b>&#128161; Rank #${r.rank} tak kaise pahunche:</b><div class="trk-sugg-note">Aapko <b>${gap} marks</b> more needed. Review the solutions, note your mistakes, and strengthen those topics in the next test — practising every question closes the gap.</div></div>`
             :`<div class="trk-sugg"><b>&#127881; You are ahead!</b><div class="trk-sugg-note">${esc(r.name)} se aap <b>${Math.abs(gap)} marks</b> aage ho. Aise hi consistent raho.</div></div>`}`,
       `<button class="btn btn-ghost" onclick="openExamRanking(${d.exam.id},'student')">&larr; Back</button><button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
   }else{
@@ -31874,6 +32211,7 @@ function _rkScopeCss(){ if(document.getElementById('rk-scope-css')) return; var 
 ].join(''); document.head.appendChild(s); }
 async function openDppRanking(pid,role,scope){
   role=role||ROLE||'student';
+  if(role==='student') return _etStudentRanking('dpp-packs',pid,scope);
   scope=scope||'class';
   showModal('DPP Ranking','<div class="spinner"></div>','');
   try{
@@ -33739,10 +34077,75 @@ function _chStatus(c, cur){
   if(c.started || c.name===cur) return 'ongoing';
   return 'upcoming';
 }
+// Local filters share the timetable snapshot. No fetch, re-render of the
+// dialog, or nested scroll container is needed to switch chapter states.
+function _etChapterOpen(cid,d,mode){
+  const labels={all:'All',done:'Completed',ongoing:'Ongoing',upcoming:'Upcoming'};
+  const empty={done:'No chapters completed yet.',ongoing:'No chapters are in progress right now.',upcoming:'No upcoming chapters in this timetable.'};
+  const groups={all:[],done:[],ongoing:[],upcoming:[]};
+  const dateLabel=value=>fmtNice(/^\d{4}-\d\d-\d\d$/.test(value)?value+'T00:00:00':value);
+  const glyph={
+    done:'<path d="M5 12.4 9.5 17 19 7"/>',
+    ongoing:'<path d="M8 5v14l11-7z"/>',
+    upcoming:'<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'
+  };
+  for(const c of d.list){
+    const status=_chStatus(c,d.cur), key=status==='completed'?'done':status;
+    const total=Math.max(0,Number(c.total)||0), finished=Math.min(total,Math.max(0,Number(c.dnc)||0));
+    const meta=[total+' lecture'+(total===1?'':'s')];
+    if(key==='done' && c.compDate) meta.push('Completed '+dateLabel(c.compDate));
+    if(key==='upcoming' && c.firstDate) meta.push('Starts '+dateLabel(c.firstDate));
+    if(key==='ongoing' && c.next){
+      if(total>1 && c.next.pos) meta[0]='Part '+c.next.pos+' of '+total;
+      if(c.next.date) meta.push('Next '+dateLabel(c.next.date)+(c.next.time?', '+c.next.time:''));
+    }
+    if(d.multi && c.subject) meta.push(c.subject);
+    const pct=total?Math.round(finished*100/total):0;
+    const progress=key==='ongoing'&&total?`<div class="etc-track" role="progressbar" aria-label="Lectures completed" aria-valuemin="0" aria-valuemax="${total}" aria-valuenow="${finished}"><span style="width:${pct}%"></span></div>`:'';
+    const row=`<li class="etc-row" data-state="${key}">
+      <span class="etc-icon" aria-hidden="true"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">${glyph[key]}</svg></span>
+      <div class="etc-name">${esc(c.name||'Chapter')}</div>
+      <span class="etc-status">${labels[key]}</span>
+      <div class="etc-meta">${esc(meta.join(' · '))}${progress}</div>
+    </li>`;
+    groups.all.push(row);
+    groups[key].push(row);
+  }
+  const total=groups.all.length, done=groups.done.length, pct=Math.round(100*done/total);
+  const filters=Object.keys(groups).map(key=>`<button type="button" data-mode="${key}" aria-controls="chl-list">${labels[key]} <span>${groups[key].length}</span></button>`).join('');
+  showModal('Chapter progress',`<div class="etc-chapters">
+    <div class="etc-overview">
+      <div><div class="etc-subject">${esc(d.label||'All subjects')}</div><div class="etc-count">${done} of ${total} ${total===1?'chapter':'chapters'} completed</div></div>
+      <div class="etc-ring" aria-hidden="true">
+        <svg viewBox="0 0 64 64" fill="none" stroke-width="5"><circle cx="32" cy="32" r="28" stroke="rgba(255,255,255,.2)"/>${pct?`<circle cx="32" cy="32" r="28" stroke="#7ef6d4" stroke-linecap="round" pathLength="100" stroke-dasharray="${pct} 100" transform="rotate(-90 32 32)"/>`:''}</svg>${pct}%
+      </div>
+    </div>
+    <div id="chl-tabs" role="group" aria-label="Filter chapters">${filters}</div>
+    <ul id="chl-list" aria-label="Chapters"></ul>
+    <div class="etc-empty" role="status" hidden></div>
+  </div>`,'<button type="button" class="btn btn-primary" onclick="closeModal()">Close</button>');
+  const body=document.getElementById('modal-body'), host=body.querySelector('.etc-chapters');
+  const buttons=host.querySelectorAll('#chl-tabs button'), list=host.querySelector('#chl-list'), notice=host.querySelector('.etc-empty');
+  host.__cid=cid;
+  host.__filter=key=>{
+    if(key==='completed') key='done';
+    if(!Object.prototype.hasOwnProperty.call(groups,key)) key='all';
+    window._ttChapMode={cid,mode:key};
+    buttons.forEach(btn=>btn.setAttribute('aria-pressed',String(btn.dataset.mode===key)));
+    list.innerHTML=groups[key].join('');
+    notice.hidden=!!groups[key].length;
+    notice.textContent=notice.hidden?'':empty[key];
+    body.scrollTop=0;
+  };
+  buttons.forEach(btn=>btn.addEventListener('click',()=>host.__filter(btn.dataset.mode)));
+  host.__filter(mode);
+}
+
 function ttChapters(cid, mode){
   // Chapter Progress window — premium timeline with filter tabs (all portals).
   const d=(window._ttChap||{})[cid];
   if(!d||!d.list.length){ toast('No chapters found.',true); return; }
+  if(ROLE==='student') return _etChapterOpen(cid,d,mode);
   window._ttChapMode={cid:cid, mode:mode||'all'};
   showModal('Chapter Progress - '+d.label,
     `<div class="chl2-tabs" id="chl-tabs"></div><div class="chl2" id="chl-list"></div>`,
@@ -33750,6 +34153,11 @@ function ttChapters(cid, mode){
   ttChapTab(cid, mode||'all');
 }
 function ttChapTab(cid, mode){
+  if(ROLE==='student'){
+    const host=document.querySelector('#modal.open .etc-chapters');
+    if(host && host.__cid===cid) host.__filter(mode);
+    return;
+  }
   const d=(window._ttChap||{})[cid]; if(!d) return;
   window._ttChapMode={cid:cid, mode:mode};
   const withSt=d.list.map(c=>Object.assign({st:_chStatus(c,d.cur)},c));
@@ -33950,18 +34358,23 @@ function renderStudentTimetable(entries, containerId, opts={}){
     const dn=total>0&&dnc===total;
     const dts=it.parts.map(p=>p.date).filter(Boolean).sort();
     const nxt=it.parts.find(p=>p.date&&p.date>=_tdK&&!_partDone(p))||it.parts.find(p=>!_partDone(p));
+    // Merged chapter names differ from the live tile; all parts on today’s
+    // schedule share the same ongoing day, even if another class appears first.
+    const _chapterStarted=dnc>0 || !!(_studentPlan && dts.includes(_tdK));
     (_expandMergedChapter(it.chapter)||[it.chapter]).forEach(_cnm=>{   // merged -> individual count
     const num=(String(_cnm).match(/(?:chapter|lesson|ch|l)\s*[-.:\s]*(\d+)/i)||[])[1]||'';
-    _chapAll.push({subject:s,name:_cnm,done:!!dn,started:dnc>0,total:total,dnc:dnc,
+    _chapAll.push({subject:s,name:_cnm,done:!!dn,started:_chapterStarted,total:total,dnc:dnc,
       compDate:(dn&&dts.length)?dts[dts.length-1]:null,firstDate:dts[0]||null,
       next:nxt?{date:nxt.date||null,time:nxt.time||null,pos:it.parts.indexOf(nxt)+1}:null,num:num});
     });
   }); });
   const _chapScope=active&&!_studentPlan?_chapAll.filter(c=>c.subject===active):_chapAll;
   window._ttChap=window._ttChap||{};
-  window._ttChap[containerId]={list:_chapScope,label:active||'All Subjects',multi:!active,cur:(_curLive?_curLive.name:null)};
+  // A future 'Up next' chapter is still upcoming until it starts.
+  const _chapterCurrent=_curLive && (!_studentPlan || _curLive.mode!=='next')?_curLive.name:null;
+  window._ttChap[containerId]={list:_chapScope,label:active||'All Subjects',multi:!active,cur:_chapterCurrent};
   const _chT=_chapScope.length, _chD=_chapScope.filter(c=>c.done).length;
-  const _chOn=_chapScope.filter(c=>!c.done&&(c.started||c.name===(_curLive?_curLive.name:null))).length;
+  const _chOn=_chapScope.filter(c=>_chStatus(c,_chapterCurrent)==='ongoing').length;
   const _chUp=Math.max(0,_chT-_chD-_chOn);
   const chapChips=_chT?`<div class="ov-chapstats"><span class="ov-chip" onclick="ttChapters('${containerId}','all')" title="View all chapters">Total Chapters: <b>${_chT}</b></span><span class="ov-chip done" onclick="ttChapters('${containerId}','done')" title="View completed chapters">Completed: <b>${_chD}</b></span></div>`:'';
   let overall='';
@@ -34023,13 +34436,13 @@ function renderStudentTimetable(entries, containerId, opts={}){
             ${liveChip}
           </div>
         </div>
-        <div class="ov2-ring"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${_R}" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="6"/><circle cx="32" cy="32" r="${_R}" fill="none" stroke="url(#ovg-${containerId})" stroke-width="6" stroke-linecap="round" stroke-dasharray="${_dash} ${_C.toFixed(1)}" transform="rotate(-90 32 32)"/><defs><linearGradient id="ovg-${containerId}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c9a227"/><stop offset="1" stop-color="hsl(45 95% 58%)"/></linearGradient></defs></svg><div class="ov2-ringtxt"><div class="n">${subPct}%</div><div class="l">COMPLETE</div></div></div>
+        <div class="ov2-ring"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${_R}" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="6"/><circle cx="32" cy="32" r="${_R}" fill="none" stroke="url(#ovg-${containerId})" stroke-width="6" stroke-linecap="round" stroke-dasharray="${_dash} ${_C.toFixed(1)}" transform="rotate(-90 32 32)"/><defs><linearGradient id="ovg-${containerId}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c9a227"/><stop offset="1" stop-color="hsl(45 95% 58%)"/></linearGradient></defs></svg><div class="ov2-ringtxt"><div class="n">${subPct}%</div><div class="l">${_studentPlan?'LECTURES':'COMPLETE'}</div></div></div>
       </div>
       <div class="ov2-tiles">
         <div class="ov2-tile" onclick="ttChapters('${containerId}','all')" title="View all chapters"><div class="n">${_chD}<span>/${_chT}</span></div><div class="l">Chapters done</div></div>
         <div class="ov2-tile static"><div class="n">${subD}<span>/${subT}</span></div><div class="l">Lectures</div></div>
         <div class="ov2-tile" onclick="ttChapters('${containerId}','ongoing')" title="View ongoing chapter"><div class="n">${_chOn}</div><div class="l">Ongoing</div></div>
-        <div class="ov2-tile" onclick="ttChapters('${containerId}','upcoming')" title="View remaining chapters"><div class="n">${_chUp}</div><div class="l">Remaining</div></div>
+        <div class="ov2-tile" onclick="ttChapters('${containerId}','upcoming')" title="View ${_studentPlan?'upcoming':'remaining'} chapters"><div class="n">${_chUp}</div><div class="l">${_studentPlan?'Upcoming':'Remaining'}</div></div>
       </div>
       <div class="ov-bar ov2-bar"><div class="ov-fill" style="width:${subPct}%"></div></div>
       <div class="ov2-foot"><span class="nw">${_nowTxt}</span>${_nextTest?`<span class="nt">Next test: ${esc(fmtNice(_nextTest))}</span>`:''}</div>
@@ -59980,23 +60393,6 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   '#student-app .s-newcal svg{width:15px;height:15px;stroke:var(--primary,#b8941f);fill:none;stroke-width:2}'+
   '#student-app .s-newcal:active{transform:scale(.96)}'+
   '#student-app .s-new-empty{padding:16px 14px;text-align:center;color:var(--text-muted);font-size:12.5px;background:var(--card);border:1px dashed var(--border);border-radius:14px;line-height:1.5}'+
-  /* ---- Testimonials carousel (premium, auto-scroll) ---- */
-  '#student-app .s-testi-badge{font-size:10px;font-weight:800;color:#8a6d10;background:linear-gradient(135deg,rgba(231,191,85,.3),rgba(184,148,31,.14));border:1px solid rgba(184,148,31,.3);border-radius:999px;padding:4px 10px;letter-spacing:.03em}'+
-  '#student-app .s-testi{display:flex;gap:13px;overflow-x:auto;scroll-snap-type:x proximity;-webkit-overflow-scrolling:touch;scrollbar-width:none;padding:2px 2px 4px;overscroll-behavior-x:contain}'+
-  '#student-app .s-testi::-webkit-scrollbar{display:none}'+
-  '#student-app .s-tcard{position:relative;scroll-snap-align:start;flex:0 0 auto;width:min(86vw,330px);box-sizing:border-box;background:var(--card);border:1px solid var(--border);border-radius:20px;padding:30px 17px 16px;box-shadow:0 12px 30px -16px rgba(20,33,61,.4);overflow:hidden}'+
-  '#student-app .s-tcard::before{content:"";position:absolute;left:0;top:0;right:0;height:4px;background:linear-gradient(90deg,#b8941f,#e7bf55,#b8941f)}'+
-  '#student-app .s-tc-q{position:absolute;top:6px;right:16px;font-size:52px;line-height:1;font-weight:900;color:rgba(184,148,31,.18);font-family:Georgia,serif}'+
-  '#student-app .s-tc-stars{font-size:14px;letter-spacing:1px}#student-app .s-tc-stars .on{color:#e7bf55}#student-app .s-tc-stars .off{color:var(--border)}'+
-  '#student-app .s-tc-text{margin-top:9px;font-size:13.5px;line-height:1.5;color:var(--text);font-weight:600;display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden;min-height:60px}'+
-  '#student-app .s-tc-who{display:flex;align-items:center;gap:11px;margin-top:13px;padding-top:12px;border-top:1px solid var(--border)}'+
-  '#student-app .s-tc-av{width:38px;height:38px;border-radius:50%;flex:0 0 auto;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:13px;color:#2a2200;background:linear-gradient(135deg,#e7bf55,#b8941f)}'+
-  '#student-app .s-tc-nm{font-size:13.5px;font-weight:800;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}'+
-  '#student-app .s-tc-vf{display:inline-flex;align-items:center;gap:4px;font-size:10.5px;font-weight:700;color:#1c8f63;margin-top:2px}'+
-  '#student-app .s-tc-vf svg{width:12px;height:12px;stroke:#1c8f63;fill:none;stroke-width:2}'+
-  '#student-app .s-testidots{display:flex;justify-content:center;gap:6px;margin-top:11px}'+
-  '#student-app .s-testidots i{width:6px;height:6px;border-radius:50%;background:var(--border);transition:.2s}'+
-  '#student-app .s-testidots i.on{width:18px;border-radius:3px;background:linear-gradient(90deg,#b8941f,#e7bf55)}'+
   '#student-app .s-ni{background:var(--card);border:1px solid var(--border);border-radius:16px;padding:12px;display:flex;gap:12px;align-items:center;box-shadow:0 5px 14px rgba(0,0,0,.05)}'+
   '#student-app .s-niacts{display:flex;gap:7px;flex:0 0 auto}'+
   '#student-app .s-nib{width:40px;height:40px;border-radius:12px;border:none;display:flex;align-items:center;justify-content:center;cursor:pointer;font-family:inherit}'+
@@ -60359,7 +60755,8 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     setThemeIcon();
     }   // end build-once shell
 
-    setIf(el.querySelector('#et-mobile-greeting'),_etWelcome(true));
+    _etReviews.mount(el);
+  setIf(el.querySelector('#et-mobile-greeting'),_etWelcome(true));
     // Tiles + badges HAR baar refresh (build-once nahi) — isse late-inject hone wale nav items
     // (Academic Calendar, DPP Submit, Classes Material) aur unke badge counts turant aa jaate hain.
     updateMatDppBadges();
@@ -60438,9 +60835,10 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     setIf(host,html);
     host.querySelectorAll('.s-tile').forEach(_etActivate);
     // more-bar subtitle (non-main items)
+    _etActivate(el.querySelector('.s-morebar'));
     var sub=el.querySelector('#s-moresub');
     if(sub){ var extra=readNav(app).filter(function(it){ return MAIN.indexOf(it.id)<0 && it.id!=='dashboard'; }).map(function(it){ return it.label; });
-      var t=extra.slice(0,4).join(' · ')+(extra.length>4?' & more':''); if(t && sub.textContent!==t) sub.textContent=t; }
+      var t=extra.length?('Explore '+extra.length+' more sections'):'All sections'; if(t && sub.textContent!==t) sub.textContent=t; }
   }
 
   /* notification bell badge (count + blink) — source: app ka topbar bell badge (#s-notif-badge),
@@ -60806,56 +61204,6 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   }
   window._sPrefetchSections=_sPrefetchSections;   // portal (desktop) dashboard bhi isi se warm karta hai
 
-  /* ===================== Testimonials (premium auto-scroll carousel) ===================== */
-  function _sTestiInitials(nm){ nm=String(nm||'S').replace(/^(mr|mrs|ms|dr)\.?\s*/i,'').trim(); var p=nm.split(/\s+/); return ((p[0]||'')[0]||'S').toUpperCase()+((p[1]||'')[0]||'').toUpperCase(); }
-  function _sRenderTesti(list){
-    var sec=document.getElementById('s-testisec'), box=document.getElementById('s-testi'); if(!sec||!box) return;
-    list=(list||[]).filter(function(t){ return t && String(t.review||'').trim(); });
-    if(!list.length){ sec.style.display='none'; if(window._sTestiTimer){ clearInterval(window._sTestiTimer); window._sTestiTimer=null; } return; }
-    window._sTestiList=list;
-    box.innerHTML=list.map(function(t){
-      var rt=Math.max(0,Math.min(5,parseInt(t.rating,10)||0));
-      var stars='<span class="on">'+'★'.repeat(rt)+'</span><span class="off">'+'★'.repeat(5-rt)+'</span>';
-      var avId='tcav_'+t.id;
-      return '<div class="s-tcard"><div class="s-tc-q">“</div><div class="s-tc-stars">'+stars+'</div>'
-        +'<div class="s-tc-text">'+esc(String(t.review||'').trim())+'</div>'
-        +'<div class="s-tc-who"><div class="s-tc-av" id="'+avId+'">'+esc(_sTestiInitials(t.name))+'</div><div class="s-tc-meta"><div class="s-tc-nm">'+esc(t.name||'Student')+'</div><div class="s-tc-vf"><svg viewBox="0 0 24 24"><path d="M9 12l2 2 4-4"/><circle cx="12" cy="12" r="9"/></svg>Verified Student</div></div></div></div>';
-    }).join('');
-    sec.style.display='';
-    // Student ne photo lagayi ho to avatar me wahi dikhao (auth-fetch, initials fallback)
-    try{ if(typeof window._loadPhotoInto==='function'){ list.forEach(function(t){ if(t.has_photo) window._loadPhotoInto('tcav_'+t.id, '/api/student/testimonial-photo/'+t.id); }); } }catch(e){}
-    _sTestiDots();
-    _sTestiAuto();
-  }
-  window._sTestiDots=function(){ var box=document.getElementById('s-testi'), d=document.getElementById('s-testidots'); if(!box||!d) return;
-    var cards=box.querySelectorAll('.s-tcard'); var n=cards.length; if(n<=1){ d.innerHTML=''; return; }
-    var max=box.scrollWidth-box.clientWidth; var r=max>0?box.scrollLeft/max:0; var idx=Math.round(r*(n-1));
-    var h=''; for(var i=0;i<n;i++) h+='<i class="'+(i===idx?'on':'')+'"></i>'; d.innerHTML=h;
-  };
-  function _sTestiAuto(){
-    if(window._sTestiTimer){ clearInterval(window._sTestiTimer); window._sTestiTimer=null; }
-    var box=document.getElementById('s-testi'); if(!box) return;
-    // user TAP/touch/scroll/drag kare -> auto-scroll turant ruk jaaye (8s), manual scroll free rahe
-    if(!box._pauseHooked){ box._pauseHooked=true;
-      var pause=function(){ window._sTestiPauseUntil=Date.now()+8000; };
-      ['touchstart','pointerdown','mousedown','wheel','scroll'].forEach(function(ev){ box.addEventListener(ev, pause, {passive:true}); });
-    }
-    window._sTestiTimer=setInterval(function(){
-      var b=document.getElementById('s-testi'); var app=document.getElementById('student-app');
-      if(!b || !app || !_sPhone() || !app.classList.contains('s-on-home')) return;   // sirf home pe
-      if(document.hidden) return;
-      if(window._sTestiPauseUntil && Date.now()<window._sTestiPauseUntil) return;  // tap/scroll ke baad pause
-      var cards=b.querySelectorAll('.s-tcard'); if(cards.length<=1) return;
-      var max=b.scrollWidth-b.clientWidth;
-      if(b.scrollLeft >= max-6){ b.scrollTo({left:0, behavior:'smooth'}); }
-      else{
-        var cur=b.scrollLeft, next=cur+10;
-        for(var i=0;i<cards.length;i++){ if(cards[i].offsetLeft>cur+6){ next=cards[i].offsetLeft-14; break; } }
-        b.scrollTo({left:next, behavior:'smooth'});
-      }
-    }, 4200);
-  }
-
   /* ===================== "New for you" — aaj default + kisi bhi din calendar se ===================== */
   function _sTodayKey(){ return safe(function(){ return (typeof window.istDateKey==='function')?window.istDateKey():new Date().toLocaleDateString('en-CA'); })||new Date().toLocaleDateString('en-CA'); }
   function _sNewDateLabel(dk){ if(dk===_sTodayKey()) return 'Today';
@@ -60874,7 +61222,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var lbl=document.getElementById('s-new-datelbl'); if(lbl) lbl.textContent=_sNewDateLabel(dk);
     var list=all.filter(function(it){ return it.dateKey===dk; });
     if(!list.length){
-      nn.innerHTML='<div class="s-new-empty">'+(dk===_sTodayKey()?'Aaj abhi tak koi naya material nahi. Upar calendar se doosre din dekho.':'Is din koi naya material nahi tha.')+'</div>';
+      nn.innerHTML='<div class="s-new-empty">'+(dk===_sTodayKey()?'No new material today. Pick a date to see earlier uploads.':'No uploads for this date. Try another day.')+'</div>';
       return;
     }
     nn.innerHTML=list.slice(0,20).map(_sNewItemHTML).join('');
