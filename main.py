@@ -13,6 +13,15 @@ import auth_routes
 import teacher_routes
 import admin_routes
 import student_routes
+# Register the additive faculty tables before create_all. A partial file upload
+# must leave login and the existing teacher directory available.
+try:
+    import faculty_routes
+except ModuleNotFoundError as exc:
+    if exc.name != "faculty_routes":
+        raise
+    faculty_routes = None
+    print("Faculty messaging disabled: faculty_routes.py is missing.")
 import ext_materials
 import syllabus_routes
 import video_tasks
@@ -41,9 +50,12 @@ load_dotenv()
 # live nahi ho paata. Tables pehle se bani hain, isliye fail hone par bhi app start
 # hone do; DB free hote hi normal chalega.
 import time as _boot_time
+_faculty_ready = False
 for _boot_try in range(3):
     try:
         Base.metadata.create_all(bind=engine)
+        _faculty_ready = bool(faculty_routes and hasattr(student_routes, "faculty_api")
+                              and hasattr(admin_routes, "faculty_api"))
         break
     except Exception as _boot_err:
         try:
@@ -1152,6 +1164,9 @@ app.include_router(auth_routes.router)
 app.include_router(teacher_routes.router)
 app.include_router(admin_routes.router)
 app.include_router(student_routes.router)
+if _faculty_ready:
+    admin_routes.faculty_api = student_routes.faculty_api = faculty_routes
+    app.include_router(faculty_routes.router)
 app.include_router(ext_materials.router)
 app.include_router(syllabus_routes.router)
 app.include_router(video_tasks.router)

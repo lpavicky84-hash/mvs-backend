@@ -3042,6 +3042,1221 @@ body.dark .cal-d.on{color:#34d399}
  #login-student-phone #et-help{margin:6px 0}.et-bottom{padding-top:4px}
 }
 </style>
+<style id="et-student-ui">
+/* Student theme. All tokens stay within the authenticated workspace. */
+#student-app{
+ --et-ink:#0d2941;--et-card:#fff;--et-muted:#52677a;--et-line:#dbe7eb;--et-accent:#00776b;--et-soft:#e0f5ef;--et-bg:#f3f8f9;
+ --text:var(--et-ink);--text-muted:var(--et-muted);--border:var(--et-line);--card:var(--et-card);--bg-card:var(--et-card);--bg:var(--et-bg);--panel:var(--et-card);--primary:var(--et-accent);--primary-dark:#00665b;--primary-50:var(--et-soft);--secondary:var(--et-accent);--accent:var(--et-accent);
+ --sidebar:#0b263b;--sidebar-text:#d2e1eb;--glass-bg:var(--et-card);--glass-brd:var(--et-line);--shadow:0 3px 12px #0d294107;--shadow-lg:0 10px 30px -16px #0a29462a;
+ background:var(--et-bg);color:var(--et-ink);line-height:1.5;--rail:232px;min-width:0;max-width:100%
+}
+.dark #student-app{--et-ink:#e9f4fe;--et-card:#122b3c;--et-muted:#b0c7d7;--et-line:#2c4657;--et-accent:#75e1c8;--et-soft:#173f40;--et-bg:#081b2a;--primary-dark:#6fe8cc;--sidebar:#0a2234;color-scheme:dark}
+#student-app button{font-family:inherit;cursor:pointer}
+#student-app button:disabled{cursor:default}
+#student-app :focus-visible{outline:3px solid #2fafd0;outline-offset:3px}
+#student-app :is(.page.active,.badge,.bell-wrap,.bell-wrap svg,.notif-badge,.s-tile,.tbg,.s-hbadge,.nav-sec-badge,.blink,.s-hic svg){animation:none!important}
+#student-app .s-unavailable{display:none!important}
+#student-app .page{padding:26px clamp(20px,2.55vw,44px) 38px;max-width:1510px;width:100%;margin:0 auto;overflow-wrap:anywhere}
+#student-app .main{min-width:0;background:var(--et-bg)}
+#student-app .topbar{background:var(--et-card)!important;box-shadow:none!important;backdrop-filter:none;border-bottom:1px solid var(--et-line)}
+#student-app #s-title{color:var(--et-ink);font-size:1.23rem;letter-spacing:-.04em;font-weight:800}
+#student-app .topbar-actions{gap:9px}
+#student-app :is(.btn-ghost,.icon-btn){background:var(--et-card);color:var(--et-ink);box-shadow:none;border:1px solid var(--et-line)}
+#student-app .btn-primary{background:#00796b;color:white;box-shadow:0 3px 10px #00413517;border-color:transparent}
+#student-app .btn-primary:hover{background:#006b5e}
+#student-app .card{border:1px solid var(--et-line);background:var(--et-card);box-shadow:var(--shadow);border-radius:18px}
+#student-app :is(.card-header h3,.card h2,.card h3){color:var(--et-ink)}
+#student-app .sidebar{background:linear-gradient(169deg,#0a2037 0%,#0b2b40 75%,#0a3946 100%)!important;border:0;color:#fff;box-shadow:none}
+#student-app .sidebar-logo{background:none;border-color:#ffffff1a;min-height:80px;padding:16px;gap:10px}
+#student-app .sidebar-logo .logo-icon{width:39px;height:39px;flex:none;border-radius:50%!important;background:#071c34!important}
+#student-app .sidebar-logo span{font-weight:800;font-size:1.065rem;letter-spacing:-.045em;color:#fff}
+#student-app .sidebar-logo span b{color:#ffda88;font-weight:800}
+#student-app .sidebar-logo small{color:#acccda;opacity:1;font-size:.69rem;margin-top:1px}
+#student-app .sidebar-logo button{color:#b0cad6!important;background:none!important;border:0!important;box-shadow:none}
+#student-app .sidebar-nav{padding:6px 0 16px}
+#student-app .sidebar-nav .nav-section{padding:13px 10px 6px!important;margin:0 14px 4px!important;color:#91b5c5!important;font-weight:700!important;font-size:10.4px!important;letter-spacing:.13em;text-transform:uppercase;opacity:1;cursor:pointer}
+#student-app .nav-sec-ic{display:none}
+#student-app .nav-sec-chev{opacity:.98;color:#a7c1cf}
+#student-app .sidebar-nav .nav-item{color:#dce9f3;background:none;margin:1px 12px!important;padding:9px 12px;font-size:13px;font-weight:550;line-height:1.45;min-height:39px;gap:12px;box-shadow:none;border-radius:10px;letter-spacing:0;transition:background .15s}
+#student-app .sidebar-nav .nav-item:hover{background:#ffffff12;color:white}
+#student-app .sidebar-nav .nav-item.active{background:#11645f!important;color:#fff!important;box-shadow:inset 3px 0 #62dfc0;font-weight:700}
+#student-app .sidebar-nav .nav-item.active svg{color:#99f5e0}
+#student-app .nav-item svg{width:18px;height:18px;stroke-width:1.85}
+#student-app .sidebar-bottom{background:#081f3052;border-color:#ffffff20;padding:15px 19px}
+#student-app .sidebar-bottom .sb-actions:has(>button:only-child){margin:0}
+#student-app .sidebar-bottom #s-name{color:#fff;font-size:13px}
+#student-app .sidebar-bottom #s-batch{color:#b3d0dc;opacity:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:150px}
+#student-app :is(#s-avatar,#s-topavatar,#s-hav){background-color:#cfefe8!important;color:#046058!important;background-size:cover;background-position:center;border:0;font-weight:800;box-shadow:none}
+#student-app .sidebar-nav .badge,#student-app .nav-sec-badge{box-shadow:none!important;background:#ffe4a3;color:#69430b!important;font-size:10px;font-weight:800}
+#student-app .et-launch{display:none}
+@media(min-width:901px){
+ #student-app:not(.nav-collapsed) .sidebar{width:var(--rail)!important}
+ #student-app:not(.nav-collapsed) .main{margin-left:var(--rail)!important;width:calc(100% - var(--rail))!important}
+ #student-app .topbar{min-height:72px;padding:12px clamp(20px,2.55vw,44px)}
+ #student-app .icon-btn{width:38px;height:38px;border-radius:11px}
+ #student-app .topbar-avatar{order:4;width:38px;height:38px}
+ #student-app #s-header-logout{order:5;padding:9px 12px;border-radius:10px;font-size:12px;min-height:38px}
+ #student-app .et-launch{display:flex;align-items:center;gap:9px;color:var(--et-muted);font-size:12px;font-weight:500;border:1px solid var(--et-line);background:var(--et-bg);border-radius:12px;padding:8px 10px;min-height:39px;width:clamp(176px,18vw,285px);margin-right:5px}
+ #student-app .et-launch kbd{margin-left:auto;border-radius:5px;border:1px solid var(--et-line);background:var(--et-card);padding:2px 6px}
+ #student-app .et-launch svg{width:16px;height:16px}
+}
+@media(max-width:1179px){#student-app{--rail:209px}#student-app .sidebar-nav .nav-item{font-size:12px;gap:9px}#student-app .sidebar-logo{padding:14px 11px}#student-app .sidebar-logo span{font-size:15px}#student-app .et-launch{display:none}}
+#student-app .et-welcome{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;min-height:clamp(198px,15.8vw,245px);color:#fff;background:radial-gradient(ellipse at 79% 115%,#19a79288,transparent 51%),linear-gradient(110deg,#09213a 3%,#093849 58%,#06675f);border-radius:23px;box-shadow:0 13px 30px -22px #092a41aa}
+#student-app .et-welcome:before,#student-app .et-welcome:after{content:"";position:absolute;inset:0;z-index:-1;pointer-events:none}
+#student-app .et-welcome:before{background:radial-gradient(circle at center,#a2f8df40 1px,transparent 1.5px) 0 0/19px 19px;mask-image:linear-gradient(100deg,transparent 15%,black)}
+#student-app .et-welcome:after{background:repeating-radial-gradient(circle at 104% -5%,transparent 0 61px,#d8fff81a 62px,transparent 63px 66px);mask-image:linear-gradient(100deg,transparent 37%,black)}
+#student-app .et-hello{padding:24px clamp(23px,2.75vw,42px);width:66%;z-index:1}
+#student-app .et-day{display:flex;align-items:center;gap:9px;font-weight:700;font-size:13px;color:#98ebd9;letter-spacing:.015em}
+#student-app .et-day svg{width:17px;height:17px}
+#student-app .et-welcome h1{color:white;font-weight:800;letter-spacing:-.05em;line-height:1.2;font-size:clamp(28px,2.75vw,50px);margin:10px 0 23px;overflow-wrap:anywhere}
+#student-app .et-welcome h1 em{color:#ffdd93;font-style:normal}
+#student-app .et-mountains{position:absolute;inset:0 4% 0 auto;display:grid;place-items:center;width:36%;pointer-events:none}
+#student-app .et-mountains svg{position:absolute;width:100%;height:98%;max-height:325px;overflow:visible}
+#student-app .et-batch{max-width:100%;position:relative;display:inline-flex;align-items:center;gap:10px;background:#ffffff10;color:#fff;border:1px solid #b6e2eb54;padding:9px 14px;border-radius:12px;font-size:13px;font-weight:650;cursor:pointer;min-height:41px}
+#student-app .et-batch:focus-within{outline:3px solid #67daca}
+#student-app .et-batch select{position:absolute;inset:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#student-app .et-batch span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#student-app .et-batch svg{height:17px;width:17px;flex:none;color:#a2ebd8}
+#student-app .et-batch svg:last-of-type{color:white}
+#student-app .et-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:14px}
+#student-app .et-heading h3,#student-app #s-today-wrap h3{color:var(--et-ink);font-size:18px;font-weight:800;letter-spacing:-.035em}
+#student-app .et-heading button{font-size:13px;font-weight:700;display:inline-flex;gap:7px;align-items:center;background:none;color:var(--et-accent);border:none;min-height:32px}
+#student-app #s-quick{margin:22px 0 26px}
+#student-app .et-actions{display:grid;grid-template-columns:repeat(var(--tiles),minmax(0,1fr));gap:13px}
+#student-app .et-quick{display:flex;flex-direction:column;align-items:flex-start;gap:12px;min-width:0;text-align:left;padding:17px 15px 14px;background:var(--et-card);color:var(--et-ink);border:1px solid var(--et-line);box-shadow:var(--shadow);border-radius:17px;font-size:14px;font-weight:750;line-height:1.4;letter-spacing:-.02em;transition:border .15s,transform .15s}
+#student-app .et-quick small{display:block;color:var(--et-muted);font-size:11.6px;font-weight:500;margin-top:4px;letter-spacing:0}
+#student-app .et-glyph{width:43px;height:43px;display:inline-grid;place-items:center;background:var(--tile,#dbf6ed);color:var(--tone,#007a68);border-radius:14px;flex:none}
+#student-app .et-glyph svg{width:23px;height:23px;stroke-width:1.85}
+#student-app :is(.et-blue,.s-tile:nth-child(4n+2)){--tile:#e3efff;--tone:#275eb9;--bar:#4c88dc}
+#student-app :is(.et-jade,.s-tile:nth-child(4n+1)){--tile:#dcf6ee;--tone:#007866;--bar:#13a489}
+#student-app :is(.et-amber,.s-tile:nth-child(4n+3)){--tile:#fff1d4;--tone:#a45a08;--bar:#eeae45}
+#student-app :is(.et-purple,.s-tile:nth-child(4n)){--tile:#efe9ff;--tone:#6a47bc;--bar:#977ae0}
+#student-app .et-rose{--tile:#fbe7ed;--tone:#ae3b61}
+#student-app .et-sky{--tile:#def3f9;--tone:#116780}
+#student-app .et-home-grid{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(285px,1fr);gap:20px;align-items:start}
+#student-app #s-overview .card,#student-app .et-loading{padding:20px 22px}
+#student-app .et-meter{display:block;width:100%;border:none;background:none;color:var(--et-ink);padding:8px 0 12px}
+#student-app .et-meter span{display:flex;justify-content:space-between;font-size:13px;font-weight:600;align-items:center}
+#student-app .et-meter b{font-weight:750;font-variant-numeric:tabular-nums}
+#student-app .et-meter i{display:block;background:var(--et-bg);height:8px;border-radius:6px;margin-top:9px}
+#student-app .et-meter i i{background:var(--bar);margin:0}
+#student-app .et-tracker,#student-app .et-low button{display:flex;align-items:center;gap:10px;padding:13px 16px;width:100%;font-size:13px;color:var(--et-accent);font-weight:750;background:var(--et-soft);border:none;border-radius:12px;margin:13px 0 0}
+#student-app :is(.et-tracker,.et-low button) svg:first-child{width:20px;height:20px}
+#student-app :is(.et-tracker,.et-low button,.et-next) svg:last-child{margin-left:auto;flex:none}
+#student-app .et-low{display:flex;gap:18px}
+#student-app .et-low button{color:var(--et-muted);background:var(--et-card);border:1px solid var(--et-line)}
+#student-app #s-today-wrap .card{margin-bottom:0}
+#student-app #s-today-wrap .card-header{padding:18px 20px;border:0;background:none}
+#student-app #s-today-wrap .tc-date,#student-app #s-today-wrap .tc-count{display:none}
+#student-app #s-today-wrap .tc-dd{margin-left:auto;padding:4px;background:var(--et-bg);border:1px solid var(--et-line);border-radius:11px}
+#student-app #s-today-wrap .tc-dd-btn{font-size:11px;font-weight:700;color:var(--et-muted);border-radius:8px;padding:7px 10px}
+#student-app #s-today-wrap .tc-dd-btn.on,#student-app #s-today-wrap .tc-cal-d.on{background:#00796b;color:white;box-shadow:none}
+#student-app #s-today-wrap .card-body{padding:0 19px 10px}
+#student-app #s-today-wrap .tc-row{padding:15px 0;border-radius:0;border:0;border-top:1px solid var(--et-line);background:none;gap:12px;margin:0;min-height:78px;box-shadow:none}
+#student-app #s-today-wrap .tc-row:hover{background:var(--et-bg)}
+#student-app #s-today-wrap .tc-time{border:0;min-width:76px;padding:0;background:none}
+#student-app #s-today-wrap .tc-t{font-size:13px;color:var(--et-ink);font-weight:700}
+#student-app #s-today-wrap .tc-body{border-left:3px solid #54bfa7;padding-left:13px}
+#student-app #s-today-wrap .tc-row:nth-child(2n) .tc-body{border-color:#7c98ed}
+#student-app #s-today-wrap .tc-row:nth-child(3n) .tc-body{border-color:#eeb453}
+#student-app #s-today-wrap .tc-sub{font-size:14px;font-weight:800;color:var(--et-ink)}
+#student-app #s-today-wrap :is(.tc-topic,.tc-tname){color:var(--et-muted);font-size:12px}
+#student-app #s-today-wrap .tc-chip:not(.live,.done,.tc-opentest,.tc-waitup){background:var(--et-bg);color:var(--et-muted)}
+#student-app #s-today-wrap .tc-chip.done{background:var(--et-soft);color:var(--et-accent)}
+#student-app .et-next{display:flex;gap:14px;width:100%;color:var(--et-ink);border:1px solid var(--et-line);border-radius:16px;align-items:center;background:var(--et-card);margin:15px 0 0;padding:15px 20px;text-align:left}
+#student-app .et-next small{display:block;text-transform:uppercase;color:var(--et-accent);font-size:10.5px;font-weight:800;letter-spacing:.1em;margin-bottom:3px}
+#student-app .et-next b{font-size:14px;overflow-wrap:anywhere}
+#student-app .et-dialog{width:min(480px,92vw);border:1px solid var(--et-line);background:var(--et-card);color:var(--et-ink);border-radius:20px;padding:24px;margin:auto;box-shadow:0 18px 100px #0920344d}
+#student-app .et-dialog::backdrop{background:#051d2fa3}
+#student-app .et-dialog button.et-close{font-size:23px;padding:0 9px}
+#student-app .et-dialog input{width:100%;background:var(--et-bg);font-size:16px;color:var(--et-ink);font-family:inherit;border:1px solid var(--et-line);border-radius:10px;padding:14px}
+#student-app .et-found{max-height:48vh;overflow:auto;margin-top:12px}
+#student-app .et-found button{display:flex;align-items:center;justify-content:space-between;width:100%;font-size:14px;color:var(--et-ink);font-weight:600;padding:12px;background:none;border:none;border-bottom:1px solid var(--et-line)}
+#student-app .et-found button:hover{background:var(--et-soft)}
+@media(max-width:1210px){
+ #student-app .et-actions{grid-template-columns:repeat(3,minmax(0,1fr))}
+ #student-app .et-quick{align-items:center;flex-direction:row}
+ #student-app .et-home-grid{grid-template-columns:minmax(0,1fr)}
+}
+@media(hover:hover){#student-app .et-quick:hover{transform:translateY(-2px);border-color:var(--et-accent)}}
+
+/* Student calendar and support. All staff and admin styles stay separate. */
+#student-app .et-dates{display:grid;grid-template-columns:minmax(270px,.76fr) minmax(0,1.4fr);gap:22px;color:var(--et-ink);align-items:start;line-height:1.5}
+#student-app .et-dates :is(button,summary){font:inherit;color:inherit;border:0;background:none;text-align:left;cursor:pointer}
+#student-app .et-dates :is(button,summary,a):focus-visible{outline:3px solid #44c8b6;outline-offset:2px}
+#student-app .et-dates svg,#student-app .et-cal-wait svg{height:19px;width:19px;flex:none;stroke:currentColor;fill:none;stroke-width:1.8}
+#student-app .et-dates-hero{background:radial-gradient(circle at 103% 0,transparent 0 83px,#ffffff17 84px,transparent 85px 109px,#ffffff17 110px,transparent 111px 143px,#ffffff17 144px,transparent 145px),linear-gradient(136deg,#0b2642,#0b4556 64%,#00685f);border-radius:22px;color:white;padding:clamp(20px,2vw,30px);overflow-wrap:anywhere}
+#student-app .et-dates-session{font-weight:700;font-size:.86rem;display:flex;align-items:center;gap:9px;color:#a3f0df}
+#student-app .et-dates-overline{margin:32px 0 5px;font-size:.7rem;font-weight:800;text-transform:uppercase;letter-spacing:.13em;color:#ffdb8a}
+#student-app .et-dates h2{font-size:clamp(1.4rem,2vw,1.85rem);line-height:1.22;letter-spacing:-.035em;color:white;margin:0}
+#student-app .et-dates-hero p{margin:9px 0 0;color:#d3eee9;font-size:.86rem}
+#student-app #et-save-date{display:inline-flex;align-items:center;gap:9px;margin-top:22px;background:#ffdf96;color:#123348;font-size:.82rem;font-weight:800;border-radius:12px;min-height:44px;padding:10px 16px}
+#student-app #et-save-date:hover{background:#fff1cf}
+#student-app .et-dates-progress{margin-top:28px;display:flex;justify-content:space-between;gap:6px;flex-wrap:wrap;color:#daf7f1;font-size:.76rem}
+#student-app .et-dates progress{display:block;border:0;width:100%;height:6px;border-radius:9px;background:#ffffff33;margin-top:10px;overflow:hidden;accent-color:#77e3c6}
+#student-app .et-dates progress::-webkit-progress-value{background:#77e3c6;border-radius:8px}
+#student-app .et-dates progress::-webkit-progress-bar{background:transparent}
+#student-app :is(.et-dates-list,.et-dates-note,.et-cal-wait){background:var(--et-card);border:1px solid var(--et-line);border-radius:20px;box-shadow:0 5px 20px #0a314405}
+#student-app .et-dates-note{margin-top:16px;padding:14px 20px;font-size:.84rem}
+#student-app .et-dates-note summary{font-weight:800;line-height:2}
+#student-app .et-dates-note p{line-height:1.65;margin:8px 0;color:var(--et-muted)}
+#student-app .et-dates-note a{color:var(--et-accent);display:inline-flex;align-items:center;font-weight:800;gap:7px;min-height:40px}
+#student-app .et-cal-wait{text-align:center;padding:38px 18px;color:var(--et-muted)}
+#student-app .et-cal-wait p{margin:12px auto;max-width:460px}
+#student-app .et-dates-list{padding:0 22px}
+#student-app .et-dates-bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;padding:18px 0}
+#student-app .et-dates-bar h3{margin:0;font-size:1.04rem;letter-spacing:-.025em}
+#student-app .et-dates-bar [role=group]{display:flex;align-items:center;gap:4px}
+#student-app .et-dates-bar button{font-weight:700;color:var(--et-muted);font-size:.78rem;padding:9px 11px;border-radius:11px;min-height:40px}
+#student-app .et-dates-bar button span{font-size:.75rem;margin-left:2px}
+#student-app .et-dates-bar button[aria-pressed=true]{background:var(--et-soft);color:var(--et-accent)}
+#student-app button.et-date-row{display:flex;align-items:center;gap:18px;width:100%;padding:17px 0;border-top:1px solid var(--et-line);overflow-wrap:anywhere}
+#student-app .et-date-row:hover b,#student-app .et-date-row:hover svg{color:var(--et-accent)}
+#student-app .et-date-row svg{color:var(--et-muted)}
+#student-app .et-date-cell{display:grid;justify-items:center;min-width:58px;gap:2px;background:var(--et-soft);color:var(--et-accent);border-radius:13px;line-height:1.15;padding:8px 5px;font-size:.72rem;font-weight:800}
+#student-app .et-date-cell b{font-size:1.2rem}
+#student-app .et-date-cell small{font-size:.65rem;font-weight:600}
+#student-app .et-date-main{flex:1;display:grid;grid-template-columns:1fr auto;align-items:center;gap:4px 12px}
+#student-app .et-date-main b{font-size:.94rem;letter-spacing:-.015em}
+#student-app .et-date-main small{color:var(--et-muted);font-size:.8rem}
+#student-app .et-date-main span{grid-column:2;grid-row:1/3;color:var(--et-accent);font-size:.76rem;font-weight:800}
+#student-app .et-date-row.past :is(.et-date-main span,.et-date-cell){color:var(--et-muted)}
+#student-app .et-date-row.past .et-date-cell{background:transparent;border:1px solid var(--et-line)}
+#student-app .et-care-search{display:flex;align-items:center;gap:10px;padding:0 20px 14px}
+#student-app .et-care-search input{flex:1;min-width:0;padding:10px 14px;background:var(--et-card);border:1px solid var(--et-line);border-radius:12px;color:var(--et-ink);font:inherit;font-size:.85rem;min-height:44px}
+#student-app .et-care-search input:focus{outline:2px solid var(--et-accent)}
+#student-app .et-care-search output{font-weight:700;color:var(--et-accent);font-size:.77rem}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content) :is(.card,.hw-panel){min-width:0}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-notif-content,#s-community-content,#s-services-content,#s-profile-content,#s-feedback-content) :is(.dbt-card,.hw-panel,.hw-card,.sup-card,.prof-cell,.svc-card,.doubt-card:not(.clsnotif),.cmy-gcard){background:var(--et-card)!important;color:var(--et-ink);border:1px solid var(--et-line);border-radius:16px;box-shadow:0 3px 12px #08263806;overflow-wrap:anywhere}
+#student-app :is(#s-doubts-content,#s-profile-content,#s-community-content,#s-hw-content,#s-complaints-content,#s-services-content) :is(.dbt-a,.chip,.hw-tbox,.hw-chip,.svc-tag,.cmy-shead-ic,.sdo-tav,.sup-num){background:var(--et-soft)!important;color:var(--et-accent)!important;border-color:transparent!important}
+#student-app #s-doubts-content .dbt-a-head [style*=color]{color:var(--et-accent)!important}
+#student-app #s-profile-content .prof-head{display:flex;align-items:center;flex-wrap:wrap;gap:12px}
+#student-app #s-profile-content .prof-id{min-width:160px;flex:1;overflow-wrap:anywhere}
+#student-app #s-profile-content .prof-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+#student-app #s-profile-content .prof-cell{padding:16px}
+#student-app #s-profile-content .prof-k{color:var(--et-muted);font-weight:600;font-size:.8rem}
+#student-app #s-profile-content .prof-v{font-weight:700;color:var(--et-ink);margin-top:6px}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content) :is(label,.form-label){font-weight:700;font-size:.85rem;color:var(--et-ink)}
+#student-app #s-hw-content :is(.hw-panel,.hw-card){padding:18px}
+#student-app #s-hw-content .hw-pill{white-space:normal;animation:none}
+#student-app #s-hw-content #hw-file{height:auto;max-width:100%;padding:10px}
+#student-app #s-hw-content #hw-file::file-selector-button{border:none;background:var(--et-soft);color:var(--et-accent);padding:10px;border-radius:9px;font-weight:700}
+#student-app #s-feedback-content .sup-star{display:inline-grid;place-items:center;height:44px;width:44px}
+#student-app #s-feedback-content #sf-review{min-height:118px}
+#student-app #s-feedback-content #sf-count{text-align:right;font-size:.75rem;color:var(--et-muted);display:block;margin-top:6px}
+#student-app #s-services-content :is(.sc-chat-btn,.svc-explore){animation:none!important;box-shadow:none!important;min-height:44px;background:#00796c!important;color:white!important}
+#student-app #s-services-content .sc-chat-btn{background:#103b50!important}
+#student-app #s-community-content .cmy-gtop{padding-right:25px}
+#student-app #s-notif-content .cn-soon{background:linear-gradient(115deg,#0d2941,#00655e)!important}
+#student-app #s-notif-content .notif-click small{font-size:.75rem!important}
+#student-app #s-notif-content .cn-msg{display:block;overflow:visible}
+#student-app #s-notif-content .notif-click{content-visibility:auto;contain-intrinsic-size:auto 108px}
+#student-app #s-notif-content .cn-sub{white-space:normal}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-notif-content) [hidden]{display:none!important}
+@media(max-width:1100px){
+#student-app .et-dates{gap:14px;grid-template-columns:minmax(245px,.7fr) minmax(0,1fr)}
+#student-app .et-date-main{display:flex;flex-direction:column;align-items:flex-start}
+#student-app #s-profile-content .prof-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:910px){
+#student-app .et-dates{grid-template-columns:minmax(0,1fr)}
+#student-app .et-dates-note{margin-top:10px;padding:8px 16px}
+#student-app .et-dates-note summary{line-height:2.2}
+#student-app .et-dates-hero{padding:20px}
+#student-app .et-dates-overline,#student-app .et-dates-progress,#student-app #et-save-date{margin-top:16px}
+#student-app .et-dates-list{padding:0 14px}
+#student-app button.et-date-row{gap:10px;padding:14px 0}
+#student-app .et-dates-bar{padding:14px 0 10px}
+#student-app .et-dates-bar button{padding:8px;font-size:.75rem;min-height:44px}
+#student-app .et-date-cell{min-width:48px}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content) :is(.grid-2,.hw-2col){display:grid;grid-template-columns:minmax(0,1fr)!important;gap:14px}
+}
+@media(max-width:600px){
+#student-app #s-profile-content .prof-grid{grid-template-columns:minmax(0,1fr);gap:8px}
+#student-app #s-profile-content .prof-head .btn{width:100%;min-height:44px}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content) .form-control,#student-app .et-care-search input{font-size:16px}
+#student-app .et-care-search{padding:0 12px 12px}
+#student-app #s-notif-content .notif-click div:has(>h4){flex-wrap:wrap}
+#student-app #s-notif-content .cn-top{flex-wrap:wrap}
+#student-app #s-feedback-content .sup-card{padding:14px!important}
+#student-app #s-feedback-content .sup-star{width:38px}
+}
+#student-app #s-notif-content [data-nimg]{position:relative}
+#student-app #s-notif-content [data-nimg] img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%}
+#student-app #s-hw-content .hw-card{cursor:pointer}
+#student-app :is(#s-services-content,#s-community-content) [hidden]{display:none!important}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content) :is(.form-control,.cmp-ta){font-family:inherit;line-height:1.5}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content,#s-profile-content) .btn.btn-primary{background:#00796c!important;color:#fff!important;box-shadow:0 3px 10px #00685f15!important;min-height:44px!important}
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content) .form-control{border:1px solid var(--et-line);background:var(--et-card);color:var(--et-ink);min-height:44px}
+#student-app :is(#s-doubts-content,#s-complaints-content) .cmp-ib{width:44px;height:44px;background:var(--et-soft);color:var(--et-accent)}
+#student-app #s-community-content .cmy-shead{background:linear-gradient(115deg,#0b2943,#00645e)!important;box-shadow:none}
+#student-app #s-community-content .cmy-shead-ic svg{stroke:var(--et-accent)!important}
+#student-app #s-community-content .cmy-gcard::before{background:var(--et-accent)}
+#student-app #s-feedback-content .sup-star{color:var(--et-muted);opacity:.5}
+#student-app #s-feedback-content .sup-star.on{color:#d48900;opacity:1}
+#student-app #s-notif-content .notif-av{border-color:var(--et-line)}
+#student-app #s-notif-content .notif-av .mvs-b{background:#00796c;color:white}
+#student-app #s-notif-content .card-header{display:none}
+#student-app #s-notif-content .et-care-search{padding:16px}
+@media(max-width:410px){
+#student-app :is(#s-doubts-content,#s-complaints-content) .cmp-bar .btn{width:100%;flex-basis:100%}
+}
+
+/* Student study shelves, batches and timetable. Downloads live in a detached modal. */
+#sdl-body{--et-ink:#0d2941;--et-muted:#52687a;--et-card:#fff;--et-accent:#00796c;--et-soft:#e3f6f1;--et-line:#dbe7e9;max-width:850px;margin:auto}
+.dark #sdl-body{--et-ink:#f2f8ff;--et-muted:#b7cbd6;--et-card:#13293a;--et-accent:#7be3ce;--et-soft:#19423e;--et-line:#2f4856}
+#student-app .etlib-shell,#sdl-body,#s-mybatches-content{color:var(--et-ink);overflow-wrap:anywhere;scroll-margin-block-start:100px}
+.etlib-results{scroll-margin-block-start:100px}
+.etlib-icon{display:inline-grid;place-items:center;flex:none;width:48px;height:48px;border-radius:15px;background:#d9f6eb;color:#006e61}
+.etlib-icon svg{width:27px;height:27px}
+.etlib-violet{background:#efe9ff;color:#7151ac}.etlib-blue{background:#e2f1ff;color:#2562a6}.etlib-peach{background:#fee9df;color:#ab4e22}.etlib-slate{background:#e5ebfb;color:#475e9a}.etlib-gold{background:#fff1c9;color:#905c0a}.etlib-rose{background:#ffebef;color:#b64262}
+.etlib-intro,.etlib-top,.etlib-file,.etlib-pager,.etlib-toolbar,.etlib-file-actions,.etlib-search{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+.etlib-intro,.etlib-toolbar,.etlib-hint{margin:0 0 18px}
+.etlib-meta{min-width:0;flex:1 1 190px}
+.etlib-intro .etlib-meta h2,#s-tline-wrap .stt-head h2{font-size:1.35rem;font-weight:800;letter-spacing:-.035em;color:var(--et-ink);line-height:1.25;margin:0}
+.etlib-meta p,.etlib-text,.etlib-hint{font-size:.84rem;line-height:1.55;color:var(--et-muted);font-weight:500}
+.etlib-meta p{margin:4px 0 0}
+.etlib-search,.etlib-toolbar select{border:1px solid var(--et-line);border-radius:13px;background:var(--et-card);padding:0 14px;min-height:48px;min-width:0}
+.etlib-search{flex:1 1 270px;color:var(--et-muted);flex-wrap:nowrap;margin:0}
+.etlib-search svg,.etlib-action svg,#s-mybatches-content .mb-val svg{width:18px;height:18px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8}
+.etlib-search:focus-within,.etlib-toolbar select:focus-visible,.etlib-sub:focus-visible,.etlib-action:focus-visible,.etlib-subjects button:focus-visible{outline:3px solid var(--et-accent);outline-offset:2px}
+:is(#student-app,#sdl-body) .etlib-search input{font:inherit;font-weight:500;line-height:1.4;width:100%;flex:1;min-width:0;margin:0;border:none!important;background:none!important;padding:0;box-shadow:none!important;outline:none!important;color:var(--et-ink);font-size:.9rem;min-height:44px}
+.etlib-search input::placeholder{color:var(--et-muted)}
+.etlib-toolbar select{font:inherit;max-width:100%;color:var(--et-ink);font-size:.85rem;font-weight:650;padding:0 14px;cursor:pointer}
+.etlib-action,#student-app .etlib-action{display:inline-flex;align-items:center;justify-content:center;font:inherit;font-size:.82rem;font-weight:750;color:var(--et-accent);border:1px solid var(--et-line);background:var(--et-card);border-radius:12px;gap:7px;cursor:pointer;min-height:44px;padding:8px 14px;line-height:1.25;transition:background .14s}
+.etlib-action:disabled{opacity:.45;cursor:default}
+#student-app .etlib-action:hover,.etlib-action:hover{background:var(--et-soft)}
+#student-app .etlib-action.etlib-primary{background:#00796c;border-color:transparent;color:white}
+#student-app .etlib-action.etlib-primary:hover{background:#006257}
+.etlib-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fill,minmax(min(100%,264px),1fr))}
+#student-app .etlib-grid .etlib-sub{display:flex;flex-direction:column;align-items:flex-start;gap:5px;padding:20px;text-align:left;font:inherit;color:var(--et-ink);background:var(--et-card);border-radius:20px;border:1px solid var(--et-line);box-shadow:0 5px 14px #0d294105;transition:border-color .15s,box-shadow .15s;overflow-wrap:anywhere;min-width:0}
+#student-app .etlib-grid .etlib-sub:hover{border-color:var(--et-accent);box-shadow:0 8px 22px #0d29410b;transform:none}
+.etlib-top{width:100%;margin-bottom:10px;flex-wrap:nowrap}
+.etlib-sub strong{font-size:1.1rem;letter-spacing:-.02em;line-height:1.3;font-weight:800}
+.etlib-arrow{margin-left:auto;color:var(--et-accent);font-size:1.2rem;font-weight:700}
+#student-app .etlib-shell :is(.sm-new-pill,.mt-new-tag),#s-mybatches-content :is(.mb-mode,.mb-new,.mb-prim){position:static!important;padding:5px 9px;border-radius:8px;background:var(--et-soft);color:var(--et-accent);font-size:.72rem;font-weight:800;letter-spacing:0;box-shadow:none;animation:none!important;text-shadow:none}
+#student-app .etlib-shell .mt-new-tag{font-size:.68rem;padding:3px 6px;display:inline-block}
+.etlib-files,.etlib-empty{overflow:hidden;border-radius:18px;background:var(--et-card);border:1px solid var(--et-line)}
+.etlib-empty{text-align:center;color:var(--et-muted);padding:28px 16px;line-height:1.65}
+.etlib-file{padding:16px 18px}
+.etlib-file+.etlib-file{border-top:1px solid var(--et-line)}
+.etlib-file .etlib-meta h3{font-size:.98rem;line-height:1.4;letter-spacing:-.018em;color:var(--et-ink)}
+.etlib-file-actions{gap:8px}
+.etlib-pager{justify-content:space-between;gap:6px;margin:12px 0;color:var(--et-muted);font-size:.8rem}
+.etlib-pager .etlib-action{font-size:.78rem;padding:8px 12px}
+#sdl-body .sdl-item{border-color:var(--et-line);background:var(--et-card);flex-wrap:wrap}
+#sdl-body .sdl-ic{background:var(--et-soft);color:var(--et-accent)}
+#sdl-body .sdl-ic svg{stroke:currentColor}
+#sdl-body .sdl-mid{flex:1 1 130px}
+#sdl-body .sdl-t{color:var(--et-ink);white-space:normal}
+#sdl-body .sdl-m{color:var(--et-muted)}
+#sdl-body .sdl-acts{margin-left:auto}
+#sdl-body .sdl-b{background:var(--et-card);border-color:var(--et-line);width:44px;height:44px}
+#sdl-body .sdl-b.share{background:#00796c;color:white;border-color:transparent}
+#s-mybatches-content .mb-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+#s-mybatches-content .mb-card{display:flex;flex-direction:column;background:var(--et-card);border-radius:20px;box-shadow:none;border:1px solid var(--et-line)}
+#s-mybatches-content .mb-card.on{outline:2px solid var(--et-accent);outline-offset:-2px}
+#s-mybatches-content .mb-card:hover{transform:none;border-color:var(--et-accent)}
+#s-mybatches-content .etlib-banner{position:relative;display:grid;place-items:center;aspect-ratio:16/9;overflow:hidden;background:radial-gradient(circle at 82% 16%,#ffffff10 0 19%,transparent 19.5% 28%,#ffffff09 28.5% 40%,transparent 40.5%),linear-gradient(130deg,#0d2941,#006f69);color:#ffdb8a}
+#s-mybatches-content .etlib-banner svg{width:54px;height:54px;fill:none;stroke:currentColor;stroke-width:1.4}
+#s-mybatches-content .mb-ban-img{position:absolute;inset:0;height:100%;object-fit:contain;background:#0d2941}
+#s-mybatches-content .mb-body{display:flex;flex-direction:column;flex:1;gap:6px;padding:18px}
+#s-mybatches-content .mb-top{margin-bottom:4px}
+#s-mybatches-content .mb-new{background:#ffedc2;color:#855407}
+#s-mybatches-content .mb-name{color:var(--et-ink);font-size:1.15rem;font-weight:800;line-height:1.35}
+#s-mybatches-content :is(.mb-val,.mb-msg){font-size:.82rem;line-height:1.55;color:var(--et-muted);max-height:none}
+#s-mybatches-content .mb-open{margin-top:auto}
+#s-mybatches-content .mb-body :nth-last-child(2){margin-bottom:12px}
+/* Timetable */
+#s-timetable-content{overflow-wrap:anywhere}
+#s-timetable-content .rec-card{border:1px solid var(--et-line);border-radius:16px;background:var(--et-card);padding:14px 16px}
+#s-timetable-content .rec-head{margin:0;cursor:pointer;align-items:center}
+#s-timetable-content .rec-head:after{content:'+';padding-inline:5px;font-size:1.2rem;margin-left:auto;color:var(--et-accent)}
+#s-timetable-content .rec-card[open] .rec-head:after{content:'−'}
+#s-timetable-content .rec-badge{background:var(--et-soft);color:var(--et-accent)}
+#s-timetable-content .rec-row{margin-top:10px;flex-wrap:wrap}
+#s-timetable-content :is(.rec-logo,.rec-tphoto,.rec-tinit){animation:none!important}
+#s-timetable-content .rb-hero,#s-tline-wrap .ov-card{background:radial-gradient(ellipse 70% 145% at 94% 100%,#00797094,transparent),linear-gradient(115deg,#0d2941,#094653);border-radius:20px;box-shadow:none;color:white}
+#s-tline-wrap .stt-head{margin:16px 0 12px}
+#s-tline-wrap .tt-toggle{background:var(--et-card);border:1px solid var(--et-line);border-radius:14px;margin:0}
+#s-tline-wrap .tt-toggle button{font:inherit;font-size:.83rem;color:var(--et-muted);border-radius:10px;font-weight:700;min-height:42px;line-height:1.3}
+#s-tline-wrap .tt-toggle button.active{background:var(--et-soft);color:var(--et-accent);box-shadow:none}
+.etlib-subjects{display:flex;gap:8px;align-items:center;overflow:auto;position:relative;scrollbar-width:thin;padding:5px 4px 10px;margin:0 -4px 4px}
+.etlib-subjects button{font:inherit;flex:none;display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;padding:6px 13px 6px 8px;background:var(--et-card);border:1px solid var(--et-line);border-radius:14px;color:var(--et-ink);font-weight:700;font-size:.83rem}
+.etlib-subjects button[aria-pressed="true"]{background:var(--et-soft);color:var(--et-accent);border-color:var(--et-accent)}
+.etlib-subjects .etlib-icon{width:30px;height:30px;border-radius:9px}
+.etlib-subjects svg{width:20px;height:20px}
+#s-tline-wrap .ov2-av:not(.photo){background:#ffdb8a;color:#0d2941}
+#s-tline-wrap .ov2-sub,#s-tline-wrap .ov2-tile .l{opacity:.9}
+#s-tline-wrap .ov-live{background:#ffffff18;border:1px solid #ffffff40;padding:7px 11px;display:block;color:white;animation:none;text-align:left;overflow-wrap:anywhere;white-space:normal;max-width:100%}
+#s-tline-wrap .ov2-fill,#s-tline-wrap .ov-fill{background:#81ead8}
+#s-tline-wrap .ov2-foot .nw,#s-tline-wrap .stt-summary{display:none}
+#s-tline-wrap .ov2-foot:not(:has(.nt)){margin:0}
+#s-tline-wrap .stl-node .stl-card{content-visibility:auto;contain-intrinsic-size:auto 100px}
+#s-tline-wrap .stl-node .stl-card{background:var(--et-card);border-color:var(--et-line);box-shadow:none}
+#s-tline-wrap .stl-node.ongoing .stl-card{border-color:var(--et-accent)}
+#s-tline-wrap .stl-node .stl-card :is(.stl-cname,.stl-pname){color:var(--et-ink)}
+@media(max-width:640px){
+ .etlib-grid{gap:10px}
+ #student-app .etlib-grid .etlib-sub{display:grid;grid-template-columns:44px minmax(0,1fr) 16px;grid-template-rows:auto auto;column-gap:12px;row-gap:5px;border-radius:16px;padding:15px;align-items:center}
+ .etlib-top{display:contents}
+ .etlib-sub .etlib-icon{grid-row:1/3;grid-column:1;width:44px;height:44px}
+ .etlib-arrow{grid-column:3;grid-row:1/3}
+ .etlib-sub strong{font-size:1rem;grid-column:2;grid-row:1}
+ .etlib-sub .etlib-text{grid-column:2;grid-row:2;font-size:.78rem;line-height:1.45}
+ #student-app .etlib-shell .etlib-top .sm-new-pill{grid-column:2;grid-row:3;justify-self:flex-start;padding:3px 7px}
+ .etlib-action,#student-app .etlib-action{font-size:.78rem;padding:8px 10px}
+ .etlib-toolbar,.etlib-intro{gap:8px;margin-bottom:12px}
+ .etlib-toolbar select{flex:1 1 110px;min-height:44px}
+ .etlib-toolbar .etlib-search{flex-basis:100%;padding:0 10px;gap:8px}
+ :is(#student-app,#sdl-body) .etlib-search input{font-size:16px}
+ .etlib-search input::placeholder{font-size:.8rem}
+ .etlib-intro .etlib-meta{flex-basis:120px}
+ .etlib-intro .etlib-meta h2{font-size:1.13rem}
+ .etlib-file{padding:14px}
+ .etlib-file-actions{width:100%}
+ .etlib-file-actions button{flex:1}
+ #s-tline-wrap .tt-toggle{width:100%}
+ #s-tline-wrap .tt-toggle button{flex:1;padding:6px 4px}
+ #s-tline-wrap .ov-card{padding:16px}
+ #s-tline-wrap .ov2-ring svg{width:100%;height:100%}
+ #s-tline-wrap .ov2-tile{padding:10px}
+ #s-tline-wrap .ov2-top{gap:8px}
+ #s-tline-wrap .ov2-id{gap:8px}
+ #s-tline-wrap .ov-live{font-size:.72rem;padding:6px 8px}
+ #s-tline-wrap .stl-chead{flex-wrap:wrap}
+ #s-timetable-content :is(.rb-row,.rec-row){flex-wrap:wrap}
+ #s-timetable-content :is(.rb-watch,.rec-row button){min-height:44px}
+}
+@media(max-width:380px){#s-tline-wrap .ov2-av{display:none}.etlib-pager{font-size:.7rem}.etlib-pager .etlib-action{padding-inline:8px}}
+#s-mybatches-content .etlib-banner:not(:has(img)){aspect-ratio:auto;height:92px}
+#s-mybatches-content .etlib-banner:not(:has(img)) svg{width:40px;height:40px}
+#s-mybatches-content .mb-card:nth-child(even) .etlib-banner{background:radial-gradient(circle at 16% 16%,#ffffff0c 0 19%,transparent 19.5% 28%,#ffffff09 28.5% 40%,transparent 40.5%),linear-gradient(130deg,#1e5267,#17385a)}
+#s-tline-wrap :is(.ov2-av,.ov-live,.stl-dot,.stl-badge,.stl-pbadge,.stl-node){box-shadow:none!important;animation:none!important}
+#s-tline-wrap .stl-dot.tav{background-color:var(--et-soft);color:var(--et-accent);border-color:var(--et-accent)}
+#s-tline-wrap .stl-part{border-bottom-color:var(--et-line);color:var(--et-ink)}
+#s-tline-wrap .stl-parts{border-top-color:var(--et-line)}
+#s-tline-wrap :is(.stl-ptime,.stl-arrow,.stl-cmeta){color:var(--et-muted);opacity:1}
+#s-tline-wrap :is(.stl-badge.ongoing,.stl-pbadge.upcoming,.stl-badge.upcoming,.cnt-badge){background:var(--et-soft);color:var(--et-accent);border:none;text-shadow:none}
+#s-tline-wrap .stl-pdot:not(.done):not(.current){background:var(--et-line)}
+#s-tline-wrap .stl-node .stl-part .btn-ghost{color:var(--et-accent);background:var(--et-soft);border-color:var(--et-line)}
+#s-tline-wrap [role="button"]:focus-visible{outline:2px solid currentColor;outline-offset:-3px}
+@media(max-width:480px){.etlib-toolbar select{font-size:.8rem;padding-inline:8px}.etlib-toolbar select[aria-label="All years"]{flex:0 0 98px}}
+
+/* Exam Tutor faculty directory, profiles and subject chats */
+.etf{
+  --ft-ink:var(--et-ink,#0d2941);--ft-muted:var(--et-muted,#536b7c);--ft-paper:var(--et-card,#fff);
+  --ft-line:var(--et-line,#dfe9ec);--ft-fill:var(--et-soft,#e3f6f1);--ft-accent:var(--et-accent,#006f64);
+  color:var(--ft-ink);font:inherit;line-height:1.5;overflow-wrap:anywhere;
+}
+body.dark .etf{--ft-ink:#ecf8fa;--ft-muted:#b4c8d4;--ft-paper:#132d3e;--ft-line:#314b5d;--ft-fill:#1c4044;--ft-accent:#85e0cb}
+.etf [hidden]{display:none!important}
+.etf button,.etf-inbox{font:inherit;color:inherit;border:0;background:none;box-shadow:none;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:12px;padding:8px 12px;font-size:.86rem;font-weight:700;line-height:1.45;min-height:44px;touch-action:manipulation}
+.etf button:disabled{opacity:.62;cursor:default}
+.etf svg,.etf .nav-icon{height:18px;width:18px;display:inline-block;vertical-align:middle;flex:none;margin:0}
+.etf button:focus-visible,.etf [role=button]:focus-visible,.etf textarea:focus-visible,.etf-inbox:focus-visible,.etf-search:focus-within{outline:3px solid #229e93;outline-offset:2px}
+.etf button:hover:not(:disabled){background:var(--ft-fill);color:var(--ft-accent)}
+.etf .etf-toolbar,.etf .etf-actions,.etf .etf-search,.etf .etf-topics,.etf .etf-subject,.etf .etf-top,.etf .etf-qual b{display:flex;align-items:center;gap:10px}
+.etf .etf-toolbar{justify-content:space-between;flex-wrap:wrap;color:var(--ft-muted);font-size:.91rem;margin-bottom:20px}
+.etf .etf-toolbar b{color:var(--ft-ink)}
+.etf .etf-search{padding:0 14px;border:1px solid var(--ft-line);border-radius:14px;min-height:46px;width:min(300px,100%);background:var(--ft-paper);color:var(--ft-muted);margin:0}
+.etf .etf-search input{color:var(--ft-ink);font:inherit;border:none;background:none;outline:0;min-width:0;flex:1;padding:0;box-shadow:none}
+.etf .etf-search input::placeholder,.etf .etf-compose textarea::placeholder{color:var(--ft-muted);opacity:1}
+.etf .etf-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,max(260px,26%)),1fr));gap:18px}
+.etf .etf-card,.etf .etf-profile{--ft-a:#0c4354;--ft-b:#008977;--ft-dot:#ffdb8a}
+.etf [data-hue="1"]{--ft-a:#172e5b;--ft-b:#406cb0;--ft-dot:#acdcff}
+.etf [data-hue="2"]{--ft-a:#432d60;--ft-b:#82589a;--ft-dot:#ffc8a9}
+.etf [data-hue="3"]{--ft-a:#5d3742;--ft-b:#b65c50;--ft-dot:#ffe4a9}
+.etf .etf-card{display:flex;flex-direction:column;min-width:0;border:1px solid var(--ft-line);background:var(--ft-paper);border-radius:22px;padding:6px;box-shadow:0 5px 18px rgba(15,48,74,.04)}
+.etf .etf-person,.etf .etf-head{width:100%;position:relative;isolation:isolate;display:flex;align-items:center;flex-direction:column;justify-content:flex-start;gap:9px;text-align:center;padding:30px 14px 15px;flex:1;border-radius:17px;overflow:hidden}
+.etf .etf-person:before,.etf .etf-head:before{content:"";position:absolute;inset:0 0 auto;height:76px;z-index:-1;border-radius:17px;
+  background:radial-gradient(circle at 86% 43%,var(--ft-dot) 0 4px,transparent 4.6px),radial-gradient(circle at 15% 64%,var(--ft-dot) 0 2px,transparent 2.6px),radial-gradient(circle at 11% 25%,#fff5 0 1.5px,transparent 2px),
+    repeating-radial-gradient(ellipse 90% 255% at 8% 222%,transparent 0 17px,#fcffff25 18px,transparent 19px 36px),linear-gradient(124deg,var(--ft-a),var(--ft-b))}
+.etf .etf-person:hover:not(:disabled){background:transparent}
+.etf .etf-photo{display:inline-grid;place-items:center;flex:none;width:88px;aspect-ratio:1;border-radius:50%;background:linear-gradient(155deg,var(--ft-b,#0d887b),var(--ft-a,#102e4b));background-size:cover;background-position:center;color:white;font-size:1.46rem;font-weight:800;border:4px solid var(--ft-paper);box-shadow:0 3px 9px #132f4420}
+.etf .etf-person strong,.etf .etf-head strong{max-width:100%;font-size:1.07rem;font-weight:800;letter-spacing:-.023em}
+.etf .etf-topics{max-width:100%;justify-content:center;flex-wrap:wrap;gap:5px}
+.etf .etf-topics span{padding:4px 11px;border-radius:10px;background:var(--ft-fill);color:var(--ft-accent);font-size:.78rem;font-weight:700}
+.etf .etf-actions{padding:10px 8px 7px;margin:0 4px;border-top:1px solid var(--ft-line)}
+.etf .etf-actions button{flex:1;padding:8px 4px}
+.etf .etf-message,.etf .etf-start,.etf .etf-compose button{background:#00786b;color:white}
+.etf .etf-message:hover:not(:disabled),.etf .etf-start:hover:not(:disabled),.etf .etf-compose button:hover:not(:disabled){background:#005c55;color:white}
+.etf .etf-message span:empty{display:none}
+.etf .etf-count{display:inline-flex;justify-content:center;align-items:center;min-width:21px;height:21px;padding:0 6px;background:#ffdb8a;color:#34250d!important;border-radius:100px;font-size:.72rem;font-weight:800}
+.etf-empty,.etf .etf-empty{text-align:center;margin-top:20px;padding:24px;border:1px solid var(--ft-line);border-radius:18px;background:var(--ft-paper);color:var(--ft-muted)}
+.etf.etf-inbox{display:flex;width:100%;margin:0 0 14px;padding:12px 16px;border:1px solid var(--ft-line);background:var(--ft-paper);color:var(--ft-accent)}
+.etf.etf-inbox svg:last-child,.etf .etf-start svg:last-child{margin-left:auto}
+.etf-dialog{font-family:'Plus Jakarta Sans',system-ui,sans-serif;width:min(480px,100% - 28px);max-width:none;max-height:90vh;max-height:90dvh;border:0;border-radius:24px;margin:auto;box-shadow:0 14px 70px #081b3260;color:var(--ft-ink);background:var(--ft-paper);overflow:hidden;padding:0;overscroll-behavior:contain}
+.etf-dialog::backdrop{background:#061f33a8}
+body:has(dialog.etf-dialog[open]){overflow:hidden}
+.etf-dialog>section{display:flex;flex-direction:column;max-height:90vh;max-height:90dvh;overscroll-behavior:contain}
+.etf .etf-top{flex:none;padding:10px 14px;border-bottom:1px solid var(--ft-line);gap:5px}
+.etf #etf-title{font-size:1rem;font-weight:800;padding:0 7px;flex:1;outline:none}
+.etf .etf-top button{font-size:1.5rem;width:44px;line-height:1}
+.etf .etf-scroll{padding:18px;overflow:auto;overscroll-behavior:contain;min-height:0;font-size:.91rem}
+.etf .etf-head{padding-top:25px;color:var(--ft-muted);gap:3px}
+.etf .etf-head strong{color:var(--ft-ink);margin-top:6px}
+.etf .etf-head .etf-photo[role=button]{cursor:zoom-in}
+.etf .etf-head .etf-large[role=button]{cursor:zoom-out;width:min(280px,100%);border-radius:20px}
+.etf .etf-qual{background:var(--ft-fill);color:var(--ft-ink);padding:15px 18px;border-radius:16px;margin:2px 0 18px}
+.etf .etf-qual b{color:var(--ft-accent)}
+.etf .etf-qual p{margin:5px 0 0;white-space:pre-wrap}
+.etf .etf-start{width:100%;margin:9px 0 0;padding:12px 16px;min-height:47px}
+.etf .etf-thread{width:100%;text-align:left;gap:12px;justify-content:flex-start;border-bottom:1px solid var(--ft-line)}
+.etf .etf-thread .etf-photo{width:48px;font-size:1rem;border-width:2px}
+.etf .etf-thread>span+span{min-width:0;flex:1;display:grid;gap:3px;font-weight:500}
+.etf .etf-thread>span+span>span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.etf .etf-thread small{color:var(--ft-accent);font-weight:700}
+.etf .etf-thread time{color:var(--ft-muted);font-size:.74rem}
+.etf.etf-chat{width:min(540px,100% - 28px)}
+.etf-chat>section{height:min(700px,90vh);height:min(700px,90dvh)}
+.etf .etf-subject{font-size:.82rem;color:var(--ft-accent);font-weight:750;padding:9px 20px}
+.etf .etf-history{background:var(--ft-fill);min-height:0;flex:1;overflow:auto;overscroll-behavior:contain;padding:16px}
+.etf .etf-previous{display:flex;margin:0 auto 12px;background:var(--ft-paper);color:var(--ft-accent)}
+.etf .etf-log{display:flex;flex-direction:column;gap:8px}
+.etf .etf-bubble{align-self:flex-start;background:var(--ft-paper);color:var(--ft-ink);font-size:.93rem;max-width:88%;border-radius:16px 16px 16px 4px;padding:9px 14px;box-shadow:0 2px 4px #003d4610}
+.etf .etf-bubble p{margin:0;white-space:pre-wrap;color:inherit}
+.etf .etf-bubble time{font-size:.7rem;display:block;text-align:right;color:var(--ft-muted);margin-top:3px}
+.etf .etf-mine{align-self:flex-end;background:#066d63;color:#fff;border-radius:16px 16px 4px 16px}
+.etf .etf-mine time{color:#d6f8f1}
+.etf .etf-note,.etf .etf-info,.etf .etf-error{font-size:.85rem;color:var(--ft-muted);text-align:center;padding:10px}
+.etf .etf-note:empty,.etf .etf-info:empty,.etf .etf-error:empty{display:none}
+.etf .etf-compose{padding:12px 16px}
+.etf .etf-compose label{display:block;font-size:.78rem;color:var(--ft-muted);font-weight:500;margin-bottom:8px}
+.etf .etf-compose>div:first-of-type{display:flex;align-items:center;gap:10px}
+.etf .etf-compose textarea{flex:1;min-width:0;font:inherit;font-size:16px;border:1px solid var(--ft-line);background:var(--ft-paper);color:var(--ft-ink);border-radius:14px;resize:none;padding:10px;line-height:1.4}
+.etf .etf-compose button{width:48px;height:48px;border-radius:16px}
+.etf .etf-compose button svg{width:22px;height:22px}
+@media (max-width:660px){
+  .etf .etf-toolbar{gap:10px;margin-bottom:12px}
+  .etf .etf-search{width:100%;font-size:16px}
+  .etf .etf-grid{gap:12px}
+  .etf .etf-person{display:grid;grid-template-columns:66px minmax(0,1fr);gap:5px 13px;text-align:left;padding:14px;align-content:center}
+  .etf .etf-person:before{width:62px;inset:0 auto 0 0;height:auto;border-radius:14px 6px 6px 14px}
+  .etf .etf-person .etf-photo{width:66px;border-width:3px;grid-row:1/3}
+  .etf .etf-person strong{align-self:end;font-size:.98rem}
+  .etf .etf-topics{justify-content:flex-start;align-self:start}
+  .etf .etf-topics span{font-size:.74rem;padding:3px 7px}
+  .etf .etf-actions{padding:7px 2px 3px}
+  .etf-dialog,.etf.etf-chat{width:calc(100% - 16px);max-height:96dvh;border-radius:20px}
+  .etf-dialog>section{max-height:96dvh}
+  .etf .etf-top{padding:6px 10px}
+  .etf .etf-scroll{padding:12px}
+  .etf .etf-thread{padding-inline:3px;gap:7px}
+  .etf .etf-compose{padding:9px 12px max(12px,env(safe-area-inset-bottom))}
+}
+@media(max-height:460px){.etf .etf-top{padding-block:1px}.etf .etf-compose label{display:none}.etf .etf-compose textarea{height:43px}.etf .etf-compose{padding-block:5px}}
+
+/* Exam Tutor · practice and progress */
+#student-app :is(#s-dpp-content,#s-tests-content,#s-progress-content){min-width:0;overflow-wrap:anywhere}
+#student-app .etp-hero{
+ position:relative;display:flex;align-items:center;justify-content:space-between;gap:20px;overflow:hidden;
+ background:radial-gradient(ellipse at top right,#1f8e85a8,transparent 56%),linear-gradient(118deg,#0b243e,#0c4151 63%,#085b5b)!important;
+ color:white;padding:clamp(20px,2.2vw,30px);border:0;border-radius:22px;margin:0 0 16px;box-shadow:0 8px 20px -15px #06475482
+}
+#student-app .etp-hero::before{content:"";pointer-events:none;position:absolute;inset:0;width:auto;height:auto;border-radius:0;
+ background:radial-gradient(1px 1px at center,#adfff241 1px,transparent 1.3px) right top / 18px 18px;
+ mask-image:linear-gradient(105deg,transparent 30%,black)}
+#student-app .etp-hero::after{content:"";position:absolute;width:310px;height:310px;top:50%;right:-55px;transform:translateY(-50%);border-radius:50%;border:1px solid #9ffff625;box-shadow:0 0 0 30px #b4fff909,0 0 0 65px #9ffff607;pointer-events:none}
+#student-app .etp-hero>div{position:relative;z-index:1;min-width:0}
+#student-app .etp-kicker{font-size:.7rem;font-weight:800;color:#9cf0d9;letter-spacing:.13em;text-transform:uppercase}
+#student-app .etp-hero h2{font-size:clamp(1.24rem,2.4vw,1.76rem);line-height:1.23;font-weight:800;color:#fff;letter-spacing:-.03em;margin:7px 0}
+#student-app .etp-sub{font-size:.87rem;color:#d5e9ee;line-height:1.55}
+#student-app .etp-hero button{display:inline-flex;align-items:center;justify-content:center;background:#ffdd91!important;color:#123046!important;padding:11px 17px;border-radius:12px;min-height:44px;border:none;font:inherit;font-weight:800;font-size:.85rem;cursor:pointer;box-shadow:none;margin-top:16px}
+#student-app .etp-hero .tx-cdchip{margin-top:12px}
+#student-app .etp-wheel{flex:none;display:grid;place-items:center;width:116px;height:116px;border-radius:50%;margin-right:12px;background:conic-gradient(#ffdd91 var(--arc),#ffffff36 0);box-shadow:0 0 0 9px #99efdc11;text-align:center}
+#student-app .etp-wheel>div{display:grid;place-content:center;gap:3px;height:calc(100% - 12px);width:calc(100% - 12px);border-radius:50%;background:#0d4858}
+#student-app .etp-wheel b{font-size:1.23rem;letter-spacing:-.04em;line-height:1.2;color:white}
+#student-app .etp-wheel span{font-size:.72rem;color:#d1f3e9;font-weight:600}
+#student-app .etp-h{display:flex;align-items:center;flex-wrap:wrap;gap:8px;letter-spacing:-.02em;color:var(--et-ink);font-size:1.12rem;font-weight:800;margin:24px 0 14px}
+#student-app .etp-h span{color:var(--et-accent);font-size:.75rem;padding:5px 10px;letter-spacing:normal;background:var(--et-soft);border-radius:12px}
+#student-app .etp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(238px,100%),1fr));gap:14px;margin-bottom:18px}
+#student-app .etp-tile{display:grid;grid-template-columns:auto 1fr auto;gap:4px 12px;align-items:center;appearance:none;position:relative;min-width:0;border:1px solid var(--et-line);border-radius:18px;padding:18px;cursor:pointer;background:var(--et-card)!important;text-align:left;font:inherit;color:var(--et-ink);box-shadow:0 2px 6px #0d294105;transition:border-color .14s,box-shadow .14s}
+#student-app .etp-tile::before{display:none}
+#student-app .etp-art{display:grid;place-items:center;grid-row:1/3;align-self:start;width:46px;height:46px;color:var(--tone);background:var(--wash);border-radius:14px}
+#student-app .etp-name{font-weight:800;min-width:0;font-size:1.02rem;line-height:1.3;letter-spacing:-.025em}
+#student-app .etp-detail{grid-row:2;grid-column:2/4;font-size:.8rem;color:var(--et-muted);line-height:1.4}
+#student-app .etp-arrow{color:var(--et-muted);grid-column:3}
+#student-app .etp-track{background:var(--et-line);height:6px;border-radius:6px;grid-column:1/-1;overflow:hidden;margin:13px 0 4px}
+#student-app .etp-track i{display:block;height:100%;border-radius:inherit;background:linear-gradient(90deg,#058478,#43bfaa)}
+#student-app .etp-meta{grid-column:1/-1;font-size:.76rem;color:var(--et-muted);font-weight:600}
+#student-app .etp-tile.open,#student-app .etp-tile:hover{border-color:var(--et-accent);box-shadow:0 4px 20px #07655615;transform:none}
+#student-app .etp-tile.open .etp-arrow{transform:rotate(90deg);color:var(--et-accent)}
+#student-app .etp-stats,#student-app #s-progress-content .ovv-grid{display:flex!important;flex-wrap:wrap;gap:10px;background:var(--et-card);padding:18px 10px;border-radius:16px;border:1px solid var(--et-line);margin:0}
+#student-app .etp-stats div,#student-app #s-progress-content .ovv-cell{display:grid;flex:1;gap:5px;place-items:center;text-align:center;font-size:.78rem;font-weight:600;color:var(--et-muted);background:none;padding:0;border:0;border-radius:0}
+#student-app .etp-stats div+div,#student-app #s-progress-content .ovv-cell+.ovv-cell{border-left:1px solid var(--et-line)}
+#student-app .etp-stats b,#student-app #s-progress-content .ovv-num{font-size:1.38rem;letter-spacing:-.035em;font-weight:800;color:var(--et-ink);line-height:1.1}
+#student-app .etp-stats div:first-child b,#student-app #s-progress-content .ovv-num{color:var(--et-accent)}
+#student-app .etp-back{display:flex;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:15px}
+#student-app .etp-back h3{margin:0}
+#student-app .etp-find{display:flex;gap:10px;flex-wrap:wrap}
+#student-app .etp-find :is(label,select){display:flex;align-items:center;background:var(--et-card);color:var(--et-ink);min-width:0;max-width:100%;padding:0 14px;gap:10px;border:1px solid var(--et-line);height:46px;border-radius:13px;margin:0;font:inherit;font-size:.9rem}
+#student-app .etp-find label{flex:1 1 220px}
+#student-app .etp-find select{cursor:pointer;flex:0 1 168px}
+#student-app .etp-find input{outline:0;border:0;background:none;padding:0;flex:1;min-width:0;font:inherit;font-size:16px;color:var(--et-ink);box-shadow:none}
+#student-app .etp-find label:focus-within,#student-app .etp-grid button:focus-visible,#student-app .etp-find select:focus-visible{outline:2px solid var(--et-accent);outline-offset:2px}
+#student-app .etp-match{font-size:.8rem;color:var(--et-muted);margin:12px 0}
+#student-app .etp-more[hidden]{display:none!important}
+#student-app .etp-items :is(.dpp-card,.tx-card),#student-app .dps-sec .dpp-exp{background:var(--et-card)!important;color:var(--et-ink);border:1px solid var(--et-line)!important;box-shadow:0 3px 8px #0d294106;transform:none;animation:none!important}
+#student-app .etp-items .tx-card .top{background:var(--et-accent)!important;height:3px}
+#student-app .etp-items :is(.dpp-ava-init,.tx-tile),#student-app #s-progress-content :is(.sbb-av,.trk-pod-av>div){background:linear-gradient(130deg,#113856,#068475)!important;color:white!important}
+#student-app .etp-items :is(.dpp-title,.tx-title){color:var(--et-ink)}
+#student-app .etp-items :is(.dpp-meta,.dpp-subdate){color:var(--et-muted);line-height:1.55}
+#student-app .etp-items :is(.dp-new,.tx-newtag){animation:none!important;background:var(--et-soft);color:var(--et-accent);box-shadow:none}
+#student-app .etp-items :is(.dpp-btns,.tx-actions){flex-wrap:wrap;gap:8px}
+#student-app .etp-items .btn{min-height:40px}
+#student-app #s-dpp-content .dps-sec{scroll-margin-top:96px}
+#student-app #s-progress-content :is(.sbb-fill,.mprog-fill){background:linear-gradient(90deg,#058478,#43bfaa)!important}
+#student-app #s-progress-content .trk-pod{background:none;border:0;min-width:0;cursor:pointer;font:inherit;color:var(--et-ink);padding:0}
+#student-app #s-progress-content :is(.trk-me,.sbb-row.me,.sbb-rank){background:var(--et-soft);border-color:var(--et-line);color:var(--et-accent)}
+#student-app #s-progress-content :is(.trk-pod-sc,.sbb-xp,.trk-me-rank,.trk-me-hint){color:var(--et-accent)}
+#student-app #s-progress-content .sbb-main{min-width:0}
+#student-app #s-progress-content .sbb-nm{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#student-app #s-progress-content .sbb-scroll{scrollbar-width:thin!important}
+#student-app #s-progress-content .mprog-top{flex-wrap:wrap}
+@media(max-width:660px){
+ #student-app .etp-hero{gap:12px;padding:18px;border-radius:17px}
+ #student-app .etp-hero h2{font-size:1.14rem}
+ #student-app .etp-sub{font-size:.8rem}
+ #student-app .etp-wheel{width:80px;height:80px;margin-right:1px}
+ #student-app .etp-wheel b{font-size:.93rem}
+ #student-app .etp-wheel span{font-size:.6rem}
+ #student-app .etp-stats{gap:0;padding:14px 0}
+ #student-app .etp-stats div{font-size:.66rem}
+ #student-app .etp-stats b{font-size:1.14rem}
+ #student-app #s-progress-content .ovv-grid{display:grid!important;grid-template-columns:1fr 1fr!important;gap:16px 4px}
+ #student-app #s-progress-content .ovv-cell:nth-child(odd){border:none}
+ #student-app .etp-tile{padding:14px}
+ #student-app .etp-grid{gap:10px}
+ #student-app .etp-art{width:42px;height:42px}
+ #student-app .etp-track{margin-top:8px}
+ #student-app .etp-find select{flex:1 1 136px}
+ #student-app .etp-items .btn{min-height:44px;white-space:normal;max-width:100%}
+ #student-app .etp-items .tx-pad{padding:14px}
+ #student-app .etp-items .tx-pad>div>div{min-width:0!important}
+ #student-app .etp-items .dpp-top{flex-wrap:wrap;gap:6px}
+ #student-app .etp-items .dpp-chips{justify-content:flex-start;max-width:100%}
+ #student-app .etp-items .dpp-foot{align-items:flex-start;flex-direction:column}
+ #student-app #s-progress-content .trk-podium{flex-wrap:nowrap;gap:7px}
+ #student-app #s-progress-content .trk-pod{flex:1}
+ #student-app #s-progress-content .trk-pod-nm{max-width:100%;font-size:.75rem}
+ #student-app #s-progress-content .sbb-row{padding:9px;gap:8px}
+}
+#student-app #s-progress-content .trk-pod-av{width:max-content;align-self:center}
+#student-app #s-progress-content .trk-pod-nm{margin-top:4px}
+#student-app .etp-items :is(.dpp-ava,.dpp-ava-init){border:2px solid var(--et-card);box-shadow:0 0 0 2px var(--et-line)}
+#student-app .etp-items .dpp-chips span{background:var(--et-soft)!important;color:var(--et-accent)!important;border:none;box-shadow:none}
+#student-app .etp-items .btn-primary{background:#00796c!important;color:#fff!important;box-shadow:none}
+#student-app .etp-items .tx-meta span{white-space:normal;max-width:100%}
+#student-app .etp-items .tx-meta b{color:inherit}
+
+/* Exam Tutor • student syllabus and projections */
+#student-app :is(#s-syl-content,#s-resultcard-content){
+  color:var(--et-ink,#0d2941);font-family:"Plus Jakarta Sans",sans-serif;line-height:1.5;
+  --sy-line:var(--et-line,#dce7eb);--sy-soft:var(--et-soft,#e3f6f1);--sy-card:var(--et-card,#fff);--sy-muted:var(--et-muted,#52687b);--sy-teal:var(--et-accent,#00796c);
+}
+#student-app .syl-wrap{max-width:1190px;margin-inline:auto;overflow-wrap:anywhere}
+#student-app .et-syl-loading{display:flex;align-items:center;justify-content:center;gap:12px;min-height:155px;border:1px solid var(--sy-line);border-radius:18px;background:var(--sy-card)}
+#student-app .et-syl-loading .spinner{margin:0;width:20px;height:20px}
+#student-app .et-syl-band{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;justify-content:space-between;gap:16px;background:linear-gradient(118deg,#0c2942 13%,#064861 57%,#047e75);padding:clamp(20px,2.2vw,32px) clamp(20px,2.5vw,36px);border-radius:22px;color:white}
+#student-app .et-syl-band::before,#student-app .et-syl-band::after{content:"";position:absolute;inset:-175% -13% -185% auto;aspect-ratio:1;border-radius:50%;border:1px solid #78e4d449;box-shadow:0 0 0 34px #73f0df0b,0 0 0 75px #73f0df08,0 0 0 122px #73f0df07;z-index:-1}
+#student-app .et-syl-band::after{inset:0 0 0 auto;width:50%;border:0;border-radius:0;box-shadow:none;background:radial-gradient(circle,#a3f5dd44 1px,transparent 1.5px) 0 0/20px 20px;mask-image:linear-gradient(90deg,transparent,#000)}
+#student-app .et-syl-label{display:flex;align-items:center;gap:8px;color:#a7efe0;font-size:.83rem;font-weight:650}
+#student-app .et-syl-label svg{flex:none;width:18px}
+#student-app .et-syl-band h2{font-size:clamp(1.38rem,2.22vw,2rem);font-weight:750;color:#fff;line-height:1.22;letter-spacing:-.04em;margin:10px 0 7px}
+#student-app .et-syl-band p{margin:0;color:#d8f1f2;font-size:.89rem}
+#student-app .et-syl-actions{display:flex;gap:10px;margin-top:20px}
+#student-app :is(.et-syl-actions,.et-syl-row) button{cursor:pointer;font:inherit;font-size:.85rem;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:7px;min-height:42px;padding:8px 16px;border-radius:11px;border:1px solid transparent;background:#ffdb8a;color:#0d2941}
+#student-app :is(.et-syl-actions,.et-syl-row) button svg{width:17px}
+#student-app .et-syl-actions button+button{background:#ffffff0b;color:white;border-color:#ffffff61}
+#student-app .et-syl-actions button:hover{filter:brightness(1.08);border-color:#ffdb8a}
+#student-app .et-syl-ring{display:grid;place-items:stretch;flex:none;width:clamp(120px,12vw,152px);aspect-ratio:1;margin-inline-end:4%;border-radius:50%;padding:10px;background:conic-gradient(#82f0cd var(--progress),#d1faf838 0);font-size:.77rem;box-shadow:0 0 0 9px #ffffff08}
+#student-app .et-syl-ring span{display:flex;justify-content:center;align-items:center;flex-direction:column;gap:2px;border-radius:inherit;background:#094758;color:#b9ece5}
+#student-app .et-syl-ring b{font-size:clamp(1.6rem,2.7vw,2.3rem);color:#fff;font-weight:800;line-height:1.23;letter-spacing:-.05em}
+#student-app .et-syl-prefs,#student-app .et-syl-tile{background:var(--sy-card);border:1px solid var(--sy-line);border-radius:17px;box-shadow:0 3px 10px #08344404}
+#student-app .et-syl-prefs{margin:14px 0 19px}
+#student-app .et-syl-prefs summary{display:flex;align-items:center;gap:14px;cursor:pointer;list-style:none;padding:15px 20px;min-height:62px}
+#student-app .et-syl-prefs summary::-webkit-details-marker{display:none}
+#student-app .et-syl-prefs summary::after{content:"";flex:none;width:8px;height:8px;border:solid var(--sy-muted);border-width:0 1.8px 1.8px 0;transform:rotate(45deg);margin:-3px 5px 0 auto}
+#student-app .et-syl-prefs[open] summary::after{transform:rotate(225deg)}
+#student-app .et-syl-prefs summary svg{color:var(--sy-teal);flex:none}
+#student-app .et-syl-prefs summary span{display:flex;align-items:baseline;gap:3px 16px;flex-wrap:wrap;font-size:.94rem}
+#student-app .et-syl-prefs small,#student-app .et-syl-line small{display:block;font-size:.8rem;color:var(--sy-muted)}
+#student-app .et-syl-prefs .syl-hero{padding:0 20px;background:none;border:none}
+#student-app .et-syl-prefs .syl-exam{padding:0 20px}
+#student-app .et-syl-prefs .form-control{color:inherit;background:var(--sy-card);max-width:100%;min-height:44px}
+#student-app .et-syl-row,#student-app .et-syl-details,#student-app .et-syl-foot{display:flex;align-items:center;justify-content:space-between;gap:5px 10px;flex-wrap:wrap}
+#student-app .et-syl-row{margin:0 0 12px}
+#student-app .et-syl-row h3{margin:0;font-size:1.22rem;letter-spacing:-.035em;color:inherit}
+#student-app .et-syl-row button{padding:9px 1px;background:none;color:var(--sy-teal)}
+#student-app .et-syl-row button:hover{text-decoration:underline}
+#student-app .et-syl-grid{display:grid;gap:16px;grid-template-columns:repeat(auto-fit,minmax(min(302px,100%),1fr))}
+#student-app .et-syl-tile{--tint:#dcf6ee;--hue:#007a6c;text-align:left;font:inherit;color:inherit;padding:19px;display:flex;flex-direction:column;gap:10px;min-width:0;transition:box-shadow .15s,border-color .15s}
+#student-app .et-syl-tile[data-hue="1"]{--tint:#e6edff;--hue:#4269b5}
+#student-app .et-syl-tile[data-hue="2"]{--tint:#eee9ff;--hue:#7956ad}
+#student-app .et-syl-tile[data-hue="3"]{--tint:#ffefda;--hue:#b25d28}
+#student-app .et-syl-tile[data-hue="4"]{--tint:#e4f4f9;--hue:#107c99}
+#student-app button.et-syl-tile{cursor:pointer}
+#student-app button.et-syl-tile:hover{border-color:var(--hue);box-shadow:0 6px 17px #0834440f}
+#student-app :is(#s-syl-content,#s-resultcard-content) :is(button,summary,select,input,[tabindex]):focus-visible{outline:3px solid var(--sy-teal);outline-offset:3px}
+#student-app .et-syl-band button:focus-visible{outline-color:white}
+#student-app .et-syl-line{display:flex;align-items:center;gap:12px;margin-bottom:7px}
+#student-app .et-syl-line strong{font-size:1.04rem;letter-spacing:-.024em}
+#student-app .et-syl-icon{width:44px;height:44px;display:inline-grid;flex:none;place-items:center;background:var(--tint,var(--sy-soft));color:var(--hue,var(--sy-teal));border-radius:13px}
+#student-app .et-syl-line>svg{margin-left:auto;color:var(--sy-muted);width:18px;flex:none}
+#student-app .et-syl-details,#student-app .et-syl-foot{font-size:.77rem;color:var(--sy-muted)}
+#student-app .et-syl-details b{color:var(--et-ink,#0d2941);font-weight:700}
+#student-app .et-syl-track{position:relative;display:block;height:7px;border-radius:10px;background:var(--sy-line)}
+#student-app .et-syl-track span{display:block;height:100%;border-radius:inherit;background:var(--hue)}
+#student-app .et-syl-track i,#student-app .et-syl-foot i{display:inline-block;width:3px;height:13px;border-radius:6px;background:#d69a24;vertical-align:middle;margin-right:6px}
+#student-app .et-syl-track i{position:absolute;top:-3px;transform:translateX(-50%);box-shadow:0 0 0 1px var(--sy-card)}
+#student-app .et-syl-foot{padding:14px 2px}
+#student-app #s-syl-content :is(.syl-cta,.syl-ex,.syl-mpt-row,.syl-blink,.syl-need,.syl-ib,.syl-ex small,.syl-pill,.syl-clear){animation:none!important}
+#student-app #s-syl-content :is(.syl-cta,.syl-seg2 button,.syl-ib,.syl-clear){min-height:42px;justify-content:center}
+#student-app #s-syl-content :is(.syl-cta.p,.syl-cta.a,.syl-cta.g,.syl-seg2 button.on,.syl-ch.done .syl-box,.syl-ch.on .syl-box,.syl-oc-b.on){background:#00796c;color:#fff;box-shadow:none;border-color:#00796c}
+#student-app #s-syl-content :is(.syl-cta.o,.syl-instruct,.syl-mod.open .syl-modh,.syl-ch.on,.syl-ib,.syl-fchip,.syl-ex,.syl-extag,.syl-blink){background:var(--sy-soft);color:var(--sy-teal);border-color:var(--sy-line)}
+#student-app #s-syl-content :is(.syl-panel,.syl-mod,.syl-ch.pe:not(.on)){background:var(--sy-card);color:inherit;border-color:var(--sy-line);box-shadow:none}
+#student-app #s-syl-content :is(.syl-ex b,.syl-ex h5,.syl-mk,.syl-stat b,.syl-chdate){color:var(--sy-teal)}
+#student-app #s-syl-content :is(.syl-instruct svg,.syl-box){flex:none}
+#student-app #s-syl-content :is(.syl-phead,.syl-rcard-id){flex-wrap:wrap}
+#student-app #s-syl-content .syl-seg2{max-width:100%;flex-wrap:wrap}
+#student-app #s-syl-content .syl-seg2 button{flex:1;padding:8px 12px}
+#student-app .et-rc{max-width:870px;margin-inline:auto}
+#student-app .et-rc .syl-rcard{max-width:none;background:var(--sy-card);border:1px solid var(--sy-line);box-shadow:0 5px 16px #08344408}
+#student-app .et-rc .syl-rcard-h{background:linear-gradient(110deg,#0d2941,#00796c);padding:22px}
+#student-app .et-rc :is(.syl-rcard-cong,.syl-rcard-pct,.syl-rcard-pct b,.syl-rcard-pct span,.syl-thcell){background:var(--sy-soft);border-color:var(--sy-line);color:var(--sy-teal)}
+#student-app .et-rc :is(.syl-rcard-id,.syl-rcard-ref,.syl-rcard-t td,.syl-rcard-t th){padding:12px 18px;border-color:var(--sy-line);background:var(--sy-card);color:inherit;flex-wrap:wrap}
+#student-app .et-rc :is(.syl-rcard-t td,.syl-rcard-id,.syl-rcard-cong){font-size:.9rem}
+#student-app .et-rc :is(.syl-rcard-t th,.syl-rcard-ref,.syl-rcard-note){opacity:1;color:var(--sy-muted);font-size:.78rem}
+#student-app .et-rc .syl-rcard-t tfoot td{background:var(--sy-soft)}
+.syl-thcell button{border:none;border-radius:8px;color:var(--et-accent,#00796c);background:var(--et-soft,#e3f6f1);font:inherit;padding:6px 10px;min-height:38px;cursor:pointer}
+.syl-thcell button:hover{text-decoration:underline}
+@media(max-width:760px){
+ #student-app .et-syl-band{display:block;padding:20px;border-radius:18px}
+ #student-app .et-syl-band :is(.et-syl-label,h2,p){margin-right:90px}
+ #student-app .et-syl-band h2{font-size:1.26rem}
+ #student-app .et-syl-label,#student-app .et-syl-band p{font-size:.76rem;line-height:1.48}
+ #student-app .et-syl-ring{position:absolute;right:18px;top:35px;margin:0;width:79px;padding:6px;font-size:.64rem}
+ #student-app .et-syl-ring b{font-size:1.18rem}
+ #student-app .et-syl-actions button{flex:1;font-size:.8rem;padding-inline:6px;min-height:44px}
+ #student-app .et-syl-prefs summary{padding:14px;gap:10px}
+ #student-app .et-syl-grid{gap:12px}
+ #student-app .et-syl-prefs .form-control{font-size:16px}
+ #student-app .et-syl-row h3{font-size:1.05rem}
+ #student-app .et-syl-tile{padding:16px}
+ #student-app #s-syl-content .syl-act2 button{flex:auto}
+ #student-app #s-syl-content :is(.syl-ch,.syl-modh){padding:10px;gap:8px}
+ #student-app #s-syl-content .syl-ch .t{min-width:0}
+ #student-app #s-syl-content .syl-cta{white-space:normal}
+ #student-app #s-syl-content .syl-ch .syl-cta{padding-inline:6px!important}
+ #student-app .et-rc .syl-rcard-t,#student-app .et-rc .syl-rcard-t :is(tbody,tfoot){display:block;width:100%}
+ #student-app .et-rc .syl-rcard-t thead,#student-app .et-rc .syl-rcard-t td:first-child{display:none}
+ #student-app .et-rc .syl-rcard-t tr{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:10px;border-top:1px solid var(--sy-line)}
+ #student-app .et-rc .syl-rcard-t td{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;font-size:.8rem;padding:4px 0;border:0}
+ #student-app .et-rc .syl-rcard-t td:nth-child(2){grid-column:1/-1;font-weight:750;justify-content:start;padding-left:6px;font-size:.87rem}
+ #student-app .et-rc .syl-rcard-t td:last-child{grid-column:4}
+ #student-app .et-rc .syl-rcard-t td[data-label]::before{content:attr(data-label);display:block;flex-basis:100%;font-size:.69rem;color:var(--sy-muted);margin:1px 0 4px}
+ #student-app .et-rc .syl-rcard-t .syl-thcell button{padding:4px 2px;width:100%}
+}
+@media(max-width:380px){
+ #student-app .et-syl-actions button svg{display:none}
+ #student-app .et-syl-band{padding:16px}
+ #student-app .et-syl-band :is(.et-syl-label,h2,p){margin-right:78px}
+ #student-app .et-syl-ring{right:14px;width:67px}
+ #student-app .et-syl-details{font-size:.71rem}
+}
+
+#student-app #s-syl-content :is(.syl-modn b,.syl-modi b,.syl-ib,.syl-stat b){color:var(--sy-teal)}
+#student-app #s-syl-content :is(.syl-modi small,.syl-modn small,.syl-ch .t small,.syl-ex .why,.syl-ex small){color:var(--sy-muted);opacity:1}
+#student-app #s-syl-content .syl-ch .syl-box{padding:0;cursor:pointer}
+#student-app #s-syl-content .syl-kpi{background:var(--sy-card);border-color:var(--sy-line);box-shadow:none}
+#student-app #s-syl-content .syl-kpi::before,#student-app #s-syl-content .syl-bar>i{background:var(--sy-teal)!important}
+#student-app #s-syl-content .syl-kpi>b{color:var(--sy-teal)!important}
+#student-app #s-syl-content .syl-kpi>span{color:var(--sy-muted);opacity:1;letter-spacing:0;text-transform:none;font-size:.8rem}
+#student-app #s-syl-content .syl-cta.a:hover,#student-app #s-syl-content .syl-cta.p:hover{background:#005f56}
+
+#student-app .sidebar-nav .nav-sec-chev{margin-left:auto}
+#student-app .sidebar-nav .nav-sec-badge:not([style*="none"])+.nav-sec-chev{margin-left:0}
+#student-app #s-live-banner{background:var(--et-card);box-shadow:var(--shadow);border:1px solid var(--et-line);border-radius:16px;margin:12px 0;padding:12px 18px}
+#student-app #s-live-banner:is(.now,.soon){color:white;background:#075b58!important;border:none}
+#student-app #s-live-banner:is(.now,.soon) :is(.lb-tag,h3,small){color:#fff}
+#student-app #s-live-banner .lb-icon{background:var(--et-soft);color:var(--et-accent)}
+#student-app #s-today-wrap .tc-t{background:var(--et-bg)}
+#student-app #s-today-wrap .tc-row{flex-wrap:wrap}
+#student-app #s-today-wrap .tc-body{flex:1 1 110px}
+#student-app :is(.s-cday.on,.s-cal-d.today,.s-ccard .cc-act.join,.tc-mat-btn,.tc-chip.tc-opentest){background:#00776b!important;color:#fff!important;box-shadow:none!important}
+#student-app .s-cday.on .d2{color:#fff!important}
+#student-app :is(.s-cday.cal,.s-cday.pick){color:var(--et-accent)!important}
+#student-app :is(.s-tile,.s-stat,.s-morebar,.s-ttc,.s-ccard,.s-row,.s-box,.s-pcard){box-shadow:var(--shadow)!important;border-color:var(--et-line)!important;animation:none!important}
+#student-app .s-pcard{background:linear-gradient(120deg,#0c263e,#05655f)!important}
+#student-app .s-pcard .av{background:#c8f5e8!important;color:#005d51!important}
+#student-app .s-ttc:not(.live,.soon){background:var(--et-card)!important}
+#student-app .s-ttc:before{background:var(--et-accent)!important}
+#student-app .s-ttc .s-chip:not(.live,.done,.soon,.s-opentest,.s-waitup){background:var(--et-soft);color:var(--et-accent)}
+#student-app .s-srch input{color:var(--et-ink);font-size:16px}
+#student-app .s-ttc .s-ttc-time,#student-app .s-ttc .s-ttc-tm{color:var(--et-accent)!important}
+#student-app .s-tile .ti{background:var(--tile)!important;color:var(--tone)!important;box-shadow:none!important;width:42px;height:42px;border-radius:14px}
+#student-app .s-tile .ti svg{stroke:var(--tone)!important;color:var(--tone)!important;width:22px;height:22px}
+#student-app .s-tile .tbg{box-shadow:none!important;background:#b73a53!important;color:white!important;font-size:10px;animation:none!important}
+#student-app .s-tile .tl{font-size:11px;line-height:1.35;font-weight:700;color:var(--et-ink);letter-spacing:-.015em;min-height:2.7em;display:flex;align-items:center;justify-content:center}
+#student-app .s-tiles .s-tile{padding:11px 4px 9px;border-radius:16px}
+#student-app .s-ttsec,#student-app .s-tiles{gap:9px}
+#student-app .s-botnav .nbi .l{font-size:10.5px}
+#student-app .s-botnav .nbi.on:before{background:var(--et-accent)!important;box-shadow:none}
+#student-app .s-botnav{height:calc(64px + env(safe-area-inset-bottom));background:var(--et-card)!important;box-shadow:0 -3px 18px #051c3410;padding-bottom:calc(6px + env(safe-area-inset-bottom))}
+#student-app :is(.s-hbadge,.s-ttc,.s-ttc-check,.s-hic,.s-hacts svg,.s-row .bdg,.s-tile .ti,.s-tile .ti svg,.s-newrow,.s-nbadge,.s-row .si,.s-row .si svg,.s-tile.has-new:before,.s-tile.has-new:after){animation:none!important}
+@media(max-width:900px){
+ #student-app .main{min-width:0;width:100%!important;max-width:100%;margin-left:0!important}
+ #student-app .page{padding:17px 15px calc(93px + env(safe-area-inset-bottom))!important}
+ #student-app .topbar{padding:calc(10px + env(safe-area-inset-top)) 13px 10px;gap:8px;min-height:62px}
+ #student-app #s-title{flex:1;font-size:17px;line-height:1.28;min-width:0;white-space:normal;overflow-wrap:normal}
+ #student-app .topbar-actions{gap:5px;flex:none}
+ #student-app .topbar-actions #s-header-logout,#student-app .topbar-actions #s-hdr-dlapp{display:none!important}
+ #student-app .topbar-actions .icon-btn{width:37px;height:39px;border-radius:12px}
+ #student-app .s-home{width:100%;max-width:100%;overflow:clip;min-width:0;background:var(--et-bg);padding-bottom:calc(76px + env(safe-area-inset-bottom))}
+ #student-app .s-home .s-hero{background:none!important;padding:calc(13px + env(safe-area-inset-top)) 16px 14px!important;margin:0;box-shadow:none;border-radius:0;color:var(--et-ink)}
+ #student-app .s-hero:after{display:none}
+ #student-app .s-hero .s-hi{gap:10px;display:flex;align-items:center;min-width:0}
+ #student-app .s-hero .s-hi strong{color:var(--et-ink);font-size:18px;letter-spacing:-.055em;white-space:nowrap;font-weight:800}
+ #student-app .s-hero .s-hi strong b{color:var(--et-accent);font-weight:800}
+ #student-app #s-hav{width:40px;height:40px;border-radius:14px;font-size:15px}
+ #student-app .s-hero .s-hacts{gap:6px}
+ #student-app .s-hero .s-hic{border:1px solid var(--et-line);background:var(--et-card);color:var(--et-ink);width:40px;height:40px;border-radius:13px}
+ #student-app .s-hero .s-hic svg{stroke:currentColor}
+ #student-app .s-hero .s-hic .s-hbadge{color:white!important;background:#be425b!important;border:1px solid var(--et-card);top:-3px;right:-3px}
+ #student-app .s-hero .s-search{margin-top:12px;height:43px;width:100%;background:var(--et-card);border:1px solid var(--et-line);box-shadow:var(--shadow);border-radius:13px}
+ #student-app .s-hero .s-search span{color:var(--et-muted);font-size:13px}
+ #student-app .s-hero .s-search svg{stroke:var(--et-muted)}
+ #student-app .s-home .et-welcome{margin:0 16px;min-height:164px;border-radius:19px}
+ #student-app .s-home .et-hello{width:62%;padding:18px 0 18px 18px}
+ #student-app .s-home .et-welcome h1{font-size:clamp(21px,5.75vw,32px);margin:10px 0 16px;letter-spacing:-.045em}
+ #student-app .s-home .et-day{font-size:10.5px;letter-spacing:0;gap:6px}
+ #student-app .s-home .et-day svg{width:14px;height:14px}
+ #student-app .s-home .et-mountains{width:44%;right:0}
+ #student-app .s-home .et-batch{font-size:11.5px;padding:7px 9px;gap:6px;border-radius:10px;min-height:38px}
+ #student-app .s-home .et-batch svg{height:15px;width:15px}
+ #student-app #s-continue{margin:13px 16px 0}
+ #student-app .s-home .s-sec h3{font-size:16px;letter-spacing:-.03em}
+ #student-app .s-home #s-ttsec{margin:17px 16px 0}
+ #student-app .s-home .s-ttc{padding:14px;min-height:120px}
+ #student-app .s-home .s-ttc .s-ttc-bot{color:var(--et-muted)}
+ #student-app .s-home .s-ttnav button{width:36px;height:34px;color:var(--et-accent);background:var(--et-card)}
+ #student-app .s-classes{background:var(--et-bg);width:100%;max-width:100%}
+ #student-app .s-classes .s-ccard .cc-t{flex-wrap:wrap;overflow-wrap:anywhere}
+ #student-app .s-classes .s-ccard{padding:14px 12px;gap:10px}
+ #student-app .s-classes .s-ccard .cc-mid{min-width:0;overflow-wrap:anywhere}
+ #student-app .s-classes .cc-act{max-width:38%;white-space:normal;overflow-wrap:anywhere}
+ #student-app .s-classes .cc-bar{background:#41ac9f}
+ #student-app .s-sin .s-row{flex-wrap:wrap;overflow-wrap:break-word}
+ #student-app .s-sin .s-row .si{box-shadow:none!important}
+ #student-app .s-sin .s-pcard{flex-wrap:wrap}
+ #student-app .s-sin{max-height:91dvh}
+}
+@media(max-width:540px){
+ #student-app .topbar-actions #s-topavatar{display:none!important}
+ #student-app .s-home .et-welcome h1 em{display:block}
+ #student-app .s-home .et-welcome h1{width:110%}
+}
+@media(max-width:355px){
+ #student-app .s-hero .s-hi strong{font-size:15px}
+ #student-app .s-hero .s-hic{width:35px;height:38px}
+ #student-app .s-hero .s-hacts{gap:4px}
+ #student-app .topbar-actions .icon-btn{width:34px;height:37px}
+ #student-app .s-home .et-hello{width:65%;padding-left:12px}
+ #student-app .s-home .et-welcome h1{font-size:19px}
+ #student-app .s-home .et-day{font-size:10px}
+ #student-app .s-home .et-mountains{width:39%;right:0}
+ #student-app .s-home .s-tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media(prefers-reduced-motion:reduce){#student-app *,#student-app *:before,#student-app *:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* 901–1000 uses the original tablet drawer, not the permanent desktop rail. */
+@media(min-width:901px) and (max-width:1000px){
+ #student-app:not(.nav-collapsed) .main,#student-app.nav-collapsed .main{margin-left:0!important;width:100%!important}
+ #student-app .sidebar{width:245px!important}
+}
+#student-app .et-small-search{display:none}
+@media(max-width:1179px) and (min-width:480px){#student-app .topbar .et-small-search{display:inline-flex;align-items:center;justify-content:center}}
+#student-app .s-pagebat .sb-pill.on{background:#00776b;border-color:#00776b;color:#fff}
+#student-app .sb-pill .sb-tag{white-space:nowrap;flex-shrink:0}
+.dark #sdl-body .sdl-b.rm{color:#ff9691}
+#student-app #s-hav:not([style*="url"]){background-image:none!important}
+#student-app .s-classes .s-cabtn svg{stroke:var(--et-accent)}
+#student-app .s-classes .s-ccard .cc-bar{background:#52baa7}
+#student-app .s-classes .s-ccard:nth-child(even) .cc-bar{background:#7d9cde}
+#student-app .s-classes .s-chint{display:flex;align-items:center;gap:11px;width:100%;border:1px solid var(--et-line);background:var(--et-soft);color:var(--et-accent);font-size:14px;font-weight:700;padding:14px;box-shadow:none}
+#student-app .s-classes .s-chint svg{stroke:currentColor;margin:0}
+#student-app .s-classes .s-chint svg:last-child{margin-left:auto}
+#student-app .s-classes .s-ccard .cc-act.soon{background:var(--et-bg);color:var(--et-muted)}
+#student-app .s-home .s-tph:empty,#student-app .s-home .s-tph:not([style*="url"]){background:var(--et-soft)!important;color:var(--et-accent)!important;box-shadow:none}
+#student-app .s-home .s-ttc.live{background:linear-gradient(135deg,#092840,#056459)!important}
+#student-app .s-home .s-ttc.soon{background:var(--et-card)!important}
+#student-app .s-home .s-ttc.soon :is(.tr,.tm,.sb){color:var(--et-ink)}
+#student-app .s-home .s-sec .s-ttc .tr{font-size:12px}
+#student-app .s-classes .s-cdays{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:5px}
+#student-app .s-classes .s-cday{width:auto;min-width:0;padding:11px 1px}
+#student-app .s-classes .s-cday .d1{font-size:12px}
+#student-app .s-classes .s-cday .d2{font-size:10px}
+#student-app .s-classes .s-chi{background:#00776b;box-shadow:none}
+#student-app .s-sin .s-row .ri{background:var(--et-soft);box-shadow:none}
+#student-app .s-sin .s-row .ri svg{stroke:var(--et-accent)}
+#student-app .s-sin .s-row.lg .ri svg{stroke:#c13e4d}
+#student-app .s-sin .s-row .ri.c-gold{background:var(--et-soft)!important}
+#student-app .s-sin .s-row .rl{min-width:130px}
+#student-app .s-sin .s-pcard>div:nth-child(2){flex:1 1 100px;min-width:0;overflow-wrap:anywhere}
+#student-app .s-sin .s-pcard{gap:9px}
+#student-app .s-sin .s-pcard .sb{overflow-wrap:anywhere}
+#student-app .s-sin .s-pcard .av{width:40px;height:40px}
+#student-app .s-home .s-ttc .s-tph{border:none}
+#student-app #s-overview>.card{margin:0}
+#student-app .s-home .s-pad{height:12px}
+@media(min-width:541px) and (max-width:900px){
+ #student-app .s-home .s-tiles{grid-template-columns:repeat(6,minmax(0,1fr))}
+ #student-app .s-home .et-mountains{width:36%;right:3%}
+}
+
+</style><style id="et-student-night">
+/* Student overlays sit outside the portal root. Propagate the same palette
+   while this workspace is active, without recolouring staff workspaces. */
+body:has(#student-app.active) {
+ --et-ink:#0d2941;--et-card:#fff;--et-muted:#52677a;--et-line:#dbe7eb;--et-accent:#00776b;--et-soft:#e0f5ef;--et-bg:#f3f8f9;--et-danger:#ac253f;
+ --et-good:#00624e;--et-good-bg:#dcf5ed;--et-warn:#78450b;--et-warn-bg:#fff0d4;
+}
+body.dark:has(#student-app.active) {
+ --et-ink:#e9f4fe;--et-card:#122b3c;--et-muted:#b0c7d7;--et-line:#2c4657;--et-accent:#75e1c8;--et-soft:#173f40;--et-bg:#081b2a;--et-danger:#ffabb7;
+ --et-good:#9af5d4;--et-good-bg:#13453e;--et-warn:#ffd890;--et-warn-bg:#463519;
+}
+#student-app.active{background:var(--et-bg)}
+#student-app :is(input,textarea)::placeholder{color:var(--et-muted)!important;opacity:1}
+#student-app :is(input,progress){accent-color:#008577}
+#student-app :is(input,textarea,select,button){-webkit-tap-highlight-color:transparent}
+#student-app :is(input,textarea,select):focus-visible{outline-color:var(--et-accent)}
+#student-app :is(.sb-bar,.s-home,.s-sin,.s-classes) :is(.newblink,.has-new,.sb-tag,.cc-live,.s-chip,.s-tc-av,.s-tile .tbg){animation:none!important}
+#student-app .sb-bar .sb-pills .sb-pill .sb-tag.live{background:#ffe9ec!important;color:#9e243a!important;opacity:1}
+.dark #student-app .sb-bar .sb-pills .sb-pill:not(.on) .sb-tag.live{background:#542737!important;color:#ffc9d1!important}
+#student-app .sb-bar .sb-pills .sb-pill.on .sb-tag{background:#064f4a!important;color:#fff!important;opacity:1}
+#student-app #s-live-banner:is(.now,.soon) .lb-icon{background:#d8f9f0!important;color:#00544d!important}
+#student-app #s-live-banner .countdown .cd-box{background:#0b3542!important;box-shadow:none!important;border:1px solid #ffffff36}
+#student-app #s-live-banner .countdown .cd-box .num{color:#fff!important;font-variant-numeric:tabular-nums}
+#student-app #s-live-banner .countdown .cd-box .lbl{color:#b3f4e4!important;opacity:1}
+#student-app #s-live-banner :is(.lb-waitup,.lb-starttest){color:#082d37!important;background:#ffe099!important}
+#student-app .s-sin,#student-app .s-srch{background:var(--et-bg)!important;color:var(--et-ink)}
+#student-app .s-sin .s-box,#student-app .s-sin .s-row,#student-app .s-srch .s-sr{background:var(--et-card)!important;color:var(--et-ink)!important}
+#student-app .s-sin .s-row .rtag{color:#fff!important;background:#086359!important;opacity:1}
+#student-app .s-sin .s-row:has(.rtag.soon){opacity:1!important}
+#student-app .s-sin .s-row .rtag.soon{background:var(--et-soft)!important;color:var(--et-good)!important}
+#student-app .s-sin .s-row.lg :is(.rl,.ri svg){color:var(--et-danger)!important;stroke:currentColor}
+#student-app :is(.s-chead .s-chs,.s-sin .s-glab,.s-sin .s-foot,.s-srch .s-sr-grp,.s-srch .s-sr-empty){color:var(--et-muted)!important;opacity:1}
+#student-app #s-clist .s-ccard .cc-act.done,#student-app #s-tt .s-ttc .s-chip.done{color:var(--et-good)!important;background:var(--et-good-bg)!important;opacity:1}
+#student-app #s-tt .s-ttc.done .tm{color:var(--et-good)!important}
+#student-app #s-clist .s-ccard .cc-act.soon,#student-app #s-tt .s-ttc .s-chip:is(.soon,.s-waitup){color:var(--et-warn)!important;background:var(--et-warn-bg)!important;opacity:1}
+#student-app #s-clist .cc-live,#student-app #s-tt .s-ttc .s-chip.live{background:#94253c!important;color:white!important}
+#student-app #s-tt .cd-timer{font-variant-numeric:tabular-nums}
+#student-app #s-tt .s-ttc.live :is(.sb,.tm,.tr){color:#f4fbff!important;opacity:1}
+#student-app :is(.s-hacts,.topbar-actions) button svg{stroke:currentColor}
+body:has(#student-app.active) .npnl{background:var(--et-card);color:var(--et-ink)}
+body:has(#student-app.active) .npnl .npnl-it{background:var(--et-card);border-color:var(--et-line);animation:none}
+body:has(#student-app.active) .npnl .npnl-it:hover{background:var(--et-soft)}
+body:has(#student-app.active) .npnl :is(.npnl-tm,.npnl-msg,.npnl-empty){color:var(--et-muted);opacity:1}
+body:has(#student-app.active) .npnl .npnl-tl{color:var(--et-ink)}
+body:has(#student-app.active) .npnl .npnl-open{background:#006b61;color:#fff}
+@media(max-width:900px){
+ #student-app .s-sin .s-row{min-height:48px}
+ #student-app .s-ccard .cc-act{min-height:40px}
+ #student-app .s-ccard .cc-mid{min-height:42px;display:grid;align-content:center}
+ #student-app .s-botnav{padding-bottom:max(6px,env(safe-area-inset-bottom))}
+ #student-app .s-hero .s-hic{height:40px;min-width:38px}
+}
+@media(prefers-reduced-motion:reduce){
+ #student-app *,#student-app *::after,#student-app *::before{animation-duration:.01ms!important;animation-iteration-count:1!important;transition-duration:.01ms!important;scroll-behavior:auto!important}
+}
+#student-app .s-cal-ov .s-cal{max-height:95vh;max-height:95dvh;overflow:auto;overscroll-behavior:contain}
+#student-app .s-cal-ov .s-cal-d.has{border-color:var(--et-accent)}
+#student-app .s-cal-ov .s-cal-d.has:after{background:var(--et-accent)}
+#student-app .s-cal-ov .s-cal-d.today:after{background:#fff}
+#student-app .s-home .et-hello{min-width:0}
+#student-app .s-home .et-switch{max-width:100%;overflow:clip;overflow-clip-margin:4px}
+#student-app .s-home .et-batch select{min-width:0;max-width:100%}
+#student-app #s-event-banner .sev-cnum{font-variant-numeric:tabular-nums}
+#student-app #s-event-banner :is(.pulse,.pdot){animation:none}
+
+/* Student practice details, review and timed paper */
+#student-app :is(.exp-q,.pl-qs .pl-q,.pl-upload,.pl-mp,.pls-side,.rs-feedback,.pl-rv-sum>div,.pl-tstats>div,.rs-fb-lang,.rs-fb-lang button,.rs-expl,.pl-rv-tg button,.pl-note,.exp-a){background:var(--et-card);border-color:var(--et-line);color:var(--et-ink);box-shadow:none}
+#student-app .pl-head.pl-sticky{background:transparent;padding-top:0}
+#student-app :is(.pl-band,.pls-h,.pls-mbar,.rs-score-card){background:linear-gradient(120deg,#0b2a45,#075d62);color:#fff;box-shadow:none}
+#student-app .pl-band .btn.btn-ghost{margin:0;background:#ffffff18;color:white;border-color:#ffffff42}
+#student-app .pl-band .pl-title{color:#fff}
+#student-app .pl-band .pl-info{color:#d4e8f4;line-height:1.6}
+#student-app .pl-band :is(.pl-sub,.tx-up){color:#aaf5db;background:#09615e}
+#student-app .pl-band .pl-tlogo-img{width:21px;height:21px;vertical-align:middle}
+#student-app .pl-msel{color:var(--et-ink);background:var(--et-card);border:1px solid var(--et-line);appearance:auto;-webkit-appearance:menulist;padding:8px;min-height:42px;box-shadow:none}
+#student-app :is(.pl-timer,.pl-timer b,.exp-q .btn-blink){animation:none!important;opacity:1!important;box-shadow:none}
+#student-app .pl-timer{background:#075451;color:white;box-shadow:inset 0 0 0 1px #ffffff56;min-height:42px;margin:0;font-variant-numeric:tabular-nums}
+#student-app .pl-timer:is(.warn,.over){background:#ad2432!important;color:white;box-shadow:none!important}
+#student-app :is(.pl-opts .pl-opt:has(:checked),.pl-rv-sum>div,.pl-tstats>div,.pl-note,.exp-a,.pl-thanks-ic,.dpp-exp .file-drop,.pls-palbtn:hover,.pl-marks,.pyq-pill){color:var(--et-accent);background:var(--et-soft);box-shadow:none;border-color:var(--et-line)}
+#student-app :is(.pl-rv-sum,.pl-tstats) span{color:var(--et-ink);font-size:.67rem}
+#student-app :is(.pl-qnum,.dpp-opt-k,.pm-ic,.pl-rv-tg button.on,.rs-fb-lang button.on,.pls-pn.done,.pls-dot.done,.dpp-exp .btn-dl,.dpp-exp .btn-dl-sol,#dpp-sub-btn){background:#006d63;color:white;border-color:#006d63;box-shadow:none}
+#student-app .pls-pn.cur,#student-app .pls-dot.cur{border-color:var(--et-accent);box-shadow:0 0 0 2px var(--et-accent)}
+#student-app .pl-rv-tg button.off-on{background:#ae2732;color:white;border-color:#ae2732}
+#student-app :is(.pl-q,.exp-q,.rs-q,.pl-rv-row){overflow-wrap:anywhere}
+#student-app .pl-opts .pl-opt{margin:0;min-height:46px;padding:10px 12px;line-height:1.52;color:var(--et-ink)}
+#student-app .pl-opts .pl-opt:has(:checked){border-color:var(--et-accent)}
+#student-app .pl-opts input{flex:none;accent-color:#00776b}
+#student-app .pl-opts span,#student-app .rs-qtext{min-width:0;max-width:100%;overflow-x:auto}
+#student-app .pl-opts .pl-opt:focus-within{outline:2px solid var(--et-accent);outline-offset:2px}
+#student-app :is(.pl-qtext,.pl-rv-s,.pl-up-desc){line-height:1.62}
+#student-app .pl-rv-row{flex-wrap:wrap}
+#student-app .pl-rv-tg{max-width:100%;flex-wrap:wrap}
+#student-app .pl-rv-tg button{min-height:40px;font-size:.75rem;padding:7px 12px}
+#student-app :is(.pl-rv-row strong,.pl-rv-q b){font-size:.88rem}
+#student-app .pl-rv-list{max-height:48vh;overflow:auto;scrollbar-width:thin}
+#student-app .pl-upload input[type=file]{max-width:100%;font:inherit;font-size:.85rem;color:var(--et-ink)}
+#student-app .pl-upload input::file-selector-button{padding:11px;background:var(--et-soft);color:var(--et-accent);border:1px solid var(--et-line);border-radius:10px;font-weight:700;cursor:pointer}
+#student-app :is(#pl-prog-fill,#dpp-up-fill){background:linear-gradient(90deg,#00776b,#3fc9af)!important}
+#student-app #s-dpp-content .dpp-exp{scroll-margin-top:90px;border:0;background:transparent;padding:0;box-shadow:none}
+#student-app .dpp-exp .card:has(#dpp-sub-btn){border-color:var(--et-line)!important}
+#student-app #dpp-qs-wrap .exp-qt{color:var(--et-accent);margin-bottom:6px}
+#student-app #dpp-qs-wrap [style*="color:#15803d"]{color:var(--et-accent)!important}
+#student-app .dpp-exp .btn-blink{background:var(--et-soft);color:var(--et-accent);border-color:var(--et-line);min-height:42px}
+#student-app .dpp-exp .dpp-opt{background:var(--et-bg);color:var(--et-ink);box-shadow:none;border-color:var(--et-line)}
+#student-app .dpp-exp .lang-dd-menu{max-width:calc(100vw - 52px)}
+#student-app .dpp-exp .lang-dd-btn,#student-app .dpp-exp .lang-dd-menu,#student-app .dpp-exp .lang-dd-menu button{color:var(--et-ink);background:var(--et-card);border-color:var(--et-line)}
+#student-app .dpp-exp .lang-dd-menu button.on{background:var(--et-soft);color:var(--et-accent)}
+#student-app .pl-marks{font-size:.73rem;padding:4px 10px}
+#student-app :is(.pls-pn,.pls-close,.pls-palbtn){min-height:42px}
+#student-app .pls-grid{overscroll-behavior:contain;scrollbar-width:thin}
+#student-app .pls-prog b{color:#a5f5db}
+#student-app .pl-translation{font-size:.78rem;color:var(--et-muted);margin-bottom:10px}
+#student-app .pl-note{line-height:1.6}
+#student-app .pl-thanks-ic{margin-inline:auto}
+#student-app .pl-qimg,#student-app .exp-q .rt-qimg{max-width:100%;background:white}
+#student-app .pl-rv-q span{font-size:.76rem}
+#student-app .pl-rv-list .pl-rv-row:last-child{border-bottom:0}
+#student-app #s-progress-content .trk-pod-base{color:var(--et-ink)}
+#student-app #s-progress-content .trk-pod{min-width:0}
+@media(max-width:920px){
+ #student-app .pls-exam:has(.pls-side) .pls-main{padding-bottom:calc(75px + env(safe-area-inset-bottom))}
+ #student-app .pls-mbar{gap:8px;padding-inline:12px}
+ #student-app .pls-side{padding-bottom:env(safe-area-inset-bottom);visibility:hidden;transition:transform .16s ease-out,visibility .16s}
+ #student-app .pls-side.open{visibility:visible}
+ #student-app .pl-head-r:empty{display:none}
+ #student-app .pl-band>div[style]{min-width:0!important}
+ #student-app .pl-band .pl-head-r{gap:6px}
+ #student-app .pl-band .pl-head-r:has(:only-child){justify-content:flex-end}
+ #student-app .pl-band .pl-title{font-size:1rem}
+ #student-app .pl-qs .pl-q{padding:13px;gap:9px}
+ #student-app .pl-qnum{width:30px;height:30px;font-size:.82rem}
+ #student-app .pl-qtop{gap:7px}
+ #student-app .pl-rv-list{max-height:35vh}
+ #student-app .pls-legend{gap:7px 10px}
+ #student-app .pls-palbtn{padding-inline:7px}
+ #student-app .pls-grid{gap:7px}
+}
+@media(max-width:380px){
+ #student-app .pl-opts{margin-left:-39px}
+ #student-app .pl-qtop{flex-wrap:wrap}
+ #student-app .pl-qtext-wrap{flex-basis:118px}
+ #student-app .pl-rv-tg{flex:1 0 100%}
+ #student-app .pl-rv-tg button{flex:1 1 95px;padding-inline:6px}
+}
+#student-app #s-progress-content .trk-medal{background:#105858!important;color:#fff}
+#student-app #s-progress-content .trk-pod-sc small{opacity:1;color:var(--et-accent)}
+#student-app #s-progress-content .trk-me-sub{color:var(--et-muted);opacity:1}
+#student-app #s-tests-content{scroll-margin-top:90px}
+#student-app .dpp-exp .pl-band .tx-pill.tx-up{color:#ccffe9!important;background:#006254!important;box-shadow:none}
+#student-app .etp-paper-placeholder{height:150px;background:linear-gradient(var(--et-line) 0 0) 18px 26px / 62% 13px, linear-gradient(var(--et-line) 0 0) 18px 60px / 85% 10px, linear-gradient(var(--et-line) 0 0) 18px 85px / 45% 10px,var(--et-card);background-repeat:no-repeat;border:1px solid var(--et-line);border-radius:16px}
+body:has(#student-app.active) #modal:has(#dpp-doubt-qno) :is(.dpp-opt-k,.btn-primary),body:has(#student-app.active) #modal .pm-grid .pm-ic{background:#00675f;color:#fff;box-shadow:none}
+body:has(#student-app.active) #modal:has(#dpp-doubt-qno) :is(input,textarea){font-family:inherit;font-size:16px}
+#student-app .pl-sticky:has(.pl-band) .pl-title{overflow-wrap:anywhere}
+
+/* Student planner — high contrast status colours, including nested views. */
+#student-app #s-syl-content, #modal.open .et-syl-explain {
+  --sy-good:#00604d; --sy-warn:#88430d; --sy-bad:#a12d3a; --sy-alert:#fff0f0;
+}
+body.dark #student-app #s-syl-content, body.dark #modal.open .et-syl-explain {
+  --sy-good:#87eace; --sy-warn:#ffce80; --sy-bad:#ffb8bb; --sy-alert:#432636;
+}
+/* Existing content stays stable during updates. A slow user action alone gets a progress line. */
+#student-app #s-syl-content.syl-busy>*{opacity:1;transition:none}
+#student-app #s-syl-content.syl-busy::after{background:var(--sy-teal);pointer-events:none}
+#student-app #s-syl-content.syl-busy :is(.et-syl-home,.syl-act2){pointer-events:auto}
+#student-app #s-syl-content :is(.syl-ex h5,.syl-chev,.syl-phead p,.syl-code,.syl-foot span,.syl-seg2 button,.syl-wrow .t,.syl-wrow small,.syl-psubh small,.syl-wkh small,.syl-modh small,.syl-tgn small,.syl-tck-num small,.syl-impmod-h small),
+#student-app #s-resultcard-content .syl-rcard-t td span {opacity:1!important}
+#student-app #s-syl-content :is(.syl-tck-left,.syl-tck.no .syl-tck-num b,.syl-tgh .syl-tgt2>b,.syl-tgh .syl-tgn>b,.syl-daysblink){color:var(--sy-warn)!important}
+#student-app #s-syl-content :is(.syl-tck-pill,.syl-tck.ok .syl-tck-num b,.syl-pck,.syl-pill2.ok,.syl-tg.ok .syl-tgt2>b,.syl-tg.ok .syl-tgn>b){color:var(--sy-good)!important}
+#student-app #s-syl-content :is(.syl-clear,.syl-cta[onclick="sylPlanClearAll()"],.syl-reqmsg){color:var(--sy-bad)!important;background:var(--sy-alert);border-color:currentColor}
+#student-app #s-syl-content :is(.syl-blink,.syl-expblink,.syl-daysblink,.syl-tck,.syl-mpt-row,.syl-req,.syl-reqmsg,.syl-tck-bar>i){animation:none!important}
+#student-app #s-syl-content .syl-seg2 button:not(.on){color:inherit}
+#student-app #s-syl-content .syl-wrow{min-height:44px}
+#student-app #s-syl-content .syl-wrow.on .syl-wbox{background:#006c61;border-color:#006c61;color:white}
+#student-app #s-syl-content [role]:focus-visible {outline:2px solid var(--sy-teal);outline-offset:-2px;border-radius:8px}
+#modal.open .et-syl-explain{color:#102d41}
+body.dark #modal.open .et-syl-explain{color:#e9f4fe}
+#modal.open .et-syl-explain [style*="opacity"]{opacity:1!important}
+#modal.open .et-syl-explain .syl-estimate{color:var(--sy-good)}
+#modal.open .et-syl-explain .syl-gap{color:var(--sy-bad)}
+#modal.open .et-syl-explain .syl-passlink{background:none;padding:4px 0;cursor:pointer;color:var(--sy-good);font:inherit;border:none;border-bottom:1px dotted currentColor}
+#modal.open:has(.et-syl-explain) .modal-close{color:inherit;opacity:1}
+#student-app #s-syl-content .et-syl-band{background:linear-gradient(118deg,#0c2942 13%,#06485a 62%,#04635e)}
+#student-app #s-resultcard-content .syl-rcard-h{background:linear-gradient(112deg,#0c2942,#04635e)}
+#student-app #s-syl-content :is(.syl-lvl span,.syl-foot,.syl-req2 small,.syl-mpt-row small,.syl-tgwrap>div[style],.syl-req2 .h){opacity:1!important}
+#student-app #s-syl-content :is(.syl-lvl .on b,.syl-bch.in,.syl-bch.in b,.syl-ok2,.syl-mpt-info,.syl-dual .sc,.syl-need,.syl-chev,.syl-wsub>.h>span,.syl-mod.open .syl-modh){color:var(--sy-good)!important}
+#student-app #s-syl-content .syl-need{background:var(--sy-soft)}
+#modal.open .et-syl-explain :is([style*="#047857"],[style*="#b8941f"],[style*="#059669"]){color:var(--sy-good)!important}
+#modal.open .et-syl-explain [style*="#dc2626"]{color:var(--sy-bad)!important}
+#student-app #s-syl-content.syl-pending>*:not(.et-syl-home){pointer-events:none}
+#student-app #s-syl-content.syl-pending .syl-act2{pointer-events:auto}
+#student-app #s-syl-content.syl-busy::after{background:linear-gradient(90deg,transparent,var(--sy-teal),transparent) no-repeat;background-size:40% 100%}
+#student-app #s-syl-content .syl-lvl .syl-pickgo:hover{background:var(--sy-soft);color:var(--sy-good);box-shadow:none;transform:none}
+#student-app #s-syl-content .syl-lvl .syl-pickgo:hover :is(b,span){color:inherit}
+@media(max-width:540px){
+ #student-app #s-syl-content .syl-lvl{display:grid;grid-template-columns:1fr 1fr}
+ #student-app #s-syl-content .syl-lvl>div{min-width:0;padding:9px 5px}
+ #student-app #s-syl-content .syl-lvl span{font-size:.7rem;text-transform:none;letter-spacing:0;overflow-wrap:anywhere}
+ #student-app #s-syl-content .syl-mpt-row :is(.syl-need,.syl-no2,.syl-ok2,.syl-mpt-tag){white-space:normal}
+}
+#modal.open .et-syl-explain .syl-reqmsg{color:var(--sy-good)!important;animation:none!important}
+
+/* Student batch badges, timetable and resource dialogs. */
+#student-app .sb-pill .sb-tag:is(.live,.rec){background:#e5f5f0!important;color:#005849!important}
+#student-app .sb-pill .sb-tag.rec{background:#e8edff!important;color:#3c4193!important}
+body.dark #student-app .sb-pill .sb-tag:is(.live,.rec){background:#153f42!important;color:#9cf5df!important}
+body.dark #student-app .sb-pill .sb-tag.rec{background:#283c5b!important;color:#d5deff!important}
+#student-app .sb-pill.on .sb-tag:is(.live,.rec){background:#07564e!important;color:#fff!important}
+#s-timetable-content .rec-tinit,#s-timetable-content .rb-ic,#s-tline-wrap :is(.wkc-status.done,.wkc-cls,.wkc-status.up){background:var(--et-soft)!important;color:var(--et-accent)!important}
+#s-tline-wrap .ov2-tile .n span{color:#eafff9!important;opacity:1!important}
+#s-tline-wrap .wkc-tav{background-color:#006d60;color:#fff}
+#s-tline-wrap .stl-pdot.done{background:#00705b;color:white}
+#s-tline-wrap .stl-pdot.current{background:#b3213b;animation:none}
+#s-tline-wrap .wkc-status.live{background:#ffe4ea;color:#98213d}
+body.dark #s-tline-wrap .wkc-status.live{background:#482537;color:#ffbecc}
+#s-tline-wrap .wkc-bar{background:var(--et-line)}
+#s-tline-wrap .wkc-fill{background:var(--et-accent)}
+#s-tline-wrap .wkc-sub{flex-wrap:wrap;overflow-wrap:anywhere}
+#s-tline-wrap .ov-card input[type="date"]{color-scheme:light;color:#0f2c3d!important;background:#f4fbfc!important;min-height:38px}
+#s-tline-wrap .ov-card input[type="date"]::-webkit-calendar-picker-indicator{filter:none!important}
+#s-tline-wrap .wk-day-card.today{border-color:var(--et-accent)}
+#s-tline-wrap .wk-today-chip{background:var(--et-soft);color:var(--et-accent);box-shadow:none}
+#s-timetable-content :is(.rb-watch,.rb-cta){white-space:normal}
+#svid-body .svid-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));max-width:1120px;margin:0 auto;align-items:start}
+#svid-body .svid-card{display:block;text-decoration:none;max-width:580px;width:100%;margin-inline:auto;overflow-wrap:anywhere}
+#svid-body .svid-thumb{background:linear-gradient(145deg,#112841,#006b64);display:grid;place-items:center}
+#svid-body .svid-thumb img{position:absolute;inset:0;object-fit:cover;width:100%;height:100%}
+#svid-body .svid-card:focus-visible{outline:3px solid var(--et-accent,var(--primary));outline-offset:3px}
+#svid-body .svid-empty-ic{background:#d9f4ee}
+#svid-body .svid-empty-ic svg{stroke:#00695e}
+#svid-body .svid-empty-badge{background:#00695e}
+#svid-body .svid-empty-s{color:var(--text-muted)}
+#sdl-body .sdl-mid{overflow-wrap:anywhere}
+#sdl-body .sdl-b.rm{color:#ae223d}
+body.dark #sdl-body .sdl-b.rm{color:#ffa8b5}
+#sdl-body .sdl-list{max-width:900px;margin-inline:auto}
+#sdl-body .etlib-toolbar{max-width:900px;margin-inline:auto}
+@media(max-width:520px){
+ #s-tline-wrap .wkc-row{display:grid;grid-template-columns:auto minmax(0,1fr);gap:8px 12px;padding:14px}
+ #s-tline-wrap .wkc-right{grid-column:2;flex-direction:row;align-items:center}
+ #s-tline-wrap .wkc-main{overflow-wrap:anywhere}
+ #s-timetable-content .rb-grid{grid-template-columns:minmax(0,1fr)}
+ #s-timetable-content .rb-hero{min-width:0;overflow-wrap:anywhere}
+ #s-timetable-content :is(.rec-main,.rb-main){flex:1 1 103px}
+ #s-timetable-content :is(.rec-row,.rb-row){gap:10px;padding:12px 14px}
+ #sdl-body .sdl-item{gap:8px;padding:12px}
+}
+#s-timetable-content .rb-cta{color:#075448;background:#fff}
+#s-timetable-content .ps-card{background:var(--et-card);border-color:var(--et-line);color:var(--et-ink)}
+#s-timetable-content .ps-icon-f{background:linear-gradient(130deg,#12364d,#00685e);color:#fff}
+#s-timetable-content .ps-dev,#s-timetable-content .ps-links a{color:var(--et-accent)}
+#s-timetable-content .ps-rev{color:var(--et-accent);background:var(--et-soft);border-color:var(--et-line)}
+#s-timetable-content .ps-stat span{color:var(--et-muted)}
+#s-timetable-content .ps-btn{background:#006e60}
+#s-timetable-content .ps-links a{display:inline-flex;align-items:center;min-height:44px}
+
+/* Faculty directory, subject chat, and qualification editor */
+.etf{--ft-error:#a02b34;--ft-edge:#779494;color-scheme:light}
+body.dark .etf{--ft-error:#ffb6b7;--ft-edge:#73979e;color-scheme:dark}
+.etf.etf-pending{display:grid;gap:14px;grid-template-columns:repeat(auto-fill,minmax(min(100%,max(260px,26%)),1fr))}
+.etf-pending>span{display:block;height:165px;border:1px solid var(--ft-line);border-radius:20px;background:linear-gradient(var(--ft-fill),var(--ft-fill)) 20px 24px/62% 15px no-repeat,linear-gradient(var(--ft-fill),var(--ft-fill)) 20px 54px/43% 12px no-repeat,var(--ft-paper)}
+.etf.etf-retry{display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;margin:14px 0;padding:10px;border-radius:14px;background:var(--ft-paper);font-size:.88rem}
+.etf.etf-retry button,.etf .etf-jump,.etf .etf-reconnect{color:var(--ft-accent);background:var(--ft-fill);border:1px solid var(--ft-edge);flex:none}
+.etf .etf-jump,.etf .etf-reconnect{margin:4px auto}
+.etf .etf-history{overflow-anchor:none}
+.etf .etf-bubble time,.etf .etf-thread time{font-size:.77rem}
+.etf .etf-error,.etf .etf-info{color:var(--ft-error);font-weight:600;line-height:1.35}
+.etf .etf-search,.etf .etf-compose textarea{border-color:var(--ft-edge);caret-color:var(--ft-ink)}
+.etf .etf-search input,.etf .etf-compose textarea{-webkit-text-fill-color:var(--ft-ink)}
+.etf .etf-search input::placeholder,.etf .etf-compose textarea::placeholder{-webkit-text-fill-color:var(--ft-muted)}
+.etf .etf-history:focus-visible{outline:2px solid var(--ft-accent);outline-offset:-2px}
+#etf-qualification{font:inherit;font-size:16px;color:#102e42;background:#fff;border:1px solid #748d95;line-height:1.5;resize:vertical}
+#etf-qualification::placeholder,#etf-help{color:#4a6272;opacity:1}
+#etf-help{display:block;margin-top:6px;line-height:1.5}
+#etf-warning{color:#a42b31}
+body.dark #etf-qualification{color-scheme:dark;background:#102636;color:#edf7fa;border-color:#7797a5}
+body.dark #etf-qualification::placeholder,body.dark #etf-help{color:#bdd3dc}
+body.dark #etf-warning{color:#ffb6b7}
+#etf-save{background:#006d62;color:white;box-shadow:none;min-height:44px}
+#etf-save:hover{background:#00524b}
+@media(max-height:460px){.etf .etf-jump,.etf .etf-reconnect{min-height:35px;padding:4px 12px}.etf .etf-info{padding:5px}}
+
+/* Student support pages and their own dialogs */
+#student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content,#s-services-content,#s-community-content,#s-notif-content) :is(input,textarea)::placeholder { color:#52687b!important; opacity:1 }
+body.dark #student-app :is(#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content,#s-services-content,#s-community-content,#s-notif-content) :is(input,textarea)::placeholder {color:#a9c1d0!important}
+#student-app #s-profile-content #prof-photo {background-color:#006e66;color:#fff}
+#student-app #s-hw-content .hw-head p,#student-app #s-doubts-content :is(.dbt-meta,.dbt-reask){color:var(--et-muted)!important}
+#student-app #s-doubts-content :is(.dbt-q,.dbt-name){color:var(--et-ink)!important}
+#student-app #s-doubts-content .dbt-reask{background:var(--et-soft);border-color:var(--et-line);color:var(--et-accent)!important}
+body.dark #student-app #s-doubts-content label[for="sdo-subject"] span{color:#ffa5a8!important}
+#student-app #s-feedback-content :is(.sup-star,#sf-mine .sup-card>span){opacity:1;color:#627488!important}
+#student-app #s-feedback-content :is(.sup-star.on,#sf-mine .sup-card>span:first-child){color:#965000!important}
+body.dark #student-app #s-feedback-content :is(.sup-star,#sf-mine .sup-card>span){color:#97adbf!important}
+body.dark #student-app #s-feedback-content :is(.sup-star.on,#sf-mine .sup-card>span:first-child){color:#ffcc69!important}
+#student-app #s-feedback-content .sup-star:focus-visible{outline:2px solid var(--et-accent);border-radius:9px}
+#student-app #s-services-content .svc-poster-kick{color:#fff!important}
+#student-app #s-services-content .svc-poster-mark{display:none}
+#student-app #s-community-content .cmy-gav,body #scmt-ov .scmt-hav {background:#00685f!important}
+#student-app #s-community-content .cmy-gcard .cmy-gtop{padding-right:30px}
+#student-app #s-notif-content .notif-click{animation:none!important}
+#student-app #s-notif-content .notif-click:not(:focus){box-shadow:0 2px 10px #092b3b09!important}
+#student-app :is(#s-services-content,#s-hw-content,#s-doubts-content,#s-complaints-content,#s-feedback-content,#s-notif-content,#s-community-content,#s-profile-content){overflow-wrap:anywhere}
+body:has(#student-app.active) :is(#modal,#svc-ov,#scmt-ov){
+  --su-bg:#f1f6f8;--su-line:#d2e1e5;--su-panel:#fff;--su-ink:#102f44;--su-muted:#52687b;--su-accent:#00695f;--su-soft:#d6f3ec;--su-amber:#864900;--su-cream:#fff1cb}
+body.dark:has(#student-app.active) :is(#modal,#svc-ov,#scmt-ov){
+  --su-bg:#081d2b;--su-line:#2a4657;--su-panel:#122b3c;--su-ink:#eef7ff;--su-muted:#b4c9d6;--su-accent:#83ecd1;--su-soft:#153e40;--su-amber:#ffda85;--su-cream:#44341d}
+body:has(#student-app.active) #modal :is(.acp,.empx-f,#hw-detail,.sup-thread){color:var(--su-ink);overflow-wrap:anywhere}
+body:has(#student-app.active) #modal :is(.acp .acp-sub,.acp-row .k,.hw-sub,.sup-meta,.sup-num,.mc-ver){color:var(--su-muted)}
+body:has(#student-app.active) #modal :is(.acp-note,.empx-note){background:var(--su-soft);border-color:var(--su-line);color:var(--su-ink)}
+body:has(#student-app.active) #modal :is(.acp-note svg,.empx-l,.acp-badge.done){color:var(--su-accent)!important;background:var(--su-soft)}
+body:has(#student-app.active) #modal :is(.acp-ic,.empx-nic){background:#00695f;color:white}
+body:has(#student-app.active) #modal .empx-f :is(select.input,input.input){background-color:var(--su-bg);color:var(--su-ink);border-color:var(--su-line);font-size:1rem}
+body:has(#student-app.active) #modal .empx-f :is(select.input,input.input):focus{outline:2px solid var(--su-accent)}
+body:has(#student-app.active) #modal .empx-l{background:transparent}
+body:has(#student-app.active) #modal :is(.empx-ic,.empx-ic svg){color:var(--su-accent);stroke:currentColor}
+body:has(#student-app.active) :is(#modal:has(#hw-detail,.sup-thread,.empx-f),#svc-ov) :is(input,textarea)::placeholder{color:var(--su-muted)!important;opacity:1}
+body:has(#student-app.active) :is(#modal:has(#hw-detail,.sup-thread,.empx-f),#svc-ov) .btn.btn-primary{background:#006f64!important;color:white!important;box-shadow:none}
+body:has(#student-app.active) #modal #hw-detail .mc-v{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+body:has(#student-app.active) #modal #hw-detail .mc-v>div:first-child{min-width:105px}
+body:has(#student-app.active) #modal #hw-detail .hw-chip{color:var(--su-accent);background:var(--su-soft)}
+body:has(#student-app.active) :is(#modal #hw-detail,#student-app #s-hw-content) .hw-pill.under_review{background:#eeeaff!important;color:#553696!important}
+body.dark:has(#student-app.active) :is(#modal #hw-detail,#student-app #s-hw-content) .hw-pill.under_review{background:#342d5a!important;color:#ded5ff!important}
+body:has(#student-app.active) :is(#modal #hw-detail,#student-app #s-hw-content) .hw-pill.changes_required{background:#fff0cb;color:#834100}
+body.dark:has(#student-app.active) :is(#modal #hw-detail,#student-app #s-hw-content) .hw-pill.changes_required{background:#473115;color:#ffda8c}
+body:has(#student-app.active) :is(#scmt-ov .scmt-head,#svc-ov .mc-chat-hdr,#modal #hw-detail .mc-chat-hdr){background:linear-gradient(115deg,#0a3048,#005d56)}
+body:has(#student-app.active) :is(#scmt-ov .scmt-body,#svc-ov .mc-chat-msgs,#modal #hw-detail .mc-chat-msgs){background:var(--su-bg)}
+body:has(#student-app.active) :is(#scmt-ov .scmt-bubble,#svc-ov .mc-b,#modal #hw-detail .mc-b,#modal .sup-thread .sup-b){background:var(--su-panel);color:var(--su-ink);font-size:.9rem}
+body:has(#student-app.active) :is(#svc-ov .mc-b.me,#modal #hw-detail .mc-b.me,#modal .sup-thread .sup-b.me){background:var(--su-soft);color:var(--su-ink)}
+body:has(#student-app.active) :is(#scmt-ov .scmt-bubble,#svc-ov .mc-b,#modal #hw-detail .mc-b)::before{display:none}
+body:has(#student-app.active) :is(#scmt-ov .scmt-sender,#svc-ov .mc-b .who,#modal #hw-detail .mc-b .who,#modal .sup-thread .sup-b .who,#modal #hw-detail .mc-seen){color:var(--su-accent);opacity:1;font-size:.75rem}
+body:has(#student-app.active) :is(#scmt-ov .scmt-time,#svc-ov .mc-b .at,#modal #hw-detail .mc-b .at){font-size:.7rem;opacity:1;color:var(--su-muted)}
+body:has(#student-app.active) #scmt-ov :is(.scmt-foot,.scmt-datesep span){background:var(--su-panel);color:var(--su-muted)}
+body:has(#student-app.active) #scmt-ov .scmt-pinbadge{color:var(--su-amber);background:var(--su-cream)}
+body:has(#student-app.active) #svc-ov .svc-modal{background:var(--su-panel)}
+body:has(#student-app.active) #svc-ov .svc-modal .bar{background:#028576}
+body:has(#student-app.active) :is(#svc-ov #sc-input,#modal #hwc-input,#modal #cmpt-screp){font-size:1rem}
+body:has(#student-app.active) #scmt-ov .scmt-bubble {padding-bottom:9px}
+body:has(#student-app.active) #scmt-ov .scmt-time {position:static;display:block;text-align:right;margin-top:4px}
+body:has(#student-app.active) #scmt-ov .scmt-text a {color:var(--su-accent);text-decoration:underline}
+body:has(#student-app.active) #modal .empx-f .empx-l{background:none}
+body:has(#student-app.active) #modal .empx-f .empx-ic{background:var(--su-soft)}
+
+</style>
 </head>
 <body><!-- INSTANT BOOT SPLASH: app/JS load hone tak black screen ki jagah brand splash dikhe (iOS PWA fix) -->
 <div id="boot-splash" style="position:fixed;inset:0;z-index:99999;pointer-events:none;background:linear-gradient(160deg,#16233f,#0d1830 55%,#070c1a);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:'Segoe UI',system-ui,Arial">
@@ -5023,17 +6238,43 @@ function _sylEl(id){ return document.getElementById(id); }
 
 /* ================= STUDENT ================= */
 
-/* The screen is never wiped on a refresh. Only the very first load shows a
-   spinner, after that a thin progress bar runs over the existing content, so
-   nothing jumps or flashes while the server replies. */
+/* Keep visible content in place. Only a slow user navigation or mutation
+   gets a progress line, never a background refresh of the same page. */
 function sylBusy(on){
-  var el=_sylEl('s-syl-content'); if(!el) return;
-  if(on) el.classList.add('syl-busy'); else el.classList.remove('syl-busy');
+  const el=_sylEl('s-syl-content'); if(!el) return;
+  clearTimeout(el._sylTimer);
+  el.classList.toggle('syl-pending',!!on);
+  el.classList.remove('syl-busy');
+  if(on) el._sylTimer=setTimeout(()=>el.classList.add('syl-busy'),350);
+}
+function sylOnPage(){
+  return typeof _sCurrentPage==='function' ? _sCurrentPage()==='syllabus' : !!_sylEl('s-page-syllabus')?.classList.contains('active');
+}
+// Reuse unchanged DOM after a response. Keep open controls and cursor position
+// when totals change. The cache belongs to the rendered node, not the user.
+function sylPaint(el,h,force=false){
+  if(!force && el.firstElementChild?._sylHTML===h) return;
+  const active=document.activeElement, inside=el.contains(active);
+  const prefs=el.querySelector('.et-syl-prefs'), draft=el.querySelector('#syl-goalc');
+  const ctl=inside && active.closest('[data-syl-focus]');
+  el.innerHTML=h;
+  if(el.firstElementChild) el.firstElementChild._sylHTML=h;
+  const next=el.querySelector('.et-syl-prefs');
+  if(next&&prefs?.open) next.open=true;
+  if(!inside||!sylOnPage()) return;
+  const dest=ctl ? [...el.querySelectorAll('[data-syl-focus]')].find(n=>n.dataset.sylFocus===ctl.dataset.sylFocus)
+                 : active.id && _sylEl(active.id);
+  if(!dest || !el.contains(dest)) return;
+  if(active===draft && draft.value!==draft.defaultValue){
+    dest.value=draft.value;
+    dest.setSelectionRange(draft.selectionStart,draft.selectionEnd);
+  }
+  dest.focus({preventScroll:true});
 }
 
 /* MVS Portal ka exam session (SSO ke saath aata hai) ko syllabus tracker ke
    session se map karta hai — warna auto-select galat session chun sakta hai */
-async function _sylApplyPortalSession(){
+async function _sylApplyPortalSession(view){
   var sess = window._ssoSession || (window._ssoProfile && window._ssoProfile.session) || '';
   if(!sess) return;
   var me=_SYL.me; if(!me || !(me.sessions||[]).length) return;
@@ -5048,27 +6289,94 @@ async function _sylApplyPortalSession(){
   if(window._ssoProfile) window._ssoProfile.session='';
   if(me.exam_session===hit.id) return;
   try{
-    await api('/api/syllabus/profile','POST',{exam_session:hit.id});
-    _SYL.me=await api('/api/syllabus/me');
-  }catch(e){}
+    await sylEnqueue(()=>api('/api/syllabus/profile','POST',{exam_session:hit.id}));
+    if(!sylLive(view)) return;
+    const updated=await api('/api/syllabus/me');
+    if(!sylLive(view)) return;
+    _SYL.me=updated;
+    return true;
+  }catch(e){if(sylLive(view)) toast('Check your exam session before planning.',true);}
+}
+function sylUiKey(){
+  return (typeof _sessionEpoch==='undefined'?'':_sessionEpoch)+':'+(typeof _sBatchEpoch==='undefined'?'':_sBatchEpoch);
+}
+function sylCheckUser(){
+  const key=sylUiKey();
+  if(_SYL.key!==key){
+    sylBusy(false);
+    _SYL._refResolve?.(null);
+    _SYL._refResolve=null;
+    _SYL.planDone={};
+    _SYL.openPlanSub={};
+    Object.assign(_SYL,{key,me:null,ov:null,cur:null,plan:null,cards:null,_rcData:null,lastCard:null,view:null,report:null,write:null});
+    ['s-resultcard-content','s-syl-content'].forEach(id=>_sylEl(id)?.replaceChildren());
+  }
+  return key;
+}
+function sylView(){
+  return _SYL.view={key:sylCheckUser()};
+}
+function sylLive(view){return !!view && view===_SYL.view && view.key===sylUiKey();}
+function sylWait(label){
+  return '<div class="et-syl-loading" role="status">'+esc(label)+'<span class="spinner"></span></div>';
 }
 async function loadSSyllabus(){
-  var el=_sylEl('s-syl-content');
-  var first = !_SYL.me;
-  if(first) el.innerHTML='<div class="spinner"></div>'; else sylBusy(true);
+  const view=sylView(), el=_sylEl('s-syl-content');
+  if(!el) return;
+  if(!el.firstElementChild) el.innerHTML=sylWait('Loading your subjects…');
+  else sylBusy(!el.querySelector('.et-syl-home'));
   try{
-    _SYL.me = await api('/api/syllabus/me');
-    await _sylApplyPortalSession();
-    _SYL.ov = await api('/api/syllabus/overview');
-    try{ _SYL.cards=(await api('/api/syllabus/predicted/mine')).cards||[]; }catch(e){ _SYL.cards=[]; }
-    _SYL.cur=null; sylBusy(false); sylHome();
+    if(_SYL.write) await _SYL.write;
+    if(!sylLive(view)) return;
+    let [me,ov]=await Promise.all([api('/api/syllabus/me'),api('/api/syllabus/overview')]);
+    if(!sylLive(view)) return;
+    _SYL.me=me;
+    const newSession=await _sylApplyPortalSession(view);
+    if(!sylLive(view)) return;
+    // A first visit can auto-assign a session after the overview read began.
+    if(newSession || (me.session_auto && (ov.session?.id||'')!==me.exam_session)){
+      if(typeof _apiForget==='function') _apiForget('/api/syllabus/overview');
+      ov=await api('/api/syllabus/overview');
+    }
+    if(!sylLive(view)) return;
+    _SYL.ov=ov; _SYL.cur=null; sylBusy(false); sylHome();
   }catch(e){
+    if(!sylLive(view)) return;
     sylBusy(false);
-    if(first) el.innerHTML='<div class="syl-empty">'+esc(e.message||'Could not load your syllabus.')+'</div>';
-    else toast(e.message,true);
+    if(el.querySelector('.et-syl-home')){
+      if(sylOnPage()) toast('Could not update your syllabus. Showing the previous data.',true);
+      return;
+    }
+    el.innerHTML='<div class="syl-empty">'+esc(e.message||'Could not load your syllabus.')+' <button class="syl-cta p" onclick="loadSSyllabus()">Retry</button></div>';
   }
 }
-
+function sylSymbol(id){
+  const shapes={
+   '312':'<ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-45 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(45 12 12)"/><circle cx="12" cy="12" r="1"/>',
+   '313':'<path d="M8 3h8M10 3v7l-6 9a1.5 1.5 0 001 2h14a1.5 1.5 0 001-2l-6-9V3M7 15h10M12 12v.2"/>',
+   '314':'<path d="M4 21l12-12m-9 9C-1 7 12 7 20 3c1 11-2 20-13 15ZM10 15v-4m3 1h4"/>',
+   '311':'<path d="M4 8h6M7 5v6m7-3h6M5 15l4 4m-4 0 4-4m5 0h6m-6 4h6"/>',
+   '330':'<rect x="2" y="4" width="20" height="14" rx="3"/><path d="M8 21h8m-4-3v3M9 8l-3 3 3 3m6-6 3 3-3 3"/>',
+   book:'<path d="M12 6C9 4 5 4 2 5v14c4-1 7-1 10 1 3-2 6-2 10-1V5c-3-1-7-1-10 1v14"/>',
+   settings:'<path d="M4 7h4m4 0h8M4 17h8m4 0h4"/><circle cx="10" cy="7" r="2.5"/><circle cx="14" cy="17" r="2.5"/>',
+   arrow:'<path d="M4 12h16m-6-6 6 6-6 6"/>',
+   date:'<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18M8 15h4"/>',
+   award:'<circle cx="12" cy="9" r="6"/><path d="M8 14l-2 7 6-3 6 3-2-7M9.5 9l2 2 3-4"/>'
+  };
+  return '<svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(Object.prototype.hasOwnProperty.call(shapes,id)?shapes[id]:shapes.book)+'</svg>';
+}
+function sylSummary(me,ready,picked){
+  const done=ready.reduce((n,x)=>n+(x.done||0),0);
+  const pct=Math.round(_sylPct(done,picked));
+  const hit=me.target?ready.filter(x=>_sylTierHit(x.calc,me.target)).length:0;
+  const days=me.exam?.theory_days;
+  const date=days==null?'Choose an exam date':days<0?'Review exam date':days===0?'Theory exam today':days+' days to '+(me.exam?.custom?'your':'expected')+' theory exam';
+  const plan=ready.length?'<div class="et-syl-actions"><button type="button" onclick="sylPlan(\'weekly\')">Weekly plan '+sylSymbol('arrow')+'</button><button type="button" onclick="sylPlan(\'monthly\')">Monthly plan</button></div>':'';
+  return '<div class="et-syl-band"><div><div class="et-syl-label">'+sylSymbol('date')+esc(date)+'</div>'
+    +'<h2>'+(picked?done+' of '+picked+' chapters revised':'Build your study plan')+'</h2>'
+    +'<p>'+(me.target&&ready.length?hit+' of '+ready.length+' subjects meet your '+(me.target==='full'?'full syllabus':_sylTierLabel(me.target).toLowerCase())+' target on projected marks.':'Choose a target, then add chapters from each subject.')+'</p>'+plan+'</div>'
+    +'<div class="et-syl-ring" style="--progress:'+pct+'%"><span><b>'+pct+'%</b>Revised</span></div></div>';
+}
 function sylKpi(v,l,c){
   return '<div class="syl-kpi" style="--kc:'+(c||'#7a6d45')+'"><b'+(c?' style="color:'+c+'"':'')+'>'+v+'</b><span>'+l+'</span></div>';
 }
@@ -5077,7 +6385,7 @@ function sylStat(v,l,c,sub){
    +(sub?'<em>'+sub+'</em>':'')+'</div>';
 }
 
-function sylHome(){
+function sylHome(force=false){
   var me=_SYL.me, ov=_SYL.ov, ex=me.exam||{};
   var ready=ov.subjects.filter(function(s){return s.calc});
   var passed=ready.filter(function(s){return s.calc.pass_reached&&s.calc.theory_reached}).length;
@@ -5089,14 +6397,19 @@ function sylHome(){
   var opts='<option value="">Select your exam session</option>'+(me.sessions||[]).map(function(x){
     return '<option value="'+esc(x.id)+'"'+(me.exam_session===x.id?' selected':'')+'>'+esc(x.label)+'</option>';}).join('');
 
-  var h='<div class="syl-wrap">';
+  var h='<div class="syl-wrap et-syl-home">'+sylSummary(me,ready,picked);
+  const isOpen=noTarget||noSession||noGoal||noGoalCustom||(showDate&&!ex.theory_date)||me.session_auto;
+  const goal=me.goal==='other'?me.goal_custom:(me.goal||'').toUpperCase();
+  const label=[me.session?.label,me.target?_sylTierLabel(me.target)+' target':'',goal].filter(Boolean).join(' · ');
+  h+='<details class="et-syl-prefs"'+(isOpen?' open':'')+'><summary>'+sylSymbol('settings')+'<span><b>Exam &amp; goals</b><small>'+esc(label||'Set your session and study target')+'</small></span></summary>';
+
 
   h+='<div class="syl-hero"><div class="syl-g syl-g2">'
-   +'<div><label class="form-label">Exam session</label>'
+   +'<div><label class="form-label" for="syl-sess">Exam session</label>'
    +'<select class="form-control'+(noSession?' syl-req':'')+'" id="syl-sess" onchange="sylProfile(this.value,null,null)">'+opts+'</select>'
    +(noSession?'<div class="syl-reqmsg">Choose your exam session first</div>'
      :(me.session_auto?'<div class="syl-datenote">Auto-selected for you &mdash; tap to change if needed</div>':''))+'</div>'
-   +'<div><label class="form-label">My Target Marks</label>'
+   +'<div><label class="form-label" for="syl-tgt">My Target Marks</label>'
    +'<select class="form-control'+(noTarget?' syl-req':'')+'" id="syl-tgt" onchange="sylProfile(null,this.value,null)">'
    +'<option value=""'+(noTarget?' selected':'')+'>Select your target marks</option>'
    +'<option value="pass"'+(me.target==='pass'?' selected':'')+'>Clear the exam (passing marks)</option>'
@@ -5104,10 +6417,10 @@ function sylHome(){
    +'<option value="top"'+(me.target==='top'?' selected':'')+'>Score '+(me.top_target||90)+' percent or above</option>'
    +'<option value="full"'+(me.target==='full'?' selected':'')+'>Full Syllabus (cover every chapter)</option>'
    +'</select>'
-   +(noTarget?'<div class="syl-reqmsg">Target marks are required &mdash; your entire plan below is built around them</div>':'')+'</div>'
+   +(noTarget?'<div class="syl-reqmsg">Choose a target to build your plan.</div>':'')+'</div>'
    +'</div>'
    +'<div class="syl-g syl-g2" style="margin-top:12px"><div>'
-   +'<label class="form-label">Select your goal</label>'
+   +'<label class="form-label" for="syl-goal">Select your goal</label>'
    +'<select class="form-control'+(noGoal?' syl-req':'')+'" id="syl-goal" onchange="sylGoalSave(this.value)">'
    +'<option value=""'+(noGoal?' selected':'')+'>What are you studying for? (Required)</option>'
    +'<option value="jee"'+(me.goal==='jee'?' selected':'')+'>JEE Aspirant</option>'
@@ -5115,13 +6428,13 @@ function sylHome(){
    +'<option value="other"'+(me.goal==='other'?' selected':'')+'>Other</option>'
    +'</select>'
    +(me.goal==='other'
-     ?'<input type="text" class="form-control'+(noGoalCustom?' syl-req':'')+'" id="syl-goalc" style="margin-top:8px" maxlength="120" '
+     ?'<input type="text" aria-label="Custom study goal" class="form-control'+(noGoalCustom?' syl-req':'')+'" id="syl-goalc" style="margin-top:8px" maxlength="120" '
       +'placeholder="Write your goal (e.g. CA Foundation, Boards, Skill course)" value="'+esc(me.goal_custom||'')+'" onchange="sylGoalCustomSave(this.value)">'
       +(noGoalCustom?'<div class="syl-reqmsg">Please write your goal &mdash; this field is required</div>':''):'')
-   +(noGoal?'<div class="syl-reqmsg">Selecting a goal is required &mdash; your celebrations and reports are personalised around it</div>':'')
+   +(noGoal?'<div class="syl-reqmsg">Select a goal to personalise your reports.</div>':'')
    +'</div></div>'
    +(showDate?'<div class="syl-g syl-g2" style="margin-top:12px"><div>'
-     +'<label class="form-label">Your On Demand examination date</label>'
+     +'<label class="form-label" for="syl-exdate">Your On Demand examination date</label>'
      +'<input type="date" class="form-control'+(ex.theory_date?'':' syl-req')+'" id="syl-exdate" value="'+esc(ex.theory_date||'')+'" onchange="sylProfile(null,null,this.value)">'
      +(ex.theory_date
        ?'<div class="syl-datenote">You can change the date anytime — the entire plan adjusts to the new date.</div>'
@@ -5129,64 +6442,31 @@ function sylHome(){
      +'</div></div>':'')
    +'</div>';
 
-  h += sylExamCards(ex);
-
-  var subjLine=ready.map(function(s){
-    var c=s.calc, left=Math.max(0,Math.ceil((( _SYL.me.target==='full'?c.full_paper_needed:_SYL.me.target==='high'?c.high_paper_needed:Math.max(c.pass_paper_needed,c.theory_paper_needed))-c.covered_paper)/Math.max(c.total_pe_marks/Math.max(c.pe_count,1),1)));
-    return s.name+': '+(left?left+' more chapters':'target reached');
-  }).join('<br>') || 'No verified subject yet';
-
-  h+='<div class="syl-top">'
-   +sylKpi(ex.theory_days===null?'--':ex.theory_days,'Days to exam','#b8941f','', 'sylPlan()',
-      '<b>Theory paper</b><br>'+esc(ex.theory_label||(ex.theory_date?sylDate(ex.theory_date):'date not set'))
-      +'<br><b>Practical</b><br>'+esc(ex.practical_label||(ex.practical_date?sylDate(ex.practical_date):'date not set'))
-      +'<br><br>Both are expected dates, NIOS confirms the date sheet later.'
-      +'<br><br>Tap to open your study plan')
-   +sylKpi(picked,'Chapters in plan','#d4a94e','', 'sylPlan()',
-      '<b>Subject wise</b><br>'+subjLine+'<br><br>Tap to open your study plan')
-   +sylKpi(passed+' / '+(ready.length||0),'Passing secured','#059669',
-      (ready.length&&passed>=ready.length)?'blinkG':'','sylPlan()',
-      '<b>Passing is compulsory in every subject</b><br>Theory alone must clear the minimum, the aggregate is not enough.'
-      +'<br><br>Tap to see what is left')
-   +sylKpi(high+' / '+(ready.length||0),me.high_target+' percent ready','#d97706',
-      (ready.length&&high>=ready.length)?'blinkG':'','sylPlan()',
-      '<b>Second target</b><br>Reach '+me.high_target+' percent overall in each subject.<br><br>Tap to open your study plan')
-   +'</div>';
-
-  if(ready.length)
-    h+='<div class="syl-act2"><button class="syl-cta p" onclick="sylPlan(\'weekly\')">Build my weekly plan</button>'
-     +'<button class="syl-cta a" onclick="sylPlan(\'monthly\')">Monthly plan</button></div>';
-
-  h+='<div class="syl-grid">';
-  ov.subjects.forEach(function(s){
-    if(!s.calc){
-      h+='<div class="syl-card" style="--cc:#d9d0b8">'
-       +'<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">'
-       +'<div><h4>'+esc(s.name)+'</h4><div class="syl-code">'
-       +(s.code?'Subject code '+esc(s.code):'Not linked to the syllabus master')+'</div></div>'
-       +'<span class="syl-pill syl-warn">Preparing</span></div>'
-       +'<p style="font-size:.79rem;opacity:.62;margin:14px 0 0">The chapter list for this subject is being prepared. '
-       +'It will appear here once verified.</p></div>';
-      return;
+  h += sylExamCards(ex)+'</details>';
+  h+='<div class="et-syl-row"><h3>My subjects</h3><button type="button" onclick="sPage(\'resultcard\',null)">'+sylSymbol('award')+'Report card</button></div>';
+  if(!ov.subjects.length) h+='<div class="syl-empty">No subjects linked yet. Ask your class coordinator to check your enrolment.</div>';
+  h+='<div class="et-syl-grid">';
+  ov.subjects.forEach(function(s,index){
+    const c=s.calc, selected=+s.selected||0, done=+s.done||0;
+    const tag=c?'button':'div';
+    h+='<'+tag+' class="et-syl-tile" data-hue="'+(index%5)+'"'+(c?' type="button" data-code="'+esc(s.code)+'" onclick="sylOpen(this.dataset.code)"':'')+'>'
+      +'<span class="et-syl-line"><span class="et-syl-icon">'+sylSymbol(s.code)+'</span><span><strong>'+esc(s.name)+'</strong><small>'+(s.code?'Subject '+esc(s.code):'Awaiting subject code')+'</small></span>'+(c?sylSymbol('arrow'):'')+'</span>';
+    if(!c) h+='<span class="et-syl-details">Chapters will appear after verification.</span>';
+    else{
+      const pct=_sylPct(c.covered_paper,c.total_pe_marks);
+      const goal=_sylPct(_sylTierNeed(c,me.target),c.total_pe_marks);
+      h+='<span class="et-syl-details">'+selected+' of '+c.pe_count+' chapters planned <b>'+done+' revised</b></span>'
+        +'<span class="et-syl-track"><span style="width:'+pct+'%"></span>'+(me.target?'<i title="Target" style="left:'+goal+'%"></i>':'')+'</span>'
+        +'<span class="et-syl-details">Paper marks '+_sylN(c.covered_paper)+' / '+_sylN(c.total_pe_marks)+'<b>Projected '+_sylN(c.projected_total)+' / 100</b></span>';
     }
-    var c=s.calc;
-    var col=c.high_reached?'#d97706':((c.pass_reached&&c.theory_reached)?'#059669':'#b8941f');
-    var pill=c.high_reached?'<span class="syl-pill syl-ok">'+_SYL.me.high_target+'% ready</span>'
-            :((c.pass_reached&&c.theory_reached)?'<span class="syl-pill syl-ok">Passing secured</span>'
-            :(s.selected?'<span class="syl-pill syl-info">In progress</span>'
-            :'<span class="syl-pill syl-info">Not started</span>'));
-    h+='<div class="syl-card tap" style="--cc:'+col+'" onclick="sylOpen(\''+esc(s.code)+'\')">'
-     +'<div style="display:flex;justify-content:space-between;gap:8px;align-items:flex-start">'
-     +'<div><h4>'+esc(s.name)+'</h4><div class="syl-code">Subject code '+esc(s.code)+'</div></div>'+pill+'</div>'
-     +'<div class="syl-nums"><span>'+s.selected+' of '+c.pe_count+' exam chapters</span>'
-     +'<span class="syl-mk">'+_sylN(c.covered_paper)+' / '+_sylN(c.total_pe_marks)+'</span></div>'
-     +'<div class="syl-bar"><i style="width:'+_sylPct(c.covered_paper,c.total_pe_marks)+'%;background:'+col+'"></i>'
-     +'<u style="left:'+_sylPct(c.pass_paper_needed,c.total_pe_marks)+'%;background:#059669"></u>'
-     +'<u style="left:'+_sylPct(c.high_paper_needed,c.total_pe_marks)+'%;background:#d97706"></u></div>'
-     +'<div class="syl-foot"><span>Projected '+_sylN(c.projected_total)+' / 100</span><span>Open</span></div></div>';
+    h+='</'+tag+'>';
   });
-  h+='</div></div>';
-  _sylEl('s-syl-content').innerHTML=h;
+  h+='</div>';
+  if(ready.length){
+    h+='<div class="et-syl-foot"><span><i></i>The gold line marks your target on the paper.</span><span>'+passed+' subjects at pass level &nbsp; · &nbsp; '+high+' at '+me.high_target+'%</span></div>';
+  }
+  h+='</div>';
+  sylPaint(_sylEl('s-syl-content'),h,force);
 }
 
 /* The cushion is never hidden inside the target. It is shown as its own block
@@ -5215,7 +6495,7 @@ function sylReqTable(c){
 
   var verdict;
   if(allOk){
-    verdict = '<span class="syl-verdict3 ok"><b>'+esc(sub)+' passed with '+agGot+'% marks &#127881;</b></span>';
+    verdict = '<span class="syl-verdict3 ok"><b>'+esc(sub)+' projected total '+agGot+'% marks &#127881;</b></span>';
   }else{
     var msg;
     if(!thOk)      msg = 'Theory needs <b>'+gap(c.theory_pass_mark,c.covered_theory)+' more marks</b> to pass &mdash; pick chapters from the list below, each one counts.';
@@ -5341,7 +6621,7 @@ function sylMarksExplain(kind){
     T='Marksheet total — full calculation';
     B='<div style="font-size:.88rem;line-height:1.7">'+parts
       +'<p style="margin-top:10px">'+(c.aggregate_reached
-        ? '<b style="color:#047857">'+esc(sub)+' passed with '+_sylN(c.projected_total)+'% marks &#127881;</b>'
+        ? '<b style="color:#047857">'+esc(sub)+' projected total '+_sylN(c.projected_total)+'% marks &#127881;</b>'
         : 'Passing needs '+_sylN(m.aggregate_pass)+' — you are <b>'+_sylN(Math.max(Math.round((m.aggregate_pass-c.projected_total)*10)/10,0))+' marks</b> short.')
       +'<br><span style="opacity:.65;font-size:.8rem">The projected score is an estimate — your actual marks appear in the NIOS result.</span></p></div>';
   }
@@ -5359,7 +6639,7 @@ function sylMarksExplain(kind){
       +row('Plan total', _sylN(c.pass_paper_needed)+' paper marks', true)
       +'<p style="margin-top:10px">Finish chapters worth these marks and passing is comfortably covered.</p></div>';
   }
-  if(typeof showModal==='function') showModal(T,B,F); else toast(T,true);
+  if(typeof showModal==='function') showModal(T,'<div class="et-syl-explain">'+B+'</div>',F); else toast(T,true);
 }
 
 async function sylMpxSave(kind){
@@ -5370,28 +6650,32 @@ async function sylMpxSave(kind){
   var v=parseFloat(inp.value);
   if(isNaN(v)||v<0){ toast('Please enter marks between 0 and '+max+'.',true); return; }
   if(v>max){ toast('Expected marks cannot be more than '+max+'.',true); return; }  // popup khula rahega
-  try{
-    var res=await api('/api/syllabus/plan','POST',{subject_code:d.subject.code,
-      selected:d.selected, done:d.done,
-      tma_assumed: kind==='tma'? v : (d.calc.tma_set?d.calc.tma_assumed:-1),
-      practical_assumed: kind==='practical'? v : (d.calc.practical_set?d.calc.practical_assumed:-1)});
-    d.calc=res.calc; closeModal(); sylSubject();
-    toast('Expected marks saved.');
-  }catch(e){ toast(e.message,true); }
+  return sylUpdateMarks(kind,v);
 }
 
-/* Student ne bhare TMA/practical marks hatana — -1 bhejte hi backend unset kar deta hai,
-   phir ye marks score card mein count nahi honge. */
-async function sylMpxClear(kind){
-  var d=_SYL.cur; if(!d) return;
+function sylMpxClear(kind){
+  return sylUpdateMarks(kind,-1);
+}
+
+// Use the chapter queue for adjustments too. An older response may never
+// replace the currently open dialog or overwrite a newer set of chapters.
+async function sylUpdateMarks(kind,v){
+  const d=_SYL.cur, view=_SYL.view, input=_sylEl('syl-mpx-in');
+  if(!d || !input || input.disabled || !sylLive(view)) return;
+  const payload={subject_code:d.subject.code,selected:d.selected.slice(),done:d.done.slice(),...sylStoredMarks(d.calc)};
+  payload[kind==='tma'?'tma_assumed':'practical_assumed']=v;
+  input.disabled=true;
+  const current=()=>sylLive(view)&&_SYL.cur===d;
   try{
-    var res=await api('/api/syllabus/plan','POST',{subject_code:d.subject.code,
-      selected:d.selected, done:d.done,
-      tma_assumed: kind==='tma'? -1 : (d.calc.tma_set?d.calc.tma_assumed:-1),
-      practical_assumed: kind==='practical'? -1 : (d.calc.practical_set?d.calc.practical_assumed:-1)});
-    d.calc=res.calc; closeModal(); sylSubject();
-    toast('Marks removed — they will not be counted in your score.');
-  }catch(e){ toast(e.message,true); }
+    const result=await sylEnqueue(()=>api('/api/syllabus/plan','POST',payload));
+    if(!current()) return;
+    d.calc=result.calc;
+    if(input===_sylEl('syl-mpx-in') && input.closest('#modal.open')) closeModal();
+    if(_sylEl('syl-chpanel')) sylSubject();
+    if(sylOnPage()) toast(v<0?'Marks removed from your estimate.':'Expected marks saved.');
+  }catch(e){
+    if(current() && sylOnPage()) toast(e.message||'Could not save your marks.',true);
+  }finally{input.disabled=false;}
 }
 
 /* Expected marks ka matlab — banner ke blinking "Expected" chip ka note popup */
@@ -5488,7 +6772,7 @@ function sylTargetCards(c, ms){
     }).join('');
 
   var h='<div class="syl-tg uni'+(A.done?' ok':'')+(!A.done?' next':'')+(bodyOpen?' open':'')+'" style="margin-top:15px">'
-   +'<div class="syl-tgh" onclick="sylTgBody()">'
+   +'<div class="syl-tgh" data-syl-focus="syl-tgh-target" role="button" tabindex="0" aria-expanded="'+bodyOpen+'" onkeydown="if(event.keyCode===13||event.keyCode===32){event.preventDefault();this.click()}" onclick="sylTgBody()">'
    +'<div class="syl-tgt2"><b style="color:'+tcol+'">'+esc(A.label)+' '+pills+'</b><small>'
    +esc(A.done ? 'Covered'+(A.covd?' on '+A.covd:'')+'. You have '+_sylN(have)+' of the '+_sylN(A.total)+' marks we plan for.'
               : (left ? left+' marks of chapters still to pick' : 'Almost there'))
@@ -5528,8 +6812,12 @@ function sylFilterTarget(kind){
 
 function sylFocusDate(){
   var el=document.getElementById('syl-exdate');
-  if(!el){ window.scrollTo({top:0,behavior:'smooth'}); return; }
-  window.scrollTo({top:0,behavior:'smooth'});
+  if(!el){
+    if(_SYL.me&&_SYL.ov){sylView();sylHome();el=_sylEl('syl-exdate');}
+    if(!el) return;
+  }
+  const prefs=el.closest('details'); if(prefs) prefs.open=true;
+  el.scrollIntoView({block:'center'});
   setTimeout(function(){ el.focus(); if(el.showPicker) try{ el.showPicker(); }catch(e){} },350);
 }
 function sylToggleHelp(){ _SYL.showHelp=!_SYL.showHelp; sylSubject(); }
@@ -5648,25 +6936,19 @@ function sylKpi(v,l,c,cls,onclick,tip){
 }
 
 async function sylProfile(session,target,examDate){
-  var me=_SYL.me;
-  var sessChanged=(session!==null&&session!==undefined&&session!==(me.exam_session||''));
+  const payload={};
+  if(session!=null) payload.exam_session=session;
+  if(target!=null) payload.target=target;
+  if(examDate!=null) payload.exam_date=examDate;
+  const view=sylView();
   sylBusy(true);
   try{
-    await api('/api/syllabus/profile','POST',{
-      exam_session: session===null||session===undefined ? (me.exam_session||'') : session,
-      target: target===null||target===undefined ? (me.target||'') : target,
-      exam_date: examDate===null||examDate===undefined ? (me.exam_date||'') : examDate});
-    _SYL.me = await api('/api/syllabus/me');
-    _SYL.ov = await api('/api/syllabus/overview');
-    if(sessChanged){
-      /* session badla to TMA/theory scaling bhi badli — saved score cards ko
-         purani ginti ke saath mat dikhao, server se nayi ginti laao */
-      _SYL.lastCard=null;
-      try{ _SYL.cards=(await api('/api/syllabus/predicted/mine')).cards||[]; }catch(e){ _SYL.cards=[]; }
-      toast('Exam session updated — your plan and score card have been recalculated.');
-    }
-    sylBusy(false); sylHome();
-  }catch(e){ sylBusy(false); toast(e.message,true); }
+    await sylEnqueue(()=>api('/api/syllabus/profile','POST',payload));
+    if(!sylLive(view)) return;
+    _SYL.lastCard=null;
+    if(session!=null&&sylOnPage()) toast('Exam session updated. Your plan has been recalculated.');
+    await loadSSyllabus();
+  }catch(e){ if(sylLive(view)){sylBusy(false); sylHome(true); if(sylOnPage()) toast(e.message,true);} }
 }
 
 /* target marks + goal dono compulsory hain — inke bina neeche ke buttons
@@ -5678,6 +6960,7 @@ function sylNeedTarget(){
   if(!me.goal) missing.push('Select your goal');
   else if(me.goal==='other' && !(me.goal_custom||'').trim()) missing.push('Write your goal (Other)');
   if(!missing.length) return false;
+  const prefs=document.querySelector('.et-syl-prefs'); if(prefs) prefs.open=true;
   ['syl-tgt','syl-goal','syl-goalc'].forEach(function(id){
     var n=_sylEl(id);
     if(n && ((id==='syl-tgt'&&!me.target)||(id==='syl-goal'&&!me.goal)||(id==='syl-goalc'&&me.goal==='other'&&!(me.goal_custom||'').trim()))){
@@ -5697,29 +6980,35 @@ function sylNeedTarget(){
   } else toast('Please complete '+missing.join(' and ')+' first.',true);
   return true;
 }
-async function sylGoalSave(v){
+async function sylGoalSave(v,custom){
+  const view=sylView();
+  sylBusy(true);
   try{
-    await api('/api/syllabus/profile','POST',{goal:v});
-    _SYL.me=await api('/api/syllabus/me');
-    if(v==='other'){ sylHome(); setTimeout(function(){ var n=_sylEl('syl-goalc'); if(n) n.focus(); },120); }
-    else sylHome();
-  }catch(e){ toast(e.message,true); }
+    await sylEnqueue(()=>api('/api/syllabus/profile','POST',custom?{goal_custom:v}:{goal:v}));
+    if(!sylLive(view)) return;
+    await loadSSyllabus();
+    if(!sylOnPage() || view.key!==sylUiKey() || !_sylEl('syl-goal')) return;
+    if(!custom&&v==='other' && document.activeElement.id==='syl-goal') _sylEl('syl-goalc')?.focus();
+    if(custom) toast('Goal saved.');
+  }catch(e){ if(sylLive(view)){sylBusy(false); sylHome(true); if(sylOnPage())toast(e.message,true);} }
 }
-async function sylGoalCustomSave(v){
+function sylGoalCustomSave(v){
   v=(v||'').trim();
-  if(!v){ toast('Please write your goal — it is required.',true); return; }
-  try{
-    await api('/api/syllabus/profile','POST',{goal_custom:v});
-    _SYL.me=await api('/api/syllabus/me');
-    sylHome(); toast('Goal saved: '+v);
-  }catch(e){ toast(e.message,true); }
+  if(!v){toast('Please write your goal.',true);return;}
+  return sylGoalSave(v,true);
 }
 
 async function sylOpen(code){
   if(sylNeedTarget()) return;
+  const view=sylView();
   sylBusy(true);
   try{
-    _SYL.cur = await api('/api/syllabus/subject/'+encodeURIComponent(code));
+    if(_SYL.write) await _SYL.write;
+    if(!sylLive(view)) return;
+    const response=await api('/api/syllabus/subject/'+encodeURIComponent(code));
+    if(!sylLive(view)) return;
+    _SYL.cur=JSON.parse(JSON.stringify(response));
+    _SYL.grpView=null;_SYL.showTma=false;
     if(_SYL.cur.calc) _SYL.cur.calc.subject_name = _SYL.cur.subject.name;
     /* student ka aim hi default view hai — chapter list usi target ke plan
        chapters se khulti hai (click ki zaroorat nahi), card bhi wahi aim */
@@ -5735,7 +7024,7 @@ async function sylOpen(code){
       return;
     }
     sylSubject();
-  }catch(e){ sylBusy(false); toast(e.message,true); loadSSyllabus(); }
+  }catch(e){ if(sylLive(view)){sylBusy(false); toast(e.message,true);} }
 }
 
 function sylSubject(scrollTop){
@@ -5750,6 +7039,10 @@ function sylSubject(scrollTop){
            : _SYL.targetFilter==='high' ? c.high_plan_modules : c.pass_plan_modules) || [];
     planSet={};
     fm.forEach(function(mo){ planReq[mo.module]=mo.require||null; (mo.chapters||[]).forEach(function(ch){ planSet[ch.no]=1; }); });
+    // The strategy contains only suggested modules. Preserve already
+    // selected chapters when the target is reached and suggestions are empty.
+    sel.forEach(function(no){planSet[no]=1;});
+    if(!fm.length) planSet=null;
     filterLbl = _SYL.targetFilter==='full' ? 'Full syllabus'
              : _SYL.targetFilter==='top' ? ((_SYL.me.top_target||90)+' percent')
              : _SYL.targetFilter==='high' ? (_SYL.me.high_target+' percent') : 'Passing marks';
@@ -5915,12 +7208,13 @@ function sylSubject(scrollTop){
 
   h+='<div class="syl-panel" style="margin-top:14px" id="syl-chpanel"><div class="syl-phead">'
    +'<div><h4>Chapter list'+(planSet?' <span class="syl-fchip">Showing '+esc(filterLbl)+' plan chapters <b onclick="sylClearTargetFilter()" title="Show all chapters">&times;</b></span>':'')+'</h4><p>'+_grpCountTxt
-   +'Tap a module to open its chapters.</p>'+_grpSeg+'</div>'
+   +(s.display_mode==='chapters'?'':'Tap a module to open its chapters.')+'</p>'+_grpSeg+'</div>'
    +'<div style="display:flex;gap:8px;flex-wrap:wrap">'
    +(sel.length?'<button class="syl-clear" onclick="sylClearAll()">Clear all ('+sel.length+')</button>':'')
+   +(planSet?'<button class="syl-cta o" onclick="sylClearTargetFilter()">All chapters</button>':'')
    +'<button class="syl-cta o" style="padding:7px 13px;font-size:.76rem" onclick="sylTmaToggle()">'
    +(showTma?'Hide TMA chapters':'Show TMA chapters')+'</button></div></div>'
-   +'<div class="syl-instruct"><span>&#128073;</span><div><b>What to do here:</b> tap a module to open it, then tap a chapter once you finish studying it &mdash; it joins your plan and your covered marks above update instantly. Tap <b>Mark done</b> when the chapter is fully revised.</div></div>'
+   +'<div class="syl-instruct">'+sylSymbol('book')+'<div>Select a chapter to add it to your plan. Choose <b>Mark done</b> after you revise it.</div></div>'
    +'<div style="padding:4px 18px 18px"><div class="syl-chwrap">'
    +'<div id="syl-chscroll">';
 
@@ -5931,8 +7225,8 @@ function sylSubject(scrollTop){
        +'<small>Assignment only, never asked in the paper</small></div><span class="syl-pill syl-warn">TMA</span></div>';
     }
     var on=sel.indexOf(ch.no)>-1, dn=done.indexOf(ch.no)>-1;
-    return '<div class="syl-ch pe'+(on?(dn?' on done':' on'):'')+'" onclick="sylToggle(\''+esc(ch.no)+'\')">'
-     +'<div class="syl-box">'+(on?'&#10003;':'')+'</div>'
+    return '<div class="syl-ch pe'+(on?(dn?' on done':' on'):'')+'" data-no="'+esc(ch.no)+'" onclick="sylToggle(this.dataset.no)">'
+     +'<button type="button" class="syl-box" aria-pressed="'+on+'" aria-label="Include '+esc(ch.title)+'">'+(on?'&#10003;':'')+'</button>'
      +'<div class="t"><b>'+esc(ch.no)+' '+esc(ch.title)+'</b><small>'
      +(on?(dn?'Covered and marked done':'In your plan'):'Not picked yet')+'</small></div>'
      +'<div style="text-align:right;white-space:nowrap">'
@@ -5951,7 +7245,7 @@ function sylSubject(scrollTop){
       var na=parseInt(String(a.no).replace(/\D/g,''),10)||999, nb=parseInt(String(b.no).replace(/\D/g,''),10)||999;
       return na-nb || String(a.no).localeCompare(String(b.no));
     });
-    var fList=allCh.filter(function(ch){ return (showTma || ch.kind==='PE') && (!planSet || planSet[ch.no]) && _grpShow(ch); });
+    var fList=allCh.filter(function(ch){ return (ch.kind==='TMA'?showTma:(ch.kind==='PE' && (!planSet || planSet[ch.no]) && _grpShow(ch))); });
     h+='<div class="syl-chmod">'+fList.map(function(ch){ return chRow(ch,true); }).join('')+'</div>';
   }else{
   /* Module accordion — collapsed module cards (rank list jaisa clean look).
@@ -5960,7 +7254,7 @@ function sylSubject(scrollTop){
   Object.keys(mods).forEach(function(mod){
     var mg=modGroup[mod];
     if(mg && oc[mg] && oc[mg]!==mod) return;   // student studies the other option
-    var list=mods[mod].filter(function(ch){ return (showTma || ch.kind==='PE') && (!planSet || planSet[ch.no]) && _grpShow(ch); });
+    var list=mods[mod].filter(function(ch){ return (ch.kind==='TMA'?showTma:(ch.kind==='PE' && (!planSet || planSet[ch.no]) && _grpShow(ch))); });
     if(!list.length) return;
     var all=mods[mod], mw=all.length?all[0].module_weightage:0, got=0, pickedN=0;
     if(mg && ogMax[mg]) mw=ogMax[mg];          // the slot's marks show on the option
@@ -5968,7 +7262,7 @@ function sylSubject(scrollTop){
     var rq=planReq[mod];
     var mOpen=(_SYL.openMod===mod);
     h+='<div class="syl-mod'+(mOpen?' open':'')+'">'
-      +'<div class="syl-modh" data-mod="'+esc(mod)+'" onclick="sylModToggle(this.getAttribute(\'data-mod\'))">'
+      +'<div class="syl-modh" role="button" tabindex="0" aria-expanded="'+mOpen+'" data-syl-focus="mod-'+esc(mod)+'" data-mod="'+esc(mod)+'" onclick="sylModToggle(this.dataset.mod)" onkeydown="if(event.keyCode===13||event.keyCode===32){event.preventDefault();this.click()}">'
       +'<div class="syl-modi"><b>'+esc(mod)+'</b>'
       +(mg ? (oc[mg]===mod ? ' <span class="syl-blink yours">&#10003; Your choice</span>'
                            : ' <span class="syl-blink any">Optional &middot; pick one above</span>') : '')
@@ -5983,8 +7277,8 @@ function sylSubject(scrollTop){
   });
   }
   h+='</div></div></div></div></div>';
-  _sylEl('s-syl-content').innerHTML=h;
-  if(scrollTop){ var t=_sylEl('syl-cong'); if(t&&t.scrollIntoView) t.scrollIntoView({behavior:'smooth',block:'center'}); }
+  sylPaint(_sylEl('s-syl-content'),h);
+  if(scrollTop&&sylOnPage()){ var t=_sylEl('syl-cong'); if(t&&t.scrollIntoView) t.scrollIntoView({behavior:'smooth',block:'center'}); }
   /* Auto popup nahi khulta — unset TMA/practical rows khud blink karti hain, student click karke bhare. */
 }
 
@@ -5992,16 +7286,21 @@ function sylSubject(scrollTop){
 function sylModToggle(mod){
   _SYL.openMod = (_SYL.openMod===mod) ? null : mod;
   sylSubject();
+  [...document.querySelectorAll('#s-syl-content .syl-modh')].find(x=>x.dataset.mod===mod)?.focus({preventScroll:true});
 }
 function sylTmaToggle(){ _SYL.showTma=!_SYL.showTma; sylSubject(); }
 function sylGrpView(v){ _SYL.grpView=v; _SYL.openMod=null; sylSubject(); }
 
 async function sylChoice(group, module){
   var d=_SYL.cur; if(!d) return;
+  if(_SYL.write) await _SYL.write;
+  if(_SYL.cur!==d) return;
   if(d.option_choice && d.option_choice[group]===module) return;   // already chosen
   try{
-    var res=await api('/api/syllabus/option-choice','POST',
-      {subject_code:d.subject.code, group:group, module:module});
+    sylBusy(true);
+    var res=await sylEnqueue(()=>api('/api/syllabus/option-choice','POST',
+      {subject_code:d.subject.code, group:group, module:module}));
+    if(_SYL.cur!==d) return;
     if(res&&res.ok){
       d.option_choice=res.option_choice||{};
       if(res.selected) d.selected=res.selected;
@@ -6009,9 +7308,10 @@ async function sylChoice(group, module){
       if(res.calc) d.calc=res.calc;
       if(res.milestones) d.milestones=res.milestones;
       sylSubject();
-      toast('Your choice is saved &mdash; '+module);
+      toast('Your choice is saved.');
     }
   }catch(e){ toast(e.message||'Could not save your choice', true); }
+  finally{if(_SYL.cur===d) sylBusy(false);}
 }
 
 /* ---------- important chapters ---------- */
@@ -6480,18 +7780,10 @@ async function sylImpPick(no){
   var i=d.selected.indexOf(no);
   if(i>-1){ d.selected.splice(i,1); var j=d.done.indexOf(no); if(j>-1) d.done.splice(j,1); }
   else{
-    if(ch) await _sylAutoChoose(d, ch);
+    if(ch && !_sylAutoChoose(d,ch)) return;
     if(d.selected.indexOf(no)<0) d.selected.push(no);
   }
-  try{
-    var res=await api('/api/syllabus/plan','POST',{subject_code:d.subject.code,
-      selected:d.selected, done:d.done, tma_assumed:d.calc.tma_assumed, practical_assumed:d.calc.practical_assumed});
-    var was=d.calc.pass_reached; d.calc=res.calc;
-    if(res.selected) d.selected=res.selected;
-    if(res.done) d.done=res.done;
-    sylImpList(_SYL.impTarget||'pass');
-    if(!was && res.calc.pass_reached) sylCelebrate();
-  }catch(e){ toast(e.message,true); }
+  return sylSave(true);
 }
 
 async function sylImpAddModules(target){
@@ -6503,18 +7795,7 @@ async function sylImpAddModules(target){
     mo.chapters.forEach(function(ch){ if(d.selected.indexOf(ch.no)<0) d.selected.push(ch.no); });
   });
   _SYL.impTarget=target;
-  var was=d.calc.pass_reached, wasHigh=d.calc.high_reached, wasTop=!!d.calc.top_reached, wasFull=!!d.calc.full_reached;
-  try{
-    var res=await api('/api/syllabus/plan','POST',{subject_code:d.subject.code,
-      selected:d.selected, done:d.done, tma_assumed:d.calc.tma_assumed, practical_assumed:d.calc.practical_assumed});
-    d.calc=res.calc;
-    sylImpList(target);
-    if(!wasFull && res.calc.full_reached) sylCongrats('full');
-    else if(!wasTop && res.calc.top_reached) sylCongrats('top');
-    else if(!wasHigh && res.calc.high_reached) sylCongrats('high');
-    else if(!was && res.calc.pass_reached) sylCelebrate();
-    else toast('Modules added to your plan.');
-  }catch(e){ toast(e.message,true); }
+  return sylSave(true);
 }
 
 /* ---------- milestone popup ---------- */
@@ -6592,13 +7873,17 @@ async function sylRefSubmit(tier){
   var v=n?(n.value||'').trim().toUpperCase():'';
   if(!/^([A-Z][0-9]{10}|[0-9]{12})$/.test(v)){ if(err) err.style.display='block'; if(n) n.classList.add('syl-req'); return; }
   var card=null;
+  const view=_SYL.view;
+  if(!n || n.disabled || !sylLive(view)) return;
+  n.disabled=true;
   try{
-    card=await api('/api/syllabus/predicted','POST',{target:tier,nios_ref:v});
+    card=await sylEnqueue(()=>api('/api/syllabus/predicted','POST',{target:tier,nios_ref:v}));
+    if(!sylLive(view) || n!==_sylEl('syl-ref-in')) return;
     _SYL.lastCard=card;
-    try{ _SYL.cards=(await api('/api/syllabus/predicted/mine')).cards||[]; }catch(e){}
+    _SYL.cards=null;
     if(_SYL.me) _SYL.me.nios_ref=card.nios_ref||v;
-  }catch(e){ if(err){ err.textContent=e.message||'Could not save — please try again.'; err.style.display='block'; } return; }
-  closeModal();
+  }catch(e){ n.disabled=false; if(err){ err.textContent=e.message||'Could not save — please try again.'; err.style.display='block'; } return; }
+  if(n.closest('#modal.open')) closeModal();
   var res=_SYL._refResolve; _SYL._refResolve=null;
   if(res) res(card);
 }
@@ -6606,9 +7891,12 @@ async function sylRefSubmit(tier){
 /* fired from the plan save paths when a target is newly reached in the open subject */
 async function sylMilestone(tier){
   var c=_SYL.cur.calc, s=_SYL.cur.subject;
+  const view=_SYL.view, active=()=>sylLive(view)&&sylOnPage()&&_SYL.cur?.calc===c&&!_SYL.cur.saving;
+  if(!active()) return;
   if(typeof showModal!=='function'){ toast('Target secured in '+s.name); return; }
   var ov=null;
-  try{ ov=await api('/api/syllabus/overview'); _SYL.ov=ov; }catch(e){ ov=_SYL.ov; }
+  try{ ov=await api('/api/syllabus/overview'); if(active()) _SYL.ov=ov; }catch(e){ ov=_SYL.ov; }
+  if(!active()) return;
   var rows=((ov&&ov.subjects)||[]).filter(function(x){return x.calc});
   var days=(ov&&ov.days_left!=null)?ov.days_left:((_SYL.me||{}).exam||{}).theory_days;
   var others=rows.filter(function(x){return x.code!==s.code}).map(function(x){
@@ -6623,13 +7911,14 @@ async function sylMilestone(tier){
     var card=null;
     try{
       card=await api('/api/syllabus/predicted','POST',{target:tier});
+      if(!active()) return;
       if(card && card.need_ref){ card=await sylAskRef(tier); }
       else{
         _SYL.lastCard=card;
-        try{ _SYL.cards=(await api('/api/syllabus/predicted/mine')).cards||[]; }catch(e){}
+        _SYL.cards=null;
       }
     }catch(e){}
-    sylAllSubjects(tier, card);
+    if(active()) sylAllSubjects(tier, card);
   }else{
     sylSubjectMilestone(tier, others, days);
   }
@@ -6708,7 +7997,7 @@ function sylResultCardHtml(card){
   var me=_SYL.me||{};
   var lbl=_sylTierLabel(card.target);
   var sess=_sylSessName(me.exam_session||'');
-  var name=card.student||((typeof NAME!=='undefined'&&NAME)?NAME:'Student');
+  var name=card.student||me.name||((typeof NAME!=='undefined'&&NAME)?NAME:'Student');
   var subs=card.subjects||[];
   _SYL._rcData=card;
   /* TMA/Practical column TABHI dikhta hai jab student ne kam se kam ek subject mein
@@ -6725,43 +8014,43 @@ function sylResultCardHtml(card){
     tTh+=(+s.theory||0); tPr+=(+s.practical||0); tTma+=(+s.tma||0);
     var tot=(s.projected!=null)?s.projected:((+s.theory||0)+(+s.tma||0)+(+s.practical||0));
     return '<tr><td>'+(i+1)+'</td><td style="text-align:left">'+esc(s.name)+'</td>'
-     +'<td class="syl-thcell" onclick="sylCardTheory(\''+esc(s.code)+'\')" title="Tap to see the theory calculation">'+cell(s.theory,s.theory_max)+'</td>'
-     +(showPr?'<td>'+cell(s.practical,s.practical_max)+'</td>':'')
-     +(showTma?'<td>'+cell(s.tma,s.tma_max)+'</td>':'')
-     +'<td><b>'+_sylN(tot)+'</b><span style="opacity:.5;font-size:.7rem">/100</span></td></tr>';
+     +'<td data-label="Theory" class="syl-thcell"><button type="button" data-code="'+esc(s.code)+'" onclick="sylCardTheory(this.dataset.code)" title="View theory calculation">'+cell(s.theory,s.theory_max)+'</button></td>'
+     +(showPr?'<td data-label="Practical">'+cell(s.practical,s.practical_max)+'</td>':'')
+     +(showTma?'<td data-label="TMA">'+cell(s.tma,s.tma_max)+'</td>':'')
+     +'<td data-label="Total"><b>'+_sylN(tot)+'</b><span style="opacity:.5;font-size:.7rem">/100</span></td></tr>';
   }).join('');
   var tier=(card.target==='full'?'full':card.target==='top'?'top':card.target==='high'?'high':'pass');
   return '<div class="syl-rcard '+tier+'">'
    +'<div class="syl-rcard-h"><div class="syl-rcard-logo">MVS</div>'
    +'<div style="text-align:left"><b>MVS FOUNDATION</b><span>Predicted Report Card &middot; '+esc(lbl)+' Target</span></div></div>'
-   +'<div class="syl-rcard-cong">&#127881; <b>Congratulations, '+esc(name)+'!</b> You have secured the '+esc(lbl)+' target in every subject.</div>'
+   +'<div class="syl-rcard-cong"><b>'+esc(lbl)+' target reached</b> on your plan. Select a theory score to see how it was calculated.</div>'
    +'<div class="syl-rcard-id"><span><b>'+esc(name)+'</b> &middot; Class '+esc(me.class_level||'12')+'</span><span>'+esc(sess)+'</span></div>'
    +(card.nios_ref?'<div class="syl-rcard-ref">NIOS Reference/Enrollment No.: <b>'+esc(card.nios_ref)+'</b></div>':'')
    +'<table class="syl-rcard-t"><thead><tr><th style="width:26px">#</th><th style="text-align:left">Subject</th>'
    +'<th>Theory</th>'+(showPr?'<th>Practical</th>':'')+(showTma?'<th>TMA</th>':'')+'<th>Total</th></tr></thead>'
    +'<tbody>'+rows+'</tbody>'
    +'<tfoot><tr><td></td><td style="text-align:left"><b>Grand total</b></td>'
-   +'<td><b>'+_sylN(Math.round(tTh*10)/10)+'</b></td>'
-   +(showPr?'<td><b>'+_sylN(Math.round(tPr*10)/10)+'</b></td>':'')
-   +(showTma?'<td><b>'+_sylN(Math.round(tTma*10)/10)+'</b></td>':'')
-   +'<td><b>'+_sylN(card.total)+'</b><span style="opacity:.5;font-size:.7rem">/'+_sylN(card.max_marks)+'</span></td></tr></tfoot></table>'
+   +'<td data-label="Theory"><b>'+_sylN(Math.round(tTh*10)/10)+'</b></td>'
+   +(showPr?'<td data-label="Practical"><b>'+_sylN(Math.round(tPr*10)/10)+'</b></td>':'')
+   +(showTma?'<td data-label="TMA"><b>'+_sylN(Math.round(tTma*10)/10)+'</b></td>':'')
+   +'<td data-label="Total"><b>'+_sylN(card.total)+'</b><span style="opacity:.5;font-size:.7rem">/'+_sylN(card.max_marks)+'</span></td></tr></tfoot></table>'
    +'<div class="syl-rcard-pct"><span>Overall percentage</span><b>'+_sylN(card.percentage)+'%</b></div>'
-   +'<p class="syl-rcard-note"><b>Expected result:</b> this card is <b>auto-generated</b> from the syllabus you have '
-   +'covered. If you attempt every question in the final paper the same way, your marks should come close to '
-   +'these predicted marks. This is not the official NIOS marksheet. '
-   +'Tap any theory figure to see its full calculation.</p>'
+   +'<p class="syl-rcard-note">These marks are estimates based on your selected chapters and expected scores. Your official NIOS results may differ.</p>'
    +'</div>';
 }
 
 async function sylCardShow(tier){
+  const view=_SYL.view;
   var card=(_SYL.lastCard&&_SYL.lastCard.target===tier)?_SYL.lastCard:null;
   if(!card){
     try{
       var mine=await api('/api/syllabus/predicted/mine');
+      if(!sylLive(view)||!sylOnPage()) return;
       _SYL.cards=mine.cards||[];
       card=_SYL.cards.filter(function(x){return x.target===tier})[0]||null;
     }catch(e){}
   }
+  if(!sylLive(view)||!sylOnPage()) return;
   if(!card) return toast('No report card yet for this target.',true);
   var lbl=_sylTierLabel(tier);
   showModal('Predicted result \u00b7 '+lbl, sylResultCardHtml(card),
@@ -6781,14 +8070,14 @@ function sylCardTheory(code){
   var row=function(k,v,b){ return '<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 2px;'
     +(b?'border-top:1px dashed rgba(127,127,127,.3);font-weight:800':'')+'"><span style="opacity:.75">'+k+'</span><b>'+v+'</b></div>'; };
   showModal('Theory calculation \u00b7 '+esc(s.name),
-    '<div style="text-align:center;padding:4px 2px 2px">'
+    '<div class="et-syl-explain" style="text-align:center;padding:4px 2px 2px">'
     +'<div style="font-size:.72rem;font-weight:800;letter-spacing:.05em;opacity:.55">EXPECTED MARKS IN '+esc(s.name).toUpperCase()+'<br>THEORY EXAMINATION</div>'
     +'<div style="font-size:2.5rem;font-weight:800;color:#b8941f;letter-spacing:-1px;margin:6px 0 2px">'+_sylN(pap)+'<span style="font-size:1.1rem;opacity:.5;font-weight:700"> / '+_sylN(paper)+'</span></div>'
     +'<div style="font-size:.78rem;opacity:.65;margin-bottom:10px">(out of the '+_sylN(paper)+'-mark question paper)</div>'
     +'<div style="text-align:left;font-size:.86rem;max-width:320px;margin:0 auto">'
     +row('Paper marks (chapters covered)', _sylN(pap)+' of '+_sylN(paper))
     +row('NIOS scaling \u00d7 '+(scale/100), '= '+_sylN(th)+' of '+thMax+' in marksheet')
-    +row('<span class="syl-passlink" onclick="sylCardGrowth(\''+esc(code)+'\')" style="color:#dc2626;cursor:pointer;border-bottom:1.5px dotted #dc2626">Passing marks &#9432;</span>',
+    +row('<button type="button" class="syl-passlink" data-code="'+esc(code)+'" onclick="sylCardGrowth(this.dataset.code)">Passing marks &#9432;</button>',
          _sylN(pass)+' of '+thMax, true)
     +'</div>'
     +'<p style="margin:12px 0 0;font-size:.8rem;opacity:.7">The marksheet counts theory out of '+thMax+' marks only'
@@ -6801,16 +8090,16 @@ function sylCardGrowth(code){
   var s=(card.subjects||[]).filter(function(x){return x.code===code;})[0]; if(!s) return;
   var th=(+s.theory||0), thMax=s.theory_max||0, pass=s.theory_pass||0;
   var gap=Math.max(0, Math.round((pass-th)*10)/10);
-  var growth=th>0?Math.round(gap/th*100):(gap>0?100:0);
+  var growth=th>0?Math.round(gap/th*100):null;
   showModal('Passing growth \u00b7 '+esc(s.name),
-    '<div style="text-align:center;padding:6px 4px 2px">'
+    '<div class="et-syl-explain" style="text-align:center;padding:6px 4px 2px">'
     +(gap<=0
-      ?'<div style="font-size:2rem">&#127881;</div><p style="font-size:.92rem;margin-top:8px">Theory passing is already secured in <b>'+esc(s.name)+'</b> — no extra growth needed.</p>'
+      ?'<div style="font-size:2rem">&#127881;</div><p style="font-size:.92rem;margin-top:8px">Your projected theory marks meet the passing threshold for <b>'+esc(s.name)+'</b>.</p>'
       :'<div style="font-size:.72rem;font-weight:800;letter-spacing:.05em;opacity:.55">GROWTH NEEDED TO PASS THEORY</div>'
-       +'<div style="font-size:2.5rem;font-weight:800;color:#dc2626;margin:6px 0">+'+growth+'%</div>'
-       +'<p style="font-size:.88rem;line-height:1.7;margin:0 auto;max-width:300px">Your current theory score is <b>'+_sylN(th)+'/'+thMax+'</b>. '
-       +'Passing requires <b>'+_sylN(pass)+'/'+thMax+'</b> &mdash; that is <b>'+_sylN(gap)+' more marks</b>, '
-       +'a <b>'+growth+'% growth</b> over your current score. Every new chapter you pick closes this gap.</p>')
+       +'<div style="font-size:2.5rem;font-weight:800;color:#dc2626;margin:6px 0">+'+(growth===null?gap+' marks':growth+'%')+'</div>'
+       +'<p style="font-size:.88rem;line-height:1.7;margin:0 auto;max-width:300px">Your projected theory score is <b>'+_sylN(th)+'/'+thMax+'</b>. '
+       +'Passing requires <b>'+_sylN(pass)+'/'+thMax+'</b> &mdash; that is <b>'+_sylN(gap)+' more marks</b>.'
+       +(growth===null?'':' This is a <b>'+growth+'%</b> increase over your estimate.')+'</p>')
     +'</div>',
     '<button class="btn btn-primary" onclick="closeModal()">Got it</button>');
 }
@@ -6819,13 +8108,18 @@ function sylCardGrowth(code){
 async function loadSResultCards(){
   var el=document.getElementById('s-resultcard-content');
   if(!el) return;
-  softSpin(el);
+  const key=sylCheckUser(), ticket=_SYL.report={};
+  const active=()=>ticket===_SYL.report && key===sylUiKey();
+  if(!el.firstElementChild) el.innerHTML=sylWait('Loading your report…');
   var cards=[];
   try{
-    if(!_SYL.me){ try{ _SYL.me=await api('/api/syllabus/me'); }catch(e){} }
-    var mine=await api('/api/syllabus/predicted/mine');
-    cards=mine.cards||[]; _SYL.cards=cards;
+    if(_SYL.write) await _SYL.write;
+    if(!active()) return;
+    const [me,mine]=await Promise.all([api('/api/syllabus/me'),api('/api/syllabus/predicted/mine')]);
+    if(!active()) return;
+    _SYL.me=me; cards=mine.cards||[]; _SYL.cards=cards;
   }catch(e){
+    if(!active()) return;
     el.innerHTML='<div class="card"><div class="card-body" style="text-align:center;padding:40px">'
      +'<p>Could not load your Predicted Report Card. Please try again.</p>'
      +'<button class="btn btn-primary" onclick="loadSResultCards()">Retry</button></div></div>';
@@ -6833,19 +8127,17 @@ async function loadSResultCards(){
   }
   if(!cards.length){
     el.innerHTML='<div class="card glass-soft"><div class="card-body" style="text-align:center;padding:46px 22px">'
-     +'<div style="font-size:2.6rem">&#127942;</div>'
+     +'<div class="et-syl-icon">'+sylSymbol('award')+'</div>'
      +'<h3 style="margin:10px 0 6px">No report card yet</h3>'
      +'<p style="font-size:.88rem;color:var(--text-muted);max-width:420px;margin:0 auto 18px">'
-     +'Once you complete a target (passing, '+((_SYL.me||{}).high_target||75)+'% or '+((_SYL.me||{}).top_target||90)
-     +'%) in <b>every subject</b>, your <b>MVS Foundation Predicted Report Card</b> will be generated here automatically. '
-     +'Clearing your selection removes the card.</p>'
+     +'Reach a target across your verified subjects in the syllabus tracker. Enter your NIOS reference or enrolment number when asked to save your prediction. Removing chapters may change your eligibility.</p>'
      +'<button class="btn btn-primary" onclick="sPage(\'syllabus\',null)">Open Syllabus Tracker</button>'
      +'</div></div>';
     return;
   }
   // sirf latest target ka card dikhta hai — passing se 75% par pahunchne par
   // ab sirf 75% wala card, 90% par pahunchne par sirf 90% wala
-  var rank={top:3,high:2,pass:1};
+  var rank={full:4,top:3,high:2,pass:1};
   cards=cards.slice().sort(function(a,b){
     var ta=a.updated_at||'', tb=b.updated_at||'';
     if(ta!==tb) return ta<tb?1:-1;
@@ -6853,13 +8145,8 @@ async function loadSResultCards(){
   });
   var latest=cards[0];
   var lbl=_sylTierLabel(latest.target);
-  var h='<div class="card glass-soft" style="margin-bottom:16px"><div class="card-body" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap">'
-   +'<div style="font-size:1.9rem">&#127942;</div>'
-   +'<div style="flex:1;min-width:220px"><h3 style="margin:0 0 3px">My Predicted Report Card</h3>'
-   +'<p style="margin:0;font-size:.82rem;color:var(--text-muted)">Your latest achievement is the <b>'+esc(lbl)+'</b> target &mdash; its report card is shown below. '
-   +'Complete a higher target and the card upgrades automatically. Tap any theory figure to see its full calculation.</p></div></div></div>'
-   +'<div style="margin-bottom:22px">'+sylResultCardHtml(latest)+'</div>';
-  el.innerHTML=h;
+  var h='<div class="et-rc"><div class="et-syl-row"><h3>My projected marks</h3><button type="button" onclick="sPage(\'syllabus\',null)">Syllabus tracker '+sylSymbol('arrow')+'</button></div>'+sylResultCardHtml(latest)+'</div>';
+  sylPaint(el,h);
 }
 
 function sylClearAll(){
@@ -6881,22 +8168,16 @@ function _sylOG(d){
   });
   return og;
 }
-async function _sylAutoChoose(d, ch){
-  /* tapping a chapter of an untouched option pair = choosing that side */
-  var og=_sylOG(d), mg=og.modGroup[ch.module];
-  if(!mg || (d.option_choice||{})[mg]) return false;
-  d.option_choice=d.option_choice||{}; d.option_choice[mg]=ch.module;
-  try{
-    var r0=await api('/api/syllabus/option-choice','POST',
-      {subject_code:d.subject.code, group:mg, module:ch.module});
-    if(r0&&r0.ok){
-      d.option_choice=r0.option_choice||d.option_choice;
-      if(r0.selected) d.selected=r0.selected;
-      if(r0.done) d.done=r0.done;
-      if(r0.calc) d.calc=r0.calc;
-      if(r0.milestones) d.milestones=r0.milestones;
-    }
-  }catch(e){}
+// A chapter tap is already an implicit option choice on the server.
+function _sylAutoChoose(d,ch){
+  const group=_sylOG(d).modGroup[ch.module];
+  if(!group) return true;
+  if(!d.option_choice) d.option_choice={};
+  if(d.option_choice[group]&&d.option_choice[group]!==ch.module){
+    toast('Choose this optional module before adding its chapters.',true);
+    return false;
+  }
+  d.option_choice[group]=ch.module;
   return true;
 }
 async function sylToggle(no){
@@ -6904,7 +8185,7 @@ async function sylToggle(no){
   if(i>-1){ d.selected.splice(i,1); var j=d.done.indexOf(no); if(j>-1) d.done.splice(j,1); }
   else{
     var ch=(d.chapters||[]).filter(function(x){return x.no===no;})[0];
-    if(ch) await _sylAutoChoose(d, ch);
+    if(ch && !_sylAutoChoose(d,ch)) return;
     if(d.selected.indexOf(no)<0) d.selected.push(no);
   }
   sylSave();
@@ -6923,40 +8204,72 @@ function sylAddGap(which){
   gap.forEach(function(r){ if(d.selected.indexOf(r.no)<0) d.selected.push(r.no); });
   sylSave();
 }
-async function sylSave(){
-  var d=_SYL.cur, t=_sylEl('syl-tma'), p=_sylEl('syl-pr');
-  try{
-    var res=await api('/api/syllabus/plan','POST',{subject_code:d.subject.code,
-      selected:d.selected, done:d.done,
-      tma_assumed: t? parseFloat(t.value) : (d.calc&&d.calc.tma_set?d.calc.tma_assumed:-1),
-      practical_assumed: p? parseFloat(p.value) : (d.calc&&d.calc.practical_set?d.calc.practical_assumed:-1)});
-    var was=d.calc.pass_reached, wasHigh=d.calc.high_reached, wasTop=!!d.calc.top_reached, wasFull=!!d.calc.full_reached;
-    d.calc=res.calc;
-    if(res.selected) d.selected=res.selected;   // server may have healed a legacy double-option pick
-    if(res.done) d.done=res.done;
-    var justPassed = !was && res.calc.pass_reached;
+// Queue immutable snapshots. Older completions must never revert newer
+// selections, pop an award over another view, or save into the next session.
+function sylEnqueue(send){
+  const key=sylUiKey();
+  const task=(_SYL.write||Promise.resolve()).then(()=>{
+    if(key!==sylUiKey()) return;
+    return send();
+  });
+  const tail=_SYL.write=task.catch(()=>{});
+  tail.then(()=>{if(_SYL.write===tail)_SYL.write=null;});
+  return task;
+}
+function sylStoredMarks(c){
+  return {tma_assumed:c?.tma_set?c.tma_assumed:-1,practical_assumed:c?.practical_set?c.practical_assumed:-1};
+}
+async function sylSave(important){
+  const d=_SYL.cur, view=_SYL.view, ticket=d.saving={};
+  const body={subject_code:d.subject.code,selected:d.selected.slice(),done:d.done.slice(),...sylStoredMarks(d.calc)};
+  const current=()=>sylLive(view)&&_SYL.cur===d&&d.saving===ticket;
+  const render=()=>{
+    if(important)return sylImpList(_SYL.impTarget||'pass');
+    const active=document.activeElement;
+    const row=active?.closest?.('.syl-ch.pe');
     sylSubject();
-    if(!wasFull && res.calc.full_reached) sylCongrats('full');
-    else if(!wasTop && res.calc.top_reached) sylCongrats('top');
-    else if(!wasHigh && res.calc.high_reached) sylCongrats('high');
-    else if(justPassed) sylCelebrate();
-    /* expected marks ka auto popup nahi — unset rows blink karti hain, student khud bhare */
-  }catch(e){ toast(e.message,true); }
+    if(row) [...document.querySelectorAll('#s-syl-content .syl-ch.pe')].find(x=>x.dataset.no===row.dataset.no)?.querySelector(active.classList.contains('syl-box')?'.syl-box':'.syl-cta')?.focus({preventScroll:true});
+  };
+  const previous=d.calc;
+  if(!important) render();
+  try{
+    const res=await sylEnqueue(()=>api('/api/syllabus/plan','POST',body));
+    if(!current()) return;
+    for(const k of ['calc','selected','done','option_choice','milestones']) if(res[k]!=null)d[k]=res[k];
+    d.saving=null;
+    render();
+    if(!sylOnPage()) return;
+    if(!previous.full_reached && res.calc.full_reached) sylCongrats('full');
+    else if(!previous.top_reached && res.calc.top_reached) sylCongrats('top');
+    else if(!previous.high_reached && res.calc.high_reached) sylCongrats('high');
+    else if(!previous.pass_reached && res.calc.pass_reached) sylCelebrate();
+  }catch(e){
+    if(!current()) return;
+    d.saving=null;
+    toast(e.message,true);
+    if(typeof _apiForget==='function') _apiForget('/api/syllabus/');
+    await sylOpen(d.subject.code);
+  }
 }
 
 async function sylPlan(mode){
   if(sylNeedTarget()) return;
+  const view=sylView();
   _SYL.planMode = mode || _SYL.planMode || 'weekly';
   sylBusy(true);
   try{
-    _SYL.plan = await api('/api/syllabus/strategy');
+    if(_SYL.write) await _SYL.write;
+    if(!sylLive(view)) return;
+    const plan=await api('/api/syllabus/strategy');
+    if(!sylLive(view)) return;
+    _SYL.plan=plan; _SYL.cur=null;
     sylBusy(false);
     _SYL.planDone={};
     (_SYL.plan.per_subject||[]).forEach(function(x){ _SYL.planDone[x.code]=(x.done||[]).slice(); });
     _SYL.openPlanSub={};   // v68 — study plan ke subjects default band
     _SYL.openWeek=null;    // v68 — weekly/monthly plan ke saare week default band
     sylPlanRender();
-  }catch(e){ sylBusy(false); toast(e.message,true); loadSSyllabus(); }
+  }catch(e){ if(sylLive(view)){sylBusy(false); toast(e.message,true);} }
 }
 
 function sylPlanRender(){
@@ -7004,7 +8317,7 @@ function sylPlanRender(){
       var chWise=(x.display_mode==='chapters');
       var subOpen=!!(_SYL.openPlanSub&&_SYL.openPlanSub[x.code]);
       h+='<div class="syl-psub'+(subOpen?' open':'')+'">'
-       +'<div class="syl-psubh" onclick="sylPlanSubToggle(\''+esc(x.code)+'\')">'
+       +'<div class="syl-psubh" data-syl-focus="syl-psu-'+esc(x.code)+'" role="button" tabindex="0" aria-expanded="'+subOpen+'" onkeydown="if(event.keyCode===13||event.keyCode===32){event.preventDefault();this.click()}" onclick="sylPlanSubToggle(\''+esc(x.code)+'\')">'
        +'<div class="syl-psubi"><b>'+esc(x.name)+'</b>'
        +'<small>'+(chWise?'<b>'+nch+' chapters</b>':'<b>'+x.plan_modules.length+' modules</b> &middot; '+nch+' chapters')
        +' &middot; +'+_sylN(x.plan_marks)
@@ -7044,7 +8357,7 @@ function sylPlanRender(){
         tot++; if(sylIsDone(it.code,it.no)) dn++; else doneAll=false; }); });
       var wkOpen=(_SYL.openWeek===b.label);
       h+='<div class="syl-wk'+(doneAll?' done':'')+(wkOpen?' open':'')+'">'
-       +'<div class="syl-wkh" onclick="sylWeekToggle(\''+esc(b.label)+'\')"><div><b>'+esc(b.label)+'</b>'
+       +'<div class="syl-wkh" data-syl-focus="syl-wkh-'+esc(b.label)+'" role="button" tabindex="0" aria-expanded="'+wkOpen+'" onkeydown="if(event.keyCode===13||event.keyCode===32){event.preventDefault();this.click()}" onclick="sylWeekToggle(\''+esc(b.label)+'\')"><div><b>'+esc(b.label)+'</b>'
        +'<small>'+sylDate(b.from)+' to '+sylDate(b.to)+'</small></div>'
        +'<div style="text-align:right;display:flex;align-items:center;gap:9px"><div>'
        +'<b class="syl-mk">'+dn+' of '+tot+' done</b>'
@@ -7056,7 +8369,7 @@ function sylPlanRender(){
          +'<span>'+_sylN(su.marks)+' marks</span></div>';
         su.items.forEach(function(it){
           var d=sylIsDone(it.code,it.no);
-          h+='<div class="syl-wrow'+(d?' on':'')+'" onclick="sylPlanTick(\''+esc(it.code)+'\',\''+esc(it.no)+'\')">'
+          h+='<div class="syl-wrow'+(d?' on':'')+'" data-syl-focus="syl-wro-'+esc(it.code)+":"+esc(it.no)+'" role="checkbox" tabindex="0" aria-checked="'+d+'" onkeydown="if(event.keyCode===13||event.keyCode===32){event.preventDefault();this.click()}" onclick="sylPlanTick(\''+esc(it.code)+'\',\''+esc(it.no)+'\')">'
            +'<div class="syl-wbox">'+(d?'&#10003;':'')+'</div>'
            +'<span class="t" style="flex:1;min-width:0">'+esc(it.no)+' '+esc(it.title)
            +' <small style="opacity:.55;font-weight:400">'+esc(it.module||'')+'</small></span></div>';
@@ -7097,7 +8410,7 @@ function sylPlanRender(){
   });
   if(!(s.per_subject||[]).length) h+='<div class="syl-empty">No verified subject yet.</div>';
   h+='</div></div></div>';
-  _sylEl('s-syl-content').innerHTML=h;
+  sylPaint(_sylEl('s-syl-content'),h);
 }
 
 /* v68 — study plan subject accordion: har subject apne aap khul/band hota */
@@ -7129,41 +8442,69 @@ function sylPlanClearAll(){
 }
 async function sylPlanClearAllGo(){
   var codes=Object.keys(_SYL.planDone||{}).filter(function(k){ return (_SYL.planDone[k]||[]).length; });
+  const view=_SYL.view;
+  if(!sylLive(view)||_SYL.clearing===view) return;
+  _SYL.clearing=view;
+  _SYL.tick=null;
   closeModal(); sylBusy(true);
   try{
-    for(var i=0;i<codes.length;i++){
-      var code=codes[i];
-      var d=await api('/api/syllabus/subject/'+encodeURIComponent(code));
-      await api('/api/syllabus/plan','POST',{subject_code:code,
-        selected:d.selected, done:[],
-        tma_assumed:d.calc&&d.calc.tma_set?d.calc.tma_assumed:-1,
-        practical_assumed:d.calc&&d.calc.practical_set?d.calc.practical_assumed:-1});
-    }
-    _SYL.plan=await api('/api/syllabus/strategy');
+    await sylEnqueue(async()=>{
+      for(const code of codes){
+        if(view.key!==sylUiKey()) return;
+        const d=await api('/api/syllabus/subject/'+encodeURIComponent(code));
+        if(view.key!==sylUiKey()) return;
+        await api('/api/syllabus/plan','POST',{subject_code:code,selected:d.selected,done:[],...sylStoredMarks(d.calc)});
+      }
+    });
+    if(!sylLive(view)) return;
+    const updatedPlan=await api('/api/syllabus/strategy');
+    if(!sylLive(view)) return;
+    _SYL.plan=updatedPlan;
     _SYL.planDone={};
-    (_SYL.plan.per_subject||[]).forEach(function(x){ _SYL.planDone[x.code]=(x.done||[]).slice(); });
-    sylBusy(false); sylPlanRender(); toast('All ticks cleared.');
-  }catch(e){ sylBusy(false); toast(e.message,true); }
+    (updatedPlan.per_subject||[]).forEach(x=>{_SYL.planDone[x.code]=(x.done||[]).slice();});
+    sylPlanRender();
+    if(sylOnPage()) toast('All ticks cleared.');
+  }catch(e){
+    if(!sylLive(view)) return;
+    if(sylOnPage()) toast('Some ticks may still remain. Checking your saved plan.',true);
+    if(typeof _apiForget==='function') _apiForget('/api/syllabus/');
+    await sylPlan(_SYL.planMode);
+  }finally{
+    if(_SYL.clearing===view) _SYL.clearing=null;
+    if(sylLive(view)) sylBusy(false);
+  }
 }
 
 async function sylPlanTick(code,no){
-  _SYL.planDone=_SYL.planDone||{};
-  var arr=_SYL.planDone[code]=_SYL.planDone[code]||[];
-  var i=arr.indexOf(no);
-  if(i>-1) arr.splice(i,1); else arr.push(no);
+  const view=_SYL.view, ticket=_SYL.tick={};
+  if(!sylLive(view)||_SYL.clearing===view) return;
+  const current=()=>sylLive(view)&&_SYL.tick===ticket;
+  const arr=_SYL.planDone[code]||(_SYL.planDone[code]=[]);
+  const i=arr.indexOf(no), checked=i<0;
+  if(checked) arr.push(no); else arr.splice(i,1);
   sylPlanRender();
   try{
-    var d=await api('/api/syllabus/subject/'+encodeURIComponent(code));
-    var done=d.done.slice(), j=done.indexOf(no);
-    if(i>-1){ if(j>-1) done.splice(j,1); } else if(j<0) done.push(no);
-    var sel=d.selected.slice();
-    if(sel.indexOf(no)<0) sel.push(no);
-    await api('/api/syllabus/plan','POST',{subject_code:code,selected:sel,done:done,
-      tma_assumed:d.calc&&d.calc.tma_set?d.calc.tma_assumed:-1,
-      practical_assumed:d.calc&&d.calc.practical_set?d.calc.practical_assumed:-1});
-    _SYL.plan=await api('/api/syllabus/strategy');
+    await sylEnqueue(async()=>{
+      const d=await api('/api/syllabus/subject/'+encodeURIComponent(code));
+      if(view.key!==sylUiKey()) return;
+      const done=d.done.filter(x=>x!==no);
+      if(checked) done.push(no);
+      const selected=Array.from(new Set(d.selected.concat([no])));
+      return api('/api/syllabus/plan','POST',{subject_code:code,selected,done,...sylStoredMarks(d.calc)});
+    });
+    if(!current()) return;
+    const plan=await api('/api/syllabus/strategy');
+    if(!current()) return;
+    _SYL.plan=plan;
+    _SYL.planDone={};
+    (plan.per_subject||[]).forEach(x=>{_SYL.planDone[x.code]=(x.done||[]).slice();});
     sylPlanRender();
-  }catch(e){ toast(e.message,true); }
+  }catch(e){
+    if(!current()) return;
+    toast(e.message,true);
+    if(typeof _apiForget==='function') _apiForget('/api/syllabus/');
+    await sylPlan(_SYL.planMode);
+  }
 }
 
 /* ================= ADMIN ================= */

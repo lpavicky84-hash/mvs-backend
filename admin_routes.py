@@ -2036,6 +2036,9 @@ def admin_student_remove_batch(sid: int, bid: int, db: Session = Depends(get_db)
     return {"ok": True}
 
 
+# Set by main once all faculty modules and their additive tables are ready.
+faculty_api = None
+
 @router.get("/teachers")
 def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
     from sqlalchemy import case
@@ -2093,6 +2096,7 @@ def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
     except Exception:
         cat_map, nios_ids, has_assignments, nios_id = {}, set(), set(), None
 
+    qualifications = faculty_api.qualifications(db) if faculty_api else {}
     result = []
     for t in teachers:
         profile = t.TeacherProfile
@@ -2103,6 +2107,7 @@ def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
         result.append({
             "id": t.id,
             "profile_id": profile.id,
+            "qualification": qualifications.get(profile.id, ""),
             "name": t.name,
             "user_id": t.user_id,
             "phone": profile.phone,
@@ -6296,6 +6301,10 @@ def edit_teacher(tid: int, payload: dict, db: Session = Depends(get_db), _=Depen
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
     if not tp:
         raise HTTPException(status_code=404, detail="Teacher not found")
+    if "qualification" in payload:
+        if not faculty_api:
+            raise HTTPException(status_code=503, detail="Teacher qualifications are temporarily unavailable")
+        faculty_api.set_qualification(db, tid, payload["qualification"])
     if "name" in payload and tp.user:
         tp.user.name = (payload["name"] or "").strip() or tp.user.name
     if "phone" in payload:

@@ -272,7 +272,14 @@ function injectNavIcons(){
 }
 function setThemeIcon(){
   const isDark=document.body.classList.contains('dark');
-  document.querySelectorAll('#t-theme,#a-theme,#s-theme').forEach(b=>b.innerHTML=isDark?ic('sun'):ic('moon'));
+  document.querySelectorAll('#t-theme,#a-theme,#s-theme,#student-app .s-hic[onclick*="toggleDark"]').forEach(b=>{
+    if(b.dataset.night===String(isDark) && b.firstElementChild) return;
+    b.dataset.night=String(isDark);
+    b.title=isDark?'Use light mode':'Use night mode';
+    b.setAttribute('aria-label','Night mode');
+    b.setAttribute('aria-pressed',String(isDark));
+    b.innerHTML=isDark?ic('sun'):ic('moon');
+  });
 }
 function injectLandingIcons(){
   const map=[['teacher','users'],['student','book'],['admin','shield']];
@@ -583,6 +590,7 @@ function _studentExamAutosave(path){
   return /^\/api\/student\/exam\/\d+\/save(?:\?|$)/.test(path);
 }
 function _presenceWrite(path){
+  if(/^\/api\/(?:student\/teacher-chat|teacher\/student-chat)\//.test(path)) return true;
   if(_studentExamAutosave(path)) return true;
   return /\/(?:heartbeat|(?:review-)?chat-ping|pair-ping|typing|auth\/ping|student\/ping)$/.test(path.split('?')[0]);
 }
@@ -707,7 +715,7 @@ async function api(path, method='GET', body=null, background=false){
   // A no-cache live read may be shared by simultaneous callers but must never
   // be reused by a later poll. Keep other no-cache requests independent.
   const share=method==='GET' && (!_API_NOCACHE.test(path) || /\/(?:live-users|live-team|notifications)(?:\?|$)/.test(path));
-  if(!share) return _apiCore(path,method,body);
+  if(!share) return _apiCore(path,method,body,background?{background:true}:null);
   const cached=_apiCache[key];
   if(cached && Date.now()-cached.t<_API_TTL) return cached.d;
   if(_apiInflight[key]){
@@ -736,7 +744,9 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   if(ROLE==='admin' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|[?&]since=/.test(path)
      || path===window._adminWarmPath)) _prog=false;
   if(ROLE==='production_manager' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|\/chat-ping\b/.test(path))) _prog=false;
-  if(ticket?.background) _prog=false;
+  // Student sections have local first-load feedback. A cache refill must
+  // not flash the full-window bar while someone reads or answers a question.
+  if(ticket?.background || (ROLE==='student' && (method==='GET' || _presenceWrite(path)))) _prog=false;
   if(method==='POST' && _studentExamAutosave(path)) _prog=false;
   if(_prog) _progStart();
   const _t0=Date.now();
@@ -834,6 +844,68 @@ function _warmRetryLater(){
 }
 // Drop expired reads on tab return, without rebuilding forms or changing scroll.
 let _lastAutoRefresh=0;
+// Only prefetch list/overview data. Test questions, downloads, drafts and
+// chat history must always be requested through their own explicit flows.
+function _etReadPath(page){
+  if(!_sAvailable(page)) return '';
+  const q=_bq(), g=q+_gq();
+  return ({
+    dashboard:sMode()==='live'?'/api/student/timetable-plan'+q:'',
+    classes:'/api/student/timetable-plan'+q, timetable:'/api/student/timetable-plan'+g,
+    dpp:'/api/student/dpp-packs'+g, tests:'/api/student/exams'+g,
+    teachers:'/api/student/my-teachers', materials:'/api/student/materials-v2'+q,
+    acalendar:'/api/student/academic-calendar', syllabus:'/api/syllabus/overview',
+    progress:'/api/student/performance'+q+(q?'&':'?')+'summary=true',
+    resultcard:'/api/syllabus/predicted/mine'
+  })[page]||'';
+}
+function _etCanWarm(){
+  const conn=navigator.connection;
+  return !!(TOKEN && ROLE==='student' && !document.hidden && navigator.onLine!==false &&
+    !conn?.saveData && !/(^|-)2g$/.test(conn?.effectiveType||'') &&
+    !window._examPlayerOpen && !window._plSubmitting && !_progN &&
+    !document.querySelector('#modal.open,dialog[open],#student-app .s-srch.show') &&
+    !document.activeElement?.matches('textarea,input,select,[contenteditable="true"]'));
+}
+function _etWarmCurrent(){
+  if(!_etCanWarm()) return;
+  const page=_sCurrentPage(), path=_etReadPath(page);
+  if(!path) return;
+  const key='GET '+path, prev=_apiCache[key];
+  if(!prev || Date.now()-prev.t<_API_TTL || _apiInflight[key]) return;
+  if(_sHasDraft(document.getElementById('s-page-'+page))) return;
+  const valid=_sSectionGuard(page);
+  // Refill just this expired read. Do not call a loader here. A new section
+  // entry consumes the result without changing the view under a reader.
+  api(path,'GET',null,true).then(data=>{
+    if(!valid() || _apiCache[key]?.d!==data) return;
+    if(page==='materials') window._sSearchMats=null;
+    delete window._pgLoadedAt['student|'+page];
+  }).catch(()=>{});
+}
+(function(){
+  let timer;
+  function intent(event){
+    if(ROLE!=='student') return;
+    const node=event.target.closest?.('#student-app :is(.nav-item,.s-tile,.s-row,.s-botnav [data-p],#s-quick button)');
+    if(!node || (event.relatedTarget instanceof Node && node.contains(event.relatedTarget))) return;
+    clearTimeout(timer);
+    const page=node.dataset.p || node.getAttribute('onclick')?.match(/(?:sPage|_sGo)\(['"]([a-z]+)['"]/)?.[1];
+    if(!page || page===_sCurrentPage()) return;
+    const session=_sessionEpoch, epoch=_sBatchEpoch;
+    const warm=()=>{
+      if(session!==_sessionEpoch || epoch!==_sBatchEpoch || !node.isConnected ||
+          !_etCanWarm() || page===_sCurrentPage()) return;
+      const path=_etReadPath(page);
+      if(path) api(path,'GET',null,true).catch(()=>{});
+    };
+    if(event.type==='pointerdown') warm();
+    else timer=setTimeout(()=>{ if(node.matches(':hover,:focus-within')) warm(); },110);
+  }
+  for(const type of ['pointerover','focusin','pointerdown'])
+    document.addEventListener(type,intent,{passive:true,capture:true});
+})();
+
 function _autoRefreshNow(force){
   try{
     if(document.visibilityState!=='visible') return;
@@ -841,6 +913,7 @@ function _autoRefreshNow(force){
     const now=Date.now();
     if(!force && (now-_lastAutoRefresh)<8000) return;   // throttle — flood na ho
     _lastAutoRefresh=now;
+    if(ROLE==='student') _etWarmCurrent();
     try{ _apiStale(); }catch(e){}
   }catch(e){}
 }
@@ -992,6 +1065,10 @@ function _teardownOverlays(){
   }catch(e){}
 }
 function _authReset(){
+  _etLeaveTheme();
+  clearInterval(_cdTimer); _cdTimer=null;
+  clearTimeout(window._sClassBoundary); window._sClassBoundary=null;
+  etFaculty.reset();
   ++_etEpoch; ++_etOtp; window._ssoToken=''; window._ssoProfile=null;
   ++_sessionEpoch;
   ++_adminNavSeq;
@@ -1051,6 +1128,7 @@ function _authReset(){
     studentApp.querySelector('.s-sheet')?.replaceChildren();
     // Remove drafts and persisted DOM at the session boundary. A future account
     // must not inherit a dirty field, cached batch bar, search result or spinner.
+    studentApp.querySelectorAll('.et-dialog').forEach(el=>el.remove());
     studentApp.querySelectorAll('.page > [id$="-content"],.page > .s-pagebat').forEach(el=>{
       el.replaceChildren(); el.__h=''; el.__studentLoad=(el.__studentLoad||0)+1;
       delete el.dataset.kept; delete el.dataset.sig;
@@ -1590,8 +1668,27 @@ async function doLogin(){
   finally{ btn.disabled=false; btn.textContent='Login'; }
 }
 
+// The student login and workspace share a device preference. Restore the
+// previous workspace setting when leaving, including an expired session.
+let _etPreviousMode=null;
+function _etEnterTheme(){
+  if(_etPreviousMode===null) _etPreviousMode=document.body.classList.contains('dark');
+  try{ _etDark=localStorage.getItem('et_login_theme')==='dark'; }catch(e){}
+  document.body.classList.toggle('dark',_etDark);
+  setThemeIcon();
+}
+function _etLeaveTheme(){
+  if(_etPreviousMode===null) return;
+  document.body.classList.toggle('dark',_etPreviousMode);
+  _etPreviousMode=null;
+  setThemeIcon();
+}
 function toggleDark(){
   const isDark=document.body.classList.toggle('dark');
+  if(ROLE==='student' && document.getElementById('student-app')?.classList.contains('active')){
+    _etDark=isDark;
+    try{ localStorage.setItem('et_login_theme',isDark?'dark':'light'); }catch(e){}
+  }
   setThemeIcon();
 }
 // ===== NOTIFICATIONS =====
@@ -1605,7 +1702,7 @@ function _notifVisible(role, n){
   if(!pg || pg==='dashboard') return true;   // general / no-section -> sabko dikhe
   try{ return adminAllowed(pg); }catch(e){ return true; }
 }
-async function fetchNotifs(role){ try{ let l=await api(notifEp(role,'/notifications')); if(role==='admin'&&Array.isArray(l)) l=l.filter(n=>_notifVisible('admin',n)); return l; }catch(e){ if(e&&e.status===401) throw e; return []; } }
+async function fetchNotifs(role,quiet=false){ try{ let l=await api(notifEp(role,'/notifications'),'GET',null,quiet); if(role==='admin'&&Array.isArray(l)) l=l.filter(n=>_notifVisible('admin',n)); return l; }catch(e){ if(e&&e.status===401) throw e; return []; } }
 async function refreshNotifBadge(role){
   let list;
   try{ list=await fetchNotifs(role); }catch(e){ if(e&&e.status===401){ _authFail(); return []; } list=[]; }
@@ -2379,10 +2476,8 @@ async function markAllRead(role){
 let _notifInt=null, _lastUnread={};
 function showNotifPop(role,unread){
   const appId=role==='teacher'?'teacher-app':role==='admin'?'admin-app':'student-app';
-  // Student phone (naya mobile home): hero me bell + blinking badge already hai, aur poori
-  // notifications list bell pe khul jaati hai. Purana gold "N new notifications" banner us premium
-  // UI ke UPAR aa jaata tha (do alag notification system dikhte the). Phone student pe banner skip.
-  try{ if(role==='student' && window.innerWidth<=900 && document.getElementById('student-app')){ var _oldnp=document.getElementById('notif-pop'); if(_oldnp)_oldnp.remove(); return; } }catch(e){}
+  // The persistent bell and inbox already show these notices on both layouts.
+  if(role==='student'){document.querySelector('#student-app #notif-pop')?.remove();return;}
   const main=document.querySelector('#'+appId+' .main'); if(!main) return;
   const old=document.getElementById('notif-pop'); if(old) old.remove();
   if(!unread.length) return;
@@ -2404,11 +2499,17 @@ async function notifPopupOnOpen(role){
 }
 async function pollNotifs(role){
   if(document.hidden) return;   // v167: backgrounded tab poll na kare -> server load kam
+  const session=_sessionEpoch;
   let list;
-  try{ list=await fetchNotifs(role); }catch(e){ if(e&&e.status===401){ _authFail(); return; } throw e; }
+  try{ list=await fetchNotifs(role,role==='student'); }catch(e){ if(e&&e.status===401){ _authFail(); return; } throw e; }
+  if(session!==_sessionEpoch || !TOKEN) return;
   const unread=list.filter(n=>!n.is_read);
   const badge=document.getElementById((role==='teacher'?'t':role==='admin'?'a':'s')+'-notif-badge');
-  if(badge){ badge.style.display=unread.length?'flex':'none'; badge.textContent=unread.length; }
+  if(badge){
+    const display=unread.length?'flex':'none';
+    if(badge.style.display!==display) badge.style.display=display;
+    if(badge.textContent!==String(unread.length)) badge.textContent=String(unread.length);
+  }
   _setBellUnread(role,unread.length>0);
   const prev=_lastUnread[role]||0;
   if(unread.length>prev){ showNotifPop(role,unread); try{ window._silentAutoSync(); }catch(e){} }   // new activity -> refresh the open list silently, right away
@@ -3130,16 +3231,38 @@ function startLiveCountdown(entries){
   clearInterval(_cdTimer);
   const banner=document.getElementById('s-live-banner'); if(!banner) return;
   const list=entries.filter(e=>!e.class_done).map(e=>({...e,dt:parseClassDT(e.date+'T00:00:00',e.time)})).filter(e=>e.dt);
-  function pick(){
- const now=istNow();
- // class considered "live" for 90 min after start
- const live=list.filter(e=>e.dt<=now && (now-e.dt)<90*60000).sort((a,b)=>b.dt-a.dt)[0];
- const next=list.filter(e=>e.dt>now).sort((a,b)=>a.dt-b.dt)[0];
- return {live,next};
-  }
+  list.sort((a,b)=>a.dt-b.dt);
+  let until=0, previous=0, ticking=null;
   function render(){
  if(document.hidden || _sCurrentPage()!=='dashboard' || _sPhone()) return;
- const now=istNow(); const {live,next}=pick();
+ const now=istNow(), time=+now;
+ if(time>=previous && time<until){
+   previous=time;
+   if(ticking){
+     const secs=Math.max(0,Math.floor((ticking.dt-time)/1000));
+     const fields=banner.querySelectorAll('.countdown .num');
+     const values=[Math.floor(secs/60),secs%60];
+     if(fields.length===2){
+       fields.forEach((node,i)=>{
+         const value=String(values[i]).padStart(2,'0');
+         if(node.textContent!==value) node.textContent=value;
+       });
+       return;
+     }
+   }else return;
+ }
+ previous=time;
+ let live=null, next=null;
+ for(const entry of list){
+   if(entry.dt>now){next=entry;break;}
+   if(now-entry.dt<90*60000 && (!live || entry.dt>live.dt))live=entry;
+ }
+ ticking=!live && next && next.dt-now<=3600000 ? next:null;
+ until=live ? Math.min(+live.dt+90*60000,next?+next.dt:Infinity) :
+   next ? (ticking?+next.dt:Math.min(+next.dt-3600000,time+60000)) : Infinity;
+ // The countdown text is updated in place, so the previous HTML string
+ // is no longer a reliable representation after a slot or clock change.
+ if(banner.querySelector('.countdown')) banner.__h=null;
  if(live){
  banner.style.display='flex';
  // TEST slot: "Join Class" NAHI.
@@ -3177,10 +3300,11 @@ function startLiveCountdown(entries){
  if(mins<=60){
  banner.className='live-banner soon';
  const tot=Math.floor(diff/1000), hh=Math.floor(tot/3600), mi=Math.floor((tot%3600)/60), ss=tot%60;
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Starting Soon</span><h3>${esc(next.subject)}</h3><small>${esc(next.part||next.chapter||'')} • ${dstr} ${next.time?'• '+esc(next.time):''}</small></div></div><div class="countdown">${hh>0?`<div class="cd-box"><div class="num">${hh}</div><div class="lbl">hrs</div></div>`:''}<div class="cd-box"><div class="num">${String(mi).padStart(2,'0')}</div><div class="lbl">min</div></div><div class="cd-box"><div class="num">${String(ss).padStart(2,'0')}</div><div class="lbl">sec</div></div></div>${_ytBtn(next.youtube_link,true)}`);
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Starting Soon</span><h3>${esc(next.subject)}</h3><small>${esc(next.chapter||next.part||'')} • ${dstr} ${next.time?'• '+esc(next.time):''}</small></div></div><div class="countdown">${hh>0?`<div class="cd-box"><div class="num">${hh}</div><div class="lbl">hrs</div></div>`:''}<div class="cd-box"><div class="num">${String(mi).padStart(2,'0')}</div><div class="lbl">min</div></div><div class="cd-box"><div class="num">${String(ss).padStart(2,'0')}</div><div class="lbl">sec</div></div></div>${_ytBtn(next.youtube_link,true)}`);
  }else{
+ if(next.date===istDateKey() && !next.youtube_link){banner.style.display='none';return;}
  banner.className='live-banner upcoming';
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Next Class</span><h3>${esc(next.subject)}</h3><small>${esc(next.part||next.chapter||'')} • ${dstr} ${next.time?'• '+esc(next.time):''}</small></div></div>${_ytBtn(next.youtube_link,false)}`);
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Next Class</span><h3>${esc(next.subject)}</h3><small>${esc(next.chapter||next.part||'')} • ${dstr} ${next.time?'• '+esc(next.time):''}</small></div></div>${_ytBtn(next.youtube_link,false)}`);
  }
  return;
  }
@@ -3830,6 +3954,7 @@ function enterTeacherApp(){
   try{ initTeacherCategories(); }catch(e){}
   try{ initTeacherMyBatches(); }catch(e){}
   try{ initTeacherChat(); }catch(e){}
+  etFaculty.initTeacher();
   try{ initTeacherHomework(); }catch(e){}
   try{ initTeacherCalendar(); }catch(e){}
   document.querySelectorAll('#teacher-app .nav-item').forEach(n=>n.classList.remove('active'));
@@ -4044,6 +4169,7 @@ function tPage(page,el){
   stopCountdown();
   _curLoader=function(){ _tLoadPage(page); };
   if(!_pgSkipLoad('teacher',page)||openToday) _tLoadPage(page);
+  if(page==='dashboard'||page==='doubts') etFaculty.refreshBadge();
 }
 function _tLoadPage(page){
   if(page==='dashboard'){ if(_tIsCatWorkspace()) loadTCatDashboard(); else loadTDashboard(); }
@@ -5632,9 +5758,6 @@ async function _loadTopAvatarImage(role,hasPhoto){
       }
       if(el){ el.style.backgroundImage=`url(${u})`; el.textContent=''; }
       const sb=document.getElementById(sideId); if(sb){ sb.style.backgroundImage=`url(${u})`; sb.textContent=''; }
-    } else if(role==='student' && !window._photoPrompted){
-      window._photoPrompted=true;
-      setTimeout(()=>{ if(epoch===_sessionEpoch && ROLE==='student') toast('Set your profile photo — click the avatar at the top.'); },1500);
     }
   }catch(e){}
 }
@@ -5771,29 +5894,483 @@ function viewKytPhoto(key,title){
   requestAnimationFrame(()=>ov.classList.add('show'));
 }
 // ===== KNOW YOUR TEACHER (student) =====
-async function loadSTeachers(){
-  const el=document.getElementById('s-teachers-content');
-  try{
-    const ts=await api('/api/student/my-teachers');
-    if(ts.length===0){ el.innerHTML=`<div class="card"><div class="card-body"><div class="empty-state"><div class="empty-icon"></div><p>No teacher assigned yet. Please select your subjects.</p></div></div></div>`; return; }
-    let html=`<div class="alert alert-info">Teachers for your subjects. If you have a doubt, ask in the Doubts section.</div><div class="kyt-grid">`;
-    ts.forEach(t=>{
-      const pid=`kyt-${t.teacher_id}-${esc(t.subject).replace(/[^a-z0-9]/gi,'')}`;
-      const full=`${esc(t.name)} ${esc(t.suffix||'')} \u00b7 ${esc(t.subject)}`;
-      const ph=t.has_photo
-        ? `<div class="kyt-photo zoomable" id="${pid}" onclick="viewKytPhoto('${pid}','${full.replace(/'/g,"")}')" title="Tap to view"></div>`
-        : `<div class="kyt-photo">${esc(initials(t.name))}</div>`;
-      html+=`<div class="kyt-card">${ph}<div class="kyt-name">${esc(t.name)} ${esc(t.suffix)}</div><div class="kyt-sub">${esc(t.subject)}</div></div>`;
+// Academic conversations are scoped to one authenticated session, participant and subject.
+const etFaculty=(()=>{
+  const byId=id=>document.getElementById(id);
+  const directory='/api/student/my-teachers', inboxPath='/api/teacher/student-chats';
+  const grade='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2 8l10-5 10 5-10 5zM6 10v6q6 5 12 0v-6M22 8v7"/></svg>';
+  const go='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
+  const sendIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M22 2 2 10l9 3 3 9zM11 13 22 2"/></svg>';
+  const count=n=>Number(n)>0?`<span class="etf-count" aria-label="${+n} unread">${n>99?'99+':+n}</span>`:'';
+  const drafts=new Map(), staff=new Map();
+  let modal=null, generation=0, inboxSeq=0, listSeq=0, lastBadge=0;
+  _PG_ALWAYS_FRESH.student.teachers=1;
+  window.addEventListener('popstate',()=>{if(modal) dismiss();});
+  // Use the portal's authenticated transport, without the global spinner or GET cache.
+  const request=(path,data)=>_apiCore(path,data?'POST':'GET',data||null,{background:true});
+  const when=value=>{
+    const d=new Date(value);
+    if(!Number.isFinite(d.getTime())) return '';
+    return d.toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});
+  };
+  function disconnect(){
+    ++generation;
+    modal?.dispose?.();
+    if(modal) modal.dispose=null;
+  }
+  function dismiss(){
+    if(!modal) return;
+    disconnect();
+    const old=modal; modal=null;
+    if(old.open) old.close();
+    old.remove();
+  }
+  function screen(title,html,back,mode=''){
+    disconnect();
+    if(!modal){
+      modal=document.createElement('dialog');
+      modal.setAttribute('aria-labelledby','etf-title');
+      modal.addEventListener('cancel',e=>{e.preventDefault(); dismiss();});
+      modal.addEventListener('click',e=>{if(e.target===modal) dismiss();});
+      document.body.appendChild(modal);
+    }
+    modal.className='etf etf-dialog '+mode;
+    modal.removeAttribute('style');
+    modal.innerHTML=`<section><header class="etf-top">${back?`<button type="button" aria-label="Back">${ic('back')}</button>`:''}
+      <strong id="etf-title" tabindex="-1">${esc(title)}</strong>
+      <button type="button" aria-label="Close">×</button></header>${html}</section>`;
+    if(back) modal.querySelector('[aria-label=Back]').onclick=back;
+    modal.querySelector('[aria-label=Close]').onclick=dismiss;
+    if(!modal.open) modal.showModal();
+    byId('etf-title').focus({preventScroll:true});
+    const token=generation;
+    return ()=>generation===token && modal?.open;
+  }
+  function avatar(t,suffix=''){
+    return `<span aria-hidden="true" class="etf-photo" id="etf-photo-${+t.teacher_id}${suffix}">${esc(initials(t.name).toUpperCase())}</span>`;
+  }
+  function picture(t,suffix=''){
+    if(t.has_photo) return _loadPhotoInto('etf-photo-'+(+t.teacher_id)+suffix,'/api/student/teacher/'+(+t.teacher_id)+'/photo');
+  }
+  const unread=t=>t.items.reduce((n,s)=>n+(+s.unread||0),0);
+  const chatItems=t=>t.items.filter(s=>s.chat_enabled&&s.subject);
+  function profile(t){
+    const permitted=chatItems(t);
+    screen('Teacher profile',`<div class="etf-scroll etf-profile" data-hue="${t.hue}">
+      <div class="etf-head">${avatar(t,'-profile')}<strong>${esc(t.full)}</strong><span>${esc(t.items.map(s=>s.subject).join(' · '))}</span></div>
+      <div class="etf-qual"><b>${grade} Qualifications</b><p>${esc(t.qualification||'Qualifications have not been added yet.')}</p></div>
+      ${permitted.length?`<b>${permitted.length>1?'Choose a subject to chat':'Ask a question'}</b>${permitted.map(s=>`<button type="button" class="etf-start">${ic('chat')} ${esc(s.subject)} chat ${count(s.unread)} ${go}</button>`).join('')}`:'<p>Chat is not enabled yet.</p>'}
+    </div>`);
+    if(t.has_photo){
+      const photo=byId('etf-photo-'+(+t.teacher_id)+'-profile');
+      // A missing image falls back to initials, which should never be a
+      // deceptive zoom button. An old request cannot touch a new profile.
+      picture(t,'-profile').then(()=>{
+        if(!photo.isConnected||!photo.style.backgroundImage) return;
+        photo.removeAttribute('aria-hidden');
+        photo.tabIndex=0; photo.setAttribute('role','button'); photo.setAttribute('aria-label','Enlarge photo');
+      });
+      photo.onclick=()=>{
+        if(photo.style.backgroundImage) photo.setAttribute('aria-label',photo.classList.toggle('etf-large')?'Reduce photo':'Enlarge photo');
+      };
+      photo.onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();photo.click();}};
+    }
+    modal.querySelectorAll('.etf-start').forEach((btn,i)=>btn.onclick=()=>studentChat(t,permitted[i]));
+  }
+  function studentChat(t,s){
+    conversation('student',t.teacher_id,t.full,s.subject,()=>profile(t),()=>{
+      s.unread=0;
+      const current=byId('s-teachers-content')?._etfPeople?.get(+t.teacher_id)||t;
+      const item=current.items.find(x=>x.subject===s.subject);
+      if(item) item.unread=0;
+      const badge=byId('etf-unread-'+(+t.teacher_id));
+      if(badge) badge.innerHTML=count(unread(current));
+      _apiForget(directory);
     });
-    html+=`</div>`;
-    el.innerHTML=html;
-    // load photos (v163: cached loader — dobara render/refresh pe server photo hit nahi)
-    ts.filter(t=>t.has_photo).forEach(t=>{
-      const key=`kyt-${t.teacher_id}-${String(t.subject).replace(/[^a-z0-9]/gi,'')}`;
-      _loadPhotoInto(key, `/api/student/teacher/${t.teacher_id}/photo`);
-    });
-  }catch(e){ el.innerHTML=errHtml(e); }
-}
+  }
+  async function directoryView(){
+    const el=byId('s-teachers-content'), seq=++listSeq;
+    if(!el) return;
+    if(!el.firstElementChild) el.innerHTML='<div class="etf etf-pending" role="status" aria-label="Loading your teachers"><span></span><span></span><span></span></div>';
+    try{
+      // On revisit leave the existing list accessible while checking for replies.
+      // Share overlapping loads and prefetches, but don't reuse a stale badge.
+      const cacheKey='GET '+directory;
+      if(Date.now()-(_apiCache[cacheKey]?.t||0)>7000) delete _apiCache[cacheKey];
+      const list=await api(directory,'GET',null,true);
+      if(seq!==listSeq||ROLE!=='student') return;
+      el.querySelector('.etf-retry')?.remove();
+      if(!Array.isArray(list)) throw new Error('Invalid teacher list');
+      // A revalidation returns new objects even when nothing changed. Keep the
+      // live controls, avatar nodes and open profile bindings on badge updates.
+      const shape=JSON.stringify(list,(key,value)=>key==='unread'?undefined:value);
+      if(el._etfShape===shape && el._etfPeople?.size && el.querySelector('.etf-card')){
+        for(const row of list){
+          const t=el._etfPeople.get(+row.teacher_id);
+          const item=t?.items.find(s=>s.subject===row.subject);
+          if(!item||(+item.unread||0)===(+row.unread||0)) continue;
+          item.unread=row.unread;
+          const badge=byId('etf-unread-'+(+t.teacher_id));
+          if(badge) badge.innerHTML=count(unread(t));
+        }
+        return;
+      }
+      const grouped=new Map();
+      list.forEach(row=>{
+        const id=+row.teacher_id;
+        if(!Number.isSafeInteger(id)||id<=0) return;
+        if(!grouped.has(id)) grouped.set(id,{...row,full:[row.name,row.suffix].filter(Boolean).join(' '),hue:grouped.size%4,items:[]});
+        const t=grouped.get(id);
+        if(!t.items.some(s=>s.subject===row.subject)) t.items.push({...row});
+      });
+      const teachers=[...grouped.values()];
+      el._etfPeople=grouped;
+      el._etfShape=shape;
+      if(!teachers.length){
+        el.innerHTML='<div class="etf etf-empty">No teachers assigned yet. Check your subject selection or contact your batch coordinator.</div>';
+        return;
+      }
+      const prior=el.querySelector('.etf-search');
+      const subjectCount=new Set(list.map(s=>s.subject)).size;
+      const html=`<div class="etf"><div class="etf-toolbar"><span><b>${teachers.length} teacher${teachers.length===1?'':'s'}</b> · ${subjectCount} subject${subjectCount===1?'':'s'}</span>
+        <label class="etf-search">${ic('search')}<input type="search" autocomplete="off" aria-label="Find a teacher or subject" placeholder="Find a teacher or subject"></label></div>
+        <div class="etf-grid">${teachers.map(t=>`<article data-hue="${t.hue}" class="etf-card">
+          <button type="button" class="etf-person" aria-label="View profile of ${esc(t.full)}">
+            ${avatar(t)}<strong>${esc(t.full)}</strong><span class="etf-topics">${t.items.map(s=>`<span>${esc(s.subject)}</span>`).join('')}</span>
+          </button>
+          <div class="etf-actions"><button type="button" class="etf-view">${grade} Profile</button>
+            ${chatItems(t).length?`<button type="button" class="etf-message">${ic('chat')} Chat<span id="etf-unread-${+t.teacher_id}">${count(unread(t))}</span></button>`:''}</div>
+        </article>`).join('')}</div>
+        <div class="etf-empty" role="status" hidden>No matching teachers. Try a different name or subject.</div></div>`;
+      if(prior){
+        // The roster changed. Rebuild only the grid, leaving the live search
+        // control attached so IME composition and the mobile keyboard survive.
+        const container=document.createElement('div'); container.innerHTML=html;
+        el.querySelector('.etf-grid').replaceWith(container.querySelector('.etf-grid'));
+        el.querySelector('.etf-toolbar>span').replaceWith(container.querySelector('.etf-toolbar>span'));
+      }else el.innerHTML=html;
+      const cards=el.querySelectorAll('.etf-card'), search=el.querySelector('input');
+      teachers.forEach((t,i)=>{
+        const c=cards[i];
+        c.querySelector('.etf-person').onclick=c.querySelector('.etf-view').onclick=()=>profile(t);
+        const chat=c.querySelector('.etf-message'), subjects=chatItems(t);
+        if(chat) chat.onclick=()=>subjects.length===1?studentChat(t,subjects[0]):profile(t);
+        picture(t);
+      });
+      search.oninput=()=>{
+        const q=search.value.trim().toLowerCase();
+        cards.forEach((c,i)=>{const t=teachers[i];c.hidden=!([t.full,...t.items.map(s=>s.subject)].join(' ').toLowerCase().includes(q));});
+        el.querySelector('.etf-empty').hidden=Array.from(cards).some(c=>!c.hidden);
+      };
+      search.oninput();
+    }catch(e){
+      if(seq!==listSeq||ROLE!=='student') return;
+      const retain=el.querySelector('.etf-grid') && ![401,403,404].includes(e.status);
+      if(!retain){
+        el.replaceChildren(); delete el._etfPeople; delete el._etfShape;
+      }
+      const retry=el.querySelector('.etf-retry')||document.createElement('div');
+      retry.className='etf etf-retry'; retry.setAttribute('role','status');
+      retry.innerHTML=(retain?'Showing last available teachers.':'Could not load teachers.')+' <button type="button">Try again</button>';
+      retry.querySelector('button').onclick=evt=>{evt.currentTarget.disabled=true; directoryView();};
+      if(!retry.isConnected) el.append(retry);
+    }
+  }
+  function initTeacher(){
+    if(ROLE!=='teacher') return;
+    for(const id of ['t-dashboard-content','t-doubts-content']){
+      const section=byId(id);
+      if(!section||section.parentNode.querySelector('.etf-inbox')) continue;
+      const btn=document.createElement('button');
+      btn.className='etf etf-inbox'; btn.type='button';
+      btn.innerHTML=ic('chat')+' Student messages <span></span>'+go;
+      btn.onclick=inbox;
+      section.before(btn);
+    }
+    refreshBadge();
+  }
+  function refreshBadge(){
+    if(ROLE==='teacher' && Date.now()-lastBadge>20000) badges();
+  }
+  function updateBadge(data){
+    const n=data.unread_total??(data.threads||[]).reduce((sum,t)=>sum+(+t.unread||0),0);
+    document.querySelectorAll('.etf-inbox>span').forEach(el=>el.innerHTML=count(n));
+  }
+  async function badges(){
+    lastBadge=Date.now();
+    const n=++inboxSeq;
+    try{
+      const data=await request(inboxPath+'?badge=true');
+      if(n===inboxSeq) updateBadge(data);
+    }catch(e){} // The inbox itself offers retry.
+  }
+  function inbox(){
+    if(ROLE!=='teacher') return;
+    const valid=screen('Student messages',`<div class="etf-scroll"><div class="etf-list"></div>
+      <div role="status" class="etf-note"></div><button type="button" class="etf-start" hidden>Load more</button></div>`);
+    const list=modal.querySelector('.etf-list'), status=modal.querySelector('.etf-note'), more=modal.querySelector('.etf-start');
+    const seen=new Set(), seq=++inboxSeq;
+    let offset=0;
+    async function load(){
+      more.hidden=true; status.textContent='Loading messages…';
+      try{
+        const data=await request(inboxPath+'?offset='+offset+'&limit=50');
+        if(!valid()) return;
+        if(!offset&&seq===inboxSeq) updateBadge(data);
+        for(const t of data.threads){
+          const key=t.student_id+':'+t.subject;
+          if(seen.has(key)) continue;
+          seen.add(key);
+          const row=document.createElement('button');
+          row.className='etf-thread'; row.type='button';
+          row.innerHTML=`<span class="etf-photo" aria-hidden="true">${esc(initials(t.student_name))}</span><span>
+            <b>${esc(t.student_name)} ${count(t.unread)}</b>
+            <small>${esc([t.subject,t.class_level?'Class '+t.class_level:'',t.batch_name].filter(Boolean).join(' · '))}</small>
+            <span>${esc(t.last_message)}</span><time>${esc(when(t.last_at))}</time></span>${go}`;
+          row.onclick=()=>conversation('teacher',t.student_id,t.student_name,t.subject,inbox,badges);
+          list.append(row);
+        }
+        offset=data.next_offset||offset+50; more.hidden=!data.has_more; more.textContent='Load more';
+        status.textContent=seen.size?'':'Student questions will appear here.';
+      }catch(e){
+        if(valid()){more.hidden=false; more.textContent='Try again';status.textContent='Could not open your inbox.';}
+      }
+    }
+    more.onclick=load; load();
+  }
+  function conversation(role,id,name,subject,back,clearBadge){
+    if(ROLE!==role) return;
+    const base=(role==='student'?'/api/student/teacher-chat/':'/api/teacher/student-chat/')+(+id);
+    const path=base+'?subject='+encodeURIComponent(subject);
+    const valid=screen(name,`<div class="etf-subject">${ic('book')} ${esc(subject)}</div>
+      <div class="etf-history" tabindex="0" aria-label="Message history">
+        <button type="button" class="etf-previous" hidden>Earlier messages</button>
+        <div class="etf-log" role="log" aria-live="polite" aria-relevant="additions"></div>
+        <div class="etf-note" role="status">Loading messages…</div></div>
+      <button class="etf-jump" type="button" hidden>New messages ↓</button>
+      <div class="etf-info" role="status"></div>
+      <button class="etf-reconnect" type="button" hidden>Retry now</button>
+      <form class="etf-compose">
+        <label for="etf-text">Keep it about class. Don’t share personal details.</label>
+        <div><textarea id="etf-text" rows="2" maxlength="1500" placeholder="Write a message…" aria-label="Write a message" required></textarea>
+        <button type="submit" aria-label="Send message">${sendIcon}</button></div>
+        <div role="alert" class="etf-error"></div>
+      </form>`,back,'etf-chat');
+    const box=modal.querySelector('.etf-history'), log=box.querySelector('.etf-log'), older=box.querySelector('button');
+    const note=box.querySelector('.etf-note'), info=modal.querySelector('.etf-info'), error=modal.querySelector('.etf-error');
+    const form=modal.querySelector('form'), text=byId('etf-text'), send=form.querySelector('button');
+    const jump=modal.querySelector('.etf-jump'), retry=modal.querySelector('.etf-reconnect');
+    const draft=drafts.get(path)||{text:'',client:'',pending:false};
+    drafts.set(path,draft);
+    function sync(){
+      text.readOnly=draft.pending; text.value=draft.text;
+      send.disabled=draft.pending||!text.value.trim();
+      send.innerHTML=draft.pending?'…':sendIcon;
+    }
+    draft.sync=sync; sync();
+    text.oninput=()=>{draft.client='';draft.text=text.value;error.textContent='';send.disabled=!draft.text.trim();};
+    const records=new Map();
+    let cursor=0, first=0, through=0, readTo=0, highestRead=0, reading=false, ticking=false, timer=0, failures=0, queued=false, stopped=false;
+    function merge(data,prepend=false){
+      const bottom=box.scrollHeight-box.clientHeight-box.scrollTop<=32;
+      const delta=data.messages.filter(m=>!records.has(m.id));
+      const frag=document.createDocumentFragment();
+      for(const m of delta){
+        const mine=m.sender===role;
+        const el=document.createElement('div'); el.className='etf-bubble'+(mine?' etf-mine':'');
+        el.innerHTML=`<p>${esc(m.text)}</p><time>${esc(when(m.created_at))}${mine?'<span> · '+(m.read?'Read':'Sent')+'</span>':''}</time>`;
+        records.set(m.id,el); el.dataset.id=m.id;
+        if(!prepend && +log.lastElementChild?.dataset.id>m.id){
+          const ref=Array.from(log.children).find(item=>+item.dataset.id>m.id);
+          log.insertBefore(el,ref);
+        }else frag.append(el);
+        if(!mine&&!m.read) through=Math.max(through,m.id);
+        first=first?Math.min(first,m.id):m.id;
+      }
+      if(frag.childElementCount){
+        if(prepend) log.prepend(frag); else log.append(frag);
+      }
+      if(data.read_through>highestRead) records.forEach((el,n)=>{
+        const receipt=el.querySelector('time span');
+        if(n<=data.read_through && receipt && receipt.textContent!==' · Read') receipt.textContent=' · Read';
+      });
+      highestRead=Math.max(highestRead,data.read_through||0);
+      const hint=records.size?'':'Start the conversation with a question about '+subject+'.';
+      if(note.textContent!==hint) note.textContent=hint;
+      if(prepend) return;
+      if(delta.length){
+        if(bottom||!cursor||delta.some(m=>m.sender===role)){
+          jump.hidden=true; box.scrollTop=box.scrollHeight;
+        }else jump.hidden=false;
+      }
+      markRead();
+    }
+    async function markRead(){
+      if(!valid()||stopped||document.hidden||box.scrollHeight-box.scrollTop-box.clientHeight>32) return;
+      if(!jump.hidden) jump.hidden=true;
+      if(reading||through<=readTo) return;
+      const target=through;
+      reading=true;
+      try{
+        await request(base+'/read',{subject,through:target});
+        if(valid()&&!stopped){ readTo=target; if(readTo>=through) clearBadge(); }
+      }catch(e){}finally{
+        reading=false;
+        if(readTo===target && through>readTo) markRead();
+      }
+    }
+    jump.onclick=()=>{jump.hidden=true; box.scrollTop=box.scrollHeight; markRead();};
+    retry.onclick=()=>{retry.disabled=true; tick();};
+    box.onscroll=markRead;
+    older.onclick=async()=>{
+      older.disabled=true;
+      try{
+        const data=await request(path+'&before='+first);
+        if(!valid()||stopped) return;
+        // Keep the visible text still even when the pagination button goes away.
+        const anchor=log.firstElementChild, y=anchor?.getBoundingClientRect().top;
+        merge(data,true); older.hidden=!data.has_more;
+        if(anchor) box.scrollTop+=anchor.getBoundingClientRect().top-y;
+        older.textContent='Earlier messages';
+      }catch(e){if(valid()&&!stopped) older.textContent='Try earlier messages again';}
+      finally{older.disabled=false;}
+    };
+    async function tick(){
+      if(!valid()||document.hidden||stopped) return;
+      if(ticking){queued=true;return;}
+      ticking=true; clearTimeout(timer);
+      try{
+        const data=await request(path+(cursor?'&after='+cursor:''));
+        if(!valid() || document.hidden) return;
+        if(!cursor){
+          if(older.hidden===!!data.has_more) older.hidden=!data.has_more;
+        }
+        else if(data.has_more&&data.messages.length) queued=true;
+        merge(data);
+        if(data.messages.length) cursor=data.messages[data.messages.length-1].id;
+        failures=0; if(info.textContent) info.textContent=''; if(!retry.hidden) retry.hidden=true;
+      }catch(e){
+        if(!valid()) return;
+        failures++;
+        if([401,403,404].includes(e.status)){
+          stopped=true; form.hidden=true; info.textContent='This conversation is no longer available.';
+          log.replaceChildren(); note.textContent=''; older.hidden=retry.hidden=jump.hidden=true;
+        }else if(!records.size || failures>=2){
+          note.textContent='';
+          info.textContent='Could not update messages. Retrying…';
+          retry.hidden=false;
+        }
+      }finally{
+        ticking=false; if(retry.disabled) retry.disabled=false;
+        if(valid()&&!document.hidden&&!stopped){
+          timer=setTimeout(tick,queued?100:Math.min(60000,7000*2**failures));queued=false;
+        }
+      }
+    }
+    // Some mobile browsers overlay the keyboard without changing CSS viewport
+    // units. Keep the composer above that keyboard and preserve reading position.
+    const viewport=window.visualViewport;
+    function fitKeyboard(){
+      if(!valid()||!viewport) return;
+      const nearEnd=box.scrollHeight-box.scrollTop-box.clientHeight<90;
+      const frame=modal.firstElementChild;
+      if(viewport.scale===1&&window.innerHeight-viewport.height>100){
+        const height=Math.max(210,Math.floor(viewport.height)-12);
+        modal.style.top=Math.max(0,Math.round(viewport.offsetTop)+6)+'px';
+        modal.style.marginBlock='0';
+        modal.style.maxHeight=frame.style.maxHeight=height+'px';
+      }else{
+        modal.removeAttribute('style'); frame.style.removeProperty('max-height');
+      }
+      if(nearEnd) box.scrollTop=box.scrollHeight;
+    }
+    viewport?.addEventListener('resize',fitKeyboard);
+    viewport?.addEventListener('scroll',fitKeyboard);
+    document.addEventListener('visibilitychange',tick);
+    modal.dispose=()=>{
+      clearTimeout(timer);document.removeEventListener('visibilitychange',tick);
+      viewport?.removeEventListener('resize',fitKeyboard);
+      viewport?.removeEventListener('scroll',fitKeyboard);
+      draft.sync=null;
+      if(!draft.pending&&!draft.text) drafts.delete(path);
+    };
+    text.onkeydown=e=>{
+      if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&window.matchMedia('(pointer: fine)').matches){
+        e.preventDefault(); if(!send.disabled) form.requestSubmit();
+      }
+    };
+    form.onsubmit=async e=>{
+      e.preventDefault();
+      const message=draft.text.trim();
+      if(!message||draft.pending||stopped) return;
+      // Retries of an unconfirmed send reuse its ID, even after closing and reopening.
+      draft.client ||= crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+      draft.pending=true; sync(); error.textContent='';
+      try{
+        const data=await request(base,{subject,text:message,client_id:draft.client});
+        if(!data.message?.id) throw new Error();
+        draft.text='';draft.client='';
+        // Read from the last observed cursor, so a simultaneous reply is never skipped.
+        if(valid()&&!stopped) {
+          if(!records.has(data.message.id)){
+            // Show the confirmed send now, even on a slow history fetch. The
+            // next cursor response inserts any intervening replies in order.
+            merge({messages:[data.message]});
+          }
+          tick();
+        }
+      }catch(e){
+        if(valid()) error.textContent=e.status===429?'Please wait before sending another message.':'Send not confirmed. Your draft is saved here. Try again.';
+      }finally{
+        draft.pending=false;draft.sync?.();
+      }
+    };
+    tick();
+  }
+  function remember(list){
+    staff.clear();
+    list.forEach(t=>staff.set(+t.profile_id,{name:t.name,qualification:t.qualification||''}));
+  }
+  function field(id){
+    const t=staff.get(+id);
+    if(!t) return '';
+    return `<div class="form-group"><label for="etf-qualification">Qualifications</label>
+      <textarea class="form-control" id="etf-qualification" rows="3" maxlength="500" placeholder="e.g. M.Sc. Physics, B.Ed." aria-describedby="etf-help">${esc(t.qualification)}</textarea>
+      <small id="etf-help">Visible to assigned students. Use up to 500 characters. Leave blank to remove.</small></div>`;
+  }
+  function edit(id){
+    const t=staff.get(+id);
+    if(!t||ROLE!=='admin') return;
+    showModal('Teacher qualifications',`<p>${esc(t.name)}</p>${field(id)}<div role="alert" id="etf-warning"></div>`,
+      '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="etf-save">Save</button>');
+    const btn=byId('etf-save');
+    btn.onclick=async()=>{
+      const qualification=byId('etf-qualification').value.trim();
+      btn.disabled=true; btn.textContent='Saving…';
+      try{
+        await api('/api/admin/teacher/'+(+id),'PATCH',{qualification});
+        t.qualification=qualification;
+        if(btn===byId('etf-save')){closeModal();toast('Qualifications saved.');}
+      }catch(e){
+        if(btn===byId('etf-save')){
+          byId('etf-warning').textContent=e.message||'Could not save this change.';
+          btn.disabled=false; btn.textContent='Save';
+        }
+      }
+    };
+  }
+  function reset(){
+    ++listSeq; ++inboxSeq;
+    dismiss(); staff.clear();drafts.clear(); lastBadge=0;
+    const directoryEl=byId('s-teachers-content');
+    if(directoryEl){
+      delete directoryEl._etfShape; delete directoryEl._etfPeople; directoryEl.replaceChildren();
+    }
+    document.querySelectorAll('.etf-inbox').forEach(el=>el.remove());
+  }
+  return {directoryView,initTeacher,reset,remember,field,edit,refreshBadge};
+})();
+async function loadSTeachers(){return etFaculty.directoryView();}
 // ===== STUDENTS LIST MODAL (teacher + admin) =====
 let _slistRole='teacher', _slistSubject='';
 let _slistCls='', _slistCode='';
@@ -6701,8 +7278,20 @@ async function _doDeleteMatCategory(who){
 // badge nahi); uske BAAD aane wale naye notes/dpp ids nav badge + subject card
 // NEW pill + table row blink me dikhte hain. Row click karte hi blink hat jaata
 // hai (localStorage me seen save). Tracking sirf student + admin ke liye.
-function _matSeenLoad(role){ try{ const v=JSON.parse(localStorage.getItem('mvs_matseen_'+role)||'null'); return (v&&Array.isArray(v.ids))?v:null; }catch(e){ return null; } }
-function _matSeenSave(role,ids){ try{ localStorage.setItem('mvs_matseen_'+role,JSON.stringify({ids:role==='admin'?ids:ids.slice(-900)})); }catch(e){} }
+// Keep each student's reading history separate on shared phones. Legacy
+// unsplit records have no owner, so the first visit establishes a new baseline.
+function _matSeenKey(role){
+  if(role!=='student') return 'mvs_matseen_'+role;
+  const uid=window._sProfileUserId||window._sProf?.id;
+  return uid?'mvs_matseen_student:'+uid:'';
+}
+function _matSeenLoad(role){ try{ const key=_matSeenKey(role); if(!key) return null; const v=JSON.parse(localStorage.getItem(key)||'null'); return (v&&Array.isArray(v.ids))?v:null; }catch(e){ return null; } }
+function _matSeenSave(role,ids){
+  try{
+    const key=_matSeenKey(role); if(!key) return;
+    localStorage.setItem(key,JSON.stringify({ids:role==='admin'||role==='student'?ids:ids.slice(-900)}));
+  }catch(e){}
+}
 function _matNewIds(role,items){
   // Students see DPPs in a separate section, so they cannot clear a DPP badge here.
   const ids=(items||[]).filter(i=>i&&(i.type==='notes'||(role!=='student'&&i.type==='dpp'))&&i.id!=null).map(i=>i.id);
@@ -11075,7 +11664,9 @@ let _examCdTimer=null;
 function spCdStart(){
   if(_examCdTimer)return;
   _examCdTimer=setInterval(()=>{
+    if(document.hidden) return;
     const els=document.querySelectorAll('[data-cd]');
+    if(!els.length){ clearInterval(_examCdTimer); _examCdTimer=null; return; }
     const now=Date.now();
     els.forEach(el=>{
       const t=+el.getAttribute('data-cd');
@@ -11093,21 +11684,47 @@ function spCdStart(){
       const h=String(Math.floor(s/3600)).padStart(2,'0');
       const m=String(Math.floor((s%3600)/60)).padStart(2,'0');
       const ss=String(s%60).padStart(2,'0');
-      el.textContent=(t-now<=0)?'LIVE now — refresh the page':(d>0?(d+'d '+(+h)+'h '+m+'m'):((+h)+'h '+m+'m '+ss+'s'));
+      const value=(t-now<=0)?'Live now':(d>0?(d+'d '+(+h)+'h '+m+'m'):((+h)+'h '+m+'m '+ss+'s'));
+      if(el.textContent!==value) el.textContent=value;
+      if(t<=now) el.removeAttribute('data-cd');
     });
   },1000);
 }
 /* student: next upcoming scheduled test (shared by banner + dedupe + reminder) */
-async function _sUpcomingExam(){
+async function _etAssignments(box,valid,update){
   try{
-    const exs=await api('/api/student/exams'+_bq());
-    const fut=exs.map(e=>({e,sch:spSchedOf(e)}))
-      .filter(x=>x.sch&&x.sch.getTime()>Date.now()&&x.e.status!=='graded'&&x.e.status!=='grading')
-      .sort((a,b)=>a.sch.getTime()-b.sch.getTime());
-    return fut.length?fut[0]:null;
-  }catch(e){ return null; }
+    const exams=await api('/api/student/exams'+_bq());
+    if(!valid()||!box.isConnected)return;
+    let ready=0,first=null,up=null;
+    const now=Date.now();
+    for(const e of exams){
+      if(!e.reupload_allowed && (e.submitted||e.status&&e.status!=='not_attempted')) continue;
+      const sch=spSchedOf(e);
+      if(!e.reupload_allowed&&sch&&sch.getTime()>now){
+        if(!up||up.sch>sch)up={e,sch};
+      }else if(e.reupload_allowed||!sch||now<sch.getTime()+(e.duration_min||60)*60000){
+        ready++;first=first||e;
+      }
+    }
+    if(update)update(ready);
+    if(box.id==='s-priority'&&!_sPhone())_sSchedBanner(box.closest('#s-dashboard-content'),up);
+    if(up && box.id==='s-continue' && _sPhone() && _sCurrentPage()==='dashboard')_sTestReminder(up.e,up.sch);
+    if(first){
+      _etNext(box,{label:(first.reupload_allowed?'Retry ':'Attempt ')+(first.title||first.subject||'a test'),action:'tests'});
+      return;
+    }
+    if(up && box.id==='s-continue'){
+      _etNext(box,{label:'Upcoming · '+(up.e.title||up.e.subject||'Test'),action:'tests'});return;
+    }
+    if(_sAvailable('dpp')){
+      const data=await api('/api/student/dpp-packs'+_bq());
+      if(!valid()||!box.isConnected)return;
+      const next=data?.packs?.find(x=>!x.submitted);
+      if(next){_etNext(box,{label:'Continue '+(next.title||next.subject||'DPP practice'),action:'dpp'});return;}
+    }
+    _etNext(box,{action:'mvc',label:'Watch a recorded lecture'});
+  }catch(_){if(valid())box.replaceChildren();}
 }
-/* 1-day-left reminder: local notification + bell badge (once per test) */
 function _sTestReminder(e,sch){
   try{
     if(sch.getTime()-Date.now()>24*3600*1000) return;
@@ -21125,23 +21742,33 @@ async function loadSMyBatches(){
     else el.innerHTML=errHtml(e);
   }
   function render(list){
-    if(!list.length){ el.innerHTML='<div class="ws-empty"><p>You are not enrolled in any batch yet.</p></div>'; return; }
-    var sel=_selBatch();
-    var cards=list.map(function(b){
-      var on=(b.id===sel)||(list.length===1&&!sel);
-      var modeLbl=(b.mode==='live')?'<span class="mb-mode live">\u25cf LIVE</span>':(b.mode==='rec'?'<span class="mb-mode rec">\u25b6 RECORDED</span>':'<span class="mb-mode rec">\u25b6 ON-DEMAND</span>');
-      var ban=b.banner?('<img class="mb-ban-img" loading="lazy" decoding="async" src="'+esc(b.banner)+'" alt="" onerror="this.remove()">'):('<div class="mb-ban mb-ban-none">'+ic('folder')+'</div>');
-      var validity=b.end_date?('<div class="mb-val">'+ic('calendar')+' Valid till '+esc(b.end_date)+(b.expired?' <span style="color:#dc2626;font-weight:800">\u00b7 EXPIRED</span>':'')+'</div>'):'';
-      return '<div class="mb-card'+(on?' on':'')+'" onclick="_myBatchOpen('+b.id+')">'+ban
-        +'<div class="mb-body"><div class="mb-top">'+modeLbl+(b.is_new?'<span class="mb-new">NEW</span>':'')+(b.is_primary?'<span class="mb-prim">PRIMARY</span>':'')+'</div>'
-        +'<div class="mb-name">'+esc(b.name)+(b.session?' <span class="mb-sesc">'+esc(b.session)+'</span>':'')+'</div>'
-        +validity
-        +(b.message?'<div class="mb-msg">'+esc(b.message)+'</div>':'')
-        +'<button class="btn '+(on?'btn-ghost':'btn-primary')+' btn-sm mb-open">'+(on?'Current batch \u2713':'Open this batch \u2192')+'</button></div></div>';
+    if(!list.length){ el.innerHTML='<div class="etlib-empty">You are not enrolled in any batch yet.</div>'; return; }
+    const sel=_selBatch();
+    const cards=list.map((b,i)=>{
+      const on=(b.id===sel)||(list.length===1&&!sel);
+      const mode=b.mode==='live'?'Live classes':b.mode==='rec'?'Recorded':'On demand';
+      const dt=new Date(String(b.end_date)+'T00:00:00');
+      const expiry=b.end_date?(isNaN(dt)?b.end_date:dt.toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'})):'';
+      const ban=`<div class="etlib-banner"><span aria-hidden="true">${ic('book')}</span>
+        ${b.banner?'<img class="mb-ban-img" loading="lazy" decoding="async" src="'+esc(b.banner)+'" alt="" onerror="this.remove()">':''}</div>`;
+      return `<article class="mb-card ${on?'on':''}">${ban}
+        <div class="mb-body"><div class="mb-top"><span class="mb-mode">${mode}</span>
+          ${b.is_new?'<span class="mb-new">New</span>':''}${b.is_primary?'<span class="mb-prim">Primary</span>':''}</div>
+          <div class="mb-name">${esc(b.name)}</div>
+          ${b.session?'<p class="etlib-text">'+esc(b.session)+'</p>':''}
+          ${expiry?'<div class="mb-val">'+ic('calendar')+(b.expired?'Expired ':'Valid until ')+esc(expiry)+'</div>':''}
+          ${b.message?'<p class="mb-msg">'+esc(b.message)+'</p>':''}
+          <button class="etlib-action mb-open ${on?'':'etlib-primary'}" type="button" aria-label="Open ${esc(b.name)}" aria-current="${on}" data-batchidx="${i}">${on?'Current batch ✓':'Open batch →'}</button>
+        </div></article>`;
     }).join('');
-    el.innerHTML='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">My Batches</h2><p style="color:var(--text-muted);font-size:.85rem;margin:2px 0 0">Tap a batch to open it \u2014 your dashboard, timetable and materials switch to that batch.</p></div><div class="mb-grid">'+cards+'</div>';
+    const html='<p class="etlib-hint">Choose a batch to see its schedule, materials and practice.</p><div class="mb-grid">'+cards+'</div>';
+    if(el._slMarkup!==html||!el.querySelector('.mb-grid')) el.innerHTML=html;
+    else el.querySelector(':scope > .btn-ghost')?.remove();
+    el._slMarkup=html;
+    el.querySelectorAll('.mb-card').forEach((card,i)=>{card.onclick=()=>{if(valid())_myBatchOpen(list[i].id);};});
   }
 }
+
 function _myBatchOpen(bid){
   if(_selBatchChange(bid,true)!==false) sPage('dashboard');
 }
@@ -22022,21 +22649,26 @@ window.refreshCommunityBadge=function(){
 };
 function loadSCommunity(){
   var el=document.getElementById('s-community-content'); if(!el) return;
-  _commCss(); softSpin(el);
+  _commCss(); if(!el.firstElementChild) softSpin(el);
   const ticket=el._supportRead={};
   return api('/api/student/community/groups').then(function(r){
     if(el._supportRead!==ticket) return;
     var gs=(r&&r.groups)||[];
     if(!gs.length){ el.innerHTML='<div class="cmy-empty">You are not in any group yet. Your batch groups will appear here.</div>'; return; }
+    if(_etCareSame(el.querySelector('.cmy-wrap'),gs)) return;
+    const restore=_etCareRestore(el);
     var cards=gs.map(function(g){ return '<div class="cmy-gcard" onclick="_sCommOpen('+g.id+')">'+
       (g.unread>0?'<span style="position:absolute;top:12px;right:12px;background:#dc2626;color:#fff;border-radius:20px;font-size:.72rem;font-weight:800;padding:2px 8px;z-index:1">'+g.unread+'</span>':'')+
-      '<div class="cmy-gtop"><div class="cmy-gav" style="background:'+(g.icon_color||_ccolor(g.name))+'">'+esc((g.name||'G').slice(0,1).toUpperCase())+'</div>'+
+      '<div class="cmy-gtop"><div class="cmy-gav" style="background:'+(/^#[0-9a-f]{6}$/i.test(g.icon_color)?g.icon_color:_ccolor(g.name))+'">'+esc((g.name||'G').slice(0,1).toUpperCase())+'</div>'+
         '<div style="min-width:0"><div class="cmy-gname">'+esc(g.name)+'</div><div class="cmy-gmeta">'+(g.last_at?esc(g.last_at):'Group')+'</div></div></div>'+
       (g.last?'<div class="cmy-glast">'+esc(g.last)+'</div>':'<div class="cmy-glast" style="font-style:italic">No messages yet</div>')+
       '<span class="cmy-gchev"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></span>'+
     '</div>'; }).join('');
     el.innerHTML='<div class="cmy-wrap"><div class="cmy-shead"><div class="cmy-shead-ic">'+ic('megaphone')+'</div><div><div class="cmy-shead-t">Community</div><div class="cmy-shead-s">Your batch groups & announcements</div></div></div><div class="cmy-grid">'+cards+'</div></div>';
-  }).catch(function(){ if(el._supportRead!==ticket) return; el.innerHTML='<div class="cmy-empty">Could not load community.</div>'; });
+    _etCareButtons(el,'.cmy-gcard');
+    _etFindCare(el.querySelector('.cmy-grid'),'.cmy-gcard','groups');
+    restore(); el.querySelector('.cmy-wrap')._etCareValue=gs;
+  }).catch(function(){ if(el._supportRead!==ticket) return; el.innerHTML='<div class="cmy-empty">Could not load community. <button class="btn btn-ghost" onclick="loadSCommunity()">Retry</button></div>'; });
 }
 // FULL-SCREEN premium chat: ab thread body me nahi, poore screen par ek fixed overlay me
 // khulta hai (app header + bottom nav ke upar) — bilkul WhatsApp/Telegram jaisa immersive.
@@ -22100,8 +22732,15 @@ function _sCommReg(){
     if(document.getElementById('scmt-ov')){ window._scmtPushed=0; _sCommClose(true); try{ loadSCommunity(); }catch(e){} }
   });
 }
-function _scmtDateKey(at){ return String(at||'').split(',')[0].trim(); }
-function _scmtTime(at){ var p=String(at||'').split(','); return (p[1]||'').trim()||String(at||''); }
+function _etSupportTime(at){
+  const value=String(at||'').trim();
+  // Preserve existing display strings. Normalize only ISO datetimes.
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(value)) return value;
+  const ms=Date.parse(/(Z|[+-]\d{2}:?\d{2})$/i.test(value)?value:value+'Z');
+  return Number.isFinite(ms)?_istTime(ms):value;
+}
+function _scmtDateKey(at){return _etSupportTime(at).split(',')[0].trim();}
+function _scmtTime(at){const s=_etSupportTime(at);return s.split(',')[1]?.trim()||s;}
 function _sCommBubble(p){
   var atts=(p.attachments||[]);
   var imgs=atts.filter(function(a){return a.kind==='image';});
@@ -22882,6 +23521,7 @@ function _selBatchChange(bid,openingHome=false){
 function _sResetBatchPages(){
   document.getElementById('bw-ov')?.remove();
   window._sTeachMap=null; window._sHomeMats=null; window._sHomeOK=false;
+  window._tcPlan=[]; _tcMode='today'; _tcDate=null;
   window._sNewDays={}; window._sNewSel=null; window._sPrefetchedAt=0;
   for(const id of ['s-ttsec','s-newsec']){
     const el=document.getElementById(id); if(el) el.style.display='none';
@@ -24871,6 +25511,7 @@ async function loadATeachers(){
   const el=document.getElementById('a-teachers-content');
   try{
  const [ts]=await Promise.all([api('/api/admin/teachers'),ensureSubjects()]);
+ etFaculty.remember(ts);
  let html=`<div class="card-header" style="padding:0 4px 18px;border:none"><h3 style="font-size:1.3rem">All Teachers <span style="color:var(--text-muted);font-weight:600;font-size:.9rem">(${ts.length})</span></h3><button class="btn btn-primary btn-sm" onclick="openAddTeacher()">${ic('users')} Add Teacher</button></div>`;
  if(ts.length===0){ el.innerHTML=html+`<div class="empty-state"><p>No teachers yet. Use "Add Teacher" to create one.</p></div>`; return; }
  html+=`<div class="tcard-grid">`;
@@ -24892,7 +25533,7 @@ async function loadATeachers(){
    html+=`<div class="tcard2"><div class="tcard2-head"><div class="tcard2-photo${t.has_photo?' clickable':''}" id="${ph}" onclick="viewPhoto('${ph}','${esc((t.name||'').replace(/'/g,''))}',${t.profile_id})" title="${t.has_photo?'View photo':'Upload photo'}">${esc(initials(t.name||'T'))}</div><div style="flex:1"><div class="tcard2-name">${esc(t.name)}</div><div class="tcard2-sub"><code>${esc(t.user_id)}</code> · ${esc(t.phone||'no phone')}</div><span class="tag ${t.is_active?'tag-done':'tag-low'}" style="margin-top:6px">${t.is_active?'Active':'Inactive'}</span></div></div>
      ${subjSection}
      <div class="tcard2-stats"><div class="mini-stat"><div class="n">${t.total_classes_done||0}</div><div class="l">Classes</div></div><div class="mini-stat"><div class="n">${t.monthly_classes_done||0}</div><div class="l">This Month</div></div><div class="mini-stat"><div class="n">${t.reschedule_this_month||0}</div><div class="l">Reschedule</div></div></div>
-     <div class="tcard2-actions"><button class="btn btn-primary btn-sm" onclick="openNotifyTeacher(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('bell')} Notify</button><button class="btn btn-ghost btn-sm" onclick='openEditTeacher(${t.profile_id},${JSON.stringify({name:t.name,phone:t.phone,subjects:t.subjects||[],subject_classes:t.subject_classes||[],is_active:t.is_active}).replace(/'/g,"&#39;")})'>${ic('edit')} Edit</button><button class="btn btn-ghost btn-sm" onclick="openTeacherPhoto(${t.profile_id})">${ic('upload')} Photo</button><button class="btn btn-ghost btn-sm" onclick="openResetPassword('teacher',${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('shield')} Password</button><button class="btn btn-ghost btn-sm" onclick="openTeacherCategories(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('grid')} Categories</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherStudents(${t.profile_id},${t.can_see_students?1:0},this)" style="${t.can_see_students?'color:#059669;font-weight:800':'color:#b07f1e'}">${ic('users')} Students: ${t.can_see_students?'ON':'OFF'}</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherUrgent(${t.profile_id},${t.urgent_enabled===false?0:1},this)" style="${t.urgent_enabled===false?'color:#b07f1e':'color:#059669;font-weight:800'}">${ic('alert')} Urgent: ${t.urgent_enabled===false?'OFF':'ON'}</button><button class="btn btn-danger btn-sm" onclick="deleteTeacher(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('trash')}</button></div></div>`;
+     <div class="tcard2-actions"><button class="btn btn-ghost btn-sm" onclick="etFaculty.edit(${+t.profile_id})">${ic('book')} Qualifications</button><button class="btn btn-primary btn-sm" onclick="openNotifyTeacher(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('bell')} Notify</button><button class="btn btn-ghost btn-sm" onclick='openEditTeacher(${t.profile_id},${JSON.stringify({name:t.name,phone:t.phone,subjects:t.subjects||[],subject_classes:t.subject_classes||[],is_active:t.is_active}).replace(/'/g,"&#39;")})'>${ic('edit')} Edit</button><button class="btn btn-ghost btn-sm" onclick="openTeacherPhoto(${t.profile_id})">${ic('upload')} Photo</button><button class="btn btn-ghost btn-sm" onclick="openResetPassword('teacher',${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('shield')} Password</button><button class="btn btn-ghost btn-sm" onclick="openTeacherCategories(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('grid')} Categories</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherStudents(${t.profile_id},${t.can_see_students?1:0},this)" style="${t.can_see_students?'color:#059669;font-weight:800':'color:#b07f1e'}">${ic('users')} Students: ${t.can_see_students?'ON':'OFF'}</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherUrgent(${t.profile_id},${t.urgent_enabled===false?0:1},this)" style="${t.urgent_enabled===false?'color:#b07f1e':'color:#059669;font-weight:800'}">${ic('alert')} Urgent: ${t.urgent_enabled===false?'OFF':'ON'}</button><button class="btn btn-danger btn-sm" onclick="deleteTeacher(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('trash')}</button></div></div>`;
  });
  html+=`</div>`;
  el.innerHTML=html;
@@ -25002,6 +25643,7 @@ async function openEditTeacher(pid,data){
   showModal('Edit Teacher',
     `<div class="form-group"><label>Name</label><input class="form-control" id="et-name" value="${esc(data.name||'')}"></div>
      <div class="form-group"><label>Phone</label><input class="form-control" id="et-phone" value="${esc(data.phone||'')}"></div>
+     ${etFaculty.field(pid)}
      ${warn}
      <div class="form-group"><label>Class 10 Subjects <span style="font-size:.72rem;color:var(--text-muted);font-weight:600">(tap to select)</span></label><div id="et-s10">${subjectCheckboxes('et-s10','10',sel10)}</div></div>
      <div class="form-group"><label>Class 12 Subjects <span style="font-size:.72rem;color:var(--text-muted);font-weight:600">(tap to select)</span></label><div id="et-s12">${subjectCheckboxes('et-s12','12',sel12)}</div></div>
@@ -25029,6 +25671,7 @@ async function saveEditTeacher(pid){
   // subjects sirf tab required jab board NIOS/keep-current ho (BOSSE/UG-PG me subject optional)
   if(!sc.length && (board==='' || board==='nios')){ toast('Please select at least one subject.',true); return; }
   const payload={name:val('et-name'),phone:val('et-phone'),is_active:val('et-active')==='1'};
+  if(document.getElementById('etf-qualification')) payload.qualification=val('etf-qualification');
   if(sc.length) payload.subject_classes=sc;
   if(board){ payload.board=board; payload.features=[...document.querySelectorAll('#et-sections .at-sec-cb:checked')].map(c=>c.value); }
   const btn=document.getElementById('et-btn'); btn.disabled=true; btn.textContent='Saving...';
@@ -26808,8 +27451,8 @@ async function loadExtMaterials(cid, refresh=false){
   if(!refresh) _extSubject=null;
   const el=document.getElementById(cid);
   if(!el) return;
-  const session=_sessionEpoch, seq=el._extLoad=(el._extLoad||0)+1;
-  const valid=()=>_extCid===cid && _sessionEpoch===session && el._extLoad===seq;
+  const session=_sessionEpoch, seq=el._extLoad=(el._extLoad||0)+1, batch=_sBatchEpoch;
+  const valid=()=>_extCid===cid && _sessionEpoch===session && el._extLoad===seq && (cid!=='s-qbank-content'||batch===_sBatchEpoch);
   softSpin(el);
   try{
     if(refresh) _apiForget('/api/ext/materials');
@@ -26817,10 +27460,18 @@ async function loadExtMaterials(cid, refresh=false){
     if(!valid()) return;
     if(r.stale && refresh) toast('Latest files are unavailable. Showing saved study material.',true);
     if(!r.configured){
+      if(cid==='s-qbank-content'){
+        el.innerHTML='<div class="etlib-empty">Study material is temporarily unavailable. <button class="etlib-action" onclick="_extRefresh()">Try again</button></div>';
+        return;
+      }
       el.innerHTML=`<div class="sm-head"><h2>Study Material</h2></div><div class="card"><div class="card-body" style="text-align:center;padding:44px 20px"><h3 style="margin-bottom:8px">MVS Portal connection pending</h3><p style="color:var(--text-muted);max-width:540px;margin:0 auto">Once <b>STUDENT_PORTAL_URL</b> and <b>STUDENT_PORTAL_KEY</b> are configured on Railway, all study materials will appear here automatically.</p></div></div>`;
       return;
     }
     _extMats=r.materials||[]; _extCtx=r.ctx||null; _extRole=r.role||ROLE||'';
+    if(cid==='s-qbank-content' && _extRole==='student' && _slUnchanged(el,_extMats)){
+      _extSubject=el._sl.subject;
+      return;
+    }
     if(_extRole!=='student'){
       const sess=[...new Set(_extMats.map(m=>m.session).filter(Boolean))];
       if(!_extSession||!sess.includes(_extSession)) _extSession=sess[0]||'';
@@ -26858,6 +27509,7 @@ function _extFilters(){
 }
 function _extRender(){
   const el=document.getElementById(_extCid); if(!el) return;
+  if(_extCid==='s-qbank-content'&&_extRole==='student') return _slBrowse(el,_extMats,true,_extSubject);
   if(_extSubject!==null){ _extRenderSubject(); return; }
   const pool=_extPool();
   // group by subject (blank subject -> General)
@@ -26884,6 +27536,7 @@ function _xmCatIc(c){ const k=_xmCatKey(c); for(const kw in _XM_CAT_IC){ if(k.in
 let _pyqYear='';
 function _extRenderSubject(){
   const el=document.getElementById(_extCid); if(!el) return;
+  if(_extCid==='s-qbank-content'&&_extRole==='student') return _slBrowse(el,_extMats,true,_extSubject);
   const pool=_extPool().filter(m=>(((m.subject||'').trim())||'General & Others')===_extSubject);
   const groups={}; pool.forEach(m=>{
     let c=m.category||'Other';
@@ -27751,6 +28404,7 @@ function selectMedium(m){
   document.getElementById('med-English').className=m==='English'?'btn btn-primary':'btn btn-ghost';
 }
 function enterStudentApp(){
+  _etEnterTheme();
   document.getElementById('subject-screen').style.display='none';
   document.getElementById('teacher-app').classList.remove('active');
   document.getElementById('student-app').classList.add('active');
@@ -27768,6 +28422,7 @@ function enterStudentApp(){
   applyBatchMode();
   document.getElementById('s-batch').textContent=window._sBatch||'Student';
   window._sHomeName=NAME; window._sHomeSub=window._sBatch||'MVS Student';
+  _etStudentNav();
   if(!_sHandleDeepLink()) _enterSection('student');
   notifPopupOnOpen('student');
   try{ communityPopupOnOpen(); }catch(e){}
@@ -27841,8 +28496,8 @@ function _evBannerCss(){
 async function loadStudentEventBanner(){
   var el=document.getElementById('s-event-banner'); if(!el) return;
   if(window._sEvTimer){ try{ clearInterval(window._sEvTimer); }catch(e){} window._sEvTimer=null; }
+  const valid=_sRenderGuard(el);
   try{
-    const valid=_sRenderGuard(el);
     var d=await api('/api/student/events/active');
     if(!valid() || !el.isConnected) return;
     var evs=(d.events||[]); if(!evs.length){ el.innerHTML=''; return; }
@@ -27856,32 +28511,48 @@ async function loadStudentEventBanner(){
       ? '<div class="sev-thumb" style="background-image:url(https://img.youtube.com/vi/'+yt+'/hqdefault.jpg)"'+(urlOk?' onclick="_sEvJoin()"':'')+'><div class="sev-play"><span>'+_svcSvgPlay()+'</span></div><span class="sev-badge" id="sev-badge"><span class="pdot"></span>LIVE EVENT</span></div>'
       : '<div class="sev-thumb"'+(urlOk?' style="cursor:pointer" onclick="_sEvJoin()"':'')+'>'+_svcPoster(e.title||'Live Event',e.id,true)+'<span class="sev-badge" id="sev-badge">LIVE EVENT</span></div>';
     var joinBtn=urlOk?'<button class="sev-join" onclick="_sEvJoin()">Join Now &rarr;</button>':'';
-    el.innerHTML='<div class="sev-banner">'+thumb
+    const contents='<div class="sev-banner">'+thumb
       +'<div class="sev-body"><div class="sev-kick" id="sev-kick">Starting soon</div>'
       +'<div class="sev-title">'+esc(e.title||'Live Event')+'</div>'
       +(e.subtitle?'<div class="sev-sub">'+esc(e.subtitle)+'</div>':'')
       +'<div id="sev-count"></div>'+joinBtn+'</div></div>';
+    if(el.__event!==contents || !el.querySelector('#sev-count')){
+      el.__event=contents;el.innerHTML=contents;
+    }
     var startMs=e.start_at?new Date(e.start_at).getTime():0;
     function tick(){
       if(document.hidden || _sCurrentPage()!=='dashboard' || _sPhone()) return;
       var cEl=document.getElementById('sev-count'); var kEl=document.getElementById('sev-kick'); var bEl=document.getElementById('sev-badge');
       if(!cEl){ if(window._sEvTimer){clearInterval(window._sEvTimer);window._sEvTimer=null;} return; }
-      if(!startMs){ cEl.innerHTML=''; if(kEl) kEl.textContent='Live event'; return; }
+      if(!startMs){
+        cEl.replaceChildren(); if(kEl) kEl.textContent='Live event';
+        clearInterval(window._sEvTimer);window._sEvTimer=null;return;
+      }
       var diff=startMs-Date.now();
       if(diff<=0){
+        clearInterval(window._sEvTimer);window._sEvTimer=null;
         if(kEl) kEl.textContent='Happening now';
         if(bEl){ bEl.classList.add('live'); bEl.innerHTML='<span class="pdot"></span>LIVE NOW'; }
         cEl.innerHTML='<div class="sev-live-now"><span class="pulse"></span>LIVE NOW — join in</div>';
         return;
       }
-      if(kEl) kEl.textContent='Starts in';
+      if(kEl && kEl.textContent!=='Starts in') kEl.textContent='Starts in';
+      if(bEl?.classList.contains('live')){bEl.classList.remove('live');bEl.textContent='LIVE EVENT';}
       var s=Math.floor(diff/1000), dd=Math.floor(s/86400), hh=Math.floor((s%86400)/3600), mm=Math.floor((s%3600)/60), ss=s%60;
       function box(n,l){ return '<div class="sev-cbox"><div class="sev-cnum">'+(n<10?'0':'')+n+'</div><div class="sev-clbl">'+l+'</div></div>'; }
+      const fields=cEl.querySelectorAll('.sev-cnum'), values=dd>0?[dd,hh,mm,ss]:[hh,mm,ss];
+      if(fields.length===values.length){
+        fields.forEach((field,i)=>{
+          const v=String(values[i]).padStart(2,'0');
+          if(field.textContent!==v) field.textContent=v;
+        });
+        return;
+      }
       cEl.className='sev-count';
       cEl.innerHTML=(dd>0?box(dd,'Days'):'')+box(hh,'Hrs')+box(mm,'Min')+box(ss,'Sec');
     }
-    tick(); window._sEvTimer=setInterval(tick,1000);
-  }catch(e){ el.innerHTML=''; }
+    window._sEvTimer=setInterval(tick,1000); tick();
+  }catch(e){ if(valid()){el.__event=null;el.replaceChildren();} }
 }
 function _svcSvgPlay(){ return '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; }
 function _sEvJoin(){
@@ -28306,19 +28977,48 @@ function _sRefreshSection(btn){
   window._pgLoadedAt['student|'+page]=Date.now();
   _curLoader();
 }
+let _etLastNav=null;
 function sPage(page,el){
+  const stamp=performance.now();
+  if(!_navGuard && el && _etLastNav?.el===el && _etLastNav.page===page &&
+     _etLastNav.epoch===_sBatchEpoch && _etLastNav.session===_sessionEpoch &&
+     stamp-_etLastNav.time<450 && _sCurrentPage()===page && !window._examPlayerOpen &&
+     _etLastNav.at>(window._pgLastApiErr||0)) return false;
   if(!_sLeaveAttempt()) return false;
+  _etLastNav={el,page,time:stamp,at:Date.now(),epoch:_sBatchEpoch,session:_sessionEpoch};
   if(page==='materials'&&sMode()==='syc'){ toast('Your batch uses Study Material only.'); page='qbank'; el=null; }
   if(page==='dpp'&&sMode()!=='live'){ toast('DPPs are not part of recorded batches.'); page='dashboard'; el=null; }
   if(!document.getElementById('s-page-'+page)){ page='dashboard'; el=null; }
   if(!el) el=document.querySelector("#student-app .nav-item[onclick*=\"sPage('"+page+"'\"]");
+  const workspace=document.getElementById('student-app');
+  const previous=_sCurrentPage();
+  if(previous==='classes'){
+    clearTimeout(window._sClassBoundary); window._sClassBoundary=null;
+    workspace.querySelector('#s-cal-ov')?.classList.remove('show');
+    const list=document.getElementById('s-clist');if(list)list._showDay=null;
+  }
+  workspace.classList.remove('s-on-classes');
   navPush('student-app',page);
-  document.querySelectorAll('#student-app .page').forEach(p=>p.classList.remove('active'));
-  document.getElementById('s-page-'+page).classList.add('active');
+  const target=document.getElementById('s-page-'+page);
+  workspace.querySelectorAll('.page.active').forEach(p=>{ if(p!==target) p.classList.remove('active'); });
+  target.classList.add('active');
+  if(previous!==page){
+    if(previous==='materials') document.getElementById('s-materials-content')._etChoice=null;
+    const main=workspace.querySelector('.main');
+    if(main) main.scrollTop=0;
+    if(_sPhone() && window.scrollY) window.scrollTo(0,0);
+  }
   if(el){ document.querySelectorAll('#student-app .nav-item').forEach(n=>n.classList.remove('active')); el.classList.add('active'); }
-  const titles={dashboard:'Home',timetable:'Time Table',materials:'Classes Material',services:'MVS Services',teachers:'Know Your Teacher',dpp:'DPP Submit',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
+  const titles={dashboard:'Home',mybatches:'My batches',timetable:'Timetable',materials:'Class materials',services:'MVS Services',teachers:'My teachers',dpp:'DPP practice',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
   _setPage(titles[page]||page);
   document.getElementById('s-title').textContent=titles[page]||page;
+  const studentNav=document.querySelector('#student-app .sidebar-nav');
+  if(el && studentNav){
+    const section=_secOf([...studentNav.querySelectorAll('.nav-section')],el);
+    if(section&&!section._open) _setNavSec(section,true);
+    studentNav.querySelector('[aria-current]')?.removeAttribute('aria-current');
+    el.setAttribute('aria-current','page');
+  }
   stopCountdown();
   _curLoader=function(){ return _sLoadPage(page); };
   const pg=document.getElementById('s-page-'+page);
@@ -28406,11 +29106,12 @@ async function loadSServices(){
   _svcCss(); try{ _scChatCss(); }catch(e){}
   var el=document.getElementById('s-services-content'); if(!el) return;
   const request=el._supportRead={};
-  softSpin(el);
+  if(!el.firstElementChild) softSpin(el);
   try{
     var d=await api('/api/student/services');
     if(request!==el._supportRead) return;
     window._svcData=d;
+    const restore=_etCareRestore(el);
     var svcs=(d.services||[]);
     if(!svcs.length){
       el.innerHTML='<div class="card"><div class="card-body" style="text-align:center;padding:40px 20px;color:var(--text-muted)">'
@@ -28418,8 +29119,9 @@ async function loadSServices(){
         +'<p style="margin-top:8px">MVS Foundation ki services (TMA, Practical Files) yahan dikhengi jab available hongi.</p></div></div>';
       return;
     }
+    if(!_etCareSame(el.querySelector('.svc-grid'),svcs)){
     var cards=svcs.map(function(s){
-      var thumb='<div class="svc-thumb">'+_svcPoster(s.title,s.id,false)+(s.thumbnail?'<img src="'+esc(s.thumbnail)+'" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">':'')+'</div>';
+      var thumb='<div class="svc-thumb">'+_svcPoster(s.title,s.id,false)+(s.thumbnail?'<img loading="lazy" decoding="async" src="'+esc(s.thumbnail)+'" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">':'')+'</div>';
       var price=(s.kind!=='practical' && s.price)?('<div class="svc-price"><span class="svc-new">'+esc(s.price)+'</span>'+(s.old_price?'<span class="svc-old">'+esc(s.old_price)+'</span>':'')+'</div>'):'';
       var pracBtn=(s.kind==='practical')?('<button class="svc-prac" onclick="openPracticalSubjects()"><span class="svc-prac-ic">'+ic('book')+'</span><span class="svc-prac-tx"><b>Know your practical subjects</b><small>See your subjects &amp; marks</small></span><span class="svc-prac-ar">&rarr;</span></button>'):'';
       var done=(s.my_response==='yes')?'<div class="svc-done">'+ic('check')+' Thank you! Your purchase has been recorded.</div>':'';
@@ -28441,8 +29143,11 @@ async function loadSServices(){
     }).join('');
     el.innerHTML='<div class="card"><div class="card-body">'
       +'<h3 style="margin:0 0 3px">MVS Services</h3>'
-      +'<p style="font-size:.84rem;color:var(--text-muted);margin:0 0 14px">Premium services from MVS Foundation — tap <b>Explore</b> to view & buy.</p>'
+      +'<p style="font-size:.84rem;color:var(--text-muted);margin:0 0 14px">View details or ask MVS Support about a service.</p>'
       +'<div class="svc-grid">'+cards+'</div></div></div>';
+    _etFindCare(el.querySelector('.svc-grid'),'.svc-card','services');
+    restore(); el.querySelector('.svc-grid')._etCareValue=svcs;
+    }
     // Feedback compulsory: koi service jahan student ne Explore kiya par yes/no nahi diya
     // -> usse dubara pucho (ek baar, non-dismissable) taaki har click yes/no me resolve ho.
     try{
@@ -28597,6 +29302,8 @@ async function loadSProfile(){
     const p=await api('/api/student/profile');
     if(!valid()) return;
     window._sProf=p;
+    const header=el.querySelector('.prof-head');
+    if(_etCareSame(header,p) && (!p.has_photo || (window._myPhotoUrl && header._etAvatar===window._myPhotoUrl))) return;
     const subs=(p.subjects||[]).map(s=>`<span class="chip">${esc(s)}</span>`).join('')||'<span style="color:var(--text-muted)">No subjects selected yet</span>';
     const rows=[
       ['User ID', p.user_id||'—'],
@@ -28622,13 +29329,14 @@ async function loadSProfile(){
       </div>
       <div class="prof-cell" style="margin-top:14px"><div class="prof-k" style="display:flex;align-items:center;justify-content:space-between;gap:8px">Subjects <button class="btn btn-ghost btn-sm" style="font-size:.68rem;padding:3px 10px" onclick="openRequestSubjects()">${ic('edit')} Request change</button></div><div class="slist-chips" style="margin-top:6px">${subs}</div></div>
     </div></div>`;
+    el.querySelector('.prof-head')._etCareValue=p;
     if(p.has_photo){
       if(!window._myPhotoUrl) await loadTopAvatar('student',true);
       if(!valid() || !window._myPhotoUrl) return;
       const photo=el.querySelector('#prof-photo');
-      if(photo){ photo.style.backgroundImage='url('+window._myPhotoUrl+')'; photo.textContent=''; }
+      if(photo){ el.querySelector('.prof-head')._etAvatar=window._myPhotoUrl; photo.style.backgroundImage='url('+window._myPhotoUrl+')'; photo.textContent=''; }
     }
-  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid()) el.innerHTML=errHtml(e)+'<button type="button" class="btn btn-ghost" onclick="loadSProfile()">Retry profile</button>'; }
 }
 
 // ---- Student self-edit: Medium / Exam Session / NIOS Ref only ----
@@ -28659,9 +29367,9 @@ function openEditMyProfile(){
     css
     +'<div class="empx">'
     +'<div class="empx-note"><span class="empx-nic">'+ic('shield')+'</span><span>You can update these yourself. To change your <b>Subjects</b>, tap <b>“Request change”</b> on your profile. Your <b>name, phone and batch</b> are managed by the admin.</span></div>'
-    +'<div class="empx-f"><div class="empx-l"><span class="empx-ic">'+ic('globe')+'</span> Medium</div><select class="input" id="emp-med"><option value="">— Select —</option>'+medOpt+'</select></div>'
-    +'<div class="empx-f"><div class="empx-l"><span class="empx-ic">'+ic('calendar')+'</span> Exam Session</div><select class="input" id="emp-sess">'+sessOpt+'</select></div>'
-    +'<div class="empx-f"><div class="empx-l"><span class="empx-ic">'+ic('clipboard')+'</span> NIOS Reference No.</div><input class="input" id="emp-ref" value="'+esc(p.nios_ref||'')+'" placeholder="e.g. 2024XXXXXXX"></div>'
+    +'<div class="empx-f"><div class="empx-l"><span class="empx-ic"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><ellipse cx="12" cy="12" rx="4" ry="10"/><path d="M2 12h20"/></svg></span> Medium</div><select class="input" aria-label="Medium" id="emp-med"><option value="">— Select —</option>'+medOpt+'</select></div>'
+    +'<div class="empx-f"><div class="empx-l"><span class="empx-ic">'+ic('calendar')+'</span> Exam Session</div><select class="input" aria-label="Exam Session" id="emp-sess">'+sessOpt+'</select></div>'
+    +'<div class="empx-f"><div class="empx-l"><span class="empx-ic">'+ic('clipboard')+'</span> NIOS Reference No.</div><input class="input" aria-label="NIOS Reference No." id="emp-ref" value="'+esc(p.nios_ref||'')+'" placeholder="e.g. 2024XXXXXXX"></div>'
     +'</div>',
     '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="saveMyProfile()">Save Changes</button>');
 }
@@ -28909,7 +29617,7 @@ function renderRecordedTimetable(el){
       <div class="rb-main"><div class="rb-sub">${esc(s)}</div><div class="rb-note">Recorded lectures \u00b7 watch anytime in the app</div></div>
       <button class="btn btn-primary btn-sm rb-watch" onclick="openMVC()" title="Open the Manish Verma Classes app to watch this subject's recorded lectures">${ic('play')} Watch Lectures</button>
     </div>`).join(''):`<div class="empty-state"><p>No subjects on your profile yet. Please contact the admin.</p></div>`;
-  el.innerHTML=`<div id="s-verify-wrap"></div>
+  const html=`<div id="s-verify-wrap"></div>
     <div class="rb-grid">
       <div class="rb-hero">
         <div class="rb-badge">${ic('play')} RECORDED BATCH</div>
@@ -28921,121 +29629,181 @@ function renderRecordedTimetable(el){
     </div>
     <div class="sm-head" style="margin-top:24px"><h2>Your Recorded Subjects</h2></div>
     <div class="rb-list">${rows}</div>`;
+  if(el._recordedMarkup!==html || !el.querySelector('.rb-grid')) el.innerHTML=html;
+  el._recordedMarkup=html;
   _renderPlayCard();
   _loadPendingVerifications();
 }
 // Play Store card — live rating/downloads (backend 12h cache se)
 async function _renderPlayCard(){
   const box=document.getElementById('rb-ps-card'); if(!box) return;
-  let a={name:'Manish Verma Classes',dev:'MVS FOUNDATION',rating:'4.6',reviews:'1.53K',downloads:'50K+',icon:null};
-  try{ a=await api('/api/student/app-info'); }catch(e){}
+  const epoch=_sessionEpoch;
+  let a={};
+  try{ a=await api('/api/student/app-info')||{}; }catch(e){ if(box.childElementCount) return; }
+  if(!box.isConnected || epoch!==_sessionEpoch) return;
   const icon=a.icon?`<img loading="lazy" class="ps-icon" src="${esc(a.icon)}" alt="">`:`<div class="ps-icon ps-icon-f">MVS</div>`;
-  box.innerHTML=`${icon}
-    <div class="ps-name">${esc(a.name)}</div>
-    <div class="ps-dev">${esc(a.dev)}</div>
-    <div class="ps-stats">
+  const markup=`${icon}
+    <div class="ps-name">${esc(a.name||'Manish Verma Classes')}</div>
+    <div class="ps-dev">${esc(a.dev||'MVS Foundation')}</div>
+    ${a.rating&&a.reviews&&a.downloads?`<div class="ps-stats">
       <div class="ps-stat"><b>${esc(a.rating)} \u2605</b><span>${esc(a.reviews)} reviews</span></div>
       <div class="ps-div"></div>
       <div class="ps-stat"><b>${esc(a.downloads)}</b><span>Downloads</span></div>
-    </div>
-    <button class="ps-btn" onclick="openMVC()">${ic('play')} Open the App</button>
+    </div>`:''}
+    <button class="ps-btn"  onclick="openMVC()">${ic('play')} Open the App</button>
     <button class="ps-rev" onclick="openWriteReview()">\u2b50 Rate &amp; Review</button>
     <div class="ps-links"><a href="${MVC_PLAY_URL}" target="_blank" rel="noopener">Google Play</a><i></i><a href="${MVC_IOS_URL}" target="_blank" rel="noopener">App Store</a></div>`;
+  setIf(box,markup);
 }
 function dismissPrio(ev){
   ev.stopPropagation();
   const c=ev.target.closest('.prio-card'); if(c) c.remove();
   try{ localStorage.setItem('s_prio_hide', new Date().toLocaleDateString('en-CA')); }catch(e){}
 }
+// Exam Tutor • student workspace. The active page never waits for background cards.
+const _etArrow='<svg viewBox="0 0 24 24" aria-hidden="true" width="18" height="18" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h16m-6-6 6 6-6 6"/></svg>';
+function _etBatchControl(){
+  const list=(window._sBatchList||[]).filter(x=>!x.expired && Number(x.id)>0);
+  const b=window._sBatch||'My batches';
+  if(list.length<2) return '<button class="et-batch" onclick="sPage(\'mybatches\')">'+ic('folder')+'<span>'+esc(b)+'</span>'+ic('chev-down')+'</button>';
+  return '<label class="et-batch">'+ic('folder')+'<span>'+esc(b)+'</span>'+ic('chev-down')+'<select aria-label="Change batch" onchange="_selBatchChange(Number(this.value))">'+
+    list.map(x=>'<option value="'+Number(x.id)+'" '+(Number(x.id)===Number(_selBatch())?'selected':'')+'>'+esc(x.name)+'</option>').join('')+'</select></label>';
+}
+function _etWelcome(phone){
+  const art=document.querySelector('#login-student-phone svg.et-art')?.outerHTML.replaceAll('et-',phone?'etph-':'etpc-')||'';
+  const day=new Date().toLocaleDateString('en-GB',{timeZone:'Asia/Kolkata',weekday:'long',day:'numeric',month:'long'});
+  const name=String(NAME||'Student').trim().split(/\s+/)[0]||'Student';
+  const hello=greetingText().replace(/^Good (.+)$/,(_,s)=>'Good '+s.toLowerCase());
+  return `<section class="et-welcome"><div class="et-hello">
+    <div class="et-day">${ic('calendar')}${esc(day)}</div>
+    <h1><span ${phone?'id="s-hgt"':''}>${esc(hello)}</span>, <em><span ${phone?'id="s-hnm"':''}>${esc(name)}</span>!</em></h1>
+    <div class="et-switch">${_etBatchControl()}</div></div>
+    <div class="et-mountains" aria-hidden="true">${art}</div></section>`;
+}
+function _etActivate(node){
+  if(!node || node.tagName==='BUTTON'||node.dataset.etKeys) return;
+  node.dataset.etKeys='1';node.setAttribute('role','button');node.tabIndex=0;
+  node.addEventListener('keydown',e=>{if(e.target===node&&(e.key==='Enter'||e.key===' ')){e.preventDefault();node.click();}});
+}
+function _etStudentNav(){
+  const app=document.getElementById('student-app'),nav=app.querySelector('.sidebar-nav');
+  const brand=app.querySelector('.sidebar-logo span');
+  if(brand){brand.innerHTML='Exam <b>Tutor</b>'; brand.parentElement.querySelector('small').textContent='MVS Foundation';}
+  // Leave staff navigation untouched. Each student group can stay expanded.
+  const groups=[['My learning',['dashboard','timetable','teachers','acalendar','mybatches']],['Practice',['dpp','tests','doubts','homework']],['Resources',['qbank','materials','downloads','tutorial','live','services']],['Progress',['syllabus','progress','resultcard']],['Support',['community','notifications','complaints','feedback','profile']]];
+  const titles={teachers:'My teachers',timetable:'Timetable',acalendar:'Academic calendar',materials:'Class materials',qbank:'Study material',mybatches:'My batches',dpp:'DPP practice',doubts:'Ask a doubt',homework:'Homework',syllabus:'Syllabus tracker',resultcard:'Report card'};
+  const secs=[...nav.querySelectorAll('.nav-section')],links=[...nav.querySelectorAll('.nav-item')];
+  const items=new Map(links.map(el=>{const fn=el.getAttribute('onclick')||'';return [fn.includes('openDownloads')?'downloads':fn.match(/'([^']+)'/)?.[1],el];}));
+  if(secs.length===groups.length){
+    groups.forEach(([title,ids],i)=>{
+      let sec=secs[i];
+      let node=[...sec.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());
+      if(node)node.textContent=title;
+      nav.appendChild(sec);
+      for(const id of ids){
+        const item=items.get(id); if(!item)continue;
+        if(titles[id] && item.querySelector('span')) item.querySelector('span').textContent=titles[id];
+        nav.appendChild(item);items.delete(id);
+      }
+    });
+    items.forEach(it=>nav.appendChild(it));
+  }
+  _accGroupClose(nav,true);
+  nav.querySelectorAll('.nav-section,.nav-item').forEach(_etActivate);
+  const bar=app.querySelector('.topbar-actions');
+  if(!bar.querySelector('.et-launch')){
+    bar.insertAdjacentHTML('afterbegin','<button class="et-launch" onclick="_etFind()">'+ic('search')+' Search sections <kbd>/</kbd></button>');
+  }
+  if(!bar.querySelector('.et-small-search')){
+    bar.insertAdjacentHTML('afterbegin','<button class="icon-btn et-small-search" aria-label="Search" onclick="openCmdPalette()">'+ic('search')+'</button>');
+  }
+  for(const [sel,label] of [['#s-theme','Switch theme'],['.bell-wrap','Notifications'],['.topbar-avatar','Change photo'],['.uinfo-link','My profile']]){
+    const item=app.querySelector(sel);if(item){item.setAttribute('aria-label',label);_etActivate(item);}
+  }
+  if(!app.dataset.etShortcuts){
+    app.dataset.etShortcuts=1;
+    document.addEventListener('keydown',e=>{
+      if(e.key!=='/'||e.ctrlKey||e.altKey||e.metaKey||!_sCurrentPage()||_sPhone()||window._examPlayerOpen||document.querySelector('dialog[open]')||e.target.closest('input,textarea,select,[contenteditable]'))return;
+      e.preventDefault();_etFind();
+    });
+  }
+}
+function _etDialog(title,markup){
+  const parent=document.getElementById('student-app');
+  parent.querySelector('.et-dialog')?.close();
+  const dlg=document.createElement('dialog');dlg.className='et-dialog';dlg.setAttribute('aria-label',title);
+  dlg.innerHTML='<div class="et-heading"><h3>'+esc(title)+'</h3><button class="et-close" aria-label="Close">×</button></div>'+markup;
+  parent.appendChild(dlg);dlg.querySelector('.et-close').onclick=()=>dlg.close();
+  dlg.addEventListener('close',()=>dlg.remove(),{once:true});dlg.showModal();return dlg;
+}
+function _etFind(){
+  const dlg=_etDialog('Find a section','<input type="search" placeholder="Try DPP, syllabus or teachers" aria-label="Search sections"><div class="et-found"></div>');
+  const field=dlg.querySelector('input'),result=dlg.querySelector('.et-found');
+  const items=[...document.querySelectorAll('#student-app .sidebar-nav .nav-item:not(.s-unavailable)')];
+  const search=()=>{
+    result.replaceChildren();
+    items.forEach(el=>{
+      const title=el.querySelector('span')?.textContent.trim()||el.textContent.trim();
+      if(!title.toLowerCase().includes(field.value.toLowerCase().trim()))return;
+      const b=document.createElement('button');b.textContent=title;b.insertAdjacentHTML('beforeend',_etArrow);
+      b.onclick=()=>{dlg.close();el.click()}; result.append(b);
+    });
+    if(!result.childElementCount) result.textContent='No matching sections. Try a shorter name.';
+  };
+  field.oninput=search; field.onkeydown=e=>{if(e.key==='Enter')result.querySelector('button')?.click()};search();field.focus();
+}
+function _etRow(pg,icon,title,info,color){
+  return `<button class="et-quick et-${color}" onclick="wsGo('${pg}')"><span class="et-glyph">${ic(icon)}</span><span>${esc(title)}<small>${esc(info)}</small></span></button>`;
+}
+function _etMeter(pg,label,data,color){
+  const total=Number(data?.total)||0,done=Number(data?.done)||0,pct=total>0?Math.max(0,Math.min(100,Math.round(done/total*100))):0;
+  return `<button class="et-meter et-${color}" onclick="wsGo('${pg}')"><span>${esc(label)}<b>${data?(total?done+' / '+total:'None yet'):'View'}</b></span><i><i style="width:${pct}%"></i></i></button>`;
+}
+function _etOverview(el,perf){
+  const meters=(_sAvailable('dpp')?_etMeter('dpp','DPPs submitted',perf?.dpp,'jade'):'')+
+    '<div id="s-next">'+_etMeter('tests','Tests attempted',perf?.tests,'blue')+'</div>'+
+    (perf?.lectures?.total?_etMeter('syllabus','Chapters done',{total:perf.lectures.total,done:perf.lectures.verified},'amber'):'');
+  setIf(el,`<div class="card"><div class="et-heading"><h3>My progress</h3><button onclick="sPage('progress')">View all ${_etArrow}</button></div>${meters}
+    <button class="et-tracker" onclick="sPage('syllabus')">${ic('target')} Syllabus tracker ${_etArrow}</button></div>`);
+}
+function _etNext(box,p){
+  const act=p?.action||p?.kind;
+  if(!box)return;
+  if(!p||!['tests','dpp','materials','timetable','homework','mvc','qbank','doubts','syllabus'].includes(act)||!_sAvailable(act)){
+    box.replaceChildren();return;
+  }
+  box.innerHTML=`<button class="et-next" onclick="wsGo('${act}')"><span class="et-glyph">${ic(act==='mvc'?'play':act==='tests'?'clipboard':'book')}</span><span><small>Up next</small><b>${esc(p.label||p.title||'Open activity')}</b></span>${_etArrow}</button>`;
+}
 async function loadSDashboard(){
   _restoreSelBatch();
   document.getElementById('s-batch').textContent=window._sBatch||'Student';
   if(_sPhone() && window._sBuildHome){
-    window._sBuildHome(document.getElementById('student-app'));
-    return;
+    window._sBuildHome(document.getElementById('student-app'));return;
   }
-  const el=document.getElementById('s-dashboard-content');
-  const valid=_sRenderGuard(el);
-  const q=_bq();
-  const get=path=>api(path).catch(()=>null);
-  try{
-    const qa=[['Open MVC App','play','mvc','mvc'],['Time Table','calendar','timetable',''],['Classes Material','book','materials',''],['Study Material','folder','qbank',''],['Submit DPP','clipboard','dpp',''],['Attempt Test','edit','tests',''],['Ask Doubt','help','doubts',''],['Progress','chart','progress','']];
-    const qaHtml=`<div class="card"><div class="card-header"><h3>Quick Access</h3></div><div class="card-body"><div class="qa-grid">${qa.filter(([, ,pg])=>_sAvailable(pg)).map(([l,i,pg,cls])=>`<button class="qa-btn ${cls}" onclick="wsGo('${pg}')"><div class="qa-ic">${ic(i)}</div><div class="qa-lbl">${l}</div></button>`).join('')}</div></div></div>`;
-
-    // Interactive shortcuts and timetable have no dependency on rankings, profile,
-    // syllabus or the list of materials. Paint independent cards as data arrives.
-    if(!el.querySelector('#s-quick')){
-      el.innerHTML=`${greetingCard(NAME)}<div id="s-event-banner"></div><div id="s-batch-sel"></div>
-        <div id="s-next"></div><div id="s-live-banner" style="display:none"></div>
-        <div id="s-priority"></div>${_sAcalCta()}<div id="s-today-wrap"></div>
-        <div id="s-overview" role="status">Loading your progress…</div><div id="s-quick"></div>`;
-    }
-    setIf(el.querySelector('#s-quick'),qaHtml);
-    _mountBatchSelector();
-    _renderTodayClassesStudent();
-    loadStudentLiveBanner();
-    loadStudentEventBanner();
-    _sDashboardExtras();
-    const studentPerformance=get('/api/student/performance'+q);
-    const doubts=get('/api/student/doubts');
-    const syllabus=get('/api/syllabus/overview');
-    const board=get('/api/student/batch-board'+q);
-    Promise.all([get('/api/student/workspace'+q),_sUpcomingExam()]).then(([w,_up])=>{
-      if(!valid() || _sPhone()) return;
-      _sSchedBanner(el,_up);
-      if(!w) return;
-    // ---- Today's Priority (hidden when the upcoming-test banner already covers a test)
-    const p=w.priority||{kind:'lecture',label:"Watch today's lecture",title:'Open the Manish Verma Classes App',action:'mvc'};
-    const isLec=p.action==='mvc'||p.kind==='lecture';
-    const _dupeTest=_up&&(p.kind==='test'||p.action==='tests');
-    const _prioHidden=(()=>{ try{ return localStorage.getItem('s_prio_hide')===new Date().toLocaleDateString('en-CA'); }catch(e){ return false; } })();
-    const prio=(_dupeTest||_prioHidden||!_sAvailable(p.action||p.kind))?'':`<div class="prio-card"><button class="prio-x" onclick="dismissPrio(event)" title="Hide for today">&times;</button><div class="prio-ic">${ic(_WS_PRIO_IC[p.kind]||'play')}</div><div class="prio-body"><div class="prio-tag">Today's Priority</div><h3>${esc(p.label||'')}</h3>${p.title?`<p>${esc(p.title)}</p>`:''}</div><button class="prio-btn" onclick="wsGo('${isLec?'mvc':(p.action||'materials')}')">${isLec?'Open MVC App':'Start now'}</button></div>`;
-
-      setIf(el.querySelector('#s-priority'),prio);
-    });
-    if(_sAvailable('materials')) get('/api/student/materials-v2'+q).then(mats=>{
-      if(valid() && mats){ window._sMatNew=_matNewIds('student',mats); _matBadge('student'); }
-    });
-    const [perf,ov2,db2,bb2]=await Promise.all([studentPerformance,syllabus,doubts,board]);
-    if(!valid() || _sPhone()) return;
-    // ---- My Stats (clickable cards: syllabus / DPP / tests / doubts + batch rank chip)
-    let _ms={syl:null,dpp:null,test:null,doubt:null,rank:null};
-    try{
-      _ms.dpp={done:perf.dpp.done,total:perf.dpp.total,pend:Math.max(0,perf.dpp.total-perf.dpp.done)};
-      _ms.test={done:perf.tests.done,total:perf.tests.total,miss:Math.max(0,perf.tests.total-perf.tests.done)};
-    }catch(e){}
-    try{
-      let cw=0,tw=0;
-      (ov2.subjects||[]).forEach(x=>{ if(x.calc){ const pm=x.calc.paper_marks||x.calc.total_pe_marks||0; tw+=pm; cw+=Math.min(pm,x.calc.covered_paper||0); } });
-      if(tw>0) _ms.syl={pct:Math.round(cw/tw*100)};
-    }catch(e){}
-    try{
-      if(!db2) throw Error('Doubts unavailable');
-      const res=(db2||[]).filter(x=>x.status==='resolved').length;
-      _ms.doubt={total:(db2||[]).length,res:res,pend:(db2||[]).length-res};
-    }catch(e){}
-    try{
-      if(bb2&&bb2.me) _ms.rank={r:bb2.me.rank,t:bb2.total};
-    }catch(e){}
-    const _statCell=(num,lbl,sub,pg,accent)=>`<div class="mstat-cell" onclick="wsGo('${pg}')" role="button">
-        <div class="mstat-num ${accent?'acc':''}">${num}</div><div class="mstat-lbl">${lbl}</div><div class="mstat-sub">${sub}</div></div>`;
-    const statsHtml=`<div class="card"><div class="card-header"><h3>My Stats</h3>${_ms.rank?`<span class="mstat-rank" onclick="wsGo('progress')" title="See your batch ranking">Batch Rank <b>#${_ms.rank.r}</b><small>/${_ms.rank.t}</small></span>`:''}</div><div class="card-body"><div class="mstat-grid">
-      ${_statCell(_ms.syl?_ms.syl.pct+'%':(ov2?'0%':'—'),'Syllabus Covered',_ms.syl?'tap to open tracker':'start now — tap','syllabus',!_ms.syl)}
-      ${_sAvailable("dpp")&&_ms.dpp?_statCell(_ms.dpp.done+'/'+_ms.dpp.total,'DPPs Submitted',_ms.dpp.pend?(_ms.dpp.pend+' pending'):'all done','dpp',_ms.dpp.pend>0):''}
-      ${_ms.test?_statCell(_ms.test.done+'/'+_ms.test.total,'Tests Given',_ms.test.miss?(_ms.test.miss+' missed'):'none missed','tests',_ms.test.miss>0):''}
-      ${_ms.doubt?_statCell(_ms.doubt.total,'Doubts Asked',_ms.doubt.res+' resolved · '+_ms.doubt.pend+' pending','doubts',_ms.doubt.pend>0):''}
-    </div></div></div>`;
-    window._naS=[];
-    if(_ms.test&&(_ms.test.miss||0)>0) window._naS.push({label:_ms.test.miss+' test'+(_ms.test.miss>1?'s':'')+' still to attempt',cta:'Start',urgent:true,onclick:"navTo('student-app','tests')"});
-    if(_sAvailable('dpp')&&_ms.dpp&&(_ms.dpp.pend||0)>0) window._naS.push({label:_ms.dpp.pend+' DPP'+(_ms.dpp.pend>1?'s':'')+' pending',cta:'Solve',onclick:"navTo('student-app','dpp')"});
-    if(_ms.doubt&&(_ms.doubt.pend||0)>0) window._naS.push({label:_ms.doubt.pend+' of your doubt'+(_ms.doubt.pend>1?'s':'')+' still open',cta:'View',onclick:"navTo('student-app','doubts')"});
-    const action=(window._naS.length || perf && db2)
-      ? _nextActionHTML(window._naS,'You’re all caught up on DPPs and tests.')
-      : '<div role="status">Some updates are unavailable. Use Refresh to try again.</div>';
-    setIf(el.querySelector('#s-next'),action);
-    setIf(el.querySelector('#s-overview'),statsHtml);
-    if(_sCurrentPage()==='dashboard') _mountWhatsNew('student');
-  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
+  const el=document.getElementById('s-dashboard-content'),valid=_sRenderGuard(el);
+  const q=_bq(),get=path=>api(path).catch(()=>null);
+  if(!el.querySelector('#s-quick')){
+    el.innerHTML=`<div id="s-event-banner"></div><div id="et-greeting"></div>
+      <div id="s-live-banner" style="display:none"></div><div id="s-quick"></div>
+      <div class="et-home-grid"><div><div id="s-today-wrap"><div class="card et-loading">Loading classes…</div></div><div id="s-priority"></div></div>
+      <div id="s-overview" aria-live="polite">Loading progress…</div></div>
+      <div class="et-low"><button onclick="sPage('acalendar')">${ic('calendar')} Academic calendar ${_etArrow}</button><button onclick="openMVC()">${ic('play')} Open classes app ${_etArrow}</button></div>`;
+  }
+  setIf(el.querySelector('#et-greeting'),_etWelcome(false));
+  const list=[['qbank','book','Study material','Books & notes','jade'],['materials','folder','Class materials','Latest uploads','blue'],
+    ['dpp','edit','DPP practice','Daily questions','amber'],['tests','clipboard','Tests','Attempt or review','purple'],
+    ['doubts','chat','Ask a doubt','Get help','rose'],['teachers','users','My teachers','Profile & chat','sky']];
+  const tiles=list.filter(([p])=>_sAvailable(p));
+  setIf(el.querySelector('#s-quick'),`<div class="et-heading"><h3>Quick access</h3><button onclick="_etFind()">All sections ${_etArrow}</button></div><div class="et-actions" style="--tiles:${tiles.length}">${tiles.map(t=>_etRow(...t)).join('')}</div>`);
+  _renderTodayClassesStudent();
+  loadStudentLiveBanner();loadStudentEventBanner();_sDashboardExtras();
+  get('/api/student/performance'+q+(q?'&':'?')+'summary=true').then(perf=>{
+    if(valid())_etOverview(el.querySelector('#s-overview'),perf);
+  });
+  _etAssignments(el.querySelector('#s-priority'),valid);
+  if(_sAvailable('materials'))get('/api/student/materials-v2'+q).then(mats=>{
+    if(valid() && Array.isArray(mats)){window._sMatNew=_matNewIds('student',mats);_matBadge('student');}
+  });
 }
 function _sDashboardExtras(){
   const here=_sSectionGuard('dashboard');
@@ -29147,6 +29915,7 @@ function _tcPaint(){
     }).join('');
   }
   setIf(wrap,`<div class="card"><div class="card-header" style="flex-wrap:wrap;gap:8px"><h3>${title}</h3><span class="tc-date">${dStr}</span><span class="tc-count">${list.length} class${list.length===1?'':'es'}</span>${dd}</div>${calHtml}<div class="card-body">${rows}</div></div>`);
+  wrap.querySelectorAll('.tc-row').forEach(_etActivate);
   wrap.querySelectorAll('img.tc-photo[data-tid]').forEach(async im=>{
     const u=await _learningPhoto('/api/student/teacher/'+im.dataset.tid+'/photo');
     if(!im.isConnected) return;
@@ -29238,11 +30007,11 @@ async function _loadRecordedSubjects(teachers, valid){
     const m=await api('/api/student/my-subjects-mode');
     if(!valid()) return;
     const rec=m.recorded||[];
-    if(!rec.length){ wrap.innerHTML=''; return; }
+    if(!rec.length){ setIf(wrap,''); return; }
     // subject-wise assigned teacher ka photo (logo) — na ho to initials, blink ke saath
     const ts=await teachers;
     if(!valid()) return;
-    const tmap={}; (ts||[]).forEach(t=>{ if(t&&t.subject) tmap[t.subject]=t; });
+    const tmap=Object.create(null); (ts||[]).forEach(t=>{ if(t&&t.subject) tmap[t.subject]=t; });
     const rows=rec.map(s=>{
       const t=tmap[s];
       const pid=`rect-${t?t.teacher_id:0}-${String(s).replace(/[^a-z0-9]/gi,'')}`;
@@ -29250,17 +30019,17 @@ async function _loadRecordedSubjects(teachers, valid){
         ? `<div class="rec-ic rec-logo rec-tphoto" id="${pid}" title="${esc(t.name)}"></div>`
         : `<div class="rec-ic rec-logo rec-tinit" title="${t?esc(t.name):''}">${t?esc(initials(t.name)):ic('play')}</div>`;
       const note=t
-        ? `${esc(t.name)} ${esc(t.suffix||'')} \u2014 recorded classes, watch anytime in the app`
-        : `Recorded classes \u2014 watch anytime in the app`;
+        ? `${esc(t.name)} ${esc(t.suffix||'')}`
+        : `Recorded classes`;
       return `<div class="rec-row">${ava}<div class="rec-main"><div class="rec-sub">${esc(s)}</div><div class="rec-note">${note}</div></div><button class="btn btn-primary btn-sm" onclick="openMVC()" title="Open the Manish Verma Classes app to watch the recorded lectures">${ic('play')} Watch Lectures</button></div>`;
     }).join('');
-    setIf(wrap,`<div class="rec-card"><div class="rec-head"><div class="rec-badge">${rec.length}</div><div><div class="rec-title">Recorded Subjects</div><div class="rec-sub2">These subjects have no live timetable \u2014 their lectures are pre-recorded in the Manish Verma Classes App.</div></div></div>${rows}</div>`);
+    setIf(wrap,`<details class="rec-card"><summary class="rec-head"><div class="rec-badge">${rec.length}</div><div><div class="rec-title">Recorded subjects</div><div class="rec-sub2">Watch anytime in the Manish Verma Classes app</div></div></summary>${rows}</details>`);
     // teacher photos async load (auth header ke saath)
     (ts||[]).filter(t=>t&&t.has_photo&&rec.includes(t.subject)).forEach(async t=>{
       const key=`rect-${t.teacher_id}-${String(t.subject).replace(/[^a-z0-9]/gi,'')}`;
       _loadPhotoInto(key,`/api/student/teacher/${t.teacher_id}/photo`);
     });
-  }catch(e){ if(valid()) wrap.innerHTML=''; }
+  }catch(e){ /* Keep previously loaded recorded subjects on a temporary failure. */ }
 }
 async function loadSTimetable(){
   const el=document.getElementById('s-timetable-content');
@@ -29274,17 +30043,22 @@ async function loadSTimetable(){
  const teachers=api('/api/student/my-teachers').catch(()=>[]);
  const entries=await api('/api/student/timetable-plan'+_bq()+_gq());
  if(!valid()) return;
+ const planKey=[_sessionEpoch,_sBatchEpoch,_bq(),_gq(),istDateKey(),Math.floor(Date.now()/60000)].join('|');
+ const same=el._planKey===planKey && entries===_sttEntries && !!el.querySelector('#s-tline-wrap .etlib-subjects');
  _sttEntries=entries;
  // scaffolding sirf pehli baar — revisit par sections apni jagah silently update hote hain (no blank flash)
  if(!document.getElementById('s-tline-wrap')) el.innerHTML=`<div id="s-oldnew-wrap"></div><div id="s-rec-wrap"></div><div id="s-verify-wrap"></div><div id="s-tline-wrap"></div>`;
  _sMountOldNew('s-oldnew-wrap', loadSTimetable);
  _loadRecordedSubjects(teachers,valid);
  // Paint the plan before a slow teacher directory or image can block the class list.
- const map=window._sttTeacherMap=Object.create(null);
+ const map=window._sttTeacherMap=(same&&window._sttTeacherMap)||Object.create(null);
  for(const e of entries) if(e.teacher_id && !map[e.subject]){
    map[e.subject]={name:e.teacher_name||'',tid:e.teacher_id,studentAvatar:true};
  }
- renderStudentTimetable(_sttEntries,'s-tline-wrap',{emptyMsg:'No timetable for your subjects yet.',onTab:'sSetSubj',subjectDrop:true,activeSubject:_sttActiveSub||'',tipTeacherMap:window._sttTeacherMap,batch:window._sBatch,classLevel:window._sClass});
+ if(!same){
+   renderStudentTimetable(_sttEntries,'s-tline-wrap',{emptyMsg:'No timetable for your subjects yet.',onTab:'sSetSubj',subjectDrop:true,activeSubject:_sttActiveSub||'',tipTeacherMap:window._sttTeacherMap,batch:window._sBatch,classLevel:window._sClass});
+   el._planKey=planKey;
+ }
  teachers.then(ts=>{
    if(!valid()) return;
    for(const t of ts||[]){
@@ -29320,76 +30094,196 @@ async function loadSToday(){
   }catch(e){ el.innerHTML=errHtml(e); }
 }
 
+// Student library. Build a single index on arrival, then filter and page locally.
+// Raw filenames and subject titles are data, never arguments inside inline JS.
+function _slIcon(sub) {
+  const key=String(sub).toLowerCase();
+  let color='teal', art='<path d="M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14"/>';
+  if(/phys|भौतिक/.test(key)) {
+    color='blue'; art='<circle cx="12" cy="12" r="1.6" fill="currentColor"/>'+[0,60,120].map(a=>'<ellipse cx="12" cy="12" rx="10.8" ry="4.5" transform="rotate('+a+' 12 12)"/>').join('');
+  }else if(/chem|रसायन/.test(key)){
+    color='violet'; art='<path d="M8 2h8M9 2v7L3 19q-1 3 2 3h14q3 0 2-3L15 9V2M6 14q3-2 6 0t6 0"/><path d="M9 18h.1M14 17h.1" stroke-width="2.5"/>';
+  }else if(/bio|जीव|environment/.test(key)){
+    art='<path d="M19 2C17 7 4 2 4 13a8 8 0 0 0 8 7C24 19 20 4 19 2ZM2 22 15 9M9 15v-4m3 1h4"/>';
+  }else if(/computer|data entry|कंप्यूटर/.test(key)){
+    color='slate'; art='<rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8m-6-13-3 3 3 3m4-6 3 3-3 3"/>';
+  }else if(/math|गणित/.test(key)){
+    color='peach'; art='<path d="M3 6h7m-3.5-3v6M15 6h6M4 15l5 5m0-5-5 5M15 16h6m-6 4h6" stroke-width="2.1"/>';
+  }else if(/hindi|हिन्दी|हिंदी/.test(key)){
+    color='rose'; art='<text x="2" y="19" stroke="none" fill="currentColor" font-size="20" font-weight="700">अ</text>';
+  }else if(/english|अंग्रेज/.test(key)){
+    color='gold'; art='<path d="M3 20 9 4l6 16m-9-6h6m5-4c6-3 6 3 5 10m0-6c-8-1-7 9 0 4"/>';
+  }
+  return '<span class="etlib-icon etlib-'+color+'"><svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round">'+art+'</svg></span>';
+}
+function _slCategory(m,external) {
+  if(!external) return m.type==='notes'?'Class notes':m.type==='test'?'Tests':String(m.category||'Other material');
+  const c=String(m.category||'Other'), meta=[c,m.title,m.session].join(' ').toLowerCase();
+  if(/pyqs?\b|previous\s*year|prev\.? year|past year|solved paper|old paper/.test(meta))
+    return /unsolved/.test(meta)?'Unsolved PYQs':/solved/.test(meta)?'Solved PYQs':'Past papers';
+  return _xmCatName(c);
+}
+function _slSearch(placeholder){
+  return '<label class="etlib-search">'+ic('search')+'<input type="search" autocomplete="off" aria-label="'+esc(placeholder)+'" placeholder="'+esc(placeholder)+'"></label>';
+}
+// Do not replace a live search, pagination or subject view on a routine cache hit.
+function _slUnchanged(el,items){
+  return el._sl?.key===[_sessionEpoch,_sBatchEpoch,_bq()].join('|') &&
+    el._sl.items===items && !!el.querySelector('.etlib-shell');
+}
+function _slBrowse(el,items,external,subject=null){
+  const key=[_sessionEpoch,_sBatchEpoch,_bq()].join('|');
+  const session=_sessionEpoch;
+  const current=()=>session===_sessionEpoch && (external||key===[_sessionEpoch,_sBatchEpoch,_bq()].join('|')) && el._sl===ui;
+  const groups=new Map(), byCategory=new Map(), years=new Set(), rows=[];
+  const ui=el._sl={open,items,key,subject};
+  for(const m of items){
+    if(!external&&m.type==='dpp') continue;
+    const sub=String(m.subject||'').trim()||'General & Others';
+    if(subject&&sub!==subject) continue;
+    const cat=_slCategory(m,external);
+    const title=(external?m.title:m.chapter||m.title)||m.filename||'Untitled';
+    const year=external?([m.session,m.title].join(' ').match(/20\d{2}/)||[])[0]:'';
+    if(year) years.add(year);
+    if(!groups.has(sub)) groups.set(sub,{sub,cats:new Set(),count:0,unread:0});
+    const g=groups.get(sub); g.cats.add(cat); g.count++;
+    if(!external&&window._sMatNew?.has(m.id)) g.unread++;
+    const row={m,sub,cat,title,year,id:rows.length,search:[sub,m.category,cat,m.chapter,m.title,m.filename,m.part,m.medium,m.session].join(' ').toLowerCase()};
+    rows.push(row);
+    if(!byCategory.has(cat)) byCategory.set(cat,[]);
+    byCategory.get(cat).push(row);
+  }
+  const subjects=[...groups.values()].sort((a,b)=>a.sub.localeCompare(b.sub));
+  const cats=_xmSortCats([...byCategory.keys()]);
+  const action=external?'<button type="button" class="etlib-action" data-sl="reload">Refresh</button>':
+    window._sMatNew?.size?'<button type="button" class="etlib-action mt-new-head" data-sl="read">Mark all as read</button>':'';
+  const ctx=external&&_extCtx?[_extCtx.batch,_extCtx.class_level&&'Class '+_extCtx.class_level,_extCtx.medium].filter(Boolean).join(' · '):'';
+  const total=rows.length+' '+(rows.length===1?'resource':'resources');
+  const heading=subject||subjects.length+(subjects.length===1?' subject':' subjects');
+  function select(label,list){
+    return '<select aria-label="'+label+'"><option value="">'+label+'</option>'+list.map(x=>'<option value="'+esc(x)+'">'+esc(x)+'</option>').join('')+'</select>';
+  }
+  el.innerHTML=`<div class="etlib-shell">
+    <div class="etlib-intro">${subject?'<button type="button" class="etlib-action" data-sl="back">← Back</button>'+_slIcon(subject):''}
+      <div class="etlib-meta"><h2>${esc(heading)}</h2><p>${esc([total,ctx].filter(Boolean).join(' · '))}</p></div>${action}
+    </div>
+    ${rows.length?`<div class="etlib-toolbar">${_slSearch(subject?'Search in this subject':'Search subjects, chapters and files')}
+       ${cats.length>1?select('All categories',cats):''}${years.size>1?select('All years',[...years].sort().reverse()):''}
+    </div>`:''}
+    <div class="etlib-results"></div></div>`;
+  const host=el.querySelector('.etlib-shell'), input=host.querySelector('input'), results=host.querySelector('.etlib-results');
+  const category=host.querySelector('[aria-label="All categories"]'),year=host.querySelector('[aria-label="All years"]');
+  const step=24;
+  let page=0;
+  function open(sub){
+    if(!current()) return;
+    el.__studentLoad=(el.__studentLoad||0)+1;
+    if(external) { _extSubject=sub; el._extLoad=(el._extLoad||0)+1; }
+    _slBrowse(el,items,external,sub);
+    const control=el.querySelector('.etlib-action, input');
+    control?.focus({preventScroll:true});
+    const main=el.closest('.main'); if(main) main.scrollTop=0;
+    if(el.getBoundingClientRect().top<0) window.scrollTo(0,0);
+  }
+  function rowMarkup({m,sub,title,id,cat}){
+    const fresh=!external&&window._sMatNew?.has(m.id);
+    const meta=[!subject&&sub,cat,external?m.medium:m.part,external?m.session:(m.chapter&&title!==m.title?m.title:''),m.kind==='link'&&m.link?'Link':''].filter(Boolean).map(esc).join(' · ');
+    return `<article class="etlib-file ${external?'etlib-ext':'mat-item'} ${fresh?'mt-row-new':''}" ${external?'':'data-mid="'+esc(m.id)+'"'}>
+        <div class="etlib-meta"><h3>${esc(title)} ${fresh?'<span class="mt-new-tag">New</span>':''}</h3><p>${meta}</p></div>
+        <div class="etlib-file-actions"><button class="etlib-action" data-sl="view" data-index="${id}">${ic('eye')} View</button>
+        <button class="etlib-action etlib-primary" data-sl="download" data-index="${id}">${ic('download')} Download</button></div>
+      </article>`;
+  }
+  function paint(){
+    if(!current()) return;
+    if(!rows.length){
+      results.innerHTML='<div class="etlib-empty">No files here yet. New resources will appear here when published.</div>'; return;
+    }
+    const terms=(input.value.trim().toLowerCase().match(/\S+/g)||[]);
+    if(!subject&&!terms.length&&!category?.value&&!year?.value){
+      results.innerHTML='<div class="etlib-grid">'+subjects.map(({sub,cats,count,unread},i)=>{
+        const tags=_xmSortCats([...cats]);
+        return `<button type="button" data-sl="subject" data-index="${i}" class="etlib-sub ${external?'xm-card':'sm-card'}">
+          <span class="etlib-top">${_slIcon(sub)}${unread?'<span class="sm-new-pill">'+unread+' new</span>':''}<span class="etlib-arrow" aria-hidden="true">→</span></span>
+          <strong>${esc(sub)}</strong><span class="etlib-text">${count} ${count===1?'file':'files'} · ${esc(tags.slice(0,2).join(', '))}${tags.length>2?' +'+(tags.length-2):''}</span>
+        </button>`;
+      }).join('')+'</div>';
+      return;
+    }
+    const list=category?.value?byCategory.get(category.value):subject?cats.flatMap(c=>byCategory.get(c)):rows;
+    const matches=list.filter(r=>(!year?.value||r.year===year.value)&&terms.every(term=>r.search.includes(term)));
+    const start=page*step, end=Math.min(start+step,matches.length);
+    const pager=matches.length>step?`<div class="etlib-pager"><button class="etlib-action" data-sl="prev" ${page===0?'disabled':''}>Previous</button><span>${start+1}–${end} / ${matches.length}</span><button class="etlib-action" data-sl="next" ${end===matches.length?'disabled':''}>Next</button></div>`:'';
+    results.innerHTML=matches.length?pager+'<div class="etlib-files">'+matches.slice(start,end).map(rowMarkup).join('')+'</div>'+pager:
+      '<div class="etlib-empty">No matches. <button class="etlib-action" data-sl="clear">Clear filters</button></div>';
+  }
+  host.oninput=e=>{
+    if(e.target.tagName==='SELECT'){
+      const value=e.target.value;
+      for(const option of e.target.options) option.defaultSelected=option.value===value;
+    }
+    page=0;paint();
+  };
+  host.onclick=ev=>{
+    const btn=ev.target.closest('[data-sl]'); if(!btn||!current()) return;
+    const {sl,index}=btn.dataset;
+    if(sl==='subject') return open(subjects[index].sub);
+    if(sl==='back') return open(null);
+    if(sl==='reload') return _extRefresh();
+    if(sl==='read'){ _matAllRead('student'); for(const g of subjects) g.unread=0; return; }
+    if(sl==='clear'){ input.value=''; for(const field of [category,year]) if(field){field.value='';for(const option of field.options) option.defaultSelected=!option.value;} page=0;paint();input.focus();return; }
+    if(sl==='prev'||sl==='next'){
+      page+=sl==='prev'?-1:1; paint();
+      results.querySelector('button:enabled')?.focus({preventScroll:true});
+      if(results.getBoundingClientRect().top<0) results.scrollIntoView({block:'start'});
+      return;
+    }
+    const {m,cat}=rows[index];
+    const filename=m.filename||m.title||cat;
+    if(external){
+      const link=m.kind==='link'&&m.link?m.link:null;
+      if(link&&!/^https?:\/\//i.test(link)) return toast('This link is unavailable.',true);
+      return (sl==='view'?viewExtMaterial:openExtMaterial)(String(m.id),link,filename);
+    }
+    if(window._sMatNew?.has(m.id)) groups.get(rows[index].sub).unread--;
+    _matSeenFromBtn('student',m.id,btn);
+    if(!window._sMatNew?.size) host.querySelector('[data-sl="read"]')?.remove();
+    return (sl==='view'?viewMaterial:downloadMaterial)('student',m.id,m.filename||filename+'.pdf');
+  };
+  paint();
+}
 async function loadSMaterials(local=false){
   const el=document.getElementById('s-materials-content');
   const valid=_sRenderGuard(el);
+  const key=[_sessionEpoch,_sBatchEpoch,_bq()].join('|');
+  if(el._matKey!==key){ delete el.dataset.kept; el._sl=null; }
   softSpin(el);
   try{
-    const key=[_sessionEpoch,_sBatchEpoch,_bq()].join('|');
-    const mats=(local===true && el._matKey===key && window._sMats?.length)
-      ? window._sMats : await api('/api/student/materials-v2'+_bq());
-    if(!valid()) return;
+    const mats=(local===true&&el._matKey===key&&window._sMats)?window._sMats:await api('/api/student/materials-v2'+_bq());
+    if(!valid())return;
+    if(local!==true && _slUnchanged(el,mats)){ _etOpenNote(el);return; }
     el._matKey=key; window._sMats=mats;
-    // DPP ab Class Material section se HATA diya gaya hai (student ko DPP sirf "DPP Submit" section me
-    // dikhta hai). Isliye yaha na "DPP" badge banega, na DPP-only subject card, na detail me DPP category.
-    const _sMatsV=mats.filter(m=>m.type!=='dpp');
     window._sMatNew=_matNewIds('student',mats); _matBadge('student');
-    if(_sMatsV.length===0){ el.innerHTML=`<div class="card"><div class="card-body"><div class="empty-state"><div class="empty-icon"></div><p>No study material uploaded yet. Once teachers add notes, they will appear here.</p></div></div></div>`; return; }
-    const bySub={};
-    _sMatsV.forEach(m=>{ (bySub[m.subject]=bySub[m.subject]||[]).push(m); });
-    const cards=Object.keys(bySub).sort().map(sub=>{
-      const items=bySub[sub];
-      const nNotes=items.filter(m=>m.type==='notes').length, nTest=items.filter(m=>m.type==='test').length, nOther=items.filter(m=>!['notes','dpp','test'].includes(m.type)).length;
-      let badges='';
-      if(nNotes) badges+=`<span class="sm-badge sm-notes">${nNotes} Class Notes</span>`;
-      if(nTest) badges+=`<span class="sm-badge sm-test">${nTest} Tests</span>`;
-      if(nOther) badges+=`<span class="sm-badge sm-other">${nOther} Other</span>`;
-      const nNew=items.filter(m=>window._sMatNew&&window._sMatNew.has(m.id)).length;
-      return `<div class="sm-card" onclick="openSubjectMaterials('${encodeURIComponent(sub).replace(/'/g,"%27")}')">${nNew?`<span class="sm-new-pill">${nNew} NEW</span>`:''}<div class="sm-icon">${ic('book')}</div><div class="sm-body"><div class="sm-title">${esc(sub)}</div><div class="sm-badges">${badges||'<span class="sm-badge">No files</span>'}</div></div><span class="sm-arrow">›</span></div>`;
-    }).join('');
-    const newN=((window._sMatNew&&window._sMatNew.size)||0);
-    el.innerHTML=`<div class="sm-head" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><h2 style="margin-right:auto">Classes Material</h2>${newN?`<span class="mt-new-head">${newN} new upload${newN>1?'s':''} since your last visit <button class="mt-new-clear" onclick="_matAllRead('student')">Mark all read</button></span>`:''}</div><div class="sm-grid">${cards}</div>`;
-  }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
+    _slBrowse(el,mats,false);
+    _etOpenNote(el);
+  }catch(e){ if(valid()) el._etChoice=null; if(valid()) el.innerHTML=errHtml(e)+'<button class="etlib-action" onclick="loadSMaterials()">Retry</button>'; }
+}
+function _etOpenNote(el){
+  const choice=el._etChoice;
+  if(!choice) return;
+  el._etChoice=null;
+  if(!choice.valid() || el._sl?.key!==choice.key || !el._sl.items.some(m=>m.type!=='dpp' && (String(m.subject||'').trim()||'General & Others')===choice.subject)) return;
+  el._sl.open(choice.subject);
+  const input=el.querySelector('.etlib-toolbar input');
+  if(input && choice.title){
+    input.value=choice.title;
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  }
 }
 function openSubjectMaterials(encSub){
-  const sub=decodeURIComponent(encSub);
-  const el=document.getElementById('s-materials-content');
-  el.__studentLoad=(el.__studentLoad||0)+1; // do not overwrite an opened subject with a late refresh
-  const mats=(window._sMats||[]).filter(m=>m.subject===sub&&m.type!=='dpp');  // DPP yaha nahi (DPP Submit section me)
-  const catMeta={'Class Notes':{icon:'book',badge:'sc-indigo'},'Tests':{icon:'edit',badge:'sc-purple'}};
-  const byCat={};
-  mats.forEach(m=>{ const cat=m.type==='notes'?'Class Notes':m.type==='test'?'Tests':(m.category||'Other Material'); (byCat[cat]=byCat[cat]||[]).push(m); });
-  // ek baar CSS inject — card rows (table nahi, isliye phone par overflow/side-scroll nahi)
-  if(!document.getElementById('mat-item-css')){
-    var mst=document.createElement('style'); mst.id='mat-item-css';
-    mst.textContent='.mat-item{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 12px;padding:11px 14px;border-bottom:1px solid var(--border)}'
-      +'.mat-item:last-child{border-bottom:none}'
-      +'.mat-item-info{flex:1 1 240px;min-width:0}'
-      +'.mat-item-title{font-weight:700;font-size:.9rem;word-break:break-word;line-height:1.35}'
-      +'.mat-item-sub{font-size:.72rem;color:var(--text-muted);margin-top:2px;word-break:break-word;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}'
-      +'.mat-open{flex:none;white-space:nowrap;padding:7px 15px}'
-      // ~5 items dikhein, uske baad box ke ANDAR scroll (page endless nahi) + scrollbar dikhe
-      +'.mat-scroll{max-height:340px;overflow-y:auto;-webkit-overflow-scrolling:touch}'
-      +'.mat-scroll::-webkit-scrollbar{width:8px}'
-      +'.mat-scroll::-webkit-scrollbar-thumb{background:var(--accent);border-radius:99px}'
-      +'.mat-scroll::-webkit-scrollbar-track{background:rgba(0,0,0,.05);border-radius:99px}';
-    document.head.appendChild(mst);
-  }
-  let html=`<div class="sm-head" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="loadSMaterials(true)">← Back</button><div><h2 style="margin:0;font-size:1.4rem">${esc(sub)}</h2><p style="margin:0">Class Notes &amp; Tests</p></div></div><div class="card"><div class="card-body">`;
-  Object.keys(byCat).forEach(cat=>{
-    const meta=catMeta[cat]||{icon:'folder',badge:'sc-amber'};
-    const items=byCat[cat];
-    html+=`<div class="mat-cat"><div class="mat-cat-head"><div class="mc-badge ${meta.badge}">${ic(meta.icon)}</div>${esc(cat)}<span class="mc-count">${items.length} file${items.length>1?'s':''}</span></div><div class="mat-scroll">`;
-    items.forEach(m=>{ const fname=m.filename||((m.title||cat)+'.pdf'); const isNew=window._sMatNew&&window._sMatNew.has(m.id); const _sub=[m.part?esc(m.part):'', (m.title&&m.title!==m.chapter)?esc(m.title):''].filter(Boolean).join(' \u00b7 ');
-      html+=`<div class="mat-item ${isNew?'mt-row-new':''}" data-mid="${m.id}" onclick="_matRowSeen('student',this,${m.id})"><div class="mat-item-info"><div class="mat-item-title">${esc(m.chapter||m.title||'\u2014')}${isNew?'<span class="mt-new-tag">NEW</span>':''}</div>${_sub?`<div class="mat-item-sub">${_sub}</div>`:''}</div><div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><button class="btn btn-ghost btn-sm mat-open" onclick="event.stopPropagation();_matSeenFromBtn('student',${m.id},this);viewMaterial('student',${m.id},'${esc(fname).replace(/'/g,'')}')">${ic('eye')} View</button><button class="btn btn-primary btn-sm mat-open" onclick="event.stopPropagation();_matSeenFromBtn('student',${m.id},this);downloadMaterial('student',${m.id},'${esc(fname).replace(/'/g,'')}')">${ic('download')} Download</button></div></div>`; });
-    html+=`</div>`;
-  });
-  // NOTE: Student Class Material se DPP ka table HATA diya — DPP neeche "DPP Submit" section me
-  // alag se dikhta hai (yahan duplicate ki zaroorat nahi). Teacher/admin portal par DPP waise hi
-  // rehta hai (unchanged).
-  html+=`</div></div>`;
-  el.innerHTML=html;
+  document.getElementById('s-materials-content')?._sl?.open(decodeURIComponent(encSub));
 }
+
 
 // teacher photo ko div me background-image ki tarah load karo (auth header ke saath)
 // Share a single in-flight photo even while several cards are appearing.
@@ -29422,9 +30316,9 @@ async function _loadPhotoInto(elId,url){
 }
 function _sDppCardHTML(pk,isNew){
   const checked=pk.my_status==='checked', subm=!!pk.submitted;
-  const statusChip=checked?`<span class="dp-tag done">✔ Checked</span>`:(subm?`<span class="dp-tag pending">⏳ Checking…</span>`:`<span class="dp-tag">Pending</span>`);
+  const statusChip=checked?`<span class="dp-tag done">Checked</span>`:(subm?`<span class="dp-tag pending">In review</span>`:`<span class="dp-tag">Pending</span>`);
   const srcChip=pk.source==='uploaded'?`<span class="chip-sub">Uploaded</span>`:`<span class="chip-sub"> ${pk.questions_n||0} Questions</span>`;
-  const newTag=isNew?` <span class="dp-new">NEW</span>`:'';
+  const newTag=isNew?` <span class="dp-new">Latest</span>`:'';
   const avaId=`dppava-${pk.id}`;
   const ava=pk.has_teacher_photo
     ? `<div class="dpp-ava" id="${avaId}" title="${esc(pk.teacher||'Teacher')}"></div>`
@@ -29461,20 +30355,102 @@ function sDppCardToggle(pid,ev){
   if(ev&&ev.target&&ev.target.closest('button,a,select,input,textarea')) return;
   openSDppPanel(pid);
 }
-function sDppSubject(i){
-  const minimize=(window._sDppOpen===i);
-  window._sDppOpen=minimize?-1:i;  // open card pe dobara click = minimize
-  window._sDppOpenSub=minimize?'':(((window._sDppGroups||[])[i]||{}).subject||'');  // back pe yaad rahe
-  (window._sDppGroups||[]).forEach((g,j)=>{
-    const card=document.getElementById(`dps-${j}`), sec=document.getElementById(`dps-sec-${j}`);
-    const open=(!minimize&&j===i);
-    if(card){ card.classList.toggle('open',open); const t=card.querySelector('.dps-tick'); if(t) t.textContent=open?'▲':'▼'; }
-    if(sec && open && !sec.children.length){
-      sec.innerHTML=g.items.map(pk=>_sDppCardHTML(pk,pk.id===g.latestId)).join('');
-      _sDppPhotos(g);
+// Student practice. The list is in memory for this account, batch and archive only.
+// Render a bounded set of cards. Filtering and paging use the same snapshot.
+function _etPracticeTile(k,n,done,note,attrs,classes){
+  const shape=/phys/i.test(k)?['#245ba1','#e2efff','<ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-45 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(45 12 12)"/><circle cx="12" cy="12" r="1"/>']:
+    /chem/i.test(k)?['#7944a3','#f1e9ff','<path d="M9 3h6m-5 0v7l-6 9q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8"/><circle cx="12" cy="17.5" r=".6"/>']:
+    /math/i.test(k)?['#a44b20','#ffecdf','<path d="M3 12h3l3 7 4-15h8m-7 8 6 6m0-6-6 6"/>']:
+    /bio/i.test(k)?['#05705a','#d9f7ec','<path d="M5 17C-1 5 13 7 20 3q1 21-15 14Zm-2 4 12-11"/>']:
+    /comp/i.test(k)?['#116d86','#ddf5fa','<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4M7 9l3 2-3 2m6 0h3"/>']:
+    ['#9c6111','#fff1d3','<path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5Q16 3 12 6v14"/>'];
+  return `<button type="button" class="etp-tile ${classes}" ${attrs} style="--tone:${shape[0]};--wash:${shape[1]}">
+    <span class="etp-art"><svg viewBox="0 0 24 24" width="26" height="26" stroke="currentColor" stroke-width="1.75" fill="none" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shape[2]}</svg></span>
+    <span class="etp-name">${esc(k)}</span>
+    <svg class="etp-arrow" width="17" height="17" viewBox="0 0 20 20" stroke="currentColor" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m7 4 6 6-6 6"/></svg>
+    <span class="etp-detail">${note}</span>
+    <span class="etp-track"><i style="width:${Math.round(done*100/n)}%"></i></span>
+    <span class="etp-meta">${done} of ${n} submitted</span></button>`;
+}
+function _etPracticeHero(label,title,sub,metric,caption,percent,action='',cls=''){
+  return `<section class="etp-hero ${cls}"><div><div class="etp-kicker">${label}</div><h2>${esc(title)}</h2><div class="etp-sub">${sub}</div>${action}</div>
+    <div class="etp-wheel" style="--arc:${Math.min(100,Math.max(0,percent))}%"><div><b>${metric}</b><span>${caption}</span></div></div></section>`;
+}
+function _etPracticeKey(){
+  return [_sessionEpoch,_sBatchEpoch,_bq()+_gq()].join('|');
+}
+function _etPracticeList(root,items,isTest,state){
+  const noun=isTest?'tests':'DPPs';
+  const options=isTest?['All','Ready','Upcoming','Submitted','Closed']:['All','To do','Submitted'];
+  const status=x=>{
+    if(!isTest) return x.submitted?'Submitted':'To do';
+    if(x.reupload_allowed) return 'Ready';
+    if(x.submitted||(x.status&&x.status!=='not_attempted')) return 'Submitted';
+    const start=spSchedOf(x);
+    if(!start) return 'Ready';
+    if(start.getTime()>Date.now()) return 'Upcoming';
+    return Date.now()<start.getTime()+(x.duration_min||60)*60000?'Ready':'Closed';
+  };
+  root.innerHTML=`<div class="etp-find"><label>${ic('search')}<input type="search" aria-label="Search ${noun}" placeholder="Search papers" maxlength="120"></label>
+    <select aria-label="Filter ${noun} by status">${options.map(o=>`<option value="${o}">${o==='All'?'All '+noun:o}</option>`).join('')}</select></div>
+    <div class="etp-match" role="status"></div><div class="etp-items"></div><button type="button" class="btn btn-ghost etp-more">Show more</button>`;
+  const search=root.querySelector('input'), filter=root.querySelector('select'), body=root.querySelector('.etp-items'), more=root.querySelector('button.etp-more'), results=root.querySelector('.etp-match');
+  search.value=state.q||''; filter.value=state.status||'All';
+  let visible, count=0;
+  function render(append=false){
+    if(!root.isConnected) return;
+    if(!append){
+      const q=(state.q=search.value).trim().toLowerCase();
+      state.status=filter.value;
+      visible=items.filter(x=>(state.status==='All'||status(x)===state.status)&&(!q||[x.title,x.chapter,x.teacher,x.teacher_name].some(t=>t&&String(t).toLowerCase().includes(q))));
+      body.replaceChildren(); count=0;
     }
-    if(sec) sec.style.display=open?'block':'none';
+    const page=visible.slice(count,count+(append?20:state.limit||20));
+    const newIds=[];
+    const html=page.map(x=>{
+      if(!isTest) return _sDppCardHTML(x,x.id===items[0]?.id&&!x.submitted);
+      const fresh=_sexIsNew(x);
+      if(fresh) newIds.push(x.id);
+      return examCardHTML(x,fresh);
+    }).join('');
+    body.insertAdjacentHTML('beforeend',html);
+    count+=page.length;
+    state.limit=Math.max(count,20);
+    more.hidden=count>=visible.length;
+    results.textContent=visible.length?`Showing ${count} of ${visible.length}`:'No matches. Try a different title or status.';
+    if(isTest){
+      if(body.querySelector('[data-cd]')) spCdStart();
+      _txLoadLogos(body);
+      if(newIds.length){ _sexMarkSeen(newIds); newIds.forEach(id=>window._sexSeenSet.add(id)); }
+    }else _sDppPhotos({items:page});
+  }
+  function reset(){ state.limit=20; render(); }
+  search.oninput=reset; filter.onchange=reset;
+  more.onclick=()=>render(true);
+  render();
+}
+function sDppSubject(i){
+  const groups=window._sDppGroups||[];
+  if(!groups[i]) return;
+  const next=window._sDppOpen===i?-1:i;
+  window._sDppOpen=next;
+  window._sDppOpenSub=groups[next]?.subject||'';
+  groups.forEach((g,j)=>{
+    const card=document.getElementById('dps-'+j), sec=document.getElementById('dps-sec-'+j);
+    if(!card||!sec) return;
+    const open=next===j;
+    card.classList.toggle('open',open);
+    card.setAttribute('aria-expanded',String(open));
+    sec.style.display=open?'block':'none';
+    if(open){
+      _etPracticeDpp(g,sec);
+      requestAnimationFrame(()=>{ if(sec.isConnected&&sec.getBoundingClientRect().top>innerHeight*.5) sec.scrollIntoView({block:'start'}); });
+    }else sec.replaceChildren();
   });
+}
+function _etPracticeDpp(g,sec){
+  sec.innerHTML=`<h3 class="etp-h">${esc(g.subject)} <span>${g.items.length} DPPs</span></h3><div></div>`;
+  _etPracticeList(sec.lastElementChild,g.items,false,g.state||(g.state={}));
 }
 function _sDppPhotos(group){
   for(const pk of group?.items||[]) if(pk.has_teacher_photo){
@@ -29496,16 +30472,17 @@ async function loadSDpp(local=false){
     const packs=(d&&d.packs)||[];
     if(!packs.some(pk=>pk.id===window._sDppOpenPid)) window._sDppOpenPid=0;
     el._dppKey=key; el._archive=previous;
+    const state=new Map((reuse?window._sDppGroups||[]:[]).map(g=>[g.subject,g.state]));
     window._sDppGroups=[]; window._sDppPacks=packs;
-    let html=`<div class="card"><div class="card-header"><h3> DPP — Practice & Submit</h3><span class="chip-sub">${packs.length} DPP</span></div><div class="card-body">`;
+    let html='';
     if(packs.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No DPP available yet. Your teacher will add one soon.</p></div>`;
     else{
       // subject-wise groups (packs newest-first hain → har subject ka pehla = latest)
-      const gmap={}; const groups=[];
+      const gmap=Object.create(null); const groups=[];
       packs.forEach(pk=>{ const s=pk.subject||'Other';
         if(!gmap[s]){ gmap[s]={subject:s,items:[]}; groups.push(gmap[s]); }
         gmap[s].items.push(pk); });
-      groups.forEach(g=>{ g.latestId=g.items[0].id; g.newPending=!g.items[0].submitted;
+      groups.forEach(g=>{ g.state=state.get(g.subject);
         g.done=g.items.filter(x=>x.submitted).length; });
       window._sDppGroups=groups;
       // Koi subject auto-select NAHI — pehle sirf cards dikhte hain. Card click karne par
@@ -29518,38 +30495,49 @@ async function loadSDpp(local=false){
       window._sDppOpen=openIdx;
       // open panel ho to subject grid + baaki cards hide — sirf expanded DPP dikhti hai
       const openPid0=window._sDppOpenPid||0;
-      if(!openPid0) html+=`<div class="dps-grid">`+groups.map((g,i)=>`
-        <div class="dps-card ${i===openIdx?'open':''}" id="dps-${i}" onclick="sDppSubject(${i})">
-          ${g.newPending?`<span class="dps-badge">NEW DPP</span>`:''}
-          <div class="dps-name"> ${esc(g.subject)}</div>
-          <div class="dps-count">${g.items.length} DPP · ${g.done}/${g.items.length} submitted</div>
-          <div class="dps-tick">${i===openIdx?'▲':'▼'}</div>
-        </div>`).join('')+`</div>`;
-      // open panel wali DPP apne CARD ke andar expand hoti hai — back pe minimize
-      const openPid=window._sDppOpenPid||0;
+      if(!openPid0){
+        const n=packs.length, done=groups.reduce((sum,g)=>sum+g.done,0), pending=packs.find(pk=>!pk.submitted);
+        html+=_etPracticeHero('Daily practice',pending?(pending.title||'DPP'):'Practice complete',
+          pending?[esc(pending.subject),esc(pending.chapter),pending.questions_n?pending.questions_n+' questions':''].filter(Boolean).join(' · '):'Review your solutions by subject.',
+          done+'/'+n,'Submitted',done/n*100,pending?`<button type="button" onclick="openSDppPanel(${pending.id})">Open DPP →</button>`:'');
+        html+=`<h3 class="etp-h">Practice by subject <span>${n-done} to do</span></h3><div class="etp-grid dps-grid">`+groups.map((g,i)=>
+          _etPracticeTile(g.subject,g.items.length,g.done,g.done===g.items.length?'All done':(g.items.length-g.done)+' to do',
+          `id="dps-${i}" aria-expanded="${i===openIdx}" aria-controls="dps-sec-${i}" onclick="sDppSubject(${i})"`,'dps-card'+(i===openIdx?' open':''))).join('')+'</div>';
+      }
       html+=groups.map((g,i)=>`<div class="dps-sec" id="dps-sec-${i}" style="display:${i===openIdx?'block':'none'}">`
-        +(openPid
-          ? g.items.filter(pk=>pk.id===openPid).map(pk=>`<div class="dpp-card premium dpp-exp" id="dpp-exp-${pk.id}"><div class="spinner"></div></div>`).join('')
-          : (i===openIdx?g.items.map(pk=>_sDppCardHTML(pk,pk.id===g.latestId)).join(''):''))
-        +`</div>`).join('');
+        +(openPid0&&i===openIdx?`<div class="dpp-card premium dpp-exp" id="dpp-exp-${openPid0}"><div class="spinner"></div></div>`:'')
+        +'</div>').join('');
     }
-    html+=`</div></div>`;
     // legacy materials-based DPPs (old records) — read-only archive
-    el.innerHTML='<div id="s-dppoldnew-wrap"></div>'+html+'<div id="s-dpp-archive"></div>';
-    _sMountOldNew('s-dppoldnew-wrap', loadSDpp);
+    const preserve=reuse&&el.firstElementChild?.id==='s-dppoldnew-wrap';
+    if(preserve) el.children[1].innerHTML=html;
+    else{
+      el.innerHTML='<div id="s-dppoldnew-wrap"></div><div>'+html+'</div><div id="s-dpp-archive"></div>';
+      _sMountOldNew('s-dppoldnew-wrap',loadSDpp);
+    }
     const archive=el.querySelector('#s-dpp-archive');
-    previous.then(old=>{
+    if(!archive.children.length) previous.then(old=>{
       if(!valid() || !archive.isConnected) return;
       if(!old) archive.innerHTML='<button class="btn btn-ghost" onclick="loadSDpp()">Retry previous DPPs</button>';
-      else if(old.length) archive.innerHTML=`<div class="card"><div class="card-header"><h3> Previous DPPs (Archive)</h3></div><div class="card-body">`
-        +old.map(d2=>`<div class="today-row"><div><div class="tr-sub"> ${esc(d2.subject)}</div><div class="tr-topic">${esc(d2.chapter||'')} — ${esc(d2.title||'DPP')}</div></div><div class="tmeta"><button class="btn btn-ghost btn-sm" onclick="downloadMaterial('student',${d2.id},'DPP.pdf')">${ic('download')} Download</button></div></div>`).join('')
-        +`</div></div>`;
+      else if(old.length){
+        archive.innerHTML=`<div class="card"><div class="card-header"><h3>Previous DPPs</h3></div><div class="card-body"></div><button type="button" class="btn btn-ghost etp-more">Show more</button></div>`;
+        const rows=archive.querySelector('.card-body'), more=archive.querySelector('.etp-more');
+        let start=0;
+        const append=()=>{
+          rows.insertAdjacentHTML('beforeend',old.slice(start,start+20).map(d2=>`<div class="today-row"><div><div class="tr-sub"> ${esc(d2.subject)}</div><div class="tr-topic">${esc(d2.chapter||'')} — ${esc(d2.title||'DPP')}</div></div><div class="tmeta"><button class="btn btn-ghost btn-sm" onclick="downloadMaterial('student',${d2.id},'DPP.pdf')">${ic('download')} Download</button></div></div>`).join(''));
+          start+=20; more.hidden=start>=old.length;
+        };
+        more.onclick=append; append();
+      }
     });
-    if(!window._sDppOpenPid) _sDppPhotos(window._sDppGroups[window._sDppOpen]);
+    if(!window._sDppOpenPid&&window._sDppGroups[window._sDppOpen]) _etPracticeDpp(window._sDppGroups[window._sDppOpen],el.querySelector('#dps-sec-'+window._sDppOpen));
     // expanded card ke andar panel bharo
     if(window._sDppOpenPid){
       const t=document.getElementById('dpp-exp-'+window._sDppOpenPid);
-      if(t) _fillSDppPanel(window._sDppOpenPid,t);
+      if(t){
+        _fillSDppPanel(window._sDppOpenPid,t);
+        if(t.closest('.page.active')) t.scrollIntoView({behavior:'instant',block:'start'});
+      }
     }
   }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
@@ -30158,9 +31146,10 @@ async function _fillSDppPanel(pid,el){
       if(!document.contains(el)||window._sDppOpenPid!==pid) return;  // stale fill — naya render aa chuka
       el.insertAdjacentHTML('beforeend',_dppSubmitCardHTML(pid,!!pk.submitted,!!pk.can_resubmit));
       window._dppStaged=null; _dppWireStage(pid);
-      el.scrollIntoView({behavior:'smooth',block:'start'});
+      
       return;
     }
+    el.innerHTML=_dppBandHTML('sDppClosePanel()',pk.title||'DPP',esc(pk.subject||''),'DPP')+'<div class="etp-paper-placeholder" role="status" aria-label="Opening practice questions"></div>';
     const d=await api(`/api/student/dpp-packs/${pid}/questions`);
     if(!document.contains(el)||window._sDppOpenPid!==pid) return;  // stale fill
     const qs=d.questions||[];
@@ -30178,8 +31167,11 @@ async function _fillSDppPanel(pid,el){
       +_dppSubmitCardHTML(pid,!!d.submitted,!!d.can_resubmit);
     _dppMathAll(pid,qs);
     window._dppStaged=null; _dppWireStage(pid);
-    el.scrollIntoView({behavior:'smooth',block:'start'});
-  }catch(e){ el.innerHTML=errHtml(e); }
+    
+  }catch(e){
+    if(!document.contains(el)||window._sDppOpenPid!==pid) return;
+    el.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="sDppClosePanel()">Back to practice</button> <button class="btn btn-primary" onclick="openSDppPanel('+Number(pid)+')">Retry</button>';
+  }
 }
 // TEACHER panel: view pe click karte hi panel — model answers sahit, downloads upar
 async function openTDppPanel(pid){
@@ -30216,7 +31208,7 @@ async function openTDppPanel(pid){
 function sDppDoubtOpen(pid,qno,qtextFrom){
   const pk=(window._sDppPacks||[]).find(x=>x.id===pid)||{};
   const isCreated=pk.source==='created';
-  const qPrev=(isCreated&&qtextFrom)?document.getElementById('dq-'+qtextFrom):null;
+  const qPrev=(isCreated&&qtextFrom)?(document.getElementById('dq-'+pid+'-'+qtextFrom)||document.getElementById('dq-'+qtextFrom)):null;
   showModal(' Raise Doubt',
     `<div class="form-group"><label>DPP</label><div style="font-size:.86rem;font-weight:600">${esc(pk.title||'DPP')}</div><div style="font-size:.72rem;color:var(--text-muted)">${esc(pk.subject||'')}${pk.chapter?' · '+esc(pk.chapter):''}${pk.teacher?' ·  '+esc(pk.teacher):''}</div></div>
     ${qPrev?`<div class="form-group"><label>Question</label><div style="padding:10px 12px;background:var(--bg);border-radius:8px;font-size:.85rem;max-height:160px;overflow:auto">${qPrev.innerHTML}</div></div>`:''}
@@ -30410,13 +31402,15 @@ async function submitDppFile(pid){
     try{
       await api(`/api/student/dpp-packs/${pid}/submit-staged`,'POST',{answer_id:st.answer_id});
       if(session!==_sessionEpoch) return;
+      ['dpp','progress','dashboard'].forEach(k=>{if(window._pgLoadedAt) delete window._pgLoadedAt['student|'+k];});
+      _apiForget('/api/student/performance'); _apiForget('/api/student/batch-board'); _apiForget('/api/student/dpp-packs');
+      window._sHomeDataAt=0;
       if(!btn.isConnected || window._dppStaged!==st){
         if(window._pgLoadedAt) delete window._pgLoadedAt['student|dpp'];
         return;
       }
       window._dppStaged=null;
       if(btn.closest('#modal')) closeModal();
-      try{ window._sHomeDataAt=0; }catch(e){}   // DPP submit -> home badges/priority next buildHome par fresh
       toast('DPP submitted! Status: Checking.');
       loadSDpp(); return;
     }catch(e){
@@ -30429,15 +31423,16 @@ async function submitDppFile(pid){
   }
 }
 async function openDppRemarks(pid){
-  showModal(' Teacher Remarks','<div class="spinner"></div>','');
+  showModal('Teacher remarks','<div class="spinner" id="etp-remark"></div>','');
+  const slot=document.getElementById('etp-remark'), key=_etPracticeKey();
   try{
-    const d=await api('/api/student/dpp-packs'+_bq());
-    const pk=((d&&d.packs)||[]).find(x=>x.id===pid);
-    if(!pk) throw new Error('nf');
-    document.getElementById('modal-body').innerHTML=
-      `<div class="remarks-card"><div class="remarks-head">✔ Checked by <strong>${esc(pk.my_checked_by||'Teacher')}</strong></div>
-       <div class="remarks-body">${pk.my_remarks?esc(pk.my_remarks).replace(/\n/g,'<br>'):'<em>No remarks written.</em>'}</div></div>`;
-  }catch(e){ document.getElementById('modal-body').innerHTML=errHtml(e); }
+    const cached=document.getElementById('s-dpp-content')?._dppKey===key&&window._sDppPacks?.find(x=>x.id===pid);
+    const pk=cached||(await api('/api/student/dpp-packs'+_bq()+_gq())).packs?.find(x=>x.id===pid);
+    if(!slot?.isConnected||key!==_etPracticeKey()) return;
+    if(!pk) throw Error('This DPP is no longer available.');
+    slot.outerHTML=`<div class="remarks-card"><div class="remarks-head">Checked by <strong>${esc(pk.my_checked_by||'Teacher')}</strong></div>
+      <div class="remarks-body">${pk.my_remarks?esc(pk.my_remarks).replace(/\n/g,'<br>'):'<em>No remarks written.</em>'}</div></div>`;
+  }catch(e){ if(slot?.isConnected&&key===_etPracticeKey()) slot.outerHTML=errHtml(e); }
 }
 function openSubmitAnswer(parentId,title){
   showModal(' Answer Submit',
@@ -30472,13 +31467,14 @@ async function submitAnswerFile(parentId){
   }catch(e){ st.innerHTML=`<div class="alert alert-danger"> ${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Submit'; }
 }
 
-function _sexSeenLoad(){ try{ var v=JSON.parse(localStorage.getItem('mvs_sexam_seen')||'null'); return new Set((v&&Array.isArray(v.ids))?v.ids:[]); }catch(e){ return new Set(); } }
-function _sexSeenSave(set){ try{ localStorage.setItem('mvs_sexam_seen', JSON.stringify({ids:[...set].slice(-4000)})); }catch(e){} }
+function _sexSeenKey(){ return 'mvs_sexam_seen:'+(window._sProfileUserId||'session-'+_sessionEpoch); }
+function _sexSeenLoad(){ try{ var v=JSON.parse(localStorage.getItem(_sexSeenKey())||'null'); return new Set((v&&Array.isArray(v.ids))?v.ids:[]); }catch(e){ return new Set(); } }
+function _sexSeenSave(set){ try{ localStorage.setItem(_sexSeenKey(), JSON.stringify({ids:[...set].slice(-4000)})); }catch(e){} }
 function _sexMarkSeen(ids){ if(!ids||!ids.length) return; var s=_sexSeenLoad(); ids.forEach(function(x){ if(x!=null) s.add(x); }); _sexSeenSave(s); }
 function _sexIsNew(e){ var s=window._sexSeenSet||(window._sexSeenSet=_sexSeenLoad()); return !s.has(e.id); }
 function _sSubjectOf(e){ return (e.subject||'General').trim()||'General'; }
-function sSubOpen(s){ window._sTestSub=decodeURIComponent(s); loadSTests(); }
-function sSubBack(){ window._sTestSub=null; loadSTests(); }
+function sSubOpen(s){ window._sTestSub=decodeURIComponent(s); loadSTests(true); }
+function sSubBack(){ window._sTestSub=null; loadSTests(true); }
 function _plLeavePlayer(){
   const el=document.getElementById('s-tests-content');
   if(window._examPlayerOpen && window._plSessionOn && !window._plSubmitting) _plSaveNow();
@@ -30489,106 +31485,87 @@ function _plLeavePlayer(){
   window._curExam=window._examFile=window._plRetryBody=null;
   _plTestMode(false);
 }
-async function loadSTests(){
+async function loadSTests(local=false){
   if(window._examPlayerOpen && window._plSubmitting) return;
   if(window._examPlayerOpen && window._examFile && !confirm('Leave this test? You will need to attach your answer sheet again.')) return;
+  const el=document.getElementById('s-tests-content'), key=_etPracticeKey();
+  const reuse=local===true&&!window._examPlayerOpen&&el._etKey===key&&el._etRows&&Date.now()-el._etTime<60000;
   _plLeavePlayer();
-  const el=document.getElementById('s-tests-content');
   const valid=_sRenderGuard(el);
-  softSpin(el);
+  if(!reuse) softSpin(el);
   try{
-    const exams=await api('/api/student/exams'+_bq()+_gq());
+    const exams=reuse?el._etRows:await api('/api/student/exams'+_bq()+_gq());
     if(!valid() || window._examPlayerOpen) return;
+    if(!reuse){ el._etKey=key; el._etRows=exams; el._etTime=Date.now(); el._etChoices=new Map(); }
     window._sExams=exams;
-    if(localStorage.getItem('mvs_sexam_seen')===null){
-      var _bl=new Set(); (exams||[]).forEach(function(e){ if(e&&e.id!=null) _bl.add(e.id); }); _sexSeenSave(_bl);
-    }
-    window._sexSeenSet=_sexSeenLoad();
-    _tSubCss();
-    setTimeout(function(){ _sMountOldNew('s-testoldnew-wrap', loadSTests); }, 0);
-    const graded=exams.filter(e=>e.status==='graded');
-    const grading=exams.filter(e=>['grading','marking','pending'].includes(e.status));
-    const isAvailable=e=>{
-      if(e.reupload_allowed) return true;
-      if(e.submitted || (e.status && e.status!=='not_attempted')) return false;
-      const start=spSchedOf(e);
-      return !start || Date.now()<start.getTime()+(e.duration_min||60)*60000;
+    try{
+      if(localStorage.getItem(_sexSeenKey())===null) _sexSeenSave(new Set(exams.map(e=>e.id)));
+      window._sexSeenSet=_sexSeenLoad();
+    }catch(e){ window._sexSeenSet=new Set(exams.map(e=>e.id)); }
+    const mount=()=>{
+      if(!el.firstElementChild||el.firstElementChild.id!=='s-testoldnew-wrap'||!reuse){
+        el.innerHTML='<div id="s-testoldnew-wrap"></div><div class="etp-exams"></div>';
+        _sMountOldNew('s-testoldnew-wrap',loadSTests);
+      }
+      return el.lastElementChild;
     };
-    const upcoming=exams.filter(isAvailable);
-    const avg=graded.length?Math.round(graded.reduce((sm,e)=>sm+(e.awarded??e.score??0)/(e.total_marks||1)*100,0)/graded.length):null;
-    const last=graded.length?graded[0]:null;
-    const nxt=upcoming[0]||null;
-    const totNew=exams.filter(_sexIsNew).length;
-    const hero=`<div id="s-testoldnew-wrap"></div><div class="tx-hero"><div class="tx-hero-in">
-      <div style="display:flex;justify-content:space-between;gap:14px;flex-wrap:wrap;align-items:center">
-        <div style="min-width:200px;flex:1">
-          <div class="tx-eyebrow">TEST CENTER</div>
-          ${nxt?`<h2>Next up: <span style="color:#ffc46b">${esc(nxt.title)}</span></h2><div class="sub">${esc(nxt.subject||'')}${spCleanCh(nxt.chapter)?' · '+esc(spCleanCh(nxt.chapter)):''} · ${nxt.total_marks} marks</div>${spSchedOf(nxt)&&spSchedOf(nxt).getTime()>Date.now()?`<div class="tx-cdbar"><span class="tx-pill s inf">${ic('calendar')} ${spSchedFmt(spSchedOf(nxt))}</span><span class="tx-cdchip">Starts in <b data-exam-open="${nxt.id}" data-cd="${spSchedOf(nxt).getTime()}">\u2026</b></span></div>`:''}`
-              :`<h2>All caught up</h2><div class="sub">No pending tests right now — new tests will appear here.</div>`}
-        </div>
-        ${avg!==null?`<div style="text-align:right"><div class="big">${avg}%</div><div class="lbl">AVG SCORE</div></div>`:''}
-      </div>
-      ${avg!==null?`<div class="tx-hbar"><i style="width:${avg}%"></i></div><div style="display:flex;justify-content:space-between;font-size:.62rem;opacity:.7;margin-top:5px"><span>${last?`Last: ${(last.awarded??last.score??0)}/${last.total_marks} · ${esc(last.title)}`:''}</span><span>${graded.length} completed</span></div>`:''}
-    </div></div>`;
-    const statsHtml=`<div class="tx-stats">`
-      +`<div class="tx-stat"><b style="color:#c2410c">${upcoming.length}</b><span>Available</span></div>`
-      +`<div class="tx-stat"><b style="color:#047857">${graded.length}</b><span>Completed</span></div>`
-      +`<div class="tx-stat"><b>${avg!==null?avg+'%':'—'}</b><span>Avg score</span></div>`
-      +`<div class="tx-stat"><b style="color:#b45309">${grading.length}</b><span>Pending evaluation</span></div></div>`;
-    if(!exams.length){
-      el.innerHTML=hero+statsHtml+`<div class="tx-empty"><div class="ic">${ic('clipboard')}</div><b>No tests yet</b><p>When your teacher creates a test, it will show up here.</p></div>`;
+    const body=mount(), groups=new Map();
+    const now=Date.now();
+    let ready=0,soon=0,grading=0,graded=0,score=0,next=null,future=null,soonest=Infinity;
+    for(const e of exams){
+      const k=_sSubjectOf(e);
+      if(!groups.has(k)) groups.set(k,{items:[],ready:0,soon:0,done:0,fresh:0});
+      const g=groups.get(k); g.items.push(e);
+      if(_sexIsNew(e)) g.fresh++;
+      if(e.status==='graded'&&e.total_marks){ score+=(e.awarded??e.score??0)/e.total_marks*100; graded++; }
+      if(['grading','marking','pending'].includes(e.status)) grading++;
+      if(e.submitted||(e.status&&e.status!=='not_attempted')){
+        g.done++; if(!e.reupload_allowed) continue;
+      }
+      const start=spSchedOf(e)?.getTime();
+      if(!e.reupload_allowed&&start>now){
+        if(start<soonest){ future=e; soonest=start; }
+        soon++; g.soon++;
+      }else if(e.reupload_allowed||!start||now<start+(e.duration_min||60)*60000){
+        ready++; g.ready++; if(!next) next=e;
+      }
+    }
+    const open=window._sTestSub, current=groups.get(open);
+    if(current){
+      body.innerHTML=`<div class="etp-back"><button class="btn btn-ghost" onclick="sSubBack()">← Subjects</button><h3 class="etp-h">${esc(open)} <span>${current.items.length} tests</span></h3></div><div></div>`;
+      if(!el._etChoices.has(open)) el._etChoices.set(open,{});
+      _etPracticeList(body.lastElementChild,current.items,true,el._etChoices.get(open));
       return;
     }
-    // ----- subject grid (default) -----
-    if(!window._sTestSub){
-      const groups={};
-      exams.forEach(e=>{ const k=_sSubjectOf(e); (groups[k]=groups[k]||[]).push(e); });
-      const keys=Object.keys(groups).sort((a,b)=>a.localeCompare(b));
-      const cards=keys.map(k=>{
-        const list=groups[k];
-        const nNew=list.filter(_sexIsNew).length;
-        const nAvail=list.filter(isAvailable).length;
-        const nDone=list.filter(e=>e.status==='graded').length;
-        return `<div class="tsub-card" onclick="sSubOpen('${encodeURIComponent(k).replace(/'/g,'%27')}')">
-          ${nNew>0?`<span class="tsub-new">${nNew>99?'99+':nNew}</span>`:''}
-          <div class="tsub-top"><span class="tsub-ic" data-tid="${(list[0]&&list[0].teacher_id)||''}">${esc(txInit(k))}</span><div style="min-width:0"><div class="tsub-name">${esc(k)}</div><div class="tsub-sub">${list.length} test${list.length>1?'s':''}</div></div></div>
-          <div class="tsub-foot">${nNew>0?`<span class="tsub-chip pend">${nNew} new</span>`:''}${nAvail>0?`<span class="tsub-chip pend">${nAvail} to attempt</span>`:''}${nDone>0?`<span class="tsub-chip done">${nDone} done</span>`:''}</div>
-        </div>`;
-      }).join('');
-      el.innerHTML=hero+statsHtml+`<div style="font-size:.78rem;color:var(--text-muted);margin:14px 2px 2px;font-weight:700;text-transform:uppercase;letter-spacing:.04em">${ic('book')} Subjects${totNew>0?` · <span style="color:#dc2626">${totNew} new test${totNew>1?'s':''}</span>`:''}</div><div class="tsub-grid">${cards}</div>`;
-      spCdStart(); _txLoadLogos(el); _tsubLoadPhotos(el,'student');
-      return;
-    }
-    // ----- a single subject's tests -----
-    const sub=window._sTestSub;
-    const list=exams.filter(e=>_sSubjectOf(e)===sub);
-    const newIds=list.filter(_sexIsNew).map(e=>e.id);
-    const body=list.length? list.map(e=>examCardHTML(e, newIds.indexOf(e.id)>=0)).join('')
-      : `<div class="tx-empty"><div class="ic">${ic('clipboard')}</div><b>No tests in ${esc(sub)}</b></div>`;
-    el.innerHTML=hero+statsHtml
-      +`<div style="display:flex;align-items:center;gap:12px;margin:14px 2px 8px"><button class="btn btn-ghost btn-sm" onclick="sSubBack()">← Back to subjects</button><h2 style="margin:0;font-size:1.25rem">${esc(sub)}</h2><span class="tsub-chip">${list.length} test${list.length>1?'s':''}</span></div>`
-      +body;
-    spCdStart(); _txLoadLogos(el);
-    if(newIds.length){ _sexMarkSeen(newIds); window._sexSeenSet=_sexSeenLoad(); }
+    window._sTestSub=null;
+    const target=next||future, avg=graded?Math.round(score/graded):null;
+    const title=target?.title||(exams.length?'All caught up':'No tests yet');
+    const subtitle=target?[esc(_sSubjectOf(target)),target.duration_min?target.duration_min+' min':'',target.total_marks?target.total_marks+' marks':'',!next?spSchedFmt(new Date(soonest)):''].filter(Boolean).join(' · '):'New tests will appear here.';
+    const action=next?`<button type="button" onclick="openExamPlayer(${next.id})">${next.reupload_allowed?'Retry':'Open test'} →</button>`:future?`<span class="tx-cdchip">Starts in <b data-exam-open="${future.id}" data-cd="${soonest}">…</b></span>`:'';
+    const hero=_etPracticeHero(next?'Next test':future?'Coming up':'Test center',title,subtitle,avg===null?'—':avg+'%','Avg score',avg||0,action,'tx-hero');
+    const stats=`<div class="etp-stats">${[[ready,'Ready'],[soon,'Upcoming'],[grading,'In review'],[graded,'Graded']].map(([n,label])=>`<div><b>${n}</b><span>${label}</span></div>`).join('')}</div>`;
+    const cards=Array.from(groups.keys()).sort((a,b)=>a.localeCompare(b)).map(k=>{
+      const g=groups.get(k);
+      const note=[g.ready?g.ready+' ready':'',g.soon?g.soon+' upcoming':'',g.fresh?g.fresh+' new':''].filter(Boolean).join(' · ')||'Review tests';
+      return _etPracticeTile(k,g.items.length,g.done,note,`onclick="sSubOpen('${encodeURIComponent(k).replace(/'/g,'%27')}')"`,'tsub-card');
+    }).join('');
+    body.innerHTML=hero+(exams.length?stats+`<h3 class="etp-h">Tests by subject</h3><div class="etp-grid tsub-grid">${cards}</div>`:'');
+    if(body.querySelector('[data-cd]')) spCdStart();
   }catch(e){ if(valid()&&!window._examPlayerOpen) el.innerHTML=errHtml(e); }
 }
-/* swap subject-initial tiles for the teacher's real photo (falls back to initials) */
 async function _txLoadLogos(root){
-  window._tphotoCache=window._tphotoCache||{};
-  const spots=[...root.querySelectorAll('.tx-tlogo[data-tid],.pl-tlogo[data-tid]')];
-  for(const sp of spots){
-    const tid=sp.dataset.tid, c=window._tphotoCache;
-    if(!tid||c[tid]===false) continue;
-    try{
-      if(!(tid in c)){
-        const r=await fetch(API+'/api/student/teacher/'+tid+'/photo',{headers:{'Authorization':'Bearer '+TOKEN}});
-        if(!r.ok) throw new Error('x');
-        const b=await r.blob(); if(!b.size) throw new Error('x');
-        c[tid]=URL.createObjectURL(b);
-      }
-      if(c[tid]) sp.outerHTML='<img loading="lazy" class="'+(sp.classList.contains('pl-tlogo')?'pl-tlogo-img':'tx-tlogo-img')+'" src="'+c[tid]+'" alt="teacher">';
-    }catch(e){ c[tid]=false; }
-  }
+  const session=_sessionEpoch;
+  await Promise.all([...root.querySelectorAll('.tx-tlogo[data-tid],.pl-tlogo[data-tid]')].map(async sp=>{
+    const tid=sp.dataset.tid;
+    if(!tid||sp.dataset.requested) return;
+    sp.dataset.requested='1';
+    const url=await _learningPhoto('/api/student/teacher/'+tid+'/photo');
+    if(!url||!sp.isConnected||session!==_sessionEpoch) return;
+    const im=document.createElement('img'); im.alt=''; im.loading='lazy'; im.src=url;
+    im.className=sp.classList.contains('pl-tlogo')?'pl-tlogo-img':'tx-tlogo-img';
+    im.onerror=()=>im.remove();
+    sp.replaceWith(im);
+  }));
 }
 /* teacher tests card: apni photo tile pe (fallback = subject initials) */
 async function _ttCardLogo(el){
@@ -30702,9 +31679,9 @@ function examCardHTML(e, isNew){
   if(e.status==='graded'){
     const pct=Math.round((_got||0)/(e.total_marks||1)*100);
     const off=(169.6*(1-pct/100)).toFixed(1);
-    stPill=`<span class="tx-pill g">CHECKING DONE ✓</span>`;
+    stPill=`<span class="tx-pill g">GRADED</span>`;
     right=`<div class="tx-ring"><svg width="60" height="60" viewBox="0 0 60 60"><circle cx="30" cy="30" r="27" fill="none" stroke="var(--border)" stroke-width="5"/><circle cx="30" cy="30" r="27" fill="none" stroke="${pct>=60?'#059669':'#d97706'}" stroke-width="5" stroke-linecap="round" stroke-dasharray="169.6" stroke-dashoffset="${off}"/></svg><div class="t">${pct}%</div></div>`;
-  } else if(e.status==='grading'){
+  } else if((e.status==='grading'||e.status==='pending')){
     stPill=`<span class="tx-pill a">CHECKING SOON</span>`;
   } else if(e.status==='marking'){
     stPill=`<span class="tx-pill a">MARKING BY TEACHER</span>`;
@@ -30726,14 +31703,14 @@ function examCardHTML(e, isNew){
     ? `<button class="btn btn-primary btn-sm tx-reup" onclick="openExamPlayer(${e.id})">${ic('refresh')} ${isM?'Retake Test':'Upload Again'}</button>`
     : e.status==='graded'
     ? `<button class="btn btn-primary btn-sm" onclick="openExamResult(${e.id})">View Result${_got!=null?' \u00b7 '+_got+'/'+e.total_marks:''}</button>`
-    : (e.status==='grading'||e.status==='marking')
+    : ((e.status==='grading'||e.status==='pending')||e.status==='marking')
     ? `<button class="btn btn-ghost btn-sm" disabled>${e.status==='marking'?'Marking by teacher':'Checking soon'}</button>`
     : (_exp?`<button class="btn btn-primary btn-sm" onclick="openExamPlayer(${e.id})">${ic('book')} View Paper</button>`
     : (_future?`<span class="tx-cdchip">Starts in <b data-exam-open="${e.id}" data-cd="${_sch.getTime()}">\u2026</b></span>`:`<button class="btn btn-primary btn-sm" onclick="openExamPlayer(${e.id})">Start Test</button>`));
   if(e.is_pdf && _canSol && _hasSol){
     action=`<button class="btn btn-ghost btn-sm" onclick="_m75View(${e.id},'student','a')">${ic('eye')} View Solution</button>`+action;
   }
-  return `<div class="tx-card ${isNew?'tx-newblink ':''}${e.status!=='graded'&&e.status!=='grading'&&e.status!=='marking'?'tx-live':''}"><div class="top" style="background:${isNew?'linear-gradient(90deg,#dc2626,#f87171)':topCol}"></div><div class="tx-pad">
+  return `<div class="tx-card ${isNew?'tx-newblink ':''}${e.status!=='graded'&&e.status!=='grading'&&e.status!=='pending'&&e.status!=='marking'?'tx-live':''}"><div class="top" style="background:${isNew?'linear-gradient(90deg,#dc2626,#f87171)':topCol}"></div><div class="tx-pad">
     <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
       <span class="tx-tile ${isM?'o':'v'} tx-tlogo" data-tid="${e.teacher_id||''}">${esc(txInit(e.subject||'GEN'))}</span>
       <div style="flex:1;min-width:190px">
@@ -31013,7 +31990,10 @@ async function openExamPlayer(id){
   if(window._examPlayerOpen) _plLeavePlayer();
   window._examPlayerOpen=true;
   navPushView('player');
-  const el=document.getElementById('s-tests-content'); softSpin(el);
+  const el=document.getElementById('s-tests-content');
+  const item=(window._sExams||[]).find(e=>e.id===id);
+  el.innerHTML='<div class="pl-head"><button type="button" class="btn btn-ghost btn-sm" onclick="loadSTests()">Back to tests</button><div class="pl-title">'+esc(item?.title||'Test')+'</div></div><div class="etp-paper-placeholder" role="status" aria-label="Opening test"></div>';
+  if(el.closest('.page.active')) el.scrollIntoView({behavior:'instant',block:'start'});
   const valid=_sRenderGuard(el);
   window._plSessionOn=false; clearTimeout(window._plSaveT); clearInterval(_plTimerI);
   try{
@@ -31057,6 +32037,7 @@ async function openExamPlayer(id){
     }
     if(ex._dirty) _plSaveNow();
     if(ex.medium==='Bilingual'){
+      _plMed='en'; _plTestMode(true);
       _plMediumScreen(id);
       if(ex.duration_min){
         const timer=document.createElement('div'); timer.id='pl-timer'; timer.className='pl-timer';
@@ -31131,7 +32112,11 @@ async function _plEnsureHi(ex,frame){
       }
     });
   }
-  if(jobs.length) toast('Missing Hindi text will appear as it becomes available.');
+  if(!jobs.length) return;
+  const notice=document.createElement('div');
+  notice.className='pl-translation';
+  notice.textContent='Unavailable Hindi text is shown in English until translated.';
+  frame.querySelector('.pls-main')?.prepend(notice);
   for(let i=0;i<jobs.length&&current();i+=4) await Promise.allSettled(jobs.slice(i,i+4).map(f=>f()));
 }
 function _plQText(q){
@@ -31163,7 +32148,7 @@ async function _plRender(id){
   const biling=ex.medium==='Bilingual';
   const qs=ex.questions.map(q=>{
     const qBody=_qBodyHTML(_plQText(q), q.image_b64, q.alt_image_b64);
-    const qtext=`<div class="pl-qtop"><div class="pl-qtext-wrap">${qBody}</div><span class="pl-marks">${q.max_marks} marks</span></div>`;
+    const qtext=`<div class="pl-qtop"><div class="pl-qtext-wrap">${qBody}</div><span class="pl-marks">${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div>`;
     if(isM){
       const opts=(q.options||[]).map((o,idx)=>`<label class="pl-opt"><input type="radio" name="pl-${q.q_no}" value="${esc(o)}" ${_plAns[q.q_no]===o?'checked':''} onchange="_plPal(this,${q.q_no})"><span>${_fmtRich(_plOptText(q,idx))}</span></label>`).join('');
       return `<div class="pl-q" id="plq-${q.q_no}" data-qn="${q.q_no}"><div class="pl-qnum">${q.q_no}</div><div class="pl-qbody">${qtext}<div class="pl-opts">${opts}</div></div></div>`;
@@ -31193,7 +32178,7 @@ async function _plRender(id){
       window.addEventListener('orientationchange',function(){ if(!document.querySelector('.pls-exam'))return; setTimeout(function(){ _plFrameFit(); _plObserve(); },160); });
     }
   }
-  if(ex.has_qpdf) setTimeout(function(){ _m75EmbedQ(id); },40);
+  if(ex.has_qpdf) setTimeout(function(){ if(frame.isConnected && ex._valid()) _m75EmbedQ(id); },40);
 }
 async function _m75EmbedQ(id){
   var host=document.getElementById('pl-qpdf-frame'); if(!host) return;
@@ -31330,10 +32315,12 @@ function _plTimerStart(ex){
     const t=document.getElementById('pl-timer'); if(!t || (ex._valid && !ex._valid())){ clearInterval(_plTimerI); _plTimerI=null; return; }
     let left=_plDurLeft(ex); if(left==null)return;
     const over=left<=0; if(over)left=0;
-    const warn=(!over && left<=5*60000);   // 5 min se kam -> red blink
+    const warn=(!over && left<=5*60000);   // 5 min warning
     const s=Math.floor(left/1000);
     const h=String(Math.floor(s/3600)).padStart(2,'0'), m=String(Math.floor((s%3600)/60)).padStart(2,'0'), ss=String(s%60).padStart(2,'0');
-    t.innerHTML=`${ic('clock')} <b>${h}:${m}:${ss}</b>`;
+    if(!t.querySelector('b')) t.innerHTML=ic('clock')+' <b></b>';
+    const digits=t.querySelector('b'), time=h+':'+m+':'+ss;
+    if(digits.textContent!==time) digits.textContent=time;
     t.classList.toggle('over',over);
     t.classList.toggle('warn',warn);
     t.title=over?'Time over — submitting…':(warn?'Less than 5 minutes left!':'Time remaining');
@@ -31399,7 +32386,8 @@ async function _plAutoSubmit(id){
   if(ex.test_type==='mcq'){
     window._plSubmitting=true;
     _plRev={}; const ans={}; const attempted=[], skipped=[];
-    ex.questions.forEach(q=>{ const s=document.querySelector('input[name="pl-'+q.q_no+'"]:checked'); const v=(s?s.value:_plAns[q.q_no]);
+    _plReadChoices();
+    ex.questions.forEach(q=>{ const v=_plAns[q.q_no];
       if(v!=null&&v!==''){ _plAns[q.q_no]=v; ans[q.q_no]=v; _plRev[q.q_no]=true; attempted.push(q.q_no); } else { skipped.push(q.q_no); } });
     try{ toast('Time is up — submitting your test automatically.'); }catch(e){}
     return _plSubmitSend(id,{mcq_answers:ans,attempted,skipped,finalize_saved:true});
@@ -31409,24 +32397,32 @@ async function _plAutoSubmit(id){
   try{ toast('Time is up. Please upload and submit your answer sheet now.',true); }catch(e){}
 }
 /* ---- review & submit (attempted / not-answered marking) ---- */
+// A single scan keeps review linear. Preserve saved values if the form is no longer mounted.
+function _plReadChoices(){
+  for(const input of document.querySelectorAll('#s-tests-content .pl-opt input:checked')){
+    _plAns[input.name.slice(3)]=input.value;
+  }
+}
 function _plReview(id){
   const ex=window._curExam;
+  if(!ex || ex.id!==id || !ex._valid() || window._plSubmitting) return;
   if(ex.test_type!=='mcq' && !window._examFile){
     toast('Select your answer sheet before review.',true);
     document.getElementById('pl-file')?.scrollIntoView({block:'center'}); return;
   }
+  if(window._plIO) window._plIO.disconnect();
   if(ex.has_qpdf) return _plReviewPdf(id);
   const isM=ex.test_type==='mcq';
-  _plRev={};
+  if(isM) _plReadChoices();
   ex.questions.forEach(q=>{
-    if(isM){ const s=document.querySelector('input[name="pl-'+q.q_no+'"]:checked'); _plRev[q.q_no]=!!s; if(s)_plAns[q.q_no]=s.value; }
-    else _plRev[q.q_no]=true;
+    if(isM) _plRev[q.q_no]=_plAns[q.q_no]!=null && _plAns[q.q_no]!=='';
+    else if(_plRev[q.q_no]===undefined) _plRev[q.q_no]=true;
   });
   const el=document.getElementById('s-tests-content');
   const rows=ex.questions.map(q=>{
     const att=_plRev[q.q_no];
-    if(isM) return `<div class="pl-rv-row"><div class="pl-rv-q"><b>Q${q.q_no}</b><span>${q.max_marks} marks</span></div><strong>${att?'Answered':'Skipped'}</strong></div>`;
-    return `<div class="pl-rv-row" id="plrv-${q.q_no}"><div class="pl-rv-q"><b>Q${q.q_no}</b><span>${q.max_marks} marks</span></div><div class="pl-rv-tg"><button class="${att?'on':''}" onclick="_plRvSet(${q.q_no},true)">Attempted</button><button class="${!att?'off-on':''}" onclick="_plRvSet(${q.q_no},false)">Not answered</button></div></div>`;
+    if(isM) return `<div class="pl-rv-row"><div class="pl-rv-q"><b>Q${q.q_no}</b><span>${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div><strong>${att?'Answered':'Skipped'}</strong></div>`;
+    return `<div class="pl-rv-row" id="plrv-${q.q_no}"><div class="pl-rv-q"><b>Q${q.q_no}</b><span>${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div><div class="pl-rv-tg"><button class="${att?'on':''}" onclick="_plRvSet(${q.q_no},true)">Attempted</button><button class="${!att?'off-on':''}" onclick="_plRvSet(${q.q_no},false)">Not answered</button></div></div>`;
   }).join('');
   el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" onclick="_plRender(${id})">${ic('back')} Back to questions</button><div class="pl-title">Review & Submit</div></div>
   <div class="card"><div class="card-body">
@@ -31436,6 +32432,7 @@ function _plReview(id){
     <div class="pl-rv-sum" id="pl-rv-sum"></div>
     <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="_plSubmit(${id})">Confirm & Submit Test</button>
   </div></div>`;
+  if(el.closest('.page.active')) window.scrollTo({left:0,top:0,behavior:'instant'});
   if(ex.duration_min){
     const timer=document.createElement('div'); timer.id='pl-timer'; timer.className='pl-timer';
     el.querySelector('.pl-head').appendChild(timer);
@@ -31464,11 +32461,12 @@ function _plReviewPdf(id){
     <div class="pl-rv-s">${N?('This paper has <b>'+N+'</b> questions. '):''}Enter how many you actually attempted so your teacher gets an accurate report.</div>
     <div style="display:flex;align-items:center;gap:12px;margin:16px 0;flex-wrap:wrap">
       <label style="font-weight:800">Attempted</label>
-      <input id="pl-pdf-att" type="number" min="0" ${N?('max="'+N+'"'):''} class="form-control" style="width:130px" placeholder="e.g. 40" value="${N||''}">
+      <input id="pl-pdf-att" type="number" min="0" ${N?('max="'+N+'"'):''} class="form-control" style="width:130px" placeholder="e.g. 40" oninput="window._curExam._attemptCount=this.value" value="${esc(ex._attemptCount??(N||''))}">
       ${N?('<span style="color:var(--text-muted);font-weight:600">out of '+N+'</span>'):''}
     </div>
     <button class="btn btn-primary" style="width:100%;margin-top:8px" onclick="_plSubmit(${id})">Confirm & Submit Test</button>
   </div></div>`;
+  if(el.closest('.page.active')) window.scrollTo({left:0,top:0,behavior:'instant'});
   if(ex.duration_min){
     const timer=document.createElement('div'); timer.id='pl-timer'; timer.className='pl-timer';
     el.querySelector('.pl-head').appendChild(timer); _plTimerStart(ex);
@@ -31479,7 +32477,7 @@ async function _plSubmit(id){
   let attempted=[], skipped=[];
   if(ex.has_qpdf){
     const N=ex.q_count||0;
-    let k=parseInt((document.getElementById('pl-pdf-att')||{}).value,10); if(isNaN(k)||k<0) k=0;
+    let k=parseInt(document.getElementById('pl-pdf-att')?.value??ex._attemptCount??0,10); if(isNaN(k)||k<0) k=0;
     if(N && k>N) k=N;
     const tot=N||k;
     for(let i=1;i<=tot;i++){ (i<=k?attempted:skipped).push(i); }
@@ -31488,7 +32486,8 @@ async function _plSubmit(id){
   }
   if(ex.test_type==='mcq'){
     const ans={};
-    for(const q of ex.questions){ const sel=document.querySelector('input[name="pl-'+q.q_no+'"]:checked'); const v=(sel?sel.value:_plAns[q.q_no]); if(v!=null&&v!=='')ans[q.q_no]=v; }
+    _plReadChoices();
+    for(const q of ex.questions){ const v=_plAns[q.q_no]; if(v!=null&&v!=='')ans[q.q_no]=v; }
     body={mcq_answers:ans,finalize_saved:true};
   } else {
     if(!window._examFile){ toast('Please upload your handwritten answer sheet',true); return; }
@@ -31863,6 +32862,11 @@ function _sDoubtAnsweredIds(list){ var out=[]; (list||[]).forEach(function(d){ i
 function _sDoubtNewCount(list){ var seen=_sDoubtSeenLoad(); var n=0; _sDoubtAnsweredIds(list).forEach(function(id){ if(!seen.has(id)) n++; }); return n; }
 function _sDoubtMarkAllSeen(list){ var s=_sDoubtSeenLoad(); _sDoubtAnsweredIds(list).forEach(function(id){ s.add(id); }); _sDoubtSeenSave(s); }
 function _studentSupportReset(){
+  if(window._hwCtx?.role==='student'){
+    clearInterval(window._hwTimer);
+    window._hwTimer=window._hwCtx=null;
+    window._hwPend=[];
+  }
   clearInterval(window._sdoCdMini);
   clearInterval(window._dbtCdTimer);
   window._svcData=null; window._scReplyCtx=null;
@@ -31876,6 +32880,8 @@ function _studentSupportReset(){
     node._supportRead=null;
     node._mediaObserver?.disconnect();
     node._mediaObserver=null;
+    node._noticeObserver?.disconnect();
+    node._noticeObserver=node._noticeToken=null;
     node.querySelectorAll('.doubt-thumb').forEach(im=>{ if(im._blobUrl) URL.revokeObjectURL(im._blobUrl); });
     node.replaceChildren(); delete node.dataset.kept;
   }
@@ -31890,6 +32896,90 @@ function _studentSupportReset(){
 }
 // Keep the editor mounted. A late reply can update history but never reset
 // a textarea, voice note, selected file, or the subject under the student's hands.
+// Local filtering keeps drafts and file inputs mounted. No network request on typing.
+// Retain focus, scroll and typed searches when a background read returns the same data.
+// Store the snapshot on the rendered node so replacing it or signing out invalidates it.
+function _etCareSame(node,value){
+  if(!node || value===undefined) return false;
+  return node._etCareValue===value || (node._etCareValue!==undefined && JSON.stringify(node._etCareValue)===JSON.stringify(value));
+}
+function _etCareRestore(root){
+  const old=root.querySelector('.et-care-search input');
+  const active=old && old===document.activeElement;
+  const start=old?.selectionStart,end=old?.selectionEnd;
+  return ()=>{
+    const input=root.querySelector('.et-care-search input');
+    if(!old || !input) return;
+    if(old.value){input.value=old.value;input.oninput();}
+    if(active){
+      input.focus({preventScroll:true});
+      input.setSelectionRange(start,end);
+    }
+  };
+}
+function _etFindCare(list,selector,what){
+  const rows=Array.from(list.querySelectorAll(selector));
+  const bar=list.previousElementSibling;
+  const previous=bar?.classList.contains('et-care-search')?bar:null;
+  const query=previous?.querySelector('input')?.value||'';
+  if(rows.length<3) previous?.remove();
+  if(rows.length<3) return;
+  const controls=previous||document.createElement('div');
+  controls.className='et-care-search';
+  if(!previous) controls.innerHTML='<input type="search" autocomplete="off"><output aria-live="polite"></output>';
+  const field=controls.querySelector('input'), count=controls.querySelector('output');
+  field.placeholder='Search '+what;
+  field.setAttribute('aria-label',field.placeholder);
+  field.value=query;
+  const texts=rows.map(r=>r.textContent.toLowerCase());
+  field.oninput=()=>{
+    const term=field.value.trim().toLowerCase();
+    let shown=0;
+    rows.forEach((row,i)=>{row.hidden=!texts[i].includes(term); if(!row.hidden)shown++;});
+    count.textContent=shown?shown+' / '+rows.length:'No matches';
+    list.scrollTop=0;
+  };
+  if(!previous) list.before(controls);
+  if(query)field.oninput(); else count.textContent=String(rows.length);
+}
+function _etCareButtons(root,selector){
+  root.querySelectorAll(selector).forEach(row=>{
+    row.tabIndex=0;row.setAttribute('role','button');
+    row.onkeydown=e=>{
+      if(e.target===row && (e.key==='Enter'||e.key===' ')){e.preventDefault();row.click();}
+    };
+  });
+}
+// Request only the notification thumbnails that approach the viewport. One fetch per URL.
+function _etNoticePhotos(root){
+  const urls=new Map(), epoch=_sessionEpoch;
+  const token=root._noticeToken={};
+  const valid=()=>root._noticeToken===token && epoch===_sessionEpoch;
+  async function paint(node){
+    const src=node.dataset.nimg;
+    if(!src || !valid() || !node.isConnected) return;
+    try{
+      if(!urls.has(src)){
+        const uri=new URL(API+src,location.href);
+        if(uri.origin!==new URL(API||'/',location.href).origin) return;
+        urls.set(src,fetch(uri,{headers:{Authorization:'Bearer '+TOKEN}}).then(r=>r.ok?r.blob():null));
+      }
+      const blob=await urls.get(src);
+      if(!blob || !valid() || !root.contains(node)) return;
+      const img=document.createElement('img');
+      img.alt=''; img.decoding='async';
+      const url=URL.createObjectURL(blob);
+      img.onload=img.onerror=()=>URL.revokeObjectURL(url);
+      img.src=url; node.prepend(img);
+    }catch(_){}
+  }
+  const all=root.querySelectorAll('[data-nimg]');
+  if(typeof IntersectionObserver!=='function'){all.forEach(paint);return;}
+  const io=root._noticeObserver=new IntersectionObserver(records=>{
+    for(const r of records) if(r.isIntersecting){io.unobserve(r.target);paint(r.target);}
+  },{rootMargin:'160px'});
+  all.forEach(n=>io.observe(n));
+}
 async function loadSDoubts(){
   window._dbtRole='student';
   const el=document.getElementById('s-doubts-content');
@@ -31897,12 +32987,12 @@ async function loadSDoubts(){
   const read=el._supportRead={};
   if(!el.querySelector('#cmp-sdo')){
     const html=`<div class="grid-2"><div class="card"><div class="card-header"><h3>Ask a Doubt</h3></div><div class="card-body">
-      <div class="form-group"><label>Subject <span style="color:var(--danger)">*</span></label><select class="form-control" id="sdo-subject" onchange="sdoFetchTeacher()"><option value="" selected disabled>\u2014 Select Subject \u2014</option></select></div>
+      <div class="form-group"><label for="sdo-subject">Subject <span style="color:var(--danger)">*</span></label><select class="form-control" id="sdo-subject" onchange="sdoFetchTeacher()"><option value="" selected disabled>\u2014 Select Subject \u2014</option></select></div>
       <div class="form-group" id="sdo-teacher-wrap" style="display:none"><label>Your doubt will go to</label><div class="form-control" id="sdo-teacher-box" style="display:flex;align-items:center;gap:11px;min-height:52px"><div class="sdo-tavatar" id="sdo-tavatar">?</div><div style="min-width:0"><div id="sdo-tname" style="font-weight:800;font-size:.92rem"></div><div id="sdo-tsub" style="font-size:.72rem;color:var(--text-muted)"></div></div></div></div>
       <input type="hidden" id="sdo-tid">
-      <div class="form-group"><label>Topic</label><input class="form-control" id="sdo-topic" placeholder="e.g. EM Waves"></div>
-      <div class="form-group"><label>Your Doubt</label>${composerHTML('sdo','Write your doubt here... or record a voice note','submitDoubt()','Submit Doubt')}</div>
-      <div id="sdo-status" style="margin-top:10px"></div>
+      <div class="form-group"><label for="sdo-topic">Topic</label><input class="form-control" id="sdo-topic" placeholder="e.g. EM Waves"></div>
+      <div class="form-group"><label for="cmpt-sdo">Your Doubt</label>${composerHTML('sdo','Write your doubt here... or record a voice note','submitDoubt()','Submit Doubt')}</div>
+      <div id="sdo-status" role="status" style="margin-top:10px"></div>
       <div id="sdo-ratehint" style="margin-top:8px"></div>
     </div></div><div class="card"><div class="card-header"><h3>My Doubts</h3></div><div class="card-body hide-scroll s-dlist">`;
     el.innerHTML=html+'<div class="spinner"></div></div></div></div>';
@@ -31936,6 +33026,7 @@ async function loadSDoubts(){
     if(history.closest('.page.active')){
       _sDoubtMarkAllSeen(mine); window._sTileBadges=window._sTileBadges||{}; delete window._sTileBadges.doubts;
     }
+    if(_etCareSame(history.querySelector('.dbt-card,.empty-state'),mine)) return;
     let html='';
     if(mine.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No doubts yet.</p></div>`;
     else html+=mine.map(d=>{
@@ -31958,6 +33049,8 @@ async function loadSDoubts(){
     el._mediaObserver?.disconnect();
     history.querySelectorAll('img.doubt-thumb').forEach(im=>{ if(im._blobUrl) URL.revokeObjectURL(im._blobUrl); });
     history.innerHTML=html;
+    history.firstElementChild._etCareValue=mine;
+    _etFindCare(history,'.dbt-card','doubts and replies');
     history.scrollTop=pos;
     const cards=history.querySelectorAll('.dbt-card');
     function reveal(card){
@@ -32216,7 +33309,7 @@ async function markLectureDone(lectureId){
 
 function _sbbChunk(offset){
   const maxXp=Math.max(1,_sbbRows[0]?.xp||0);
-  const rows=_sbbRows.slice(offset,offset+50).map(r=>`<div class="sbb-row ${r.me?'me':''}" onclick="sbbCompare(${r.id})">
+  const rows=_sbbRows.slice(offset,offset+50).map(r=>`<div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="sbb-row ${r.me?'me':''}" onclick="sbbCompare(${r.id})">
           <span class="sbb-rank ${r.rank<=3?'top':''}">${r.rank}</span>
           <span class="sbb-av">${esc((r.name||'?').slice(0,1).toUpperCase())}</span>
           <div class="sbb-main"><div class="sbb-nm">${esc(r.name)}${r.me?' <span class="trk-you">(you)</span>':''}</div>
@@ -32230,7 +33323,7 @@ async function loadSProgress(){
   const el=document.getElementById('s-progress-content');
   const valid=_sRenderGuard(el);
   const slot=title=>`<div class="card" aria-busy="true"><div class="card-header"><h3>${title}</h3></div><div class="spinner" style="margin:14px auto"></div></div>`;
-  el.innerHTML=['Batch Ranking','Syllabus Progress','Study Snapshot'].map(slot).join('');
+  el.innerHTML=['Study Snapshot','Syllabus Progress','Batch Ranking'].map(slot).join('');
   const hosts=Array.from(el.children);
   const mount=async(i,path,render)=>{
     const host=hosts[i];
@@ -32245,7 +33338,7 @@ async function loadSProgress(){
     }
   };
   return Promise.all([
-    mount(0,'/api/student/batch-board'+_bq(),board=>{
+    mount(2,'/api/student/batch-board'+_bq(),board=>{
     // ---------- 1) BATCH RANKING (podium + your rank + clickable list) ----------
     let rankSec='';
       const bb=board;
@@ -32257,14 +33350,15 @@ async function loadSProgress(){
         const podHtml=`<div class="trk-podium">${pod.map(r=>{
           const h=r.rank===1?110:r.rank===2?84:r.rank===3?68:60;
           const sz=r.rank===1?62:52;
-          return `<div class="trk-pod trk-click" onclick="sbbCompare(${r.id})" title="Tap to compare"><div class="trk-pod-av" style="position:relative">${bav(r,sz)}<span class="trk-medal" style="background:${medal[r.rank-1]}">${r.rank}</span></div>
+          return `<button type="button" class="trk-pod trk-click" onclick="sbbCompare(${r.id})" title="Tap to compare"><div class="trk-pod-av" style="position:relative">${bav(r,sz)}<span class="trk-medal" style="background:${medal[r.rank-1]}">${r.rank}</span></div>
             <div class="trk-pod-nm">${esc(r.name)}${r.me?' <span class="trk-you">(you)</span>':''}</div><div class="trk-pod-sc">${r.xp}<small>XP</small></div>
-            <div class="trk-pod-base" style="height:${h}px;background:linear-gradient(180deg,${medal[r.rank-1]}33,${medal[r.rank-1]}0d);border-top:4px solid ${medal[r.rank-1]}"><b>#${r.rank}</b></div></div>`;
+            <div class="trk-pod-base" style="height:${h}px;background:linear-gradient(180deg,${medal[r.rank-1]}33,${medal[r.rank-1]}0d);border-top:4px solid ${medal[r.rank-1]}"><b>#${r.rank}</b></div></button>`;
         }).join('')}</div>`;
-        const me=bb.me;
-        const meHtml=me?`<div class="trk-me"><div class="trk-me-l"><div class="trk-me-rank">#${me.rank}</div><div><b>Your Rank</b><div class="trk-me-sub">of ${bb.total} students${bb.batch?` &middot; ${esc(bb.batch)}`:''} &middot; <b>${me.xp} XP</b></div></div></div><div class="trk-me-hint">Tap any student to compare</div></div>`:'';
+        const me=bb.me ? {...bb.rows.find(row=>row.me||row.id===bb.me.id),...bb.me} : bb.rows.find(row=>row.me);
+        window._sbbMe=me||null;
+        const meHtml=me?`<div class="trk-me"><div class="trk-me-l"><div class="trk-me-rank">#${me.rank}</div><div><b>Your Rank</b><div class="trk-me-sub">of ${bb.total} students${bb.batch?` &middot; ${esc(bb.batch)}`:''} &middot; <b>${me.xp??'—'} XP</b></div></div></div><div class="trk-me-hint">Tap any student to compare</div></div>`:'';
         const rows=_sbbChunk(0);
-        rankSec=`<div class="card" style="border:1.5px solid rgba(184,148,31,.3)"><div class="card-header"><h3>&#127942; Batch Ranking${bb.batch?' — '+esc(bb.batch):''}</h3></div><div class="card-body">
+        rankSec=`<div class="card" ><div class="card-header"><h3>${ic("chart")} Batch ranking${bb.batch?' — '+esc(bb.batch):''}</h3></div><div class="card-body">
           ${podHtml}${meHtml}
           <div class="hide-scroll sbb-scroll">${rows}</div>
           ${_sbbRows.length>5?`<div class="trk-scroll-hint">Scroll to compare ${bb.total} students</div>`:''}
@@ -32286,17 +33380,17 @@ async function loadSProgress(){
       sylSec=`<div class="card"><div class="card-header"><h3>Syllabus Progress</h3><button class="btn btn-ghost btn-sm" onclick="sPage('syllabus',null)">Open Tracker</button></div><div class="card-body">${rows||'<div class="ws-empty"><p>No subjects planned yet &mdash; open the Syllabus Tracker and pick your chapters.</p></div>'}</div></div>`;
     return sylSec;
     }),
-    mount(2,'/api/student/performance'+_bq(),d=>{
+    mount(0,'/api/student/performance'+_bq()+(_bq()?'&':'?')+'summary=true',d=>{
 
     // ---------- 3) STUDY SNAPSHOT (simple real numbers) ----------
     const snap=`<div class="card"><div class="card-header"><h3>Study Snapshot</h3></div><div class="card-body">
       <div class="ovv-grid">
-        <div class="ovv-cell"><div class="ovv-num">${d.lectures.verified}/${d.lectures.total}</div><div class="ovv-lbl">Chapters Done</div></div>
+        <div class="ovv-cell"><div class="ovv-num">${d.lectures.verified??d.lectures.done??0}/${d.lectures.total}</div><div class="ovv-lbl">Chapters Done</div></div>
         ${sMode()==='live'?`<div class="ovv-cell"><div class="ovv-num">${d.dpp.done}/${d.dpp.total}</div><div class="ovv-lbl">DPP Done</div></div>`:''}
         <div class="ovv-cell"><div class="ovv-num">${d.tests.done}/${d.tests.total}</div><div class="ovv-lbl">Tests Attempted</div></div>
-        <div class="ovv-cell"><div class="ovv-num">${d.tests.avg_score}%</div><div class="ovv-lbl">Avg Test Score</div></div>
+        <div class="ovv-cell"><div class="ovv-num">${d.tests.graded===0||d.tests.avg_score==null?"—":d.tests.avg_score+"%"}</div><div class="ovv-lbl">Avg Test Score</div></div>
       </div>
-      <div style="margin-top:12px;font-size:.76rem;color:var(--text-muted)">Chapter done (Syllabus Tracker) = <b>+20 XP</b> &middot; DPP submit = <b>+15 XP</b> &middot; Test attempt = <b>+25 XP</b> — yahi XP aapki batch ranking banata hai.</div>
+      <div style="margin-top:12px;font-size:.76rem;color:var(--text-muted)">Earn <b>20 XP</b> per chapter, <b>15 XP</b> per DPP and <b>25 XP</b> per test. Your points determine your batch rank.</div>
     </div></div>`;
 
     return snap;
@@ -32400,7 +33494,7 @@ async function loadNotif(path,elId){
   const el=document.getElementById(elId); if(!el) return;
   const ticket=el._supportRead={};
   const student=elId==='s-notif-content';
-  if(student) softSpin(el);
+  if(student && !el.firstElementChild) softSpin(el);
   try{
  let ns=await api(path);
  if(ticket!==el._supportRead) return;
@@ -32408,6 +33502,8 @@ async function loadNotif(path,elId){
  if(student && window._sProfileUserId){
    try{ const loc=JSON.parse(localStorage.getItem('mvs_local_notifs_'+window._sProfileUserId)||'[]'); if(loc.length) ns=loc.concat(ns); }catch(e){}
  }
+ if(!student || !_etCareSame(el.querySelector('.card-body'),ns)){
+ const restore=student?_etCareRestore(el):null;
  const role=elId.startsWith('t-')?'teacher':elId.startsWith('a-')?'admin':'student';
  let html=`<div class="card"><div class="card-header"><h3> Notifications</h3></div><div class="card-body">`;
  if(ns.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No notifications yet</p></div>`;
@@ -32426,7 +33522,14 @@ async function loadNotif(path,elId){
  });
  html+=`</div></div>`;
  el.innerHTML=html;
- _notifImgs(el);
+ if(student){
+   el._noticeObserver?.disconnect();
+   _etFindCare(el.querySelector('.card-body'),'.notif-click','notifications');
+   _etCareButtons(el,'.notif-click');
+   restore(); el.querySelector('.card-body')._etCareValue=ns;
+   _etNoticePhotos(el);
+ }else _notifImgs(el);
+ }
  if(student && el.closest('.page.active')){
    const epoch=_sessionEpoch;
    if(unread){
@@ -32784,6 +33887,14 @@ function renderStudentTimetable(entries, containerId, opts={}){
   const tl=buildTimeline(entries);
   const subjects=Object.keys(tl);
   const _casc=!!opts.onClassFilter;   // admin/teacher: class -> subject cascade dropdowns
+  const _studentPlan=containerId==='s-tline-wrap'&&opts.subjectDrop;
+  if(_studentPlan){
+    const remembered=el.dataset.lastSubject;
+    if(_ttView==='weekly' && !subjects.includes(opts.activeSubject)) opts.activeSubject='__all';
+    if(_ttView!=='weekly' && !subjects.includes(opts.activeSubject))
+      opts.activeSubject=subjects.includes(remembered)?remembered:subjects[0];
+    if(opts.activeSubject!=='__all') el.dataset.lastSubject=opts.activeSubject;
+  }
   const _stuDD=!!opts.subjectDrop;    // student: subject dropdown (chips nahi)
   // Weekly view me by default ALL SUBJECTS dikhata hai
   if((_casc||_stuDD) && _ttView==='weekly' && !opts.activeSubject) opts=Object.assign({},opts,{activeSubject:'__all'});
@@ -32796,10 +33907,11 @@ function renderStudentTimetable(entries, containerId, opts={}){
   }
   const _count=list=>{ let t=0,d=0; list.forEach(it=>{ if(it.kind==='chapter') it.parts.forEach(p=>{t++; if(_partDone(p))d++;}); else {t++; if(_partDone(it.data))d++;} }); return [t,d]; };
   let totalParts=0, doneParts=0;
-  subjects.forEach(s=>{ const [t,d]=_count(tl[s]); totalParts+=t; doneParts+=d; });
+  const statsSubjects=_studentPlan?(_ttView==='weekly'?[]:[active]):subjects;
+  statsSubjects.forEach(s=>{ const [t,d]=_count(tl[s]); totalParts+=t; doneParts+=d; });
   const pct=totalParts?Math.round(doneParts/totalParts*100):0;
   // the hero follows the selected subject, with the overall figure kept alongside
-  const [subT,subD]=active?_count(tl[active]):[totalParts,doneParts];
+  const [subT,subD]=active&&!_studentPlan?_count(tl[active]):[totalParts,doneParts];
   const subPct=subT?Math.round(subD/subT*100):0;
   _ttLast={entries,containerId,opts,student:true};
   const toggle=`<div class="tt-toggle"><button class="${_ttView==='timeline'?'active':''}" onclick="setTtView('timeline')">Chapter Timeline</button><button class="${_ttView==='weekly'?'active':''}" onclick="setTtView('weekly')">Weekly View</button></div>`;
@@ -32825,13 +33937,14 @@ function renderStudentTimetable(entries, containerId, opts={}){
     return null;
   };
   let liveChip='', _curLive=null;
-  if(active){ _curLive=_liveFull(tl[active]); }
+  if(active&&(!_studentPlan||_ttView!=='weekly')){ _curLive=_liveFull(tl[active]); }
   if(_ttView!=='weekly' && _curLive){
-    liveChip=`<div class="ov-live" onclick="ttJump('${containerId}')" title="Click to jump to this position"><span class="d"></span><span class="t">ONGOING: ${esc(_curLive.name)}</span></div>`;
+    if(_studentPlan) liveChip=`<button type="button" class="ov-live" onclick="ttJump('s-tline-wrap')">${_curLive.mode==='next'?'Up next':_curLive.mode==='today'?'Today':'In progress'} · ${esc(_curLive.name)} ↓</button>`;
+    else liveChip=`<div class="ov-live" onclick="ttJump('${containerId}')" title="Click to jump to this position"><span class="d"></span><span class="t">ONGOING: ${esc(_curLive.name)}</span></div>`;
   }
   // ---- Chapter data (premium hero + chapter progress modal, teeno portals) ----
   const _chapAll=[];
-  subjects.forEach(s=>{ tl[s].forEach(it=>{ if(it.kind!=='chapter') return;
+  statsSubjects.forEach(s=>{ tl[s].forEach(it=>{ if(it.kind!=='chapter') return;
     if(_isNonBookChapter(it.chapter)) return;   // grammar/writing-skills = NIOS book chapter nahi
     const total=it.parts.length, dnc=it.parts.filter(_partDone).length;
     const dn=total>0&&dnc===total;
@@ -32844,7 +33957,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
       next:nxt?{date:nxt.date||null,time:nxt.time||null,pos:it.parts.indexOf(nxt)+1}:null,num:num});
     });
   }); });
-  const _chapScope=active?_chapAll.filter(c=>c.subject===active):_chapAll;
+  const _chapScope=active&&!_studentPlan?_chapAll.filter(c=>c.subject===active):_chapAll;
   window._ttChap=window._ttChap||{};
   window._ttChap[containerId]={list:_chapScope,label:active||'All Subjects',multi:!active,cur:(_curLive?_curLive.name:null)};
   const _chT=_chapScope.length, _chD=_chapScope.filter(c=>c.done).length;
@@ -32869,7 +33982,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
     const wkDoubt=wkEntries.filter(e=>/doubt/i.test(e.chapter||'')).length;
     const wkTest=wkEntries.filter(e=>_isTest(e.chapter||'')&&!/doubt/i.test(e.chapter||'')).length;
     const wkCls=Math.max(0,wkEntries.length-wkDoubt-wkTest);
-    const subChips=Object.keys(perSub).sort().map(s2=>`<span class="ov-chip${(!_wkAll&&s2===active)?' done':''}" onclick="${_tab}('${encodeURIComponent(s2)}')" title="View this subject's week">${esc(s2)}: <b>${perSub[s2]}</b></span>`).join('');
+    const subChips=Object.keys(perSub).sort().map(s2=>`<span class="ov-chip${(!_wkAll&&s2===active)?' done':''}" onclick="${_tab}('${encodeURIComponent(s2).replace(/'/g,'%27')}')" title="View this subject's week">${esc(s2)}: <b>${perSub[s2]}</b></span>`).join('');
     overall=`<div class="ov-card ov2">
       <div class="ov2-top">
         <div style="min-width:0"><div class="ov-lbl">Weekly Overview${_wkAll?'':' - '+esc(active)}</div>
@@ -32891,12 +34004,12 @@ function renderStudentTimetable(entries, containerId, opts={}){
     const _clsTxt=(_clsVal==='10'||_clsVal==='12')?('Class '+_clsVal):((entries.find(e=>e.subject===active)||{}).class_name||'');
     const _init=active.replace(/\(.*?\)/g,'').trim().split(/\s+/).map(w=>w[0]).join('').slice(0,3).toUpperCase();
     const _tnm=esc((_tinfo.name||'').replace(/'/g,''));
-    const _av=_tinfo.url?`<div class="ov2-av photo" style="background-image:url('${_tinfo.url}')" onclick="photoZoom('${_tinfo.url}','${_tnm}')" title="Click to view photo"></div>`:`<div class="ov2-av"${_attAvatar(_tinfo)}>${esc(_init||'S')}</div>`;
+    const _av=_tinfo.url?`<div class="ov2-av photo" style="background-image:url('${_tinfo.url}')" onclick="photoZoom('${_tinfo.url}','${_tnm}')" title="Click to view photo"></div>`:`<div class="ov2-av"${_attAvatar(_tinfo)}>${esc(_studentPlan&&_tinfo.name?initials(_tinfo.name):_init||'S')}</div>`;
     const _R=26,_C=2*Math.PI*_R,_dash=(subPct/100*_C).toFixed(1);
     let _nowTxt='All classes are up to date';
     if(_curLive){
       const cc=_chapScope.find(c=>c.name===_curLive.name);
-      _nowTxt=`Now running: <b>${esc(_curLive.name)}</b>`+((cc&&cc.next&&cc.total>1)?` (Part ${cc.next.pos} of ${cc.total})`:'');
+      _nowTxt=`${_studentPlan&&_curLive.mode==='next'?'Up next':'Now running'}: <b>${esc(_curLive.name)}</b>`+((cc&&cc.next&&cc.total>1)?` (Part ${cc.next.pos} of ${cc.total})`:'');
     }
     let _nextTest='';
     (tl[active]||[]).forEach(it=>{ if(it.kind==='event'&&_isTest(it.data.chapter||'')&&it.data.date&&it.data.date>=_tdK){ if(!_nextTest||it.data.date<_nextTest) _nextTest=it.data.date; } });
@@ -32906,7 +34019,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
           ${_av}
           <div style="min-width:0">
             <div class="ov2-name">${esc(active)}</div>
-            <div class="ov2-sub">${[_clsTxt,_tinfo.name,opts.batch].filter(Boolean).map(esc).join(' \u00b7 ')||esc(opts.scopeLabel||'')}</div>
+            <div class="ov2-sub">${[_studentPlan&&/^\d+$/.test(_clsTxt)?'Class '+_clsTxt:_clsTxt,_tinfo.name,opts.batch].filter(Boolean).map(esc).join(' \u00b7 ')||esc(opts.scopeLabel||'')}</div>
             ${liveChip}
           </div>
         </div>
@@ -32931,7 +34044,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
   const isWeek=_ttView==='weekly';
   const allSel=isWeek && opts.activeSubject==='__all';
   const _noCls=_casc && !_clsVal;
-  const tabs = _casc
+  const tabs = _studentPlan?'':_casc
     ? `<div class="fbar">
          <div class="fbar-l">${ic('grid')}<span>Class</span></div>
          <select class="fbar-sel" style="flex:0 1 170px" onchange="${opts.onClassFilter}(this.value)">
@@ -32963,6 +34076,24 @@ function renderStudentTimetable(entries, containerId, opts={}){
     : (active
         ? renderStudentChapters(tl[active],active,opts)
         : `<div class="card"><div class="card-body"><div class="empty-state"><p>${_noCls?'Select a class to begin, then choose a subject to view its progress and timetable.':'Now select a subject from the dropdown above to view its progress and timetable.'}</p></div></div></div>`);
+  if(_studentPlan){
+    const choices=isWeek?['__all',...subjects]:subjects;
+    const nav=choices.map(s=>`<button type="button" data-plan-sub="${esc(s)}" aria-pressed="${s===opts.activeSubject}">${s==='__all'?'All subjects':_slIcon(s)+esc(s)}</button>`).join('');
+    const hadFocus=el.querySelector('.etlib-subjects')?.contains(document.activeElement);
+    el.innerHTML=`<div class="stt-head"><h2>My timetable</h2>${toggle}</div><div class="etlib-subjects" role="group" aria-label="Choose a subject">${nav}</div>${overall}${body}`;
+    const strip=el.querySelector('.etlib-subjects'), chosen=strip.querySelector('[aria-pressed="true"]');
+    for(const node of el.querySelectorAll('.ov2-tile:not(.static),.stl-card.chapter > .stl-chead,.ov-chip[onclick]')){
+      node.tabIndex=0; node.setAttribute('role','button');
+      if(node.classList.contains('stl-chead')){
+        const describe=()=>node.setAttribute('aria-expanded',String(node.parentElement.classList.contains('open')));
+        describe();node.addEventListener('click',describe);
+      }
+      node.onkeydown=e=>{ if(e.target===node&&(e.key==='Enter'||e.key===' ')){e.preventDefault();node.click();} };
+    }
+    strip.onclick=ev=>{ const b=ev.target.closest('button'); if(b) sSetSubj(encodeURIComponent(b.dataset.planSub)); };
+    if(chosen){ strip.scrollLeft=chosen.offsetLeft-(strip.clientWidth-chosen.offsetWidth)/2; if(hadFocus) chosen.focus({preventScroll:true}); }
+    return;
+  }
   const _hd=opts.heading===undefined?'My Timetable':opts.heading;
   el.innerHTML=`<div class="stt-head">${_hd?`<h2>${esc(_hd)}</h2>`:'<span></span>'}${toggle}</div>${overall}<div class="subj-tabs">${tabs}</div>${body}`;
 }
@@ -34136,7 +35267,7 @@ function _accGroupClose(nav, forceAll){
     if(!sec.querySelector('.nav-sec-chev')){ var ch=document.createElement('span'); ch.className='nav-sec-chev'; ch.textContent='\u25be'; sec.appendChild(ch); }
     if(!sec._accClick){ sec._accClick=true; sec.addEventListener('click',function(){
       var willOpen=!sec._open;
-      if(willOpen){
+      if(willOpen && !nav.closest('#student-app')){
         // accordion: ek section khule to baaki sab band ho jaayein
         var all=nav.querySelectorAll('.nav-section');
         for(var i=0;i<all.length;i++){ if(all[i]!==sec && all[i]._open) _setNavSec(all[i],false); }
@@ -34144,11 +35275,16 @@ function _accGroupClose(nav, forceAll){
       _setNavSec(sec, willOpen);
     }); }
   });
-  secs.forEach(function(sec){ if(forceAll || !sec._open) _setNavSec(sec,false); });
+  const student=!!nav.closest('#student-app');
+  secs.forEach(function(sec,i){
+    if(student) _setNavSec(sec,forceAll||sec._open==null ? i<3 : !!sec._open);
+    else if(forceAll || !sec._open) _setNavSec(sec,false);
+  });
 }
 function _secOf(secs,item){ for(var i=0;i<secs.length;i++){ if((secs[i]._items||[]).indexOf(item)>=0) return secs[i]; } return null; }
 function _setNavSec(sec,open){
   if(!sec) return; sec._open=open; sec.classList.toggle('open',open);
+  if(sec.closest('#student-app'))sec.setAttribute('aria-expanded',String(open));
   (sec._items||[]).forEach(function(it){ it.style.display=open?'':'none'; });
   try{ _updateSecBadge(sec); }catch(e){}
   // chevron ki rotation CSS (.nav-section.open .nav-sec-chev) se hoti hai
@@ -35036,6 +36172,11 @@ function _cmdCollect(){
 }
 function openCmdPalette(){
   if(!TOKEN) return;
+  if(ROLE==='student' && _sCurrentPage()){
+    if(window._examPlayerOpen || document.querySelector('dialog[open]'))return;
+    if(_sPhone())window._sOpenSearch();else _etFind();
+    return;
+  }
   if(document.getElementById('cmd-pal-ov')) return;
   _cmdInjectCSS();
   _cmdItems=_cmdCollect();
@@ -35119,13 +36260,14 @@ function _cmdKey(e){
   else if(e.key==='Escape'){ e.preventDefault(); closeCmdPalette(); }
 }
 function _cmdMountFab(){
+  if(ROLE==='student') return; // Dedicated student search in the header.
   var ex=document.getElementById('cmd-fab'); if(ex) ex.remove();   // purana corner button hata do
   if(!TOKEN) return;
   _cmdInjectCSS();
   if(!document.getElementById('cmd-hdr-css')){ var _st=document.createElement('style'); _st.id='cmd-hdr-css'; _st.textContent='.cmd-hdr-btn{cursor:pointer;display:inline-flex;align-items:center;justify-content:center}.cmd-hdr-btn svg{display:block}'; document.head.appendChild(_st); }
   var svg='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>';
   document.querySelectorAll('.topbar-actions').forEach(function(bar){
-    if(bar.querySelector('.cmd-hdr-btn')) return;
+    if(bar.closest('#student-app')||bar.querySelector('.cmd-hdr-btn')) return;
     var btn=document.createElement('div'); btn.className='icon-btn cmd-hdr-btn';
     btn.title='Search / quick jump (Ctrl/Cmd + K)'; btn.setAttribute('role','button'); btn.setAttribute('aria-label','Search');
     btn.innerHTML=svg; btn.addEventListener('click', openCmdPalette);
@@ -55386,12 +56528,14 @@ function _hwLoadChat(role, hid){
 }
 function _hwPollTick(){
   var ctx=window._hwCtx; if(!ctx) return;
-  if(!document.getElementById('hw-msgs')){ if(window._hwTimer){ clearInterval(window._hwTimer); window._hwTimer=null; } return; }
+  const pane=document.getElementById('hw-msgs');
+  if(!pane || (ctx.role==='student' && !pane.closest('#modal.open'))){
+    if(ctx.role==='student') window._hwCtx=null; if(window._hwTimer){ clearInterval(window._hwTimer); window._hwTimer=null; } return; }
   const path='/api/'+ctx.role+'/homework/'+ctx.hid+'/messages';
   if(ctx.loading || document.hidden) return;
   ctx.loading=true; _apiForget(path);
   api(path,'GET',null,true).then(function(r){
-    if(ctx!==window._hwCtx || !document.getElementById('hw-msgs')) return;
+    if(ctx!==window._hwCtx || !pane.isConnected || (ctx.role==='student' && !pane.closest('#modal.open'))) return;
     var msgs=(r&&r.messages)||[];
     var sig=msgs.map(function(m){return m.id+':'+(m.read_by_student?1:0)+(m.read_by_teacher?1:0)+':'+((m.attachments||[]).length);}).join(',');
     if(sig!==window._hwSig){ window._hwSig=sig; _hwRenderMsgs(ctx.role,msgs); }
@@ -55429,7 +56573,7 @@ function _hwRenderMsgs(role, msgs){
     var status=(mine&&idx===lastMine)?('<div class="mc-seen'+(seen?' on':'')+'">'+(seen?('\u2713\u2713 Seen'):'\u2713 Sent')+'</div>'):'';
     return '<div class="mc-b '+(mine?'me':'them')+'"><div class="who">'+esc(m.sender_role==='teacher'?'Teacher':'Student')+'</div>'
       +(m.message?'<div class="mc-txt">'+_msgHtml(m.message)+'</div>':'')+atts
-      +'<div class="at">'+esc(m.at)+(mine?' '+tick:'')+'</div></div>'+status;
+      +'<div class="at">'+esc(role==='student'?_etSupportTime(m.at):m.at)+(mine?' '+tick:'')+'</div></div>'+status;
   }).join('');
   if(_nb) el.scrollTop=el.scrollHeight;
   imgJobs.forEach(function(j){ _hwLoadImg(j[0],'/api/'+j[1]+'/homework-attachments/'+j[2]+'/view'); });
@@ -55496,12 +56640,12 @@ async function loadSHomework(){
   if(el._hwSession!==session || !el.querySelector('#hw-list')){
     el._hwSession=session;
   el.innerHTML='<div class="hw-wrap"><div class="hw-head"><div><h2 style="margin:0;font-size:1.3rem">Homework Check</h2><p style="color:var(--text-muted);font-size:.84rem;margin:3px 0 0">Send your notes/homework to your subject teacher for checking.</p></div></div>'
-    +'<div class="hw-2col"><div class="hw-panel"><h3 class="hw-ph">Send Homework for Check</h3>'
-      +'<div class="form-group"><label class="form-label">Subject</label><select id="hw-subj" class="form-control" onchange="_hwSubjChange()"><option value="">Loading subjects…</option></select></div>'
+    +'<div class="hw-2col"><div class="hw-panel"><h3 class="hw-ph">Submit homework</h3>'
+      +'<div class="form-group"><label for="hw-subj" class="form-label">Subject</label><select id="hw-subj" class="form-control" onchange="_hwSubjChange()"><option value="">Loading subjects…</option></select></div>'
       +'<div id="hw-teacher-error"></div><div id="hw-teacher-box" class="hw-tbox" style="display:none"></div>'
-      +'<div class="form-group"><label class="form-label">Title</label><input id="hw-title" class="form-control" placeholder="e.g. Ch-3 Assignment"></div>'
-      +'<div class="form-group"><label class="form-label">Note (optional)</label><textarea id="hw-desc" class="form-control" rows="2" placeholder="Anything to tell your teacher?"></textarea></div>'
-      +'<div class="form-group"><label class="form-label">File (PDF / Image / PPT)</label><input id="hw-file" type="file" class="form-control" accept="image/*,application/pdf,.ppt,.pptx,.doc,.docx"></div>'
+      +'<div class="form-group"><label for="hw-title" class="form-label">Title</label><input id="hw-title" class="form-control" placeholder="e.g. Ch-3 Assignment"></div>'
+      +'<div class="form-group"><label for="hw-desc" class="form-label">Note (optional)</label><textarea id="hw-desc" class="form-control" rows="2" placeholder="Anything to tell your teacher?"></textarea></div>'
+      +'<div class="form-group"><label for="hw-file" class="form-label">File (PDF, image, PowerPoint or Word)</label><input id="hw-file" type="file" class="form-control" accept="image/*,application/pdf,.ppt,.pptx,.doc,.docx"></div>'
       +'<button class="btn btn-primary hw-send-btn" id="hw-send-btn" onclick="sHwSubmit()">'+(typeof ic==='function'?ic('check'):'')+' Send for Check</button></div>'
     +'<div class="hw-panel"><h3 class="hw-ph">My Homework</h3><div id="hw-list"><div class="spinner"></div></div></div></div></div>';
   }
@@ -55511,7 +56655,8 @@ async function loadSHomework(){
     const teachers=(td&&td.subjects)||[];
   var opts='<option value="">— Select Subject —</option>'+teachers.map(function(t){ return '<option value="'+esc(t.subject)+'" data-t="'+esc(t.teacher_name||'')+'" data-tid="'+(t.teacher_id||'')+'" data-photo="'+(t.has_photo===false?0:1)+'" data-has="'+(t.has_teacher?1:0)+'">'+esc(t.subject)+'</option>'; }).join('');
     const sel=el.querySelector('#hw-subj'), chosen=sel.value;
-    if(!chosen || teachers.some(t=>t.subject===chosen)){
+    if(sel._etOptions!==opts){
+      sel._etOptions=opts;
       sel.innerHTML=opts;
       sel.value=chosen;
       if(chosen) _hwSubjChange();
@@ -55521,14 +56666,21 @@ async function loadSHomework(){
   const items=api('/api/student/homework').then(d=>{
     if(!valid()) return;
     const list=(d&&d.homework)||[];
+    const history=el.querySelector('#hw-list');
+    if(_etCareSame(history.querySelector('.hw-list-scroll,.hw-empty'),list)) return;
+    const pos=history.querySelector('.hw-list-scroll')?.scrollTop||0;
   var cards=list.length?('<div class="hw-list-scroll">'+list.map(_sHwCard).join('')+'</div>'):'<div class="hw-empty"><p>No homework sent yet.<br>Use the form to send your notes/homework to your subject teacher.</p></div>';
-    el.querySelector('#hw-list').innerHTML=cards;
+    history.innerHTML=cards;
+    history.firstElementChild._etCareValue=list;
+    _etFindCare(history,'.hw-card','homework');
+    _etCareButtons(history,'.hw-card');
+    history.firstElementChild.scrollTop=pos;
   }).catch(()=>{ if(valid()) el.querySelector('#hw-list').innerHTML='Could not load homework. '+retry; });
   await Promise.all([subjects,items]);
 }
 function _sHwCard(m){
-  var pend=(m.status==='submitted'||m.status==='resubmitted')?'<span class="hw-pill under_review hw-pend">Checking Pending</span>':_hwPill(m.status);
-  return '<div class="hw-card"><div class="hw-card-top" onclick="sHwOpen('+m.id+')"><div class="hw-title">'+esc(m.title)+'</div>'+(m.unread?'<span class="hw-unread">'+m.unread+'</span>':'')+pend+'</div>'
+  var pend=(m.status==='submitted'||m.status==='resubmitted')?'<span class="hw-pill under_review hw-pend">Awaiting review</span>':_hwPill(m.status);
+  return '<div class="hw-card" onclick="sHwOpen('+m.id+')"><div class="hw-card-top"><div class="hw-title">'+esc(m.title)+'</div>'+(m.unread?'<span class="hw-unread">'+m.unread+'</span>':'')+pend+'</div>'
     +'<div class="hw-sub"><span class="hw-chip">'+esc(m.subject)+'</span>'+(m.teacher_name?'<span>\u2192 '+esc(m.teacher_name)+'</span>':'')+'<span>v'+(m.current_version||1)+'</span><span>'+esc((m.created_at||'').slice(0,10))+'</span></div></div>';
 }
 function _hwSubjChange(){
@@ -55572,7 +56724,7 @@ async function sHwOpen(hid){
   try{
     var host=document.getElementById('hw-detail'), session=_sessionEpoch;
     var d=await api('/api/student/homework/'+hid); var m=d.submission;
-    if(!host?.isConnected || session!==_sessionEpoch) return;
+    if(!host?.closest('#modal.open') || session!==_sessionEpoch) return;
     var vers=(m.versions||[]).map(function(v){ return '<div class="mc-v"><div style="flex:1"><b>Version '+v.version_no+'</b> <span class="mc-ver">'+esc(v.filename)+'</span>'+(v.remarks?'<div style="font-size:.78rem;color:#8a7d5c;margin-top:3px">Teacher: '+esc(v.remarks)+'</div>':'')+'</div><div class="mc-v-acts"><button class="btn btn-ghost btn-sm" onclick="_hwViewVersion(\'student\','+v.id+')">'+(typeof ic==='function'?ic('eye'):'')+' View</button><button class="btn btn-ghost btn-sm" onclick="_hwDlVersion(\'student\','+v.id+',\''+esc((v.filename||'file').replace(/'/g,''))+'\')">Download</button></div></div>'; }).join('');
     var resub=(m.status==='changes_required')?'<div style="margin:12px 0"><button class="btn btn-primary" onclick="sHwResubmit('+hid+')">'+(typeof ic==='function'?ic('upload'):'')+' Resubmit</button></div>':'';
     document.getElementById('hw-detail').innerHTML='<div class="mc-rev-head"><div style="flex:1;min-width:0"><div style="font-weight:800;font-size:1.1rem">'+esc(m.title)+'</div><div class="hw-sub"><span class="hw-chip">'+esc(m.subject)+'</span>'+(m.teacher_name?'<span>\u2192 '+esc(m.teacher_name)+'</span>':'')+'</div></div>'+_hwPill(m.status)+'</div>'
@@ -55964,21 +57116,23 @@ function loadSComplaints(){
   if(!el.querySelector('#sc-cat')){
     const opts='<option value="">Select a category</option>';
     var form='<div class="card"><div class="card-header"><h3>Raise a Complaint</h3></div><div class="card-body">'
-      +'<div class="form-group"><label>Category</label><select id="sc-cat" class="form-control">'+opts+'</select></div>'
-      +'<div class="form-group"><label>Short Title <span style="color:var(--text-muted);font-weight:400">(optional)</span></label><input id="sc-title" class="form-control" maxlength="200" placeholder="e.g. Portal login issue"></div>'
-      +'<div class="form-group"><label>Your Complaint</label>'+composerHTML('sccmp','Write your complaint here\u2026 or record a voice note','scSubmit()','Submit Complaint')+'</div>'
+      +'<div class="form-group"><label for="sc-cat">Category</label><select id="sc-cat" class="form-control">'+opts+'</select></div>'
+      +'<div class="form-group"><label for="sc-title">Short Title <span style="color:var(--text-muted);font-weight:400">(optional)</span></label><input id="sc-title" class="form-control" maxlength="200" placeholder="e.g. Portal login issue"></div>'
+      +'<div class="form-group"><label for="cmpt-sccmp">Your Complaint</label>'+composerHTML('sccmp','Write your complaint here\u2026 or record a voice note','scSubmit()','Submit Complaint')+'</div>'
       +'<div style="font-size:.78rem;color:var(--text-muted)">Non-academic issues \u2014 for subject doubts use Doubts.</div>'
-      +'<div id="sc-status" style="font-size:.82rem;margin-top:8px"></div>'
+      +'<div id="sc-status" role="status" style="font-size:.82rem;margin-top:8px"></div>'
       +'</div></div>';
     el.innerHTML='<div class="grid-2">'+form+'<div class="card"><div class="card-header"><h3>My Complaints</h3></div><div id="sc-list" class="card-body hide-scroll">'+_supSkelList(4)+'</div></div></div>';
   }
   const sel=el.querySelector('#sc-cat'), history=el.querySelector('#sc-list');
   api('/api/student/complaint-categories').then(r=>{
     if(ticket!==el._supportRead) return;
+    if(_etCareSame(sel.firstElementChild,r.categories||[])) return;
     const old=sel.value;
     sel.innerHTML='<option value="">Select a category</option>'+(r.categories||[]).map(c=>'<option value="'+c.id+'">'+esc(c.name)+'</option>').join('');
+    sel.firstElementChild._etCareValue=r.categories||[];
     sel.value=old;
-  }).catch(()=>{ if(ticket===el._supportRead && !sel.value) sel.options[0].textContent='Categories unavailable'; });
+  }).catch(()=>{ if(ticket===el._supportRead && !sel.value && sel.options.length===1) sel.options[0].textContent='Categories unavailable'; });
   return api('/api/student/complaints').then(r=>{
     if(ticket!==el._supportRead) return;
     const list=r.complaints||[];
@@ -55992,7 +57146,12 @@ function loadSComplaints(){
           +_supPill(c.status)+'</div></div>';
       }).join('')+'</div>';
     }
-    history.innerHTML=body;
+    if(!_etCareSame(history.querySelector('.sup-list,.sup-empty'),list)){
+      history.innerHTML=body;
+      history.firstElementChild._etCareValue=list;
+      _etCareButtons(history,'.sup-card');
+      _etFindCare(history,'.sup-card','complaints');
+    }
     const badge=document.getElementById('s-cmp-badge');
     if(badge){ badge.textContent=r.unread||0; badge.style.display=r.unread?'':'none'; }
   }).catch(e=>{ if(ticket===el._supportRead) history.innerHTML=errHtml(e); });
@@ -56075,7 +57234,7 @@ function scOpenDetail(cid){
   showModal('Complaint','<div id="sc-detail-wait" class="spinner"></div>','');
   const wait=document.getElementById('sc-detail-wait'), epoch=_sessionEpoch;
   api('/api/student/complaints/'+cid).then(function(r){
-    if(!wait?.isConnected || epoch!==_sessionEpoch) return;
+    if(!wait?.closest('#modal.open') || epoch!==_sessionEpoch) return;
     _apiForget('/api/student/complaints'); _apiForget('/api/student/support-badges');
     window._scReplyImgs=[]; _supRenderDetail('student',r.complaint);
     loadSComplaints();
@@ -56142,17 +57301,17 @@ function loadSFeedback(){
     +'<div style="font-size:.84rem;color:var(--text-muted);margin-top:4px">Your feedback helps us improve MVS Foundation.</div>'
     +'<div class="sup-stars" id="sf-stars">'+stars+'</div>'
     +'<div id="sf-label" style="font-size:.8rem;color:var(--text-muted);min-height:1em">Tap a star to rate</div>'
-    +'<textarea id="sf-review" class="form-control" rows="3" maxlength="1000" placeholder="Share your experience — what you liked, what can improve… (required)" style="margin-top:12px"></textarea>'
+    +'<textarea id="sf-review" aria-label="Your feedback" aria-describedby="sf-count" required class="form-control" rows="3" maxlength="1000" placeholder="Share your experience — what you liked, what can improve… (required)" style="margin-top:12px"></textarea><output id="sf-count" for="sf-review">0 / 1000</output>'
     +'<div style="margin-top:12px"><button class="btn btn-primary" id="sf-submit" onclick="sfSubmit()" style="min-width:180px">Submit Feedback</button></div>'
-    +'<div id="sf-status" style="font-size:.82rem;margin-top:8px"></div></div>'
+    +'<div id="sf-status" role="status" style="font-size:.82rem;margin-top:8px"></div></div>'
     +'<div id="sf-mine" style="margin-top:16px"></div></div>';
-  el.querySelector('#sf-review').addEventListener('input',()=>{ el.querySelector('#sf-review')._edited=true; });
+  el.querySelector('#sf-review').addEventListener('input',()=>{ const ta=el.querySelector('#sf-review'); ta._edited=true;ta.classList.remove('sf-req');el.querySelector('#sf-count').textContent=ta.value.length+' / 1000'; });
   return _sfLoadMine();
 }
 function sfSetRating(n,initial){
   if(!initial) document.getElementById('sf-stars')._edited=true;
   window._sfRating=n;
-  document.querySelectorAll('#sf-stars .sup-star').forEach(function(s){ s.classList.toggle('on', parseInt(s.dataset.n,10)<=n); });
+  document.querySelectorAll('#sf-stars .sup-star').forEach(function(s){ s.setAttribute('aria-pressed',String(Number(s.dataset.n)===Number(n)));s.classList.toggle('on', parseInt(s.dataset.n,10)<=n); });
   var lbl=['','Poor','Fair','Good','Very Good','Excellent'][n];
   var el=document.getElementById('sf-label'); if(el) el.textContent=lbl;
 }
@@ -56183,7 +57342,7 @@ function _sfLoadMine(){
     var f=list[0];
     if(!document.getElementById('sf-stars')._edited) sfSetRating(f.rating,true);
     const ta=document.getElementById('sf-review');
-    if(ta){ if(!ta._edited) ta.value=f.review||''; ta.defaultValue=f.review||''; }
+    if(ta){ if(!ta._edited) ta.value=f.review||''; ta.defaultValue=f.review||''; document.getElementById('sf-count').textContent=ta.value.length+' / 1000'; }
     var _b2=document.getElementById('sf-submit'); if(_b2) _b2.textContent='Update Feedback';
     var st='<span style="color:#e6ad4e">'+'\u2605'.repeat(f.rating)+'</span><span style="color:#d9c9a0">'+'\u2605'.repeat(5-f.rating)+'</span>';
     el.innerHTML='<div style="font-weight:700;font-size:.9rem;margin-bottom:8px">Your Feedback</div>'
@@ -56709,8 +57868,23 @@ async function acvDoDelete(id){
 }
 
 /* ---- STUDENT: App Tutorial / Live Classes video viewer (app + portal) ---- */
-function _appVidSeenLoad(){ try{ var v=JSON.parse(localStorage.getItem('mvs_appvid_seen')||'null'); return new Set((v&&Array.isArray(v.ids))?v.ids:[]); }catch(e){ return new Set(); } }
-function _appVidSeenSave(set){ try{ localStorage.setItem('mvs_appvid_seen', JSON.stringify({ids:[].slice.call(set).slice(-3000)})); }catch(e){} }
+function _appVidSeenKey(){
+  const uid=window._sProfileUserId||window._sProf?.id;
+  return uid?'mvs_appvid_seen:'+uid:'';
+}
+function _appVidSeenLoad(){
+  try{
+    const key=_appVidSeenKey(), v=key&&JSON.parse(localStorage.getItem(key)||'null');
+    if(Array.isArray(v?.ids)) return new Set(v.ids);
+  }catch(e){}
+  return new Set();
+}
+function _appVidSeenSave(set){
+  try{
+    const key=_appVidSeenKey();
+    if(key) localStorage.setItem(key, JSON.stringify({ids:Array.from(set).slice(-3000)}));
+  }catch(e){}
+}
 function _appVidMarkSeen(videos){ var s=_appVidSeenLoad(); (videos||[]).forEach(function(v){ if(v&&v.id!=null) s.add(v.id); }); _appVidSeenSave(s); }
 function _appVidUnseen(videos){ var s=_appVidSeenLoad(); var n=0; (videos||[]).forEach(function(v){ if(v&&v.id!=null&&!s.has(v.id)) n++; }); return n; }
 function _svidCss(){
@@ -56743,26 +57917,35 @@ function _svidEmptyHtml(section){
     +'<div class="svid-empty-s">'+sub+'</div></div>';
 }
 async function openAppVideos(section){
-  section=(section==='live')?'live':'tutorial';
-  var title=(section==='live')?'Live Events':'App Tutorial';
-  // NOTE: modal-fs (full-screen) sirf content hone par lagta hai — warna khaali modal pehle
-  // full-screen flash hoke chhota hota tha (glitch). Spinner + empty state normal size me.
-  showModal(title,'<div id="svid-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  section=section==='live'?'live':'tutorial';
+  const title=section==='live'?'Live Events':'App Tutorial';
+  showModal(title,'<div id="svid-body" aria-live="polite"><div class="spinner" role="status" aria-label="Loading videos"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const body=document.getElementById('svid-body'), epoch=_sessionEpoch;
+  body.closest('.modal')?.classList.add('modal-fs');
+  body.parentElement.scrollTop=0;
+  const active=()=>epoch===_sessionEpoch && !!body.closest('#modal.open') && body.isConnected;
+  _svidCss();
   try{
-    var r=await api('/api/student/app-videos?section='+section);
-    var list=(r&&r.videos)||[];
-    var body=document.getElementById('svid-body'); if(!body) return;
-    if(!list.length){ body.innerHTML=_svidEmptyHtml(section); return; }
-    try{ var _mm=document.querySelector('#modal .modal'); if(_mm) _mm.classList.add('modal-fs'); }catch(e){}
-    _svidCss();
-    body.innerHTML='<div class="svid-list">'+list.map(function(v){
-      var thumb=v.thumb||('https://i.ytimg.com/vi/'+(v.video_id||'')+'/hqdefault.jpg');
-      return '<div class="svid-card" onclick="window.open(\''+esc(v.youtube_url)+'\',\'_blank\')"><div class="svid-thumb" style="background-image:url('+esc(thumb)+')"><span class="svid-play"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="rgba(0,0,0,.45)"/><path d="M10 8l6 4-6 4z" fill="#fff"/></svg></span></div><div class="svid-t">'+esc(v.title||'')+'</div></div>';
+    const r=await api('/api/student/app-videos?section='+section);
+    if(!active()) return;
+    const list=Array.isArray(r?.videos)?r.videos:[];
+    body.innerHTML=!list.length?_svidEmptyHtml(section):'<div class="svid-list">'+list.map(v=>{
+      const url=String(v.youtube_url||'').trim();
+      const thumb=v.thumb||('https://i.ytimg.com/vi/'+encodeURIComponent(v.video_id||'')+'/hqdefault.jpg');
+      const label=esc(v.title||title);
+      if(!/^https?:\/\//i.test(url)) return '<div class="etlib-empty">'+label+' — video unavailable</div>';
+      return '<a class="svid-card" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><div class="svid-thumb"><img alt="" loading="lazy" decoding="async" src="'+esc(thumb)+'" onerror="this.remove()"><span class="svid-play"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="rgba(0,0,0,.45)"/><path d="M10 8l6 4-6 4z" fill="#fff"/></svg></span></div><div class="svid-t">'+label+'</div></a>';
     }).join('')+'</div>';
-    _appVidMarkSeen(list);                                  // dekh liya -> NEW clear
-    try{ window._sVidCache=window._sVidCache||{}; window._sVidCache[section]=list; }catch(e){}
-    try{ if(window._sRefreshVidRows) window._sRefreshVidRows(); }catch(e){}
-  }catch(e){ var b=document.getElementById('svid-body'); if(b) b.innerHTML='<div style="padding:28px;text-align:center;color:var(--danger)">Could not load. Please try again.</div>'; }
+    _appVidMarkSeen(list);
+    window._sVidCache=window._sVidCache||{};
+    window._sVidCache[section]=list;
+    try{window._sRefreshVidRows?.();}catch(e){}
+  }catch(e){
+    if(active()){
+      body.innerHTML='<div class="etlib-empty">Could not load videos. <button class="etlib-action">Retry</button></div>';
+      body.querySelector('button').onclick=()=>openAppVideos(section);
+    }
+  }
 }
 
 /* ---- STUDENT: Downloads history + share (app + portal) ---- */
@@ -56800,24 +57983,43 @@ function _sdlItemHtml(d){
   return '<div class="sdl-item"><div class="sdl-ic"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div>'
     +'<div class="sdl-mid"><div class="sdl-t">'+esc(d.title||'Download')+'</div><div class="sdl-m">'+esc(_dlKindLabel(d.kind))+' · '+esc(d.at||'')+'</div></div>'
     +'<div class="sdl-acts">'
-    +'<button class="sdl-b share" title="Share" onclick="dlShare('+d.id+')"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg></button>'
-    +'<button class="sdl-b" title="Download again" onclick="dlRedownload('+d.id+')"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg></button>'
-    +'<button class="sdl-b rm" title="Remove" onclick="dlRemove('+d.id+')"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>'
+    +'<button class="sdl-b share" aria-label="Share" title="Share" onclick="dlShare('+d.id+')"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg></button>'
+    +'<button class="sdl-b" aria-label="Download again" title="Download again" onclick="dlRedownload('+d.id+')"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg></button>'
+    +'<button class="sdl-b rm" aria-label="Remove" title="Remove" onclick="dlRemove('+d.id+')"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>'
     +'</div></div>';
+}
+function _slDownloads(body,list){
+  if(!list.length){body.innerHTML='<div class="etlib-empty">No downloads yet. Download a class note, study file or DPP to find it here.</div>';return;}
+  if(!body.querySelector('.etlib-search')){
+    body.innerHTML='<div class="etlib-toolbar">'+_slSearch('Search downloads')+'</div><div class="sdl-list"></div>';
+  }
+  const input=body.querySelector('input'), out=body.querySelector('.sdl-list');
+  let page=0;
+  function paint(){
+    const q=input.value.trim().toLowerCase();
+    const items=q?list.filter(d=>[d.title,d.filename,_dlKindLabel(d.kind),d.at].join(' ').toLowerCase().includes(q)):list;
+    const start=page*20;
+    out.innerHTML=items.length?items.slice(start,start+20).map(_sdlItemHtml).join(''):'<p class="etlib-empty">No matching files.</p>';
+    if(items.length>20){
+      out.insertAdjacentHTML('beforeend','<div class="etlib-pager"><button class="etlib-action" '+(!page?'disabled':'')+'>Previous</button><span>'+(start+1)+'–'+Math.min(start+20,items.length)+' / '+items.length+'</span><button class="etlib-action" '+(start+20>=items.length?'disabled':'')+'>Next</button></div>');
+      out.querySelectorAll('.etlib-pager button').forEach((b,i)=>b.onclick=()=>{page+=i?1:-1;paint();input.scrollIntoView({block:'center'});});
+    }
+  }
+  input.oninput=()=>{page=0;paint();};
+  paint();
 }
 async function openDownloads(){
   showModal('Downloads','<div id="sdl-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
   const target=document.getElementById('sdl-body'), session=_sessionEpoch;
+  target.closest('.modal')?.classList.add('modal-fs');
+  target.parentElement.scrollTop=0;
   try{
-    var r=await api('/api/student/downloads');
-    if(!target?.isConnected || session!==_sessionEpoch) return;
-    var list=(r&&r.downloads)||[]; window._sDownloads=list;
-    var body=document.getElementById('sdl-body'); if(!body) return;
-    if(!list.length){ body.innerHTML='<div style="padding:42px 22px;text-align:center;color:var(--text-muted);line-height:1.6">Aapne abhi tak kuch download nahi kiya.<br>Jo bhi PDF (class notes, study material, DPP) download karoge woh yahan aa jayega — aur yahin se <b>share</b> bhi kar paoge.</div>'; return; }
-    try{ var _mm=document.querySelector('#modal .modal'); if(_mm) _mm.classList.add('modal-fs'); }catch(e){}
+    const r=await api('/api/student/downloads');
+    if(!target?.isConnected || !target.closest('#modal.open') || session!==_sessionEpoch) return;
+    window._sDownloads=Array.isArray(r?.downloads)?r.downloads:[];
     _sdlCss();
-    body.innerHTML='<div class="sdl-list">'+list.map(_sdlItemHtml).join('')+'</div>';
-  }catch(e){ var b=document.getElementById('sdl-body'); if(b===target && b?.isConnected && session===_sessionEpoch) b.innerHTML='<div style="padding:28px;text-align:center;color:var(--danger)">Could not load your downloads.</div>'; }
+    _slDownloads(target,window._sDownloads);
+  }catch(e){ var b=document.getElementById('sdl-body'); if(b===target && b?.isConnected && session===_sessionEpoch) b.innerHTML='<div style="padding:28px;text-align:center;color:var(--danger)">Could not load your downloads. <button class="etlib-action" onclick="openDownloads()">Retry</button></div>'; }
 }
 function _dlSaveBlob(bl,fname){ try{ var u=URL.createObjectURL(bl); var a=document.createElement('a'); a.href=u; a.download=fname||'file.pdf'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){URL.revokeObjectURL(u);},60000); }catch(e){} }
 // Material ka DIRECT public R2 URL (cross-origin). /download endpoint R2 par 302 redirect karta
@@ -56883,7 +58085,8 @@ async function dlRemove(id){
   catch(e){ if(body?.isConnected && session===_sessionEpoch) toast('Could not remove this download.',true); return; }
   if(!body?.isConnected || session!==_sessionEpoch) return;
   const list=window._sDownloads=(window._sDownloads||[]).filter(d=>d.id!==id);
-  body.innerHTML=list.length?'<div class="sdl-list">'+list.map(_sdlItemHtml).join('')+'</div>':'<p>No downloads yet.</p>';
+  _slDownloads(body,list);
+
 }
 
 /* ============================================================
@@ -57388,17 +58591,109 @@ function initStudentCalendar(){
     main.appendChild(pg);
   }
 }
-function loadSCalendar(){
-  var el=document.getElementById('s-acalendar-content'); if(!el) return;
-  _acalCss(); el.innerHTML='<div class="spinner" style="margin:40px auto"></div>';
-  api('/api/student/academic-calendar').then(function(d){
-    if(!d || !d.has_session){
-      el.innerHTML='<div class="ac-wrap"><div class="ac-empty"><div class="ei">'+(ic('calendar')||'')+'</div><p style="font-weight:700;color:var(--text,#14213d)">Academic Calendar</p><p>'+esc((d&&d.message)||'Your exam session has not been set yet. Please contact the MVS Foundation office.')+'</p></div></div>';
+// Keep the active calendar visible on refresh. A late response must never replace a newer session.
+async function loadSCalendar(){
+  const el=document.getElementById('s-acalendar-content');
+  if(!el) return;
+  const ticket=el._supportRead={}, epoch=_sessionEpoch;
+  const current=()=>el.isConnected && epoch===_sessionEpoch && ticket===el._supportRead;
+  if(!el.querySelector('.et-dates')) el.innerHTML='<div class="et-cal-wait" role="status">Loading exam dates…</div>';
+  try{
+    const raw=await api('/api/student/academic-calendar');
+    if(!current()) return;
+    if(!raw?.has_session){
+      el.innerHTML='<div class="et-cal-wait">'+ic('calendar')+'<p>'+esc(raw?.message||'Set your exam session to see your dates.')+'</p><button type="button" class="btn btn-primary" onclick="sPage(\'profile\')">View profile</button></div>';
       return;
     }
-    el.innerHTML='<div class="ac-wrap">'+_acalRender(d,'student')+'</div>';
-    _acalLoadStudentPhoto(d.has_photo);
-  }).catch(function(e){ el.innerHTML='<div class="ac-wrap"><div class="ac-empty"><p>Could not load your academic calendar. Please try again.</p></div></div>'; });
+    const currentDates=el.querySelector('.et-dates');
+    if(_etCareSame(currentDates,raw)) return;
+    const showNote=currentDates?.querySelector('details')?.open ?? (window.innerWidth>910);
+    const webLink=value=>{try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)?url.href:'';}catch(_){return '';}};
+    const d={...raw,youtube_url:webLink(raw.youtube_url),milestones:(raw.milestones||[]).map(m=>({...m,video_url:webLink(m.video_url)}))};
+    window._acalCur=d;
+    const events=d.milestones, total=events.length, past=events.filter(x=>x.status==='done').length;
+    const upcoming=total-past;
+    const next=events.find(m=>m.key===d.next?.key)||events.find(m=>m.status!=='done');
+    const ongoing=next && next.date<=d.today && next.end_date>=d.today;
+    const headline=next?(ongoing?'Open now':next.date===d.today?'Today':'Up next'):'Session overview';
+    const when=ongoing?'Closes '+_acalFmtLong(next.end_date):next?.date?_acalFmtLong(next.date):'';
+    const canSave=next && /^\d{4}-\d{2}-\d{2}$/.test(next.date);
+    const lastTab=el.querySelector('.et-dates')?.dataset.session===d.session ? el.querySelector('[data-dates-tab][aria-pressed=true]')?.dataset.datesTab:null;
+    el.innerHTML=`<div class="et-dates" data-session="${esc(d.session)}">
+      <div class="et-dates-intro">
+        <div class="et-dates-hero">
+          <div class="et-dates-session">${ic('calendar')} NIOS · ${esc(d.session)}</div>
+          <div class="et-dates-overline">${headline}</div>
+          <h2>${esc(next?.title||(total?'Session finished':'Dates to be announced'))}</h2>
+          ${when?'<p>'+esc(when)+' · Tentative</p>':''}
+          ${canSave?'<button type="button" id="et-save-date" title="Download a tentative calendar event (.ics)">'+ic('download')+' Save to calendar</button>':''}
+          ${total?`<div class="et-dates-progress"><span>Session timeline</span><b>${past} of ${total} past</b></div><progress value="${past}" max="${total}" aria-label="Past stages"></progress>`:''}
+        </div>
+        <details class="et-dates-note" ${showNote?'open':''}>
+          <summary>Dates may change</summary>
+          <p>${esc(d.note||'Check for official confirmation before making plans.')}</p>
+          ${d.youtube_url?`<a href="${esc(d.youtube_url)}" target="_blank" rel="noopener noreferrer">${ic('play')} Watch official updates</a>`:''}
+        </details>
+      </div>
+      <section class="et-dates-list"><div class="et-dates-bar"><h3>Exam timeline</h3>
+      <div role="group" aria-label="Show exam dates">${[['upcoming','Upcoming',upcoming],['all','All',total],['past','Past',past]].map(([k,title,n])=>`<button type="button" data-dates-tab="${k}">${title} <span>${n}</span></button>`).join('')}</div></div>
+      <div id="et-date-items" aria-live="polite"></div></section>
+    </div>`;
+    const list=el.querySelector('#et-date-items'), tabs=el.querySelectorAll('[data-dates-tab]');
+    function filter(tab){
+      tabs.forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.datesTab===tab)));
+      list.innerHTML=events.map((m,i)=>{
+        if(tab!=='all' && (tab==='past')!==(m.status==='done')) return '';
+        const pastDate=m.status==='done', days=_acalDiffDays(m.date,d.today);
+        const day=m.date?.slice(-2), month=_AC_MONTHS[Number(m.date?.slice(5,7))-1]?.slice(0,3);
+        const isOpen=m.date<=d.today && m.end_date>=d.today;
+        const tag=!m.date?(m.date_display||'Available'):pastDate?'Past':isOpen?'Open now':days===0?'Today':days===1?'Tomorrow':days>1?'In '+days+' days':'';
+        const extra=m.last_date?'Submit by '+m.last_date:m.range_display||(m.subtitle==='Result to be declared around'?'Expected result date':m.subtitle)||'';
+        return `<button type="button" class="et-date-row${pastDate?' past':''}" data-stage="${i}">
+          <span class="et-date-cell">${month?`<span>${month}</span><b>${esc(day)}</b><small>${esc(m.date.slice(0,4))}</small>`:ic('calendar')}</span>
+          <span class="et-date-main"><b>${esc(m.title)}</b>${extra?'<small>'+esc(extra)+'</small>':''}<span>${esc(tag)}</span></span>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 6 6 6-6 6"/></svg></button>`;
+      }).join('')||'<p class="et-cal-wait">No dates in this view.</p>';
+    }
+    tabs.forEach(b=>b.onclick=()=>filter(b.dataset.datesTab));
+    filter(lastTab||(upcoming?'upcoming':'all'));
+    list.onclick=e=>{
+      const row=e.target.closest('[data-stage]'); if(!row) return;
+      window._acalCur=d; _acalCss(); _acalCardPopup(events[Number(row.dataset.stage)].key);
+    };
+    el.querySelector('.et-dates')._etCareValue=raw;
+    if(canSave) el.querySelector('#et-save-date').onclick=()=>_etSaveDate(next,d.session);
+  }catch(_){
+    if(current()) el.innerHTML='<div class="et-cal-wait" role="alert">Could not load exam dates. <button type="button" class="btn btn-ghost" onclick="loadSCalendar()">Try again</button></div>';
+  }
+}
+function _etSaveDate(stage,session){
+  // A window includes its last day, while iCalendar DTEND is exclusive.
+  const end=new Date((stage.end_date||stage.date)+'T00:00:00Z');
+  end.setUTCDate(end.getUTCDate()+1);
+  const txt=s=>String(s||'').replace(/\\/g,'\\\\').replace(/\r\n?|\n/g,'\\n').replace(/[,;]/g,m=>'\\'+m);
+  const ymd=s=>s.slice(0,10).replace(/-/g,'');
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//MVS Foundation//Exam Tutor//EN','BEGIN:VEVENT',
+    'UID:'+String(session+'-'+stage.key).replace(/[^a-z0-9-]/gi,'-')+'@app.mvsfoundation.in',
+    'DTSTAMP:'+new Date().toISOString().replace(/[-:]/g,'').split('.')[0]+'Z',
+    'DTSTART;VALUE=DATE:'+ymd(stage.date),'DTEND;VALUE=DATE:'+ymd(end.toISOString()),
+    'SUMMARY:Tentative - '+txt(stage.title),'STATUS:TENTATIVE',
+    'DESCRIPTION:'+txt('NIOS '+session+'. Check for updated dates in Exam Tutor. '+(stage.subtitle||'')),
+    'END:VEVENT','END:VCALENDAR',''];
+  const enc=new TextEncoder();
+  const content=lines.map(line=>{
+    let bytes=0, folded='';
+    for(const ch of line){
+      const len=enc.encode(ch).length;
+      if(bytes+len>75){folded+='\r\n ';bytes=1;}
+      folded+=ch;bytes+=len;
+    }
+    return folded;
+  }).join('\r\n');
+  const link=document.createElement('a');
+  link.download='Exam-Tutor-'+stage.date+'.ics';
+  link.href=URL.createObjectURL(new Blob([content],{type:'text/calendar;charset=utf-8'}));
+  document.body.appendChild(link); link.click(); link.remove(); setTimeout(()=>URL.revokeObjectURL(link.href),30000);
 }
 function _acalLoadStudentPhoto(has){
   if(!has) return;
@@ -58436,7 +59731,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
 
   /* the 12 main sections shown as home tiles; everything else -> More sheet */
-  var MAIN=['teachers','timetable','qbank','materials','services','tests','dpp','doubts','acalendar','syllabus','progress','resultcard'];
+  var MAIN=['qbank','materials','teachers','doubts','dpp','tests','syllabus','timetable','progress','resultcard','acalendar','services'];
   var MORE_GRP={ mybatches:'My Stuff', homework:'My Stuff', notifications:'My Stuff', profile:'My Stuff',
                  community:'Community & Help', complaints:'Community & Help', feedback:'Community & Help' };
 
@@ -58938,6 +60233,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     h+='<div class="s-soc" id="s-soc"></div>';
     h+='<div class="s-foot">MVS Foundation · Exam Tutor</div></div>';
     sheet.innerHTML=h; sheet.classList.add('show');
+    sheet.querySelectorAll('.s-row[onclick]').forEach(_etActivate);
     renderSocial();
     const epoch=_sessionEpoch;
     for(const section of ['tutorial','live']){
@@ -58946,7 +60242,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         if(epoch!==_sessionEpoch || !row?.isConnected) return;
         window._sVidCache=window._sVidCache||{};
         window._sVidCache[section]=r?.videos||[];
-        setIf(row,vidRow(section,section==='live'?'Live Events':'App Tutorial'));
+        updateVideoRow(section);
       }).catch(()=>{});
     }
   }
@@ -59005,17 +60301,19 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     };
     try{ window.api('/api/admin/social-links','POST',payload).then(function(){ fin(true); }).catch(function(){ fin(false); }); }catch(e){ fin(false); }
   };
-  function soonRow(ic,lab){ return '<div class="s-row" style="opacity:.7"><div class="ri '+colStyle(ic)+'">'+svg(ic)+'</div><div class="rl">'+esc(lab)+'</div><span class="rtag soon">SOON</span><svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>'; }
-  // App Tutorial / Live Classes row: video na ho to SOON; ho to active + (unseen ho to) NEW blink.
   function vidRow(section,lab){
     var cache=null; try{ cache=(window._sVidCache||{})[section]; }catch(e){}
-    if(cache && !cache.length) return soonRow(section, lab);
     var unseen=0; try{ unseen=(typeof window._appVidUnseen==='function')?window._appVidUnseen(cache):0; }catch(e){}
-    var badge=unseen>0?'<span class="rtag newblink">NEW</span>':'';
+    var badge=cache && !cache.length?'<span class="rtag soon">SOON</span>':unseen>0?'<span class="rtag newblink">NEW</span>':'';
     return '<div class="s-row" onclick="(window.openAppVideos&&openAppVideos(\''+section+'\'));_sCloseSheet()"><div class="ri '+colStyle(section)+'">'+svg(section)+'</div><div class="rl">'+esc(lab)+'</div>'+badge+'<svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>';
   }
-  // Sheet khula ho to App-group rows dobara banao (video dekhne ke baad NEW hat jaaye).
-  window._sRefreshVidRows=function(){ try{ var app=document.getElementById('student-app'); var sheet=app&&app.querySelector('.s-sheet'); if(sheet && sheet.classList.contains('show')) openSheet(); }catch(e){} };
+  function updateVideoRow(section){
+    const row=document.getElementById('s-videos-'+section);
+    if(!row || !row.closest('.s-sheet.show'))return;
+    setIf(row,vidRow(section,section==='live'?'Live Events':'App Tutorial'));
+    _etActivate(row.querySelector('.s-row[onclick]'));
+  }
+  window._sRefreshVidRows=function(){ updateVideoRow('live');updateVideoRow('tutorial'); };
   function closeSheet(){ var s=document.querySelector('#student-app .s-sheet'); if(s) s.classList.remove('show'); }
   function hash(s){ var h=0; s=String(s); for(var i=0;i<s.length;i++){ h=(h*31+s.charCodeAt(i))|0; } return h; }
   function colStyle(id){ var map={mybatches:'c-blue',homework:'c-green',notifications:'c-gold',community:'c-purple',complaints:'c-red',feedback:'c-orange',profile:'c-navy',theme:'c-teal',tutorial:'c-orange',live:'c-red',download:'c-purple',rate:'c-gold',share:'c-green'}; return map[id]||'c-navy'; }
@@ -59043,28 +60341,25 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     if(!el.querySelector('.s-hero')){   // build the shell ONLY once -> no flicker/reload on re-visit
     el.innerHTML=
       '<div class="s-hero"><div class="s-htop">'+
-        '<div class="s-hi"><div class="s-av" id="s-hav" onclick="_sGo(\'profile\')">S</div><div><div class="s-greet" id="s-hgt">Hello</div><div class="s-nm" id="s-hnm">Student</div></div></div>'+
+        '<div class="s-hi"><button class="s-av" id="s-hav" aria-label="My profile" onclick="_sGo(\'profile\')">S</button><strong>Exam <b>Tutor</b></strong></div>'+
         '<div class="s-hacts">'+
           '<button class="s-hic s-do-refresh" title="Refresh Home" aria-label="Refresh Home" onclick="_sRefreshSection(this)">'+ic('refresh')+'</button>'+
           '<button class="s-hic" aria-label="Notifications" onclick="_sGo(\'notifications\')">'+svg('notifications')+'<span class="s-hbadge" id="s-hbadge" style="display:none"></span></button>'+
           '<button class="s-hic" aria-label="Switch light or dark theme" onclick="(window.toggleDark&&toggleDark())">'+svg('theme')+'</button>'+
         '</div></div>'+
-        '<div class="s-search" onclick="_sOpenSearch()">'+'<svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m21 21-4-4"/></svg><span>Search material, tests, doubts...</span></div>'+
-      '</div>'+
-      '<div id="s-continue"></div>'+
-      '<div class="s-stats" id="s-stats"></div>'+
+        '<button class="s-search" onclick="_sOpenSearch()">'+ic('search')+'<span>Search sections and class notes</span></button>'+
+      '</div><div id="et-mobile-greeting"></div>'+
       '<div class="s-sec" id="s-ttsec" style="display:none"><div class="s-sec-h"><h3>Today’s Classes</h3><div class="s-ttnav" id="s-ttnav" style="display:none"><button onclick="_sTt(-1)">‹</button><button onclick="_sTt(1)">›</button></div></div><div class="s-tt" id="s-tt" onscroll="_sTtDots()"></div><div class="s-ttdots" id="s-ttdots" style="display:none"></div></div>'+
       '<div class="s-sec"><div class="s-sec-h"><h3>Quick Actions</h3></div><div class="s-tiles" id="s-tiles"></div>'+
         '<div class="s-morebar" onclick="_sOpenSheet()"><div class="mi"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></div><div class="mt"><div class="a">More Options</div><div class="b" id="s-moresub">All sections</div></div><div class="mg"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div></div>'+
       '</div>'+
+      '<div id="s-continue"></div><div class="s-stats" id="s-stats"></div>'+
       '<div class="s-sec" id="s-newsec" style="display:none"><div class="s-sec-h"><h3>New for you</h3><button class="s-newcal" onclick="_sNewCalOpen()" title="Pick a date"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg><span id="s-new-datelbl">Today</span></button></div><div class="s-new" id="s-new"></div></div>'+
-      '<div class="s-sec" id="s-testisec" style="display:none"><div class="s-sec-h"><h3>What students say</h3><span class="s-testi-badge">★ Reviews</span></div><div class="s-testi" id="s-testi" onscroll="_sTestiDots()"></div><div class="s-testidots" id="s-testidots"></div></div>'+
       '<div class="s-pad"></div>';
+    setThemeIcon();
     }   // end build-once shell
 
-    // NOTE: batch switcher ab home pe NAHI aata. Har section (Time Table, DPP, Tests, etc.)
-    // apna batch bar _pageBatchBar/_mountBatchSelector se khud dikhata hai — front (home) saaf rehta hai.
-
+    setIf(el.querySelector('#et-mobile-greeting'),_etWelcome(true));
     // Tiles + badges HAR baar refresh (build-once nahi) — isse late-inject hone wale nav items
     // (Academic Calendar, DPP Submit, Classes Material) aur unke badge counts turant aa jaate hain.
     updateMatDppBadges();
@@ -59141,10 +60436,11 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       html+='<div class="s-tile'+(badge?' has-new':'')+'" onclick="_sGo(\''+id+'\')"><div class="ti '+col+'">'+svg(id)+'</div>'+(badge?('<span class="tbg">'+esc(badge)+'</span>'):'')+'<div class="tl">'+esc(it.label)+'</div></div>';
     });
     setIf(host,html);
+    host.querySelectorAll('.s-tile').forEach(_etActivate);
     // more-bar subtitle (non-main items)
     var sub=el.querySelector('#s-moresub');
     if(sub){ var extra=readNav(app).filter(function(it){ return MAIN.indexOf(it.id)<0 && it.id!=='dashboard'; }).map(function(it){ return it.label; });
-      var t=extra.slice(0,4).join(' · ')+(extra.length>4?' & more':''); if(t) sub.textContent=t; }
+      var t=extra.slice(0,4).join(' · ')+(extra.length>4?' & more':''); if(t && sub.textContent!==t) sub.textContent=t; }
   }
 
   /* notification bell badge (count + blink) — source: app ka topbar bell badge (#s-notif-badge),
@@ -59154,7 +60450,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       var src=document.getElementById('s-notif-badge');
       var shown=src && getComputedStyle(src).display!=='none';
       var c=shown ? String(src.textContent||'').replace(/[^0-9]/g,'') : '';
-      if(c && c!=='0'){ b.textContent=(parseInt(c,10)>99?'99+':c); b.style.display='flex'; }
+      if(c && c!=='0'){ var count=parseInt(c,10)>99?'99+':c; if(b.textContent!==count)b.textContent=count; b.style.display='flex'; }
       else { b.style.display='none'; }
     });
   }
@@ -59166,7 +60462,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     if(window._sNavObs || typeof MutationObserver==='undefined') return;
     var nav=app.querySelector('.sidebar-nav');
     var t=null; var cb=function(){ if(t) clearTimeout(t); t=setTimeout(function(){
-      if(app.classList.contains('s-on-home')){ updateMatDppBadges(); renderTiles(app); refreshBell(app); }
+      if(_sPhone() && _sCurrentPage()==='dashboard' && app.classList.contains('s-on-home')){ updateMatDppBadges(); renderTiles(app); refreshBell(app); }
     }, 140); };
     window._sNavObs=new MutationObserver(cb);
     if(nav) window._sNavObs.observe(nav, {childList:true, subtree:true, attributes:true, attributeFilter:['style','class'], characterData:true});
@@ -59245,17 +60541,21 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
           _clk=(typeof sWaitTestPopup==='function')?'sWaitTestPopup()':"_sGo('tests')";
         }
       } else {
-        _clk="_sGo('materials')";
+        _clk=live?"_sClassJoin(this)":done?"_sGo('materials')":"_sGo('classes')";
       }
-      return '<div class="s-ttc'+stateCls+'" style="cursor:pointer" onclick="'+_clk+'">'+(done&&!isTestC?'<span class="s-ttc-check"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></span>':'')+'<div class="ttc-top"><div class="s-tph" id="'+pid+'">'+esc(ini)+'</div>'+chip+'</div><div class="tm">'+esc(c.time||'')+'</div><div class="sb">'+esc(rawSub)+'</div><div class="tr">'+trline+'</div>'+(cdHtml||liveHtml)+foot+'</div>';
+      const joinUrl=/^https?:\/\//i.test(c.youtube_link||'')?String(c.youtube_link):'';
+      return '<div class="s-ttc'+stateCls+'" data-ln="'+esc(joinUrl)+'" style="cursor:pointer" onclick="'+_clk+'">'+(done&&!isTestC?'<span class="s-ttc-check"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></span>':'')+'<div class="ttc-top"><div class="s-tph" id="'+pid+'">'+esc(ini)+'</div>'+chip+'</div><div class="tm">'+esc(c.time||'')+'</div><div class="sb">'+esc(rawSub)+'</div><div class="tr">'+trline+'</div>'+(cdHtml||liveHtml)+foot+'</div>';
     }).join('');
     if(wrap.__sCards===cards && wrap.firstElementChild) return;
+    const pos=wrap.scrollLeft;
     wrap.__sCards=cards; wrap.innerHTML=cards;
+    wrap.querySelectorAll('.s-ttc').forEach(_etActivate);
+    wrap.scrollLeft=pos;
     photos.forEach(function(p){ try{ if(typeof window._loadPhotoInto==='function') window._loadPhotoInto(p[0], '/api/student/teacher/'+p[1]+'/photo'); }catch(e){} });
   }
   function _sStartTtCountdown(){
     if(window._sTtCdTimer) return;
-    window._sTtLastMin=new Date().getMinutes();
+    window._sTtLastMin=Math.floor(Date.now()/60000);
     window._sTtCdTimer=setInterval(_sTtCountdownTick,1000);
     _sTtCountdownTick();
   }
@@ -59267,17 +60567,21 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         var rem=Math.floor((parseInt(el.getAttribute('data-tgt'),10)-now)/1000); if(rem<0) rem=0;
         var mm=Math.floor(rem/60), ss=rem%60;
         var a=el.querySelector('.cd-mm'), b=el.querySelector('.cd-ss');
-        if(a) a.textContent=(mm<10?'0':'')+mm; if(b) b.textContent=(ss<10?'0':'')+ss;
+        var ms=String(mm).padStart(2,'0'), seconds=String(ss).padStart(2,'0');
+        if(a && a.textContent!==ms) a.textContent=ms;
+        if(b && b.textContent!==seconds) b.textContent=seconds;
       });
       // LIVE elapsed count-UP (data-up = class start epoch). now - start = kitna time ho gaya.
       document.querySelectorAll('#s-tt .s-ttc-cd[data-up]').forEach(function(el){
         var el2=Math.floor((now-parseInt(el.getAttribute('data-up'),10))/1000); if(el2<0) el2=0;
         var mm=Math.floor(el2/60), ss=el2%60;
         var a=el.querySelector('.cd-mm'), b=el.querySelector('.cd-ss');
-        if(a) a.textContent=(mm<10?'0':'')+mm; if(b) b.textContent=(ss<10?'0':'')+ss;
+        var ms=String(mm).padStart(2,'0'), seconds=String(ss).padStart(2,'0');
+        if(a && a.textContent!==ms) a.textContent=ms;
+        if(b && b.textContent!==seconds) b.textContent=seconds;
       });
       // minute badle -> states/order refresh (upcoming->soon->live->done apne-aap).
-      var m=new Date().getMinutes();
+      var m=Math.floor(Date.now()/60000);
       if(window._sTtLastMin!==m){ window._sTtLastMin=m; _sPaintTodayCards(); }
     }catch(e){}
   }
@@ -59306,10 +60610,11 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         }
       }).catch(()=>{ if(valid()) window._sHomeDataAt=0; });
     }
-    // Keep the student reminder without rendering a second, hidden desktop dashboard.
-    _sUpcomingExam().then(up=>{ if(valid() && up && _sCurrentPage()==='dashboard') _sTestReminder(up.e,up.sch); });
+    _etAssignments(document.getElementById('s-continue'),valid,n=>{
+      updateTileBadgesFromWs({pending:{tests:n}});renderTiles(app);
+    });
     // greeting + name
-    safe(function(){ var g=document.getElementById('s-hgt'); if(g&&typeof window.greetingText==='function') g.textContent=window.greetingText(); });
+    safe(function(){ var g=document.getElementById('s-hgt'); if(g) g.textContent=greetingText().replace(/^Good (.+)$/,(_,s)=>'Good '+s.toLowerCase()); });
     // student's own profile photo in the hero avatar
     safe(function(){ var a=document.getElementById('s-hav'); if(!a) return;
       if(window._myPhotoUrl){ a.style.backgroundImage='url('+window._myPhotoUrl+')'; a.textContent=''; return; }
@@ -59325,41 +60630,19 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     }).catch(function(){});
 
     // stats: tests done, dpp done, batch rank
-    apiGet('/api/student/performance'+bq()).then(function(perf){ perf=perf||{};
+    apiGet('/api/student/performance'+bq()+(bq()?'&':'?')+'summary=true').then(function(perf){ perf=perf||{};
       if(!valid()) return;
       var td=(perf.tests&&perf.tests.done!=null)?perf.tests.done:'—';
       var dd=(perf.dpp&&perf.dpp.done!=null)?perf.dpp.done:'—';
       var box=document.getElementById('s-stats'); if(!box) return;
       box.style.display='';
       var html=statCard('c-blue','tests',td,'Tests Done','tests')+(_sAvailable('dpp')?statCard('c-green','dpp',dd,'DPP Done','dpp'):'');
-      box.innerHTML=html+'<div class="s-stat" id="s-rankcard" onclick="_sGo(\'resultcard\')"><div class="si c-gold" style="'+gcol('c-gold')+'">'+svg('resultcard')+'</div><div class="sv" id="s-rankv">—</div><div class="sl">Batch Rank</div></div>';
-      apiGet('/api/student/batch-board'+bq()).then(function(bb){ if(valid()&&bb&&bb.me&&bb.me.rank!=null){ var r=document.getElementById('s-rankv'); if(r) r.textContent='#'+bb.me.rank; } }).catch(function(){});
+      box.innerHTML=html+statCard('c-teal','progress',perf.lectures?.verified??'—','Chapters done','progress');
+      box.querySelectorAll('.s-stat').forEach(_etActivate);
     }).catch(function(){ var box=document.getElementById('s-stats'); if(valid()&&box) box.style.display='none'; });
-
-    // continue (priority)
-    apiGet('/api/student/workspace'+bq()).then(function(w){ w=w||{};
-      if(!valid()) return;
-      // DPP + Tests tiles ke blink count badge (pending content) — Classes Material jaisa.
-      safe(function(){ updateTileBadgesFromWs(w); var app3=document.getElementById('student-app'); if(app3) renderTiles(app3); });
-      var p=w.priority; if(p && !_sAvailable(p.action||p.kind)) p=null; var cc=document.getElementById('s-continue');
-      if(cc && !(p && (p.label||p.title))) cc.innerHTML='';
-      if(cc && p && (p.label||p.title)){
-        var act=(p.action||p.kind||'materials');
-        cc.innerHTML='<div class="s-lift"><div class="s-cont" onclick="(window.wsGo&&wsGo(\''+esc(act)+'\'))"><div class="ci">'+svg('tests')+'</div><div style="flex:1;min-width:0"><div class="cl">Do this next</div><div class="ct">'+esc(p.label||p.title)+'</div></div><div class="cgo"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div></div></div>';
-      }
-    }).catch(function(){});
 
     // DPP + Doubts quick-action tiles ka asli NEW-count badge (workspace legacy se nahi).
     safe(function(){ refreshDppDoubtBadges(app); });
-
-    // Leave ratings until the first screen has rendered. Video rows load on opening More.
-    setTimeout(()=>{
-      if(valid() && !document.hidden && _sCurrentPage()==='dashboard'){
-        api('/api/student/testimonials','GET',null,true).then(t=>{
-          if(valid()) _sRenderTesti((t&&t.testimonials)||[]);
-        }).catch(()=>{});
-      }
-    },900);
 
     // new for you — DEFAULT sirf AAJ ke naye material; upar calendar se kisi bhi din ka dekh sakte ho.
     if(_sAvailable('materials')) apiGet('/api/student/materials-v2'+bq()).then(function(mats){ mats=mats||[];
@@ -59422,7 +60705,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   function _cDayShort(d){ return ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'][d.getDay()]; }
   function _cToday(){ var k=(typeof window.istDateKey==='function')?window.istDateKey():new Date().toLocaleDateString('en-CA'); return k; }
   function _cParseTime(t){ t=String(t||'').trim(); var m=t.match(/^(\d{1,2}:\d{2})\s*(am|pm)?/i); if(!m) return {hhmm:t,ap:''}; return {hhmm:m[1], ap:(m[2]||'').toUpperCase()}; }
-  function _calHintHTML(){ return '<div class="s-chint"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="3"/><path d="M3 9h18M8 2v4M16 2v4"/></svg> Tap the calendar icon at the top to open your full Academic Calendar — exam dates, holidays & important dates.</div>'; }
+  function _calHintHTML(){return '<button class="s-chint" onclick="_sGo(\'acalendar\')">'+ic('calendar')+'Academic calendar '+_etArrow+'</button>';}
   function buildClasses(app){
     var main=app.querySelector('.main'); if(!main) return;
     var el=main.querySelector(':scope > .s-classes');
@@ -59475,9 +60758,9 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var dim=new Date(y,mo+1,0).getDate(); var today=_cToday();
     var MN=['January','February','March','April','May','June','July','August','September','October','November','December'];
     var h='<div class="s-cal" onclick="event.stopPropagation()">'+
-      '<div class="s-cal-h"><button class="s-cal-nav" onclick="_sCalNav(-1)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>'+
+      '<div class="s-cal-h"><button class="s-cal-nav" aria-label="Previous month" onclick="_sCalNav(-1)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>'+
       '<div class="s-cal-t">'+MN[mo]+' '+y+'</div>'+
-      '<button class="s-cal-nav" onclick="_sCalNav(1)"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>'+
+      '<button class="s-cal-nav" aria-label="Next month" onclick="_sCalNav(1)"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>'+
       '<div class="s-cal-w"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span></div>'+
       '<div class="s-cal-g">';
     for(var i=0;i<startDow;i++) h+='<span class="s-cal-e"></span>';
@@ -59505,13 +60788,17 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
      ek hi baar; home ke critical fetches ke BAAD chalta hai taaki unse compete na kare. Paths bilkul
      wahi jo loaders use karte hain (warna cache-key match nahi hoga). */
   function _sPrefetchSections(){
-    if(window._sPrefetchedAt && (Date.now()-window._sPrefetchedAt)<120000) return;  // 2 min me dobara nahi
-    window._sPrefetchedAt=Date.now();
-    var paths=['/api/syllabus/me','/api/syllabus/overview','/api/syllabus/predicted/mine','/api/student/academic-calendar'];
+    if(!_etCanWarm() || (window._sPrefetchedAt && Date.now()-window._sPrefetchedAt<_API_TTL))return;
+    const stamp=window._sPrefetchedAt=Date.now();
+    const paths=['/api/syllabus/overview','/api/student/my-teachers','/api/syllabus/me','/api/student/academic-calendar','/api/syllabus/predicted/mine'];
+    if(!_sPhone() && _sAvailable('dpp'))paths.unshift('/api/student/dpp-packs'+bq());
     const session=_sessionEpoch, epoch=_sBatchEpoch;
     var run=function(){ paths.forEach(function(p,i){ setTimeout(function(){
-      if(session!==_sessionEpoch || epoch!==_sBatchEpoch || !TOKEN || document.hidden || window._examPlayerOpen) return;
-      if(_sCurrentPage()!=='dashboard') return;
+      if(session!==_sessionEpoch || epoch!==_sBatchEpoch || stamp!==window._sPrefetchedAt) return;
+      if(!_etCanWarm() || _sCurrentPage()!=='dashboard'){
+        window._sPrefetchedAt=0;
+        return;
+      }
       api(p,'GET',null,true).catch(function(){});
     }, 1200+i*750); }); };
     try{ if(window.requestIdleCallback){ window.requestIdleCallback(function(){ run(); }, {timeout:4000}); } else { setTimeout(run, 1800); } }
@@ -59610,9 +60897,9 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var days=window._sNewDays||{};
     var MN=['January','February','March','April','May','June','July','August','September','October','November','December'];
     var h='<div class="s-cal" onclick="event.stopPropagation()">'+
-      '<div class="s-cal-h"><button class="s-cal-nav" onclick="_sNewCalNav(-1)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>'+
+      '<div class="s-cal-h"><button class="s-cal-nav" aria-label="Previous month" onclick="_sNewCalNav(-1)"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>'+
       '<div class="s-cal-t">'+MN[mo]+' '+y+'</div>'+
-      '<button class="s-cal-nav" onclick="_sNewCalNav(1)"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>'+
+      '<button class="s-cal-nav" aria-label="Next month" onclick="_sNewCalNav(1)"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>'+
       '<div class="s-cal-w"><span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span></div>'+
       '<div class="s-cal-g">';
     for(var i=0;i<startDow;i++) h+='<span class="s-cal-e"></span>';
@@ -59623,24 +60910,31 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   }
   window._sClassDay=function(btn){ var days=document.getElementById('s-cdays'); if(days){ days.querySelectorAll('.s-cday').forEach(function(b){ b.classList.remove('on'); }); } btn.classList.add('on');
     renderClassesDay(btn.getAttribute('data-k'), btn.getAttribute('data-l')); };
+  window._sOpenClassCard=function(node){
+    const action=node.closest('.s-ccard')?.querySelector('.cc-act');
+    if(action && !action.disabled) action.click();
+    else sGo(action?.classList.contains('soon')?'timetable':'materials');
+  };
   window._sClassJoin=function(btn){ try{ var l=(btn&&btn.getAttribute('data-ln'))||''; if(/^https?:\/\//i.test(l)) window.open(l,'_blank','noopener'); else openMVC(); }catch(e){} };
   // "New for you" item ke View / Download — seedha (section me jaane ki zaroorat nahi)
   window._sMatView=function(b){ try{ var id=+b.getAttribute('data-mid'); var t=b.getAttribute('data-mt')||'material.pdf'; if(typeof window.viewMaterial==='function') window.viewMaterial('student',id,t); }catch(e){} };
   window._sMatDl=function(b){ try{ var id=+b.getAttribute('data-mid'); var t=b.getAttribute('data-mt')||'material.pdf'; if(typeof window.downloadMaterial==='function') window.downloadMaterial('student',id,t); }catch(e){} };
   function renderClassesDay(dateKey, label){
     var box=document.getElementById('s-clist'); if(!box) return;
+    clearTimeout(window._sClassBoundary); window._sClassBoundary=null;
     const valid=_sRenderGuard(box);
+    box._showDay=null;
     const page=box.closest('.s-classes');
     page.dataset.pick=dateKey; page.dataset.label=label;
     const header=page.querySelector('.s-chs');
     header.textContent=new Date(dateKey+'T00:00:00').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',year:'numeric'});
     if(sMode()!=='live'){
-      box.innerHTML='<div class="s-cempty"><div class="et">Recorded classes</div><p>Watch your lectures in the Manish Verma Classes app.</p><button class="btn btn-primary" onclick="openMVC()">Watch lectures</button></div>';
+      box.__h='';box.innerHTML='<div class="s-cempty"><div class="et">Recorded classes</div><p>Watch your lectures in the Manish Verma Classes app.</p><button class="btn btn-primary" onclick="openMVC()">Watch lectures</button></div>';
       return;
     }
     if(box.dataset.date!==dateKey || box.dataset.batch!==String(_sBatchEpoch) || !box.firstElementChild){
       box.dataset.date=dateKey; box.dataset.batch=String(_sBatchEpoch);
-      box.innerHTML='<div class="s-cload"><div class="spinner" style="margin:24px auto"></div></div>';
+      box.__h='';box.innerHTML='<div class="s-cload"><div class="spinner" style="margin:24px auto"></div></div>';
     }
     function paint(plan,tmap){
       if(!valid() || !box.isConnected) return;
@@ -59648,7 +60942,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       list.sort(function(a,b){ return tkey(a.time)-tkey(b.time); });
       var box2=document.getElementById('s-clist'); if(!box2) return;
       if(!list.length){
-        box2.innerHTML='<div class="s-cempty"><div class="ei">'+svg('timetable')+'</div><div class="et">No classes on '+esc(label||'this day')+'</div><div class="es">Select another day or pick a date.</div></div>'+_calHintHTML();
+        box2.__h='';box2.innerHTML='<div class="s-cempty"><div class="ei">'+svg('timetable')+'</div><div class="et">No classes on '+esc(label||'this day')+'</div><div class="es">Select another day or pick a date.</div></div>'+_calHintHTML();
         return;
       }
       var now=istNow(), nowMin=now.getHours()*60+now.getMinutes();
@@ -59677,10 +60971,31 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         return '<div class="s-ccard'+(live?' live':'')+'">'+
           '<div class="cc-tm"><b>'+esc(tp.hhmm)+'</b>'+(tp.ap?('<span>'+tp.ap+'</span>'):'')+'</div>'+
           '<div class="cc-bar"></div>'+
-          '<div class="cc-mid" style="cursor:pointer" onclick="_sGo(\'materials\')"><div class="cc-t">'+esc(rawSub)+(live?' <span class="cc-live">LIVE</span>':'')+'</div>'+(sub?('<div class="cc-sub">'+esc(sub)+'</div>'):'')+'</div>'+
+          '<div class="cc-mid" style="cursor:pointer" onclick="_sOpenClassCard(this)"><div class="cc-t">'+esc(rawSub)+(live?' <span class="cc-live">LIVE</span>':'')+'</div>'+(sub?('<div class="cc-sub">'+esc(sub)+'</div>'):'')+'</div>'+
           act+'</div>';
       }).join('');
-      box2.innerHTML=html+_calHintHTML();
+      setIf(box2,html+_calHintHTML());
+      box2.querySelectorAll('.cc-mid').forEach(_etActivate);
+      clearTimeout(window._sClassBoundary);
+      if(!isToday || _sCurrentPage()!=='classes')return;
+      box2._showDay=()=>{
+        if(!valid() || document.hidden || _sCurrentPage()!=='classes') return;
+        // Prefer the freshest complete schedule, keeping the last known one
+        // for clock-based status changes if the device slept or lost signal.
+        const data=_apiCache['GET /api/student/timetable-plan'+bq()]?.d;
+        paint(Array.isArray(data)?data:plan,tmap);
+      };
+      let next=Infinity;
+      for(const entry of list){
+        if(entry.class_done || entry.is_test || entry.type==='test' || !entry.time) continue;
+        const minute=tkey(entry.time);
+        if(minute>nowMin) next=Math.min(next,minute);
+        else if(minute+91>nowMin) next=Math.min(next,minute+91);
+      }
+      if(Number.isFinite(next)){
+        const wait=(next-nowMin)*60000-now.getSeconds()*1000-now.getMilliseconds()+100;
+        window._sClassBoundary=setTimeout(box2._showDay,Math.max(wait,100));
+      }
     }
     apiGet('/api/student/timetable-plan'+bq()).then(function(plan){
       if(!valid()) return;
@@ -59690,9 +61005,15 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         loadTeacherMap().then(map=>{ if(Object.keys(map).length) paint(plan,map); });
       }
     }).catch(function(){
+      if(valid()) box.__h='';
       if(valid()) box.innerHTML='<div class="s-cempty"><div class="et">Could not load classes</div><button class="btn btn-ghost" onclick="_sRefreshSection(this)">Try again</button></div>';
     });
   }
+  document.addEventListener('visibilitychange',()=>{
+    if(!document.hidden && _sPhone() && _sCurrentPage()==='classes'){
+      document.getElementById('s-clist')?._showDay?.();
+    }
+  });
   function showClassesPage(app){
     if(!_sPhone()){ window.sPage('timetable',null); return; }
     // Classes has its own entry. Loading Home underneath triggered unrelated calls
@@ -59740,20 +61061,40 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     const epoch=_sBatchEpoch, session=_sessionEpoch;
     apiGet('/api/student/materials-v2'+bq()).then(function(mats){
       if(epoch!==_sBatchEpoch || session!==_sessionEpoch) return;
-      var seen={}; window._sSearchMats=(mats||[]).filter(function(m){return m&&(m.type==='notes'||m.type==='dpp');}).map(function(m){ return {title:String(m.title||m.name||m.chapter||''), subject:String(m.subject||'')}; }).filter(function(x){ if(!x.title) return false; var k=x.title.toLowerCase(); if(seen[k]) return false; seen[k]=1; return true; });
+      const seen=new Set();
+      window._sSearchMats=(mats||[]).filter(m=>m && m.type!=='dpp').map(m=>({
+        title:String(m.chapter||m.title||m.filename||''),subject:String(m.subject||'').trim()||'General & Others'
+      })).filter(item=>{
+        const key=JSON.stringify([item.subject,item.title.toLowerCase()]);
+        if(!item.title || seen.has(key)) return false;
+        seen.add(key);return true;
+      });
       var inp=document.getElementById('s-srch-in'); renderSearch(inp?inp.value:'');
     }).catch(function(){});
   }
   var SCOL=['c-gold','c-blue','c-green','c-red','c-purple','c-teal','c-orange','c-navy'];
+  window._sChooseNote=function(index){
+    const item=window._sSearchMats?.[index];
+    const el=document.getElementById('s-materials-content');
+    if(!item || !el || !_sAvailable('materials')) return;
+    _sCloseSearch();
+    const key=[_sessionEpoch,_sBatchEpoch,_bq()].join('|');
+    el._etChoice={...item,key,valid:_sSectionGuard('materials')};
+    // Force the material loader to consume the selection even on a hot revisit.
+    delete window._pgLoadedAt['student|materials'];
+    sGo('materials');
+    if(_sCurrentPage()!=='materials') el._etChoice=null;
+  };
   function renderSearch(q){ var body=document.getElementById('s-srch-body'), app=document.getElementById('student-app'); if(!body||!app) return;
     q=(q||'').trim().toLowerCase(); var html='';
     var secs=readNav(app).filter(function(it){ return it.id!=='dashboard' && (!q || it.label.toLowerCase().indexOf(q)>=0); });
     if(secs.length){ html+='<div class="s-sr-grp">Sections</div>'; secs.forEach(function(it,i){ html+='<div class="s-sr" onclick="_sGo(\''+it.id+'\');_sCloseSearch()"><div class="si '+SCOL[i%SCOL.length]+'">'+svg(it.id)+'</div><div><div class="st">'+esc(it.label)+'</div><div class="ss">Open section</div></div></div>'; }); }
     if(q && _sAvailable('materials')){ var mats=(window._sSearchMats||[]).filter(function(m){ return m.title.toLowerCase().indexOf(q)>=0 || (m.subject||'').toLowerCase().indexOf(q)>=0; }).slice(0,25);
-      if(mats.length){ html+='<div class="s-sr-grp">Study Material</div>'; mats.forEach(function(m){ html+='<div class="s-sr" onclick="(window.wsGo&&wsGo(\'materials\'));_sCloseSearch()"><div class="si c-gold">'+svg('materials')+'</div><div><div class="st">'+esc(m.title)+'</div><div class="ss">'+esc(m.subject||'Class Material')+'</div></div></div>'; }); }
+      if(mats.length){ html+='<div class="s-sr-grp">Class materials</div>'; mats.forEach(function(m){ html+='<div class="s-sr" onclick="_sChooseNote('+window._sSearchMats.indexOf(m)+')"><div class="si c-gold">'+svg('materials')+'</div><div><div class="st">'+esc(m.title)+'</div><div class="ss">'+esc(m.subject||'Class Material')+'</div></div></div>'; }); }
     }
     if(!html) html='<div class="s-sr-empty">Kuch nahi mila. Doosra naam ya section try karo.</div>';
-    body.innerHTML=html;
+    setIf(body,html);
+    body.querySelectorAll('.s-sr').forEach(_etActivate);
   }
   window._sOpenSearch=function(){ var app=document.getElementById('student-app'); if(!app) return; buildSearch(app); var o=app.querySelector('.s-srch'); if(o) o.classList.add('show'); var inp=document.getElementById('s-srch-in'); if(inp){ inp.value=''; setTimeout(function(){ try{inp.focus();}catch(e){} },80); } renderSearch(''); loadSearchData(); };
   window._sCloseSearch=function(){ var o=document.querySelector('#student-app .s-srch'); if(o) o.classList.remove('show'); };

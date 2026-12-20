@@ -3123,11 +3123,17 @@ def student_has_photo(db: Session = Depends(get_db), current_user=Depends(get_st
     sp = get_student_profile(current_user, db)
     return {"has_photo": _has_student_photo(db, sp.id)}
 
+# Set by main after faculty tables are ready. Keep the legacy read-only
+# directory for upgrades where a companion file is still missing.
+faculty_api = None
+
 @router.get("/my-teachers")
 def student_my_teachers(db: Session = Depends(get_db), current_user=Depends(get_student)):
     """Know Your Teacher — student ke subjects ke teachers (photo + name + subject)."""
     from models import TeacherProfile
     sp = get_student_profile(current_user, db)
+    if faculty_api:
+        return faculty_api.my_teachers(db, sp)
     subs = sp.subjects or []
     out = []
     seen = set()
@@ -4750,7 +4756,9 @@ async def student_dpp_submit(pack_id: int, file: UploadFile = File(...),
     a = DppAnswer(pack_id=pack_id, student_id=sp.id,
                   answer_b64=stored,
                   filename=file.filename or "dpp-answer.pdf", status="submitted")
+    _student_id = sp.id
     db.add(a); db.commit()
+    _expire_exam_progress(_student_id)
     # Test jaisa: teacher ko DPP submission ki bell notification (NEW-blink ke alawa reliable signal)
     if background_tasks is not None and getattr(pk, "teacher_id", None):
         try:
@@ -4932,7 +4940,9 @@ def student_dpp_assemble(pack_id: int, data: dict = Body(...),
     db.add(a)
     for r in rows:
         db.delete(r)
+    _student_id = sp.id
     db.commit()
+    _expire_exam_progress(_student_id)
     return {"ok": True, "status": "submitted", "size_kb": round(len(blob) / 1024)}
 
 
@@ -4967,7 +4977,9 @@ def student_dpp_submit_staged(pack_id: int, data: dict = Body(...),
         db.delete(o)
     a.status = "submitted"
     a.allow_resubmit = False   # ek baar ka allowance — use hote hi reset
+    _student_id = sp.id
     db.commit()
+    _expire_exam_progress(_student_id)
     # Test jaisa: teacher ko DPP submission ki bell notification
     if background_tasks is not None and pk is not None and getattr(pk, "teacher_id", None):
         try:
@@ -5164,7 +5176,7 @@ def student_batch_board(batch: int = 0, db: Session = Depends(get_db), current_u
     member_ids = None
     if batch:
         try:
-            b = db.query(Batch).filter(Batch.id == batch).first()
+            b = db.query(Batch.name).filter(Batch.id == batch).first()
             if b:
                 my_batch = b.name or my_batch
             member_ids = [r[0] for r in db.query(StudentBatch.student_id)
@@ -5180,7 +5192,7 @@ def student_batch_board(batch: int = 0, db: Session = Depends(get_db), current_u
     elif my_batch:
         mates = q.filter(StudentProfile.batch_name == my_batch).all()
     else:
-        mates = q.all()
+        mates = q.filter(StudentProfile.id == sp.id).all()
     rows = []
     for mid, mname, hp in mates:
         rows.append({"id": mid, "name": (mname or "") or "Student",
@@ -5199,7 +5211,7 @@ _STU_PERF_TTL = 30   # seconds — lakhs students par heavy endpoint ko fast rak
 
 
 @router.get("/performance")
-def student_performance(batch: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
+def student_performance(batch: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student), summary: bool = False):
     """Everything the Academic Performance Dashboard needs, all from real data."""
     from models import Material, MaterialView, TimetableEntry
     sp = get_student_profile(current_user, db)
@@ -5209,15 +5221,17 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
     _ck = (sp.id, batch)
     _ce = _STU_PERF_CACHE.get(_ck)
     if _ce and (_stu_perf_time.time() - _ce[0]) < _STU_PERF_TTL:
+        if summary:
+            return {key: _ce[1][key] for key in ("lectures", "dpp", "tests")}
         return _ce[1]
     subs = _sel_batch_subjects(db, sp, batch)
     today = ist_today()
-    st = _get_stats(db, sp.id)
+
 
     # ---- lectures & verification
-    lecs = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.is_active == True, Lecture.subject.in_(subs)).all() if subs else []
+    lecs = db.query(Lecture.id, Lecture.subject, Lecture.chapter).filter(Lecture.is_active == True, Lecture.subject.in_(subs)).all() if subs else []
     lec_ids = [l.id for l in lecs]
-    my_verifs = db.query(LectureVerification).filter(
+    my_verifs = db.query(LectureVerification.lecture_id, LectureVerification.status).filter(
         LectureVerification.student_id == sp.id).all()
     verified_ids = set(v.lecture_id for v in my_verifs if v.status == "verified")
     lectures_total = len(lecs)
@@ -5239,27 +5253,27 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
         pass
 
     # ---- DPP & tests (real)
-    answers = db.query(Material).options(defer(Material.content_b64)).filter(
+    answers = db.query(Material.parent_id).filter(
         Material.student_id == sp.id, Material.material_type == "answer").all()
     done_parents = set(a.parent_id for a in answers if a.parent_id)
-    dpps = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(subs), _mat_batch_filter(db, sp, batch), Material.material_type == "dpp").all() if subs else []
+    dpps = db.query(Material.id, Material.subject).filter(Material.subject.in_(subs), _mat_batch_filter(db, sp, batch), Material.material_type == "dpp").all() if subs else []
     dpp_total = len(dpps); dpp_done = sum(1 for m in dpps if m.id in done_parents)
     # new DPP packs (v42+) bhi count karo — warna stats 0/0 dikhta hai
     try:
         from models import DppPack, DppAnswer
         my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
-        counted_ids = set()
+        signatures = {}
         if subs:
-            for pk in db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(
+            for pk in db.query(DppPack.id, DppPack.subject, DppPack.class_name, DppPack.title, DppPack.chapter, DppPack.part, DppPack.copy_group).filter(
                     _dpp_visible_filter(db, sp, batch, _subj_scope_for(db, DppPack, subs))).all():
                 pk_cls = _class_digits(pk.class_name)
                 if my_cls and pk_cls and pk_cls != my_cls:
                     continue
-                counted_ids.add(pk.id)
+                signatures[pk.id] = _dpp_sig_local(pk)
         answered_ids = set(a.pack_id for a in db.query(DppAnswer.pack_id).filter(
             DppAnswer.student_id == sp.id, DppAnswer.status != "staged").all())
-        dpp_total += len(counted_ids)
-        dpp_done += len(counted_ids & answered_ids)
+        dpp_total += len(set(signatures.values()))
+        dpp_done += len({signatures[x] for x in answered_ids if x in signatures})
     except Exception:
         pass
 
@@ -5277,6 +5291,20 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
             pct_list.append(min(100, round((a.total_awarded or 0) / ex.total_marks * 100)))
     avg_test = round(sum(pct_list) / len(pct_list)) if pct_list else 0
 
+    # Snapshot cards do not need a second ranking, a 120-day calendar, badges
+    # or writes to the full dashboard's rank history. The full API stays intact.
+    if summary:
+        return {
+            "lectures": {"verified": lectures_verified, "total": lectures_total,
+                         "pct": round(lectures_verified * 100 / lectures_total) if lectures_total else 0},
+            "dpp": {"done": dpp_done, "total": dpp_total,
+                    "pct": round(dpp_done * 100 / dpp_total) if dpp_total else 0},
+            "tests": {"done": test_done, "total": test_total,
+                      "attempt_pct": round(test_done * 100 / test_total) if test_total else 0,
+                      "avg_score": avg_test, "graded": len(graded)}
+        }
+
+    st = _get_stats(db, sp.id)
     # ---- materials read
     viewed = set()
     try:
