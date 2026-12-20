@@ -327,38 +327,38 @@ def logout_all(current_user=Depends(get_current_user), db: Session = Depends(get
     return {"ok": True}
 
 
+def _login_profile(db, phone):
+    # Keep large profile images out of login and WhatsApp OTP queries.
+    from sqlalchemy.orm import joinedload, defer
+    return (db.query(StudentProfile)
+            .options(defer(StudentProfile.photo_b64), joinedload(StudentProfile.user))
+            .filter(StudentProfile.phone == phone).first())
+
+
 @router.post("/student-precheck")
 def student_precheck(req: dict, db: Session = Depends(get_db)):
-    """Login step 1: phone se check karo account hai ya nahi, aur password chahiye ya nahi
-    (setup_done). Frontend isi se decide karta hai — 1st time -> seedha setup, warna password."""
-    from models import StudentProfile
+    """The presence of a password, independent of profile setup, selects the next step."""
     phone = "".join(ch for ch in str(req.get("phone") or "") if ch.isdigit())[-10:]
     if len(phone) != 10:
         return {"found": False}
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
-    if not sp or not sp.user:
+    row = (db.query(User.password).join(StudentProfile, User.id == StudentProfile.user_id)
+           .filter(StudentProfile.phone == phone, User.role == UserRole.student).first())
+    if not row:
         return {"found": False}
-    # Account par password SET hai ya nahi — isi se decide: password maango
-    # (needs_password=True) ya pehli baar OTP se set karwao (False). Admin-set password
-    # bhi valid password hai. (Pehle sirf setup_done dekhte the -> admin-set password wale
-    # students ko galti se "Set Password" screen milti thi. Ab actual password presence par.)
-    has_pw = bool((sp.user.password or "").strip())
-    return {"found": True, "needs_password": has_pw, "has_password": has_pw, "name": sp.user.name}
+    has_pw = bool((row[0] or "").strip())
+    return {"found": True, "needs_password": has_pw, "has_password": has_pw}
 
 
 @router.post("/student-login", response_model=TokenResponse)
 def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
-    """Naya student login: PHONE + PASSWORD. Safe transition —
-    - setup_done=True (password set kar chuka): password verify hoga.
-    - setup_done=False (purana student, abhi password nahi): sirf phone se andar aa jaayega
-      (login ke baad forced setup screen milegi jahan password set karega). Isse koi lock nahi hota."""
+    """Phone and password login after setup, otherwise require OTP enrollment."""
     from models import StudentProfile
     phone = "".join(ch for ch in str(req.get("phone") or "") if ch.isdigit())[-10:]
     password = (req.get("password") or "").strip()
     if len(phone) != 10:
         raise HTTPException(status_code=400, detail="Sahi 10-digit phone number daalein.")
     ip = _login_guard(request, phone)                    # brute-force gate (per IP + per phone)
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
+    sp = _login_profile(db, phone)
     if not sp or not sp.user:
         raise HTTPException(status_code=404, detail="Is phone number par koi account nahi mila. Admin se contact karein.")
     user = sp.user
@@ -378,6 +378,13 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
         _login_failed(request, ip, phone)
         raise HTTPException(status_code=401, detail="Password galat hai. Bhool gaye ho to 'Forgot Password' dabao.")
     _rl.record_success(ip=ip, username=phone)
+    return TokenResponse(**_student_session(sp, request, db))
+
+
+def _student_session(sp, request, db):
+    user = sp.user
+    if not user or user.role != UserRole.student or not user.is_active:
+        raise HTTPException(status_code=403, detail="Please contact the admin about your student account.")
     # ACCOUNT DEACTIVATED (admin ne block kiya) — credentials sahi hone par bhi login na ho.
     # Structured 403 detail -> frontend ek premium blocked-popup (EN/HI) dikhata hai with the reason.
     if getattr(sp, "blocked", False):
@@ -393,7 +400,7 @@ def student_login(req: dict, request: Request, db: Session = Depends(get_db)):
         db.commit()
     except Exception:
         db.rollback()
-    return TokenResponse(access_token=token, role=user.role, name=user.name, user_db_id=user.id)
+    return dict(access_token=token, role="student", name=user.name, user_db_id=user.id)
 
 
 def _otp_ensure(db):
@@ -421,16 +428,16 @@ def forgot_send_otp(req: dict, db: Session = Depends(get_db)):
     Koi admin request nahi. OTP 6-digit, 5 min valid."""
     from models import StudentProfile
     from sqlalchemy import text as _t
-    import random, time
+    import secrets, time
     phone = "".join(ch for ch in str(req.get("phone") or "") if ch.isdigit())[-10:]
     if len(phone) != 10:
         raise HTTPException(status_code=400, detail="Sahi 10-digit phone number daalein.")
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
+    sp = _login_profile(db, phone)
     if not sp:
         raise HTTPException(status_code=404, detail="Is phone par koi account nahi mila. Admin se contact karein.")
     _otp_ensure(db)
     now = int(time.time())
-    otp = str(random.randint(100000, 999999))
+    otp = str(100000 + secrets.randbelow(900000))
     exp = now + 300
     try:
         _r = db.execute(_t("SELECT otp_code, otp_exp FROM student_flags WHERE student_id=:i"), {"i": sp.id}).first()
@@ -457,10 +464,6 @@ def forgot_send_otp(req: dict, db: Session = Depends(get_db)):
         import whatsapp as W
         tmpl = W.otp_template()
         ok, detail = W.send(phone, template=tmpl, params=[otp], name=((sp.user.name if sp.user else None) or "Student"), button_otp=otp)
-        try:
-            print("[OTP] to %s | template=%s | ok=%s | detail=%s" % (phone, tmpl, ok, str(detail)[:400]))
-        except Exception:
-            pass
     except Exception as e:
         ok, detail = False, str(e)
     if not ok:
@@ -484,7 +487,7 @@ def forgot_verify_otp(req: dict, request: Request = None, db: Session = Depends(
         raise HTTPException(status_code=400, detail="Naya password kam se kam 4 characters ka ho.")
     _otp_key = "otp:" + phone                              # separate lockout bucket from login
     ip = _login_guard(request, _otp_key)                   # stops OTP code brute-forcing
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
+    sp = _login_profile(db, phone)
     if not sp or not sp.user:
         raise HTTPException(status_code=404, detail="Account nahi mila.")
     try:
@@ -500,7 +503,7 @@ def forgot_verify_otp(req: dict, request: Request = None, db: Session = Depends(
     if int(r[1] or 0) < int(time.time()):
         raise HTTPException(status_code=400, detail="OTP expire ho gaya — dobara bhejein.")
     sp.user.password = hash_password(new_pw)
-    sp.plain_password = new_pw
+    sp.plain_password = None
     try:
         db.execute(_t("UPDATE student_flags SET otp_code=NULL, otp_exp=NULL, setup_done=1 WHERE student_id=:i"), {"i": sp.id})
     except Exception:
@@ -513,55 +516,37 @@ def gen_uid(name: str, db: Session = Depends(get_db)):
     """Admin use — auto-generate user ID from name"""
     return {"user_id": generate_user_id(name, db)}
 
-@router.get("/lookup-by-phone")
-def lookup_by_phone(phone: str, db: Session = Depends(get_db)):
-    """Student onboarding — phone se apni credentials fetch karein"""
-    from models import StudentProfile
-    phone = phone.strip()
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
-    if not sp or not sp.user:
-        return {"found": False}
-    return {
-        "found": True,
-        "name": sp.user.name,
-        "user_id": sp.user.user_id,
-        "password": sp.plain_password or ""
-    }
+# Old phone-only credential responses are retired. Sign-in uses the precheck above.
 
 
 # ==================================================== MVS PORTAL SSO ONBOARDING
-# Class Manager (MVS Portal) se aane wale students: agar CRM me already hain to
+# Exam Tutor (MVS Portal) se aane wale students: agar CRM me already hain to
 # seedha login; nahi hain (aur portal par class-access UNLOCKED hai) to unki
 # details portal se auto-fetch hoti hain — student sirf apna BATCH chunta hai.
 import os as _os, hmac as _hmac, hashlib as _hashlib, base64 as _b64, json as _sjson
 
 
 def _sso_phone(payload):
-    """Token (signed) ya seedha phone se mobile nikaalo. (phone, error) return."""
-    token = (payload.get("token") or "").strip()
-    if token and "." in token:
-        secret = (_os.getenv("CRM_SSO_SECRET") or _os.getenv("CRON_SECRET") or "").encode()
-        try:
-            p64, sig = token.split(".", 1)
-            pad = p64 + "=" * (-len(p64) % 4)
-            pj = _sjson.loads(_b64.urlsafe_b64decode(pad))
-            if secret:
-                want = _b64.urlsafe_b64encode(
-                    _hmac.new(secret, p64.encode(), _hashlib.sha256).digest()
-                ).rstrip(b"=").decode()
-                if not _hmac.compare_digest(want, sig):
-                    return None, "Invalid login link. Please open Class Manager from the MVS Portal again."
-            if pj.get("x") and float(pj["x"]) < datetime.now().timestamp() * 1000:
-                return None, "This login link has expired. Please open Class Manager from the MVS Portal again."
-            ph = "".join(ch for ch in str(pj.get("m") or "") if ch.isdigit())[-10:]
-            if len(ph) == 10:
-                return ph, None
-        except Exception:
-            return None, "Invalid login link."
-    ph = "".join(ch for ch in str(payload.get("phone") or "") if ch.isdigit())[-10:]
-    if len(ph) == 10:
-        return ph, None
-    return None, "Phone number missing."
+    """Only a verified, time-limited portal link may establish a student session."""
+    token = str(payload.get("token") or "").strip()
+    secret = (_os.getenv("CRM_SSO_SECRET") or _os.getenv("CRON_SECRET") or "").encode()
+    if not secret or "." not in token:
+        return None, "Automatic sign-in is unavailable. Use your registered mobile number."
+    try:
+        import time as _time
+        p64, sig = token.split(".", 1)
+        want = _b64.urlsafe_b64encode(_hmac.new(secret, p64.encode(), _hashlib.sha256).digest()).rstrip(b"=").decode()
+        if not _hmac.compare_digest(want, sig):
+            return None, "Invalid login link. Please open Exam Tutor from the MVS Portal again."
+        pj = _sjson.loads(_b64.urlsafe_b64decode(p64 + "=" * (-len(p64) % 4)))
+        if int(pj.get("x") or 0) <= _time.time() * 1000:
+            return None, "This link has expired. Please open Exam Tutor from the MVS Portal again."
+        ph = "".join(ch for ch in str(pj.get("m") or "") if ch.isdigit())[-10:]
+        if len(ph) == 10:
+            return ph, None
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        pass
+    return None, "Invalid login link. Please sign in with your registered mobile number."
 
 
 def _portal_batches(class_level, session):
@@ -591,11 +576,11 @@ def _portal_batches(class_level, session):
 
 
 @router.post("/sso-lookup")
-def sso_lookup(payload: dict, db: Session = Depends(get_db)):
+def sso_lookup(payload: dict, request: Request, db: Session = Depends(get_db)):
     phone, err = _sso_phone(payload or {})
     if err:
         raise HTTPException(status_code=400, detail=err)
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
+    sp = _login_profile(db, phone)
     if sp and sp.user:
         # PRIORITY RULE: student MVS Portal se aa raha hai -> uska source hamesha
         # mvs_portal ho jata hai (chahe pehle sheet/MVS App se add hua ho), aur
@@ -607,16 +592,19 @@ def sso_lookup(payload: dict, db: Session = Depends(get_db)):
                     db.commit()
             except Exception:
                 db.rollback()
-        return {"found": True, "name": sp.user.name,
-                "user_id": sp.user.user_id, "password": sp.plain_password or ""}
+        return {"found": True, **_student_session(sp, request, db)}
     # CRM me nahi — MVS Portal se details
-    from ext_materials import portal_fetch_student, portal_probe_student
-    st = portal_fetch_student(phone)
+    from ext_materials import portal_probe_student, portal_student_record
+    # Probe once and reuse its payload. A failed student lookup previously made
+    # the same external request twice in succession before showing a fallback.
+    code, raw = portal_probe_student(phone)
+    if code == "locked":
+        return {"found": False, "portal": True, "locked": True}
+    if code != "ok":
+        return {"found": False, "portal": False, "reason": code}
+    st = portal_student_record(raw, phone)
     if not st:
-        code, msg = portal_probe_student(phone)
-        return {"found": False, "portal": False, "reason": code, "detail": msg}
-    if not st["unlocked"]:
-        return {"found": False, "portal": True, "locked": True, "name": st["name"]}
+        return {"found": False, "portal": False, "reason": "bad_json"}
     batches = _portal_batches(st["class_level"], st["session"])
     return {"found": False, "portal": True, "locked": False,
             "profile": {"name": st["name"], "phone": phone, "class_level": st["class_level"],
@@ -637,10 +625,9 @@ def sso_register(payload: dict, request: Request = None, db: Session = Depends(g
         raise HTTPException(status_code=400,
                             detail="This batch is not available for MVS Portal students.")
     # already exists? (double-tap safety)
-    sp = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
+    sp = _login_profile(db, phone)
     if sp and sp.user:
-        token = issue_session_token(db, sp.user, request)
-        return {"access_token": token, "role": "student", "name": sp.user.name, "existing": True}
+        return {"existing": True, **_student_session(sp, request, db)}
     # portal par verify (server-to-server — spoof-proof)
     from ext_materials import portal_fetch_student
     st = portal_fetch_student(phone)
@@ -672,7 +659,7 @@ def sso_register(payload: dict, request: Request = None, db: Session = Depends(g
         cand = "MVSS%04d" % _ctr; _ctr += 1
         _sp = db.begin_nested()
         try:
-            u = User(name=name, user_id=cand, password=hash_password(phone),
+            u = User(name=name, user_id=cand, password="",
                      role=UserRole.student, is_active=True)
             db.add(u); db.flush()
             _sp.commit()
@@ -686,7 +673,7 @@ def sso_register(payload: dict, request: Request = None, db: Session = Depends(g
                           subjects=st["subjects"] or [],
                           class_level=st["class_level"] or STUDENT_BATCHES[batch_name][0],
                           medium=st["medium"], batch_name=batch_name,
-                          class_name="", is_verified=True, plain_password=phone,
+                          class_name="", is_verified=True, plain_password=None,
                           source="mvs_portal"))
     db.commit()
     token = issue_session_token(db, u, request)

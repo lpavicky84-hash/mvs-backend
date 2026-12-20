@@ -1219,10 +1219,16 @@ def _cached_file(request, path, media_type, immutable=False):
     cc = ("public, max-age=31536000, immutable" if immutable
           else "public, max-age=0, must-revalidate")
     if et and (request.headers.get("if-none-match") == et):
-        return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc})
+        return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"})
     headers = {"Cache-Control": cc}
     if et:
         headers["ETag"] = et
+    if path == _APP_JS_FILE:
+        headers["Vary"] = "Accept-Encoding"
+        encodings = {item.strip().lower() for item in request.headers.get("accept-encoding", "").split(",")}
+        if "gzip" in encodings and "range" not in request.headers:
+            headers["Content-Encoding"] = "gzip"
+            return _Response(content=_compressed_app_script(et), media_type=media_type, headers=headers)
     return FileResponse(path, media_type=media_type, headers=headers)
 
 @app.get("/mvs_app.js")
@@ -1389,7 +1395,9 @@ def _serve_app_icon(fname: str):
         src_name = portal + ("_mask" if is_mask else "") + ".png"
         fpath = os.path.join(_APP_ICON_DIR, src_name)
         data = None
-        if os.path.exists(fpath):
+        # Legacy student PNGs have the old title baked into the bitmap. For both
+        # student purposes use the existing mask-safe MVS mark generated from logo.png.
+        if portal != "student" and os.path.exists(fpath):
             try:
                 with open(fpath, "rb") as f:
                     data = f.read()
@@ -1426,7 +1434,7 @@ def _serve_manifest(start: str = "/"):
     s = start if start in allowed else "/"
     names = {"/teacher": "MVS Teacher", "/admin": "MVS Admin", "/production": "MVS Production",
              "/editor": "MVS Editor", "/youtuber": "MVS Studio", "/graphics": "MVS Graphics"}
-    nm = names.get(s, "MVS Foundation")
+    nm = names.get(s, "Exam Tutor")
     # Har portal ka apna premium app-icon (name likha hua) — icons/<key>.png
     key = (s.strip("/") or "student")
     if key not in {p[0] for p in _APP_PORTALS}:
@@ -1435,9 +1443,14 @@ def _serve_manifest(start: str = "/"):
     icon_any192 = "/app-icon/%s-192.png" % key
     icon_mask = "/app-icon/%s_mask.png" % key
     icon_mask192 = "/app-icon/%s_mask-192.png" % key
+    if key == "student":
+        # Rotate icon URLs so installed web apps can drop the previous embedded name.
+        icon_any, icon_any192, icon_mask, icon_mask192 = (
+            url + "?v=et1" for url in (icon_any, icon_any192, icon_mask, icon_mask192)
+        )
     man = {
         "name": nm,
-        "short_name": ("MVS" if s in ("/", "/student") else nm),
+        "short_name": nm,
         "description": "MVS Foundation — class updates, study material, tests and notices for NIOS students.",
         "id": (s if s != "/" else "/student"),
         "start_url": (s if s != "/" else "/"),
@@ -1463,7 +1476,7 @@ def _serve_manifest(start: str = "/"):
 # ===== Mobile Apps (APK) — har portal ka alag Android app =====
 # Portal list: (key, Display name, 1-line description, accent color)
 _APP_PORTALS = [
-    ("student",    "Student App",    "Time table, material, tests & doubts", "#c9962e"),
+    ("student",    "Exam Tutor",     "Timetable, materials, tests & doubts", "#007968"),
     ("teacher",    "Teacher App",    "Classes, DPP, doubts & reports",       "#4f46e5"),
     ("admin",      "Admin App",      "Approvals, students & teachers",        "#2563eb"),
     ("production", "Production App", "Video pipeline, tasks & schedule",      "#059669"),
@@ -1683,6 +1696,16 @@ def _js_version():
     return _asset_version(_APP_JS_FILE)
 
 
+@_lru_cache(maxsize=1)
+def _compressed_app_script(etag):
+    """Reuse compressed public application code across requests in this worker.
+    The content-based ETag invalidates it on release. No student data enters this cache.
+    """
+    import gzip
+    with open(_APP_JS_FILE, "rb") as file:
+        return gzip.compress(file.read(), compresslevel=6, mtime=0)
+
+
 def _portal_html_versioned(start="/"):
     """Portal HTML with cache-busted app-JS AND a PORTAL-SPECIFIC manifest link in the STATIC
     head. PWABuilder/iOS crawler JS nahi chalata — isliye jis portal URL se app banta hai,
@@ -1709,10 +1732,12 @@ def _portal_html_versioned(start="/"):
         c["base"] = base
     # root/student -> plain manifest (start_url "/"); baaki har portal -> ?start=<path>
     man_href = "/manifest.webmanifest" if s in ("/", "/student") else ("/manifest.webmanifest?start=" + s)
-    apple_title = _PORTAL_APPLE_TITLES.get(s, "MVS")
+    apple_title = _PORTAL_APPLE_TITLES.get(s, "Exam Tutor")
     _ikey = (s.strip("/") or "student")
-    apple_icon = "/app-icon/%s.png" % _ikey
-    html = base
+    apple_icon = "/app-icon/%s.png" % _ikey + ("?v=et1" if _ikey == "student" else "")
+    html = base if s in ("/", "/student") else base.replace(
+        "<title>Exam Tutor | MVS Foundation</title>", "<title>" + apple_title + "</title>", 1
+    )
     if "rel=\"manifest\"" not in html and "</head>" in html:
         _inj = ('<link rel="manifest" href="' + man_href + '">'
                 '<meta name="theme-color" content="#14213d">'
@@ -1744,7 +1769,7 @@ def _cached_portal(request):
         et = 'W/"p-%s-%s"' % (ver, pslug)
     cc = "public, max-age=0, must-revalidate"
     if request.headers.get("if-none-match") == et:
-        return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc})
+        return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"})
     from fastapi.responses import HTMLResponse as _HTMLResp
     return _HTMLResp(content=html, headers={"ETag": et, "Cache-Control": cc})
 
@@ -1768,7 +1793,7 @@ def _r2_test():
         import r2_storage as R2
         if not R2.is_configured():
             return {"ok": False, "detail": "R2 env vars set nahi hain (R2_ACCOUNT_ID/ACCESS_KEY/SECRET/BUCKET)."}
-        url = R2.upload_bytes("test/hello.txt", b"MVS Class Manager -> R2 working!", "text/plain")
+        url = R2.upload_bytes("test/hello.txt", b"MVS Exam Tutor -> R2 working!", "text/plain")
         return {"ok": True, "url": url,
                 "message": "R2 upload OK. Upar wali 'url' browser me kholo -> text dikhna chahiye."}
     except Exception as e:
@@ -2407,7 +2432,7 @@ def portal(request: _Request):
         return _cached_portal(request) or _cached_file(request, _PORTAL_FILE, "text/html")
     return {"error": "portal file not deployed"}
 
-# Class Manager student guide (shareable with the team & students) — app.mvsfoundation.in/guide
+# Exam Tutor student guide (shareable with the team & students) — app.mvsfoundation.in/guide
 _GUIDE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guide.html")
 
 @app.get("/guide")

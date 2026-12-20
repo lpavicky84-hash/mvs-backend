@@ -33,11 +33,11 @@ PORTAL_LINK_DEFAULT = "https://app.mvsfoundation.in"
 
 # 5-variable welcome template ke default texts (image 2 wala) — portal se editable.
 DEFAULT_INTRO = ("To access your Notes, DPPs, Doubt Support, Tests, Teacher Interaction, "
-                 "and other study resources, please log in to the Class Manager Portal "
+                 "and other study resources, please log in to the Exam Tutor Portal "
                  "today by clicking the link below:")
-DEFAULT_LOGIN = "*Login Class Manager:\n{link}"
+DEFAULT_LOGIN = "*Login Exam Tutor:\n{link}"
 DEFAULT_NOTE = ("Note: Your Live & Recorded Classes will continue to be available on the "
-                "Manish Verma Classes App, just as before. Please log in to the Class Manager "
+                "Manish Verma Classes App, just as before. Please log in to the Exam Tutor "
                 "Portal today to enjoy all the additional learning features.")
 
 # ---- config resolution: app_settings (DB) > env var > default -------------
@@ -155,7 +155,7 @@ def _welcome_body(name, batch, link):
     if from_cfg:
         return _resolve(from_cfg, name, batch, link)
     # default agar admin ne message set nahi kiya
-    return _resolve("welcome to {batch} batch. Your Class Manager is now active — "
+    return _resolve("welcome to {batch} batch. Your Exam Tutor is now active — "
                     "login with your registered mobile at {link}", name, batch or "your", link)
 
 
@@ -163,7 +163,7 @@ def build_params(name, batch, phone, message=None):
     """5-variable welcome template:
       {{1}} = student ka naam
       {{2}} = intro (welcome message — admin editable; announce me custom message)
-      {{3}} = *Login Class Manager: + link
+      {{3}} = *Login Exam Tutor: + link
       {{4}} = student ka registered mobile
       {{5}} = note (extra info)"""
     c = cfg()

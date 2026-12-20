@@ -300,7 +300,7 @@ def dedupe_student_profiles(engine_override=None):
         pass
 
 
-def _enrolled_batches_ordered(db, sp):
+def _enrolled_batches_ordered(db, sp, *, enrolled=None, batch_map=None):
     """Student ke enrolled ACTIVE batches, DETERMINISTIC priority order me. Ranking:
     (1) sp.batch_id (admin-set current/primary batch) — AUTHORITATIVE, hamesha pehle;
     (2) jis batch ki session student ke exam_session se match kare (same-name sessions me sahi
@@ -309,11 +309,13 @@ def _enrolled_batches_ordered(db, sp):
     Isse same-name do-session batch me student ko uski ASLI session wala batch milta hai, na ki
     purana name-matched enrollment (jiski wajah se April ka student October dekhta tha)."""
     from models import Batch, StudentBatch
-    from datetime import date as _date
-    try:
-        enr = db.query(StudentBatch).filter(StudentBatch.student_id == sp.id).all()
-    except Exception:
-        enr = []
+    if enrolled is None:
+        try:
+            enrolled = db.query(StudentBatch.batch_id, StudentBatch.is_primary).filter(
+                StudentBatch.student_id == sp.id).all()
+        except Exception:
+            enrolled = []
+    enr = enrolled
     prim = {}
     order = []
     for e in enr:
@@ -328,12 +330,15 @@ def _enrolled_batches_ordered(db, sp):
         prim[_pb] = True
     if not order:
         return ([_pb] if _pb else [])
-    try:
-        bmap = {b.id: b for b in db.query(Batch).options(defer(Batch.banner_b64)).filter(
-            Batch.id.in_(order), Batch.active != False).all()}
-    except Exception:
-        bmap = {}
-    today = _date.today()
+    if batch_map is not None:
+        bmap = batch_map
+    else:
+        try:
+            bmap = {b.id: b for b in db.query(Batch.id, Batch.session, Batch.end_date).filter(
+                Batch.id.in_(order), Batch.active != False).all()}
+        except Exception:
+            bmap = {}
+    today = ist_today()
     active_ids = [bid for bid in order if bid in bmap] or order
     # student ki exam_session ko batch-session label me badlo (apr2027 -> "April 2027")
     _ses = ""
@@ -418,7 +423,8 @@ def _sibling_batch_ids(db, bids):
         if not bids:
             return bids
         from models import Batch
-        allb = db.query(Batch).all()
+        # Never download every full-size batch banner to compare course names.
+        allb = db.query(Batch.id, Batch.name, Batch.session).all()
         lbl = {b.id: ((b.name or "").strip().lower(), (getattr(b, "session", "") or "").strip().lower()) for b in allb}
         want = set(lbl.get(x) for x in bids if lbl.get(x) is not None)
         out = set(bids)
@@ -440,20 +446,16 @@ def _bids_standalone(db, bids):
     if not bids:
         return False
     from models import Batch
-    # 1) explicit override column (guarded — column may be absent on an older DB)
-    explicit = {}
+    explicit, names = {}, {}
     try:
-        for _bid, _sval in db.query(Batch.id, Batch.standalone).filter(Batch.id.in_(bids)).all():
-            explicit[_bid] = _sval
+        for _bid, _sval, _nm in db.query(Batch.id, Batch.standalone, Batch.name).filter(Batch.id.in_(bids)):
+            explicit[_bid], names[_bid] = _sval, _nm or ""
     except Exception:
-        explicit = {}
-    # 2) names — ALWAYS available (id/name columns always exist)
-    names = {}
-    try:
-        for _bid, _nm in db.query(Batch.id, Batch.name).filter(Batch.id.in_(bids)).all():
-            names[_bid] = _nm or ""
-    except Exception:
-        names = {}
+        # Legacy deployments without the standalone column can still use the name.
+        try:
+            names = dict(db.query(Batch.id, Batch.name).filter(Batch.id.in_(bids)).all())
+        except Exception:
+            pass
     for _bid in bids:
         _sv = explicit.get(_bid, None)
         if _sv is not None:
@@ -781,24 +783,16 @@ def student_batch_welcome(batch: int = 0, db: Session = Depends(get_db), current
     """The welcome banner + message for the student's batch (for the first-time congrats popup).
     If a selected batch is passed, that batch's welcome is preferred."""
     sp = get_student_profile(current_user, db)
-    from models import Batch, StudentBatch
-    bids = _student_batch_ids(db, sp)
-    if not bids:
-        return {"batch": None}
-    prim = db.query(StudentBatch).filter(StudentBatch.student_id == sp.id,
-                                         StudentBatch.is_primary == True).first()
-    order = ([batch] if batch and batch in bids else []) + ([prim.batch_id] if prim else []) + list(bids)
-    seen = set()
-    for bid in order:
-        if bid in seen:
-            continue
-        seen.add(bid)
-        b = db.query(Batch).filter(Batch.id == bid).first()
-        if b and (getattr(b, "banner_b64", None) or getattr(b, "welcome_message", None)):
-            return {"batch": {"id": b.id, "name": b.name,
-                              "session": getattr(b, "session", "") or "",
-                              "banner": getattr(b, "banner_b64", "") or "",
-                              "message": getattr(b, "welcome_message", "") or ""}}
+    from models import Batch
+    # A switch persists in the background. Its explicit, validated batch must win
+    # even if that POST has not completed, and an empty welcome stays empty.
+    bid = _resolve_student_batch(db, sp, batch)
+    if bid:
+        b = db.query(Batch.name, Batch.session, Batch.banner_b64, Batch.welcome_message).filter(
+            Batch.id == bid, Batch.active != False).first()
+        if b and (b.banner_b64 or b.welcome_message):
+            return {"batch": {"id": bid, "name": b.name, "session": b.session or "",
+                              "banner": b.banner_b64 or "", "message": b.welcome_message or ""}}
     return {"batch": None}
 
 
@@ -807,24 +801,21 @@ def student_my_batches(db: Session = Depends(get_db), current_user=Depends(get_s
     """The batches this student belongs to (for the student-side batch selector)."""
     sp = get_student_profile(current_user, db)
     from models import Batch, StudentBatch
-    enr = db.query(StudentBatch).filter(StudentBatch.student_id == sp.id).all()
+    enr = db.query(StudentBatch.batch_id, StudentBatch.is_primary).filter(
+        StudentBatch.student_id == sp.id).all()
     prim = {}
     for e in enr:
         prim[e.batch_id] = prim.get(e.batch_id, False) or bool(e.is_primary)
     if getattr(sp, "batch_id", None):
         prim[sp.batch_id] = True
-    # Ranked best-first: sp.batch_id (admin-set current) + exam_session match win, so a same-name
-    # two-session course (Udaan April vs October) shows the student's ACTUAL session — not a stale
-    # name-matched enrollment.
-    bids = _enrolled_batches_ordered(db, sp)
-    # ACTIVE batches only — a student may still be enrolled in an archived/merged duplicate,
-    # which must NOT show up as a second card.
+    # Read memberships and courses once, reusing these rows for ranking.
     batch_query = db.query(Batch)
     if compact:
         batch_query = batch_query.options(defer(Batch.banner_b64))
-    bmap = {b.id: b for b in (batch_query.filter(Batch.id.in_(bids), Batch.active != False).all() if bids else [])}
-    from datetime import date as _date
-    _today = _date.today()
+    bmap = {b.id: b for b in batch_query.filter(
+        Batch.id.in_(list(prim)), Batch.active != False).all()} if prim else {}
+    bids = _enrolled_batches_ordered(db, sp, enrolled=enr, batch_map=bmap)
+    _today = ist_today()
     out = []
     seen = set()                                          # collapse same-name course to the best (ranked) session card
     for bid in bids:
@@ -955,83 +946,70 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
     subs = _sel_batch_subjects(db, sp, batch)
     today = ist_today()
 
-    # ---- my answer submissions -> which parents are done
-    answers = db.query(Material).options(defer(Material.content_b64)).filter(
+    # Metadata only. Resolve material scope once for all three sections.
+    my_cls = _class_digits(sp.class_level) or _class_digits(sp.class_name)
+    answers = db.query(Material.parent_id, Material.subject, Material.created_at).filter(
         Material.student_id == sp.id, Material.material_type == "answer").all()
-    done_parents = set(a.parent_id for a in answers if a.parent_id)
-
-    # ---- DPPs & tests (Material-based) for my subjects, scoped to the selected batch
-    dpps = db.query(Material).options(defer(Material.content_b64)).filter(
-        Material.subject.in_(subs), _mat_batch_filter(db, sp, batch), Material.material_type == "dpp").all() if subs else []
-    tests = db.query(Material).options(defer(Material.content_b64)).filter(
-        Material.subject.in_(subs), _mat_batch_filter(db, sp, batch), Material.material_type == "test").all() if subs else []
+    done_parents = {a.parent_id for a in answers if a.parent_id}
+    scope = _subj_scope_for(db, Material, subs)
+    materials = db.query(Material.id, Material.material_type, Material.subject, Material.class_name,
+                         Material.chapter, Material.title).filter(
+        Material.subject.in_(list(scope)), _mat_batch_filter(db, sp, batch),
+        Material.material_type.in_(("notes", "dpp", "test"))).order_by(Material.id).all() if scope else []
+    eligible = []
+    if materials:
+        from teacher_routes import _subj_class_digits
+        catalog = _learning_subject_classes(db)
+        official = {}
+        for m in materials:
+            if m.subject not in official:
+                official[m.subject] = _subj_class_digits(db, m.subject, admin_classes=catalog)
+            level = official[m.subject] or _class_digits(m.class_name)
+            if not my_cls or not level or my_cls == level:
+                eligible.append(m)
+    notes = [m for m in eligible if m.material_type == "notes"]
+    dpps = [m for m in eligible if m.material_type == "dpp"]
+    tests = [m for m in eligible if m.material_type == "test"]
     pending_dpps = [m for m in dpps if m.id not in done_parents]
     pending_tests = [m for m in tests if m.id not in done_parents]
 
     # ---- online exams (ExamAttempt-based)
     pending_exams = []
-    try:
-        # SAME rule as the Tests page: selected batch (strict) + student ke APNE subjects ka test.
-        exams = db.query(Exam).filter(Exam.is_active == True,
-                                      _exam_visible_filter(db, sp, batch)).all()
-        # N+1 fix: pehle har exam ke liye ExamAttempt alag-alag query hoti thi. Ab student ke saare
-        # attempts ek hi IN() query me -> jin exam_ids me attempt hai woh set; baaki pending.
-        # (Sirf exam_id column laate hain -> halka.) Output same: attempt nahi = pending.
-        _eids = [ex.id for ex in exams]
-        _attempted = set()
-        if _eids:
-            for _r in db.query(ExamAttempt.exam_id).filter(
-                    ExamAttempt.student_id == sp.id, ExamAttempt.exam_id.in_(_eids)).all():
-                _attempted.add(_r[0])
-        # DEDUP (same as /exams Tests page): ek hi logical test ke multiple batch copies ko EK maano.
-        # Pehle dedup nahi hota tha -> ek copy attempt karne ke baad bhi uski DOOSRI (un-attempted)
-        # copy "pending" me reh jaati thi, jisse "Do this next" ek DONE test (e.g. Biology) dikhata
-        # tha. Ab: group me koi bhi copy attempt ho gayi -> poora group done (pending me nahi).
-        import re as _re_ws
-        def _esig_ws(e):
-            _cl = _re_ws.sub(r"\D", "", str(getattr(e, "class_name", "") or ""))
-            return "|".join([_subj_norm(e.subject or ""), _cl, (e.title or "").strip().lower(),
-                             (e.chapter or "").strip().lower(), (e.test_type or "").strip().lower(),
-                             str(getattr(e, "total_marks", 0) or 0)])
-        _done_sg = set()
-        for ex in exams:
-            if ex.id in _attempted:
-                _done_sg.add(_esig_ws(ex))
-        pending_exams = []
-        _seen_sg = set()
-        for ex in exams:
-            _sg = _esig_ws(ex)
-            if _sg in _done_sg or _sg in _seen_sg:
-                continue
-            _seen_sg.add(_sg)
-            pending_exams.append(ex)
-    except Exception:
-        pass
+    completed_online = 0
+    # Use the very same per-class, per-copy-group selection as the Tests screen.
+    exams, attempts = _student_exam_cards(db, sp, batch)
+    now = ist_now()
+    for ex in exams:
+        attempt = attempts.get(ex.id)
+        if attempt and (attempt.status or "") not in ("", "not_attempted"):
+            completed_online += 1
+            continue
+        if ex.scheduled_at and not (ex.scheduled_at <= now <
+                                   ex.scheduled_at + timedelta(minutes=ex.duration_min or 60)):
+            continue
+        pending_exams.append(ex)
 
-    # ---- notes / materials read tracking
-    notes = db.query(Material).options(defer(Material.content_b64)).filter(
-        Material.subject.in_(subs), _mat_batch_filter(db, sp, batch), Material.material_type == "notes").all() if subs else []
+    # A view outside this batch cannot inflate its progress above 100%.
+    all_learn = notes + dpps + tests
+    visible_ids = {m.id for m in all_learn}
     viewed_ids = set()
-    try:
-        for v in db.query(MaterialView).filter(MaterialView.student_id == sp.id).all():
-            viewed_ids.add(v.material_id)
-    except Exception:
-        pass
-    all_learn = [m for m in (notes + dpps + tests) ]
+    if visible_ids:
+        viewed_ids = visible_ids.intersection(v[0] for v in db.query(MaterialView.material_id).filter(
+            MaterialView.student_id == sp.id).distinct())
     unread = [m for m in all_learn if m.id not in viewed_ids]
 
     # ---- per-subject material (chapter) progress
     prog = []
-    for sub in subs:
-        chaps = set()
-        done = set()
-        for m in all_learn:
-            if m.subject != sub:
-                continue
-            key = (m.chapter or m.title or ("m%d" % m.id))
-            chaps.add(key)
+    progress_by_subject = {_subj_norm(sub): (set(), set()) for sub in subs}
+    for m in all_learn:
+        buckets = progress_by_subject.get(_subj_norm(m.subject))
+        if buckets:
+            key = m.chapter or m.title or ("m%d" % m.id)
+            buckets[0].add(key)
             if m.id in viewed_ids or m.id in done_parents:
-                done.add(key)
+                buckets[1].add(key)
+    for sub in subs:
+        chaps, done = progress_by_subject[_subj_norm(sub)]
         total = len(chaps)
         prog.append({"subject": sub, "done": len(done), "total": total,
                      "pct": (round(len(done) * 100 / total) if total else 0)})
@@ -1040,8 +1018,16 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
     deadlines = []
     try:
         _sc = _subj_scope_for(db, TimetableEntry, subs)
-        tt = db.query(TimetableEntry).filter(TimetableEntry.subject.in_(list(_sc)), _tt_batch_filter(db, sp, batch)).all() if subs else []
+        from sqlalchemy import or_, func
+        tt = db.query(TimetableEntry.subject, TimetableEntry.entry_type, TimetableEntry.entry_date,
+                      TimetableEntry.chapter, TimetableEntry.part, TimetableEntry.class_name).filter(
+            TimetableEntry.subject.in_(list(_sc)), _tt_batch_filter(db, sp, batch),
+            TimetableEntry.entry_date >= today,
+            func.lower(TimetableEntry.entry_type).in_(("test", "exam", "assignment", "dpp")),
+            or_(TimetableEntry.status.is_(None), TimetableEntry.status != "pending")).all() if subs else []
         for e in tt:
+            if my_cls and _class_digits(e.class_name) not in ("", my_cls):
+                continue
             et = (getattr(e, "entry_type", "") or "").lower()
             if e.entry_date and e.entry_date >= today and et in ("test", "exam", "assignment", "dpp"):
                 days = (e.entry_date - today).days
@@ -1059,7 +1045,7 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
         recent_views = db.query(MaterialView).filter(
             MaterialView.student_id == sp.id).order_by(MaterialView.created_at.desc()).limit(8).all()
         mids = [v.material_id for v in recent_views]
-        mmap = {m.id: m for m in db.query(Material).options(defer(Material.content_b64)).filter(Material.id.in_(mids)).all()} if mids else {}
+        mmap = {m.id: m for m in eligible if m.id in mids}
         for v in recent_views:
             m = mmap.get(v.material_id)
             if not m:
@@ -1070,10 +1056,10 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
                              "subject": m.subject, "when": str(v.created_at)[:16]})
     except Exception:
         pass
-    for a in sorted(answers, key=lambda x: x.created_at or datetime.min, reverse=True)[:4]:
+    for a in sorted((a for a in answers if a.parent_id in visible_ids), key=lambda x: x.created_at or datetime.min, reverse=True)[:4]:
         activity.append({"text": "Submitted an answer sheet", "subject": a.subject,
                          "when": str(a.created_at)[:16]})
-    activity = activity[:8]
+    activity = sorted(activity, key=lambda a: a["when"], reverse=True)[:8]
 
     # ---- today's priority: first pending high-value task
     priority = None
@@ -1101,7 +1087,7 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
     tasks = [
         {"text": "Watch today's lecture", "done": False, "kind": "lecture"},
         {"text": "Complete a DPP", "done": len(pending_dpps) == 0 and len(dpps) > 0, "kind": "dpp"},
-        {"text": "Attempt a Test", "done": (len(pending_tests) + len(pending_exams)) == 0 and (len(tests) > 0 or True is False), "kind": "test"},
+        {"text": "Attempt a Test", "done": (len(pending_tests) + len(pending_exams)) == 0 and bool(tests or completed_online), "kind": "test"},
         {"text": "Read study notes", "done": len(unread) == 0 and len(all_learn) > 0, "kind": "material"},
     ]
 
@@ -1116,7 +1102,9 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
             "materials_read": len(viewed_ids),
             "materials_total": len(all_learn),
             "dpp_pct": (round((len(dpps) - len(pending_dpps)) * 100 / len(dpps)) if dpps else 0),
-            "test_pct": (round((len(tests) - len(pending_tests)) * 100 / len(tests)) if tests else 0),
+            "test_pct": (round(100 * (len(tests) - len(pending_tests) + completed_online)
+                               / (len(tests) + completed_online + len(pending_exams)))
+                         if tests or completed_online or pending_exams else 0),
             "subjects": len(subs),
         },
         "material_progress": prog,
@@ -1648,41 +1636,46 @@ def student_doubt_resp_attach(rid: int, db: Session = Depends(get_db), current_u
 def my_doubts(db: Session = Depends(get_db), current_user=Depends(get_student)):
     sp = get_student_profile(current_user, db)
     out = []
-    _dlist = db.query(Doubt).filter(Doubt.student_id == sp.id).order_by(Doubt.created_at.desc()).all()
-    # N+1 fix: pehle har doubt ke liye teacher aur thread-responses ALAG-ALAG query hote the
-    # (N doubts = N teacher + N response query). Ab dono BATCH: teachers ek IN() query (user eager-
-    # loaded), responses ek IN() query (doubt_id,created_at,id order se grouped). Output same.
-    from sqlalchemy.orm import joinedload as _jl
-    from models import DoubtResponse
-    _tids = {d.teacher_id for d in _dlist if d.teacher_id}
-    _tmap = {}
-    if _tids:
-        for _tp in (db.query(TeacherProfile).options(_jl(TeacherProfile.user))
-                    .filter(TeacherProfile.id.in_(list(_tids))).all()):
-            _tmap[_tp.id] = _tp
-    _dids = [d.id for d in _dlist]
+    # Project attachment presence in SQL. Do not transfer base64 files, voices
+    # or teacher portraits to Python just to compute a boolean for a list card.
+    from sqlalchemy import and_
+    from models import DoubtResponse as DR
+
+    def present(column, key):
+        return and_(column.is_not(None), column != "").label(key)
+
+    rows = (db.query(
+        Doubt.id, Doubt.teacher_id, Doubt.subject, Doubt.topic, Doubt.question,
+        Doubt.answer, Doubt.answer_image_link, Doubt.status, Doubt.created_at,
+        Doubt.assigned_to_admin, Doubt.attach_mime, Doubt.attach_name, Doubt.answer_attach_mime,
+        present(Doubt.image_b64, "has_file"), present(Doubt.audio_b64, "has_voice"),
+        present(Doubt.answer_audio_b64, "has_answer_voice"),
+        present(Doubt.answer_attach_b64, "has_answer_file"),
+        User.name.label("teacher_name"), present(TeacherProfile.photo_b64, "has_teacher_photo"))
+        .select_from(Doubt)
+        .outerjoin(TeacherProfile, TeacherProfile.id == Doubt.teacher_id)
+        .outerjoin(User, User.id == TeacherProfile.user_id)
+        .filter(Doubt.student_id == sp.id)
+        .order_by(Doubt.created_at.desc(), Doubt.id.desc()).all())
     _rmap = {}
-    if _dids:
-        for _r in (db.query(DoubtResponse).filter(DoubtResponse.doubt_id.in_(_dids))
-                   .order_by(DoubtResponse.doubt_id.asc(), DoubtResponse.created_at.asc(), DoubtResponse.id.asc()).all()):
-            _rmap.setdefault(_r.doubt_id, []).append(_r)
-    for d in _dlist:
-        # teacher ka naam + photo (reply card ke avatar ke liye)
-        tname, tph = "", bool(False)
-        try:
-            tp = _tmap.get(d.teacher_id) if d.teacher_id else None
-            if tp:
-                tname = tp.user.name if tp.user else ""
-                tph = bool(tp.photo_b64)
-        except Exception:
-            pass
+    if rows:
+        replies = (db.query(DR.id, DR.doubt_id, DR.role, DR.author_name, DR.body,
+                            DR.author_teacher_id, DR.created_at, DR.attach_mime,
+                            present(DR.attach_key, "has_attach"))
+                   .join(Doubt, DR.doubt_id == Doubt.id)
+                   .filter(Doubt.student_id == sp.id)
+                   .order_by(DR.doubt_id, DR.created_at, DR.id))
+        for reply in replies:
+            _rmap.setdefault(reply.doubt_id, []).append(reply)
+    for d in rows:
+        tname, tph = d.teacher_name or "", bool(d.has_teacher_photo)
         # v93: thread responses (student/teacher/admin sab ke replies) — ab prefetched map se
         resps = []
         try:
             for r in _rmap.get(d.id, []):
                 resps.append({"id": r.id, "role": r.role, "author_name": r.author_name,
                               "body": r.body, "mine": (r.role == "student"),
-                              "has_attach": bool(getattr(r, "attach_key", None)),
+                              "has_attach": bool(r.has_attach),
                               "attach_mime": getattr(r, "attach_mime", None),
                               "author_tid": (r.author_teacher_id if r.role == "teacher" else None),
                               "created_at": ist_iso(r.created_at)})
@@ -1697,9 +1690,9 @@ def my_doubts(db: Session = Depends(get_db), current_user=Depends(get_student)):
                     "teacher_name": ("MVS Foundation" if official else tname),
                     "has_teacher_photo": (False if official else tph),
                     "official": official, "responses": resps,
-                    "has_file": bool(d.image_b64), "attach_mime": d.attach_mime, "attach_name": d.attach_name,
-                    "has_voice": bool(d.audio_b64), "has_answer_voice": bool(d.answer_audio_b64),
-                    "has_answer_file": bool(d.answer_attach_b64), "answer_attach_mime": d.answer_attach_mime})
+                    "has_file": bool(d.has_file), "attach_mime": d.attach_mime, "attach_name": d.attach_name,
+                    "has_voice": bool(d.has_voice), "has_answer_voice": bool(d.has_answer_voice),
+                    "has_answer_file": bool(d.has_answer_file), "answer_attach_mime": d.answer_attach_mime})
     return out
 
 @router.post("/doubts/{doubt_id}/respond")
@@ -2155,8 +2148,9 @@ def get_profile(db: Session = Depends(get_db), current_user=Depends(get_student)
                 _bses = _bb.session.strip()
     except Exception:
         _bses = ""
+    exam_label = _session_label(db, sp.exam_session)
     if not _bses:
-        _bses = _session_label(db, sp.exam_session) or ""
+        _bses = exam_label or ""
     _bnm = (sp.batch_name or "").strip()
     _blabel = (_bnm + (" — " + _bses if _bses else "")) if _bnm else ""
     return {
@@ -2173,10 +2167,10 @@ def get_profile(db: Session = Depends(get_db), current_user=Depends(get_student)
         "batch_label": _blabel,
         "class_name": sp.class_name,
         "exam_session": sp.exam_session,
-        "exam_session_label": _session_label(db, sp.exam_session),
+        "exam_session_label": exam_label,
         "exam_stream": sp.exam_stream,
         "nios_ref": sp.nios_ref,
-        "has_photo": bool(sp.photo_b64),
+        "has_photo": _has_student_photo(db, sp.id),
         "source": (getattr(sp, "source", None) or "mvs_app"),
         "setup_done": _sf_setup_done(db, sp.id)
     }
@@ -2375,7 +2369,7 @@ def student_batches(db: Session = Depends(get_db), current_user=Depends(get_stud
     # active Batch entities (crash courses, new batches) — class from name heuristic
     try:
         from models import Batch
-        for b in db.query(Batch).all():
+        for b in db.query(Batch.name, Batch.class_level, Batch.active):
             nm = (b.name or "").strip()
             if not nm or nm in seen:
                 continue
@@ -2443,7 +2437,8 @@ def _valid_setup_batch(db, batch_name):
         return True, STUDENT_BATCHES[batch_name][0]
     try:
         from models import Batch
-        b = db.query(Batch).filter(Batch.name == batch_name).first()
+        b = db.query(Batch.class_level, Batch.active).filter(
+            Batch.name == batch_name, Batch.active.isnot(False)).first()
         if b and getattr(b, "active", True) is not False:
             cl = (getattr(b, "class_level", None) or "").strip()
             if cl not in ("10", "12"):
@@ -2630,7 +2625,14 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
     # link hi nahi hoti thi aur done class pe "Class Notes" button gayab tha. Ab seedha in ENTRIES
     # ke timetable_entry_id se match karte hain (authoritative) — subject string pe depend nahi.
     _ent_ids = [e.id for e in es]
-    lecs = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(
+    # Presence flags only. Neither the PDF payloads nor the lecture reports
+    # need to travel from the database to render a timetable.
+    _lecture_meta = db.query(
+        Lecture.id, Lecture.timetable_entry_id, Lecture.subject, Lecture.chapter,
+        Lecture.lecture_date, Lecture.class_level,
+        (Lecture.pdf_b64.isnot(None) & (Lecture.pdf_b64 != "")).label("has_notes"),
+        (Lecture.dpp_b64.isnot(None) & (Lecture.dpp_b64 != "")).label("has_dpp"))
+    lecs = _lecture_meta.filter(
         Lecture.is_active == True, Lecture.timetable_entry_id.in_(_ent_ids)
     ).all() if _ent_ids else []
     lec_by_tt = {}
@@ -2644,7 +2646,11 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
     _need = [e for e in es if e.id not in lec_by_tt]
     if _need:
         _need_subs = list({e.subject for e in _need if e.subject})
-        _fb = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(
+        _dates = {e.entry_date for e in _need if e.entry_date}
+        _when = Lecture.lecture_date.in_(_dates)
+        if any(e.entry_date is None for e in _need):
+            _when = or_(_when, Lecture.lecture_date.is_(None))
+        _fb = _lecture_meta.filter(_when,
             Lecture.is_active == True, Lecture.pdf_b64.isnot(None),
             Lecture.subject.in_(_need_subs)
         ).all() if _need_subs else []
@@ -2652,16 +2658,17 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             return (_subj_norm(subj or ""), str(chap or "").strip().lower(), (str(d) if d else ""))
         _fidx = {}
         for l in _fb:
+            if _my_cls and _class_digits(l.class_level) not in ("", _my_cls):
+                continue
             _fidx.setdefault(_lk(l.subject, l.chapter, l.lecture_date), l)
         for e in _need:
             l = _fidx.get(_lk(e.subject, e.chapter, e.entry_date))
             if l:
                 lec_by_tt[e.id] = l
-                if l not in lecs:
-                    lecs.append(l)
+                lecs.append(l)
     my_verif = {}
     if lecs:
-        lec_ids = [l.id for l in lecs]
+        lec_ids = {l.id for l in lecs}
         for v in db.query(LectureVerification).filter(
                 LectureVerification.student_id == sp.id,
                 LectureVerification.lecture_id.in_(lec_ids)).all():
@@ -2679,7 +2686,10 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
     if _test_ents:
         from models import Exam as _Exam
         _esubs = list({e.subject for e in _test_ents if e.subject})
-        _exs = db.query(_Exam).filter(_Exam.is_active == True, _Exam.subject.in_(_esubs)).all() if _esubs else []  # noqa: E712
+        _exs = db.query(_Exam.id, _Exam.subject, _Exam.class_name, _Exam.chapter,
+                        _Exam.scheduled_at, _Exam.created_at).filter(
+            _Exam.is_active == True, _Exam.subject.in_(_esubs),
+            _exam_batch_filter(db, sp, batch)).all() if _esubs else []  # noqa: E712
         for x in _exs:
             xd = (x.scheduled_at.date() if x.scheduled_at else (x.created_at.date() if x.created_at else None))
             _exam_idx.append((_subj_norm(x.subject or ""), _cls_norm(x.class_name or ""), xd, _chn(x.chapter or ""), x.id))
@@ -2702,16 +2712,15 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
         return None
     # teacher naam ek hi query me (per-entry query = N+1 slow tha)
     from models import TeacherProfile, User as _User
-    _tmap = {}
+    _tmap, _tphotos = {}, {}
     _tids = {e.teacher_id for e in es if e.teacher_id}
     if _tids:
-        for _tid, _un in db.query(TeacherProfile.id, _User.name).join(_User, TeacherProfile.user_id == _User.id).filter(TeacherProfile.id.in_(_tids)):
+        for _tid, _un, _photo in db.query(
+                TeacherProfile.id, _User.name,
+                TeacherProfile.photo_b64.isnot(None) & (TeacherProfile.photo_b64 != "")
+        ).join(_User, TeacherProfile.user_id == _User.id).filter(TeacherProfile.id.in_(_tids)):
             _tmap[_tid] = _un or ""
-    # has_notes / has_dpp — SQL me isnot(None) check (deferred blob LOAD nahi hota, ye 490ms bacha)
-    _notes_ids, _dpp_ids = set(), set()
-    if lecs:
-        _notes_ids = {r[0] for r in db.query(Lecture.id).filter(Lecture.id.in_(lec_ids), Lecture.pdf_b64.isnot(None))}
-        _dpp_ids = {r[0] for r in db.query(Lecture.id).filter(Lecture.id.in_(lec_ids), Lecture.dpp_b64.isnot(None))}
+            _tphotos[_tid] = bool(_photo)
     result = []
     for e in es:
         tname = _tmap.get(e.teacher_id, "") if e.teacher_id else ""
@@ -2730,9 +2739,10 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             "type": getattr(e,"entry_type",None) or "chapter",
             "youtube_link": getattr(e, "youtube_link", None) or "",
             "teacher_id": e.teacher_id, "teacher_name": tname,
+            "has_teacher_photo": _tphotos.get(e.teacher_id, False),
             "lecture_id": (lec.id if lec else None),
-            "has_notes": bool(lec and lec.id in _notes_ids),
-            "has_dpp": bool(lec and lec.id in _dpp_ids),
+            "has_notes": bool(lec and lec.has_notes),
+            "has_dpp": bool(lec and lec.has_dpp),
             "class_done": bool(e.completed or lec),
             "is_test": (_is_test_e(e) or bool(getattr(e, "linked_test_id", None))),
             "test_id": (_match_test(e) if (_is_test_e(e) or getattr(e, "linked_test_id", None)) else None),
@@ -2749,9 +2759,12 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
 @router.get("/question-bank")
 def student_question_bank(db: Session = Depends(get_db), current_user=Depends(get_student)):
     from models import Material
-    ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.is_global == True).order_by(Material.created_at.desc()).all()
+    ms = db.query(Material.id, Material.title, Material.category, Material.medium, Material.subject,
+                  Material.external_link, Material.filename, Material.created_at,
+                  (Material.content_b64.isnot(None) & (Material.content_b64 != "")).label("has_file")
+                  ).filter(Material.is_global == True).order_by(Material.created_at.desc()).all()
     return [{"id": m.id, "title": m.title, "category": m.category, "medium": m.medium or "English",
-             "subject": m.subject, "has_file": bool(m.content_b64), "external_link": m.external_link,
+             "subject": m.subject, "has_file": bool(m.has_file), "external_link": m.external_link,
              "filename": m.filename, "date": str(m.created_at)[:10]} for m in ms]
 
 def _log_material(db, mid, student_id, action):
@@ -2780,6 +2793,19 @@ def student_material_view(mid: int, db: Session = Depends(get_db), current_user=
     _log_material(db, mid, sp.id, "view")
     return __import__("r2_storage").proxy_response(m.content_b64, "application/pdf", _hsafe(m.filename or "file.pdf"), False, sniff=True)
 
+def _learning_subject_classes(db):
+    """Match the teacher's class correction without scanning the catalog per subject."""
+    from teacher_routes import _subj_norm as normalize
+    from models import AvailableSubject
+    levels = {}
+    for name, level in db.query(AvailableSubject.name, AvailableSubject.class_level).filter(
+            AvailableSubject.is_active == True):
+        level = str(level or "").strip()
+        if level in ("10", "12"):
+            levels.setdefault(normalize(name), set()).add(level)
+    return levels
+
+
 @router.get("/materials-v2")
 def student_materials_v2(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
     from models import Material
@@ -2800,13 +2826,14 @@ def student_materials_v2(batch: int = 0, gen: int = 0, db: Session = Depends(get
     # v123: single-class subject (Social Science=10) ka purana galat-tagged material
     # bhi sahi students ko dikhe — effective class = official class (read-time heal).
     from teacher_routes import _subj_class_digits as _scd
+    admin_classes = _learning_subject_classes(db) if ms else {}
     _fxcache = {}
     out = []
     for m in ms:
         _nm = _subj_norm(m.subject)
         if _nm not in _fxcache:
             try:
-                _fxcache[_nm] = _scd(db, m.subject)
+                _fxcache[_nm] = _scd(db, m.subject, admin_classes=admin_classes)
             except Exception:
                 _fxcache[_nm] = None
         mc = _fxcache[_nm] or _class_digits(getattr(m, "class_name", ""))
@@ -2836,11 +2863,11 @@ def student_material_dl_url(mid: int, db: Session = Depends(get_db), current_use
     from models import Material
     from sqlalchemy import func
     row = db.query(Material.id, Material.filename,
-                   func.left(Material.content_b64, 600).label("head")).filter(Material.id == mid).first()
+                   func.substr(Material.content_b64, 1, 600).label("head")).filter(Material.id == mid).first()
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
     head = (row.head or "")
-    url = head.strip() if head.strip().lower().startswith("http") else None
+    url = head.strip() if len(head) < 600 and head.strip().lower().startswith(("http://", "https://")) else None
     return {"url": url, "filename": _hsafe(row.filename or "file.pdf")}
 
 
@@ -2957,9 +2984,12 @@ def student_dpp_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_db)
     _ensure_batch_cols(db)
     batch = _resolve_student_batch(db, sp, batch)
     subs = _sel_batch_subjects(db, sp, batch)
-    ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(subs),
+    ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(list(_subj_scope_for(db, Material, subs))),
                                    _mat_batch_filter(db, sp, batch),
                                    Material.material_type == "dpp").order_by(Material.created_at.desc()).all()
+    cls = _class_digits(sp.class_level) or _class_digits(sp.class_name)
+    if cls:
+        ms = [m for m in ms if _class_digits(m.class_name) in ("", cls)]
     submitted = _submission_index(db, sp, ms)
     out = []
     for m in ms:
@@ -3082,10 +3112,16 @@ def student_my_photo(db: Session = Depends(get_db), current_user=Depends(get_stu
         pass
     return resp
 
+def _has_student_photo(db, sid):
+    # The profile endpoint needs a yes/no flag, never the full image bytes.
+    from sqlalchemy import func
+    return bool(db.query(func.length(StudentProfile.photo_b64)).filter(StudentProfile.id == sid).scalar())
+
+
 @router.get("/has-photo")
 def student_has_photo(db: Session = Depends(get_db), current_user=Depends(get_student)):
     sp = get_student_profile(current_user, db)
-    return {"has_photo": bool(sp.photo_b64)}
+    return {"has_photo": _has_student_photo(db, sp.id)}
 
 @router.get("/my-teachers")
 def student_my_teachers(db: Session = Depends(get_db), current_user=Depends(get_student)):
@@ -3362,6 +3398,39 @@ def _class_digits(x):
     return ""
 
 
+def _student_exam_cards(db, sp, batch):
+    """Shared by Test Center and Progress. Fetch only metadata, never PDF or answer bytes."""
+    my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
+    rows = db.query(
+        Exam.id, Exam.subject, Exam.title, Exam.chapter, Exam.class_name, Exam.test_type,
+        Exam.medium, Exam.total_marks, Exam.duration_min, Exam.teacher_id, Exam.teacher_name,
+        Exam.scheduled_at, Exam.batch_id, Exam.copy_group, Exam.q_count,
+        (Exam.q_pdf != "").label("has_paper"), (Exam.s_pdf != "").label("has_solution")
+    ).filter(Exam.is_active == True, _exam_visible_filter(db, sp, batch)).order_by(
+        Exam.created_at.desc(), Exam.id.desc()).all()
+    rows = [e for e in rows if not my_cls or _class_digits(e.class_name) in ("", my_cls)]
+    if not rows:
+        return [], {}
+    attempts = {}
+    for att in db.query(
+        ExamAttempt.exam_id, ExamAttempt.status, ExamAttempt.total_awarded,
+        ExamAttempt.reupload_allowed, ExamAttempt.reupload_remark
+    ).filter(ExamAttempt.student_id == sp.id, ExamAttempt.exam_id.in_([e.id for e in rows])
+    ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).all():
+        attempts.setdefault(att.exam_id, att)
+    # Preserve existing preference for attempted, then own-batch copies. A
+    # deliberately independent copy_group never merges with its original.
+    mine = set(_mine_batch_ids_expanded(db, sp, batch))
+    selected = {}
+    for e in rows:
+        key = _exam_sig_local(e)
+        previous = selected.get(key)
+        if previous is None or (previous.id not in attempts and
+                (e.id in attempts or (e.batch_id in mine and previous.batch_id not in mine))):
+            selected[key] = e
+    return list(selected.values()), attempts
+
+
 @router.get("/exams")
 def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _ensure_exam_columns(db)
@@ -3369,88 +3438,27 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
     _apply_archive_gen(db, sp, gen, batch)
     _ensure_batch_cols(db)
     batch = _resolve_student_batch(db, sp, batch)
-    my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
-    # TEST VISIBILITY = (1) student ka selected batch (strict: crash/own-test batch me global/doosre
-    # batch ke test kabhi leak na ho) AUR (2) test ka subject student ke APNE enrolled subjects me ho
-    # (na zyada: Maths/Home Science jo woh nahi padhta -> nahi; na kam: Hindi jo padhta -> haan) AUR
-    # (3) class match (neeche loop me). Ye teenon condition saath — single source of truth.
-    q = db.query(Exam).filter(Exam.is_active == True,
-                              _exam_visible_filter(db, sp, batch))
-    rows = q.order_by(Exam.created_at.desc()).all()
-    # DEDUP (student side): ek hi logical TEST ke multiple copies (batch copy + global twin, ya alag
-    # batch copies jinme se ek se zyada match karein) student ko EK hi dikhe. Signature = subject+
-    # class+title+chapter+type+marks. Prefer: jis copy pe student ne ATTEMPT kiya; warna uske OWN
-    # batch wali copy; warna pehli.
-    import re as _re_esig
-    def _esig_s(e):
-        _cl = _re_esig.sub(r"\D", "", str(getattr(e, "class_name", "") or ""))
-        return "|".join([_subj_norm(e.subject or ""), _cl, (e.title or "").strip().lower(),
-                         (e.chapter or "").strip().lower(), (e.test_type or "").strip().lower(),
-                         str(getattr(e, "total_marks", 0) or 0)])
-    _mine_bids_e = set(_mine_batch_ids_expanded(db, sp, batch))
-    _all_eids0 = [e.id for e in rows]
-    _att_any = set()
-    if _all_eids0:
-        for (_eid,) in db.query(ExamAttempt.exam_id).filter(
-                ExamAttempt.student_id == sp.id, ExamAttempt.exam_id.in_(_all_eids0)).distinct().all():
-            _att_any.add(_eid)
-    _eg, _eorder = {}, []
-    for e in rows:
-        _sg = _esig_s(e)
-        if _sg not in _eg:
-            _eg[_sg] = []; _eorder.append(_sg)
-        _eg[_sg].append(e)
-    _rows2 = []
-    for _sg in _eorder:
-        _lst = _eg[_sg]
-        if len(_lst) == 1:
-            _rows2.append(_lst[0]); continue
-        _attd = [e for e in _lst if e.id in _att_any]
-        if _attd:
-            _rows2.append(_attd[0])
-        else:
-            _own = [e for e in _lst if getattr(e, "batch_id", None) in _mine_bids_e]
-            _rows2.append(_own[0] if _own else _lst[0])
-    rows = _rows2
-    # Har exam me kitni copies evaluate ho chuki — Ranking button isi se dikhta hai
-    # (taaki jis student ne attempt nahi kiya usko bhi ranking/marks dekhne ko mile)
-    from sqlalchemy import func as _func
-    graded_map = dict(db.query(ExamAttempt.exam_id, _func.count(ExamAttempt.id))
-                      .filter(ExamAttempt.status == "graded")
-                      .group_by(ExamAttempt.exam_id).all())
-    # Which exams actually have a solution to show (model answer / correct option / explanation
-    # on any question) — so the card's Solution button only appears when there IS a solution.
-    from sqlalchemy import or_ as _or, and_ as _and
-    _ans_exam_ids = set(r[0] for r in db.query(ExamQuestion.exam_id).filter(_or(
-        _and(ExamQuestion.model_answer.isnot(None), ExamQuestion.model_answer != ""),
-        _and(ExamQuestion.correct_option.isnot(None), ExamQuestion.correct_option != ""),
-        _and(ExamQuestion.explanation.isnot(None), ExamQuestion.explanation != ""),
-    )).distinct().all())
-    # N+1 fix: pehle har exam ke liye (a) latest ExamAttempt aur (b) ExamQuestion count — dono per-row
-    # query hoti thi (ek exam = 2 extra query). Ab dono ek-ek batch query me prefetch -> dict lookup.
-    # Output bilkul same: att = us student ka latest attempt (submitted_at desc), nq = question count.
+    rows, _att_map = _student_exam_cards(db, sp, batch)
+    if not rows:
+        return []
+    from sqlalchemy import func as _func, case as _case, or_ as _or
     _eids = [e.id for e in rows]
-    _att_map = {}
-    _nq_map = {}
-    if _eids:
-        for _a in (db.query(ExamAttempt)
-                   .filter(ExamAttempt.student_id == sp.id, ExamAttempt.exam_id.in_(_eids))
-                   .order_by(ExamAttempt.submitted_at.desc()).all()):
-            if _a.exam_id not in _att_map:
-                _att_map[_a.exam_id] = _a   # desc order -> pehla = latest (same as .first())
-        for _eid, _cnt in (db.query(ExamQuestion.exam_id, _func.count(ExamQuestion.id))
-                           .filter(ExamQuestion.exam_id.in_(_eids))
-                           .group_by(ExamQuestion.exam_id).all()):
-            _nq_map[_eid] = _cnt
+    graded_map = dict(db.query(ExamAttempt.exam_id, _func.count(ExamAttempt.id))
+                      .filter(ExamAttempt.status == "graded", ExamAttempt.exam_id.in_(_eids))
+                      .group_by(ExamAttempt.exam_id).all())
+    has_answer = _or(ExamQuestion.model_answer != "", ExamQuestion.correct_option != "",
+                     ExamQuestion.explanation != "")
+    stats = {eid: (count, bool(has_sol)) for eid, count, has_sol in db.query(
+        ExamQuestion.exam_id, _func.count(ExamQuestion.id),
+        _func.max(_case((has_answer, 1), else_=0))
+    ).filter(ExamQuestion.exam_id.in_(_eids)).group_by(ExamQuestion.exam_id).all()}
     out = []
     for e in rows:
-        # Class-targeted test: sirf usi class ke students ko dikhe ("" = sabhi classes)
-        ex_cls = _class_digits(getattr(e, "class_name", ""))
-        if my_cls and ex_cls and ex_cls != my_cls:
-            continue
         att = _att_map.get(e.id)
-        nq = _nq_map.get(e.id, 0)
-        _is_pdf = bool(getattr(e, "q_pdf", None))
+        nq, has_sol = stats.get(e.id, (0, False))
+        _is_pdf = bool(e.has_paper)
+        if _is_pdf:
+            nq = e.q_count or nq
         _scheduled = getattr(e, "scheduled_at", None) is not None
         _end_utc = None
         if _scheduled:
@@ -3462,7 +3470,7 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
         _submitted = bool(att and (att.status or "") not in ("", "not_attempted"))
         # SINGLE rule: window over, OR (no schedule AND submitted).
         _can_sol = _exp or ((not _scheduled) and _submitted)
-        _has_sol = (bool(getattr(e, "s_pdf", None)) if _is_pdf else (e.id in _ans_exam_ids))
+        _has_sol = bool(e.has_solution) if _is_pdf else has_sol
         out.append({"id": e.id, "title": e.title, "subject": e.subject, "chapter": e.chapter,
                     "class_name": getattr(e, "class_name", "") or "",
                     "test_type": e.test_type, "total_marks": e.total_marks, "duration_min": e.duration_min,
@@ -3558,10 +3566,15 @@ def student_track_download(exam_id: int, db: Session = Depends(get_db),
 def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
+    ex = db.query(Exam.id, Exam.medium, Exam.title, Exam.subject, Exam.chapter, Exam.test_type,
+                  Exam.duration_min, Exam.total_marks, Exam.teacher_name, Exam.teacher_id, Exam.scheduled_at,
+                  Exam.q_count, (Exam.q_pdf != "").label("has_paper")).filter(
+                  Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
-    att = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id).first()
+    att = db.query(ExamAttempt.status, ExamAttempt.reupload_allowed, ExamAttempt.reupload_remark).filter(
+        ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
+    ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).first()
     _reup = bool(getattr(att, "reupload_allowed", False)) if att else False
     _log_exam_action(db, exam_id, sp.id, "view")
     qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
@@ -3598,15 +3611,15 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
             "test_type": ex.test_type, "medium": ex.medium, "duration_min": ex.duration_min, "total_marks": ex.total_marks,
             "teacher_name": ex.teacher_name, "teacher_id": ex.teacher_id, "questions": questions,
             "scheduled_at": ex.scheduled_at.isoformat() if getattr(ex, "scheduled_at", None) else None,
-            "has_qpdf": bool(getattr(ex, "q_pdf", None)),
+            "has_qpdf": bool(ex.has_paper),
             "q_count": int(getattr(ex, "q_count", 0) or 0),
-            "answers_unlock_at": (_pdf_unlock_iso(ex) if getattr(ex, "q_pdf", None) else None),
+            "answers_unlock_at": (_pdf_unlock_iso(ex) if ex.has_paper else None),
             "expired": (_exp and not _reup),
             "submitted": _submitted,
             "can_view_solution": _reveal,
             "reupload_allowed": _reup,
             "reupload_remark": (getattr(att, "reupload_remark", None) if att else None),
-            "already_submitted": bool(att and att.status == "graded") and not _reup}
+            "already_submitted": bool(att and att.status in ("graded", "grading", "marking")) and not _reup}
 
 def _lock_exam_student(db, student_id):
     """Serialize start, save and submit even before the first session exists.
@@ -3631,15 +3644,17 @@ def student_exam_start(exam_id: int, db: Session = Depends(get_db), current_user
     (scheduled_at + duration). Resume par wahi bacha hua time + saved answers."""
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
+    ex = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
     _lock_exam_student(db, sp.id)
-    graded = db.query(ExamAttempt).filter(
-        ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id,
-        ExamAttempt.status == "graded").order_by(ExamAttempt.id.desc()).with_for_update().first()
-    retake = bool(graded and graded.reupload_allowed)
-    if graded and not retake:
+    # A teacher-requested subjective re-upload is in grading state, even
+    # after its original scheduled window closed. Respect that approval too.
+    previous = db.query(ExamAttempt.status, ExamAttempt.reupload_allowed).filter(
+        ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
+    ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).with_for_update().first()
+    retake = bool(previous and previous.reupload_allowed)
+    if previous and previous.status in ("graded", "grading", "marking") and not retake:
         return {"already_submitted": True}
     now = ist_now()
     sched = None if retake else ex.scheduled_at
@@ -3706,18 +3721,22 @@ def student_exam_save(exam_id: int, payload: dict = Body(...), db: Session = Dep
 def student_submit_exam(exam_id: int, payload: dict = Body(...), background_tasks: BackgroundTasks = None, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
+    ex = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
     objective = ex.test_type == "mcq"
-    if objective:
-        _lock_exam_student(db, sp.id)
-    previous = db.query(ExamAttempt).filter(
+    _lock_exam_student(db, sp.id)
+    previous = db.query(ExamAttempt).options(defer(ExamAttempt.answer_image_b64)).filter(
         ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
     ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).with_for_update().all()
     _prev = previous[0] if previous else None
     _reup = bool(_prev and _prev.reupload_allowed)
     _prev_remark = _prev.reupload_remark if _prev else None
+    # A lost response must not let a retry replace a submitted handwritten
+    # sheet, send duplicate notifications or award a second set of points.
+    if not objective and _prev and not _reup and _prev.status in ("grading", "marking", "graded"):
+        return {"status": "graded" if _prev.status == "graded" else "grading",
+                "already_submitted": True}
     if not _reup and any(row.status == "graded" for row in previous):
         if objective:
             # A retry after a lost HTTP response acknowledges the committed attempt.
@@ -3744,8 +3763,9 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
             # deadline. No client answer or attempt metadata can change the score.
             if not (objective and from_snapshot and payload.get("finalize_saved") is True):
                 raise HTTPException(403, "Test window is over — submission closed")
-    qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
     if objective:
+        qs = db.query(ExamQuestion.q_no, ExamQuestion.max_marks, ExamQuestion.correct_option).filter(
+            ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
         answers = dict(_sess.answers or {}) if from_snapshot else payload["mcq_answers"]
         answered = [q.q_no for q in qs if str(answers.get(str(q.q_no), "") or "").strip()]
         answered_set = set(answered)
@@ -3767,6 +3787,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
         att.view_lang = _vl if _vl in ("en", "hi", "hg") else None
     except Exception:
         att.view_lang = None
+    _progress_key = sp.id
     db.add(att); db.flush()
     if _sess and not _sess.submitted:
         _sess.submitted = True
@@ -3786,6 +3807,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
         att.overall_feedback = _exam_verdict_line(att.verdict, teacher)
         _notify_exam_result(db, att, ex)
         db.commit()
+        _expire_exam_progress(_progress_key)
         return {"status": "graded", "message": _exam_thankyou(teacher), "teacher_name": teacher,
                 "saved_snapshot": from_snapshot, "attempted": payload["attempted"], "skipped": payload["skipped"]}
     # subjective: store the sheet - the TEACHER checks it manually from their portal
@@ -3807,6 +3829,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     # reupload_remark record ke liye bana rehta hai (teacher portal + student note); dobara
     # upload ka banner reupload_allowed=False hone se apne aap hat jata hai.
     db.commit()
+    _expire_exam_progress(_progress_key)
     if _reup and background_tasks is not None:
         try:
             background_tasks.add_task(_notify_submission, ex.teacher_id, ex.subject, (ex.title or ex.subject), current_user.name)
@@ -3819,13 +3842,17 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
 def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id).first()
+    ex = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id).first()
     if not ex:
         raise HTTPException(404, "Test not found")
-    att = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id).order_by(ExamAttempt.submitted_at.desc()).first()
-    if not att:
+    attempt = db.query(ExamAttempt, (ExamAttempt.answer_image_b64 != "").label("has_answer")).options(
+        defer(ExamAttempt.answer_image_b64)).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id).order_by(ExamAttempt.submitted_at.desc()).first()
+    if not attempt:
         raise HTTPException(404, "No attempt found")
-    qmap = {q.q_no: q for q in db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).all()}
+    att, has_answer = attempt
+    qmap = {q.q_no: q for q in db.query(ExamQuestion).options(
+        defer(ExamQuestion.image_b64), defer(ExamQuestion.alt_image_b64), defer(ExamQuestion.model_answer_image)
+    ).filter(ExamQuestion.exam_id == exam_id).all()}
     res = db.query(ExamResult).filter(ExamResult.attempt_id == att.id).order_by(ExamResult.q_no).all()
     sel_map = att.mcq_answers or {}
     items = []
@@ -3849,7 +3876,7 @@ def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_use
             "verdict": att.verdict, "feedback": att.overall_feedback,
             "test_type": ex.test_type, "medium": ex.medium, "results": items,
             "view_lang": getattr(att, "view_lang", None),
-            "has_answer": bool(att.answer_image_b64),
+            "has_answer": bool(has_answer),
             "reupload_allowed": bool(getattr(att, "reupload_allowed", False)),
             "reupload_remark": (getattr(att, "reupload_remark", None) or "")}
 
@@ -4037,20 +4064,29 @@ def student_lectures(db: Session = Depends(get_db), current_user=Depends(get_stu
     """Lectures for the student's subjects with their verification state."""
     sp = get_student_profile(current_user, db)
     subs = sp.subjects or []
-    lecs = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(
+    lecs = db.query(Lecture.id, Lecture.title, Lecture.subject, Lecture.chapter, Lecture.part,
+                    Lecture.teacher_name, Lecture.lecture_date, Lecture.created_at, Lecture.summary,
+                    Lecture.homework,
+                    (Lecture.pdf_b64.isnot(None) & (Lecture.pdf_b64 != "")).label("has_pdf"),
+                    (Lecture.dpp_b64.isnot(None) & (Lecture.dpp_b64 != "")).label("has_dpp")).filter(
         Lecture.is_active == True, Lecture.subject.in_(subs)).order_by(
         Lecture.created_at.desc()).all() if subs else []
+    verified = {}
+    if lecs:
+        for v in db.query(LectureVerification).filter(
+                LectureVerification.student_id == sp.id,
+                LectureVerification.lecture_id.in_([l.id for l in lecs])).order_by(LectureVerification.id):
+            verified.setdefault(v.lecture_id, v)
     out = []
     for l in lecs:
-        v = db.query(LectureVerification).filter(
-            LectureVerification.lecture_id == l.id, LectureVerification.student_id == sp.id).first()
+        v = verified.get(l.id)
         cooling = bool(v and v.cooldown_until and v.cooldown_until > datetime.utcnow())
         out.append({
             "id": l.id, "title": l.title, "subject": l.subject, "chapter": l.chapter,
             "part": l.part, "teacher_name": l.teacher_name,
             "date": str(l.lecture_date) if l.lecture_date else str(l.created_at)[:10],
             "summary": l.summary, "homework": l.homework,
-            "has_pdf": bool(l.pdf_b64), "has_dpp": bool(l.dpp_b64),
+            "has_pdf": bool(l.has_pdf), "has_dpp": bool(l.has_dpp),
             "status": (v.status if v else "pending"),
             "attempts": (v.attempts if v else 0),
             "cooling": cooling,
@@ -4240,7 +4276,7 @@ def _student_xp_map(db):
         pass
     # 2. DPP submissions x 15
     try:
-        for sid, c in db.query(DppAnswer.student_id, _func.count(DppAnswer.id)).group_by(DppAnswer.student_id).all():
+        for sid, c in db.query(DppAnswer.student_id, _func.count(DppAnswer.id)).filter(DppAnswer.status != "staged").group_by(DppAnswer.student_id).all():
             if sid is not None:
                 xp[sid] = xp.get(sid, 0) + int(c or 0) * _XP_DPP
     except Exception:
@@ -4255,9 +4291,26 @@ def _student_xp_map(db):
     return xp
 
 
+def _cached_xp_map(db):
+    import time
+    cache = globals().setdefault("_XPMAP_CACHE", {"t": 0.0, "m": {}})
+    if time.time() - cache["t"] > 60:
+        cache["m"] = _student_xp_map(db)
+        cache["t"] = time.time()
+    return cache["m"]
+
+
+def _expire_exam_progress(student_id):
+    for key in list(_STU_PERF_CACHE):
+        if key[0] == student_id:
+            _STU_PERF_CACHE.pop(key, None)
+    if "_XPMAP_CACHE" in globals():
+        _XPMAP_CACHE["t"] = 0.0
+
+
 def _compute_ranks(db, sp):
     """Real batch + overall ranks across all students, by XP."""
-    xp_map = _student_xp_map(db)
+    xp_map = _cached_xp_map(db)
     from sqlalchemy.orm import load_only as _lo
     all_students = db.query(StudentProfile).options(
         _lo(StudentProfile.id, StudentProfile.batch_name)).all()
@@ -4282,17 +4335,23 @@ def _compute_ranks(db, sp):
 
 def _exam_ranking_rows(db, exam_id):
     """Graded attempts -> ranked rows (top 3 podium + list). Shared by all roles."""
-    from models import Exam, ExamAttempt, StudentProfile
-    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    from models import Exam, ExamAttempt, StudentProfile, User
+    exam = db.query(Exam.id, Exam.title, Exam.chapter, Exam.total_marks, Exam.subject,
+                    Exam.test_type).filter(Exam.id == exam_id).first()
     if not exam:
         return None
-    atts = (db.query(ExamAttempt)
+    # One joined query for all ranks, including fallback names and the photo
+    # flag. No per-student ORM lookup or handwritten answer/photo download.
+    atts = (db.query(ExamAttempt.student_id, ExamAttempt.student_name, ExamAttempt.total_awarded,
+                     ExamAttempt.attempted, ExamAttempt.mcq_answers, StudentProfile.batch_name,
+                     (StudentProfile.photo_b64 != "").label("has_photo"), User.name)
+            .outerjoin(StudentProfile, StudentProfile.id == ExamAttempt.student_id)
+            .outerjoin(User, User.id == StudentProfile.user_id)
             .filter(ExamAttempt.exam_id == exam_id, ExamAttempt.status == "graded")
             .all())
     rows = []
     for a in atts:
-        sp = db.query(StudentProfile).filter(StudentProfile.id == a.student_id).first()
-        nm = a.student_name or ((sp.user.name if sp and sp.user else "") or "Student")
+        nm = a.student_name or a.name or "Student"
         att_n = None
         if a.attempted:
             att_n = len(a.attempted)
@@ -4301,8 +4360,8 @@ def _exam_ranking_rows(db, exam_id):
         rows.append({"student_id": a.student_id, "name": nm,
                      "marks": round(float(a.total_awarded or 0), 1),
                      "attempted": att_n,
-                     "batch": (sp.batch_name if sp else None),
-                     "has_photo": bool(sp and sp.photo_b64)})
+                     "batch": a.batch_name,
+                     "has_photo": bool(a.has_photo)})
     rows.sort(key=lambda r: (-r["marks"], r["name"].lower()))
     for i, r in enumerate(rows, 1):
         r["rank"] = i
@@ -4353,6 +4412,8 @@ def student_exam_pdf(exam_id: int, kind: str = "q", db: Session = Depends(get_db
 
 
 def _exam_sig_local(e):
+    if getattr(e, "copy_group", None):
+        return "cg:" + str(e.copy_group)
     import re as _r
     cl = _r.sub(r"\D", "", str(getattr(e, "class_name", "") or ""))
     return "|".join([_subj_norm(e.subject or ""), cl, (e.title or "").strip().lower(),
@@ -4367,7 +4428,7 @@ def student_exam_ranking(exam_id: int, scope: str = "class",
     batches me ye test diya gaya un SABHI ka combined ranking (batch tag ke saath, highest marks=1)."""
     sp = get_student_profile(current_user, db)
     from models import Exam, ExamAttempt, StudentProfile, User, Batch
-    exam = db.query(Exam).filter(Exam.id == exam_id).first()
+    exam = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id).first()
     if not exam:
         raise HTTPException(status_code=404, detail="Test not found")
     locked, mode = _exam_ranking_locked(exam)
@@ -4379,20 +4440,20 @@ def student_exam_ranking(exam_id: int, scope: str = "class",
                          "test_type": exam.test_type}}
     if (scope or "class").lower() == "all":
         sig = _exam_sig_local(exam)
-        sibs = [e for e in db.query(Exam).filter(Exam.title == exam.title, Exam.is_active == True).all()
-                if _exam_sig_local(e) == sig] or [exam]
+        sibs = [e for e in db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.title == exam.title, Exam.is_active == True).all()
+                if _exam_sig_local(e) == sig and not _exam_ranking_locked(e)[0]] or [exam]
         eids = [e.id for e in sibs]
         exam_batch = {e.id: getattr(e, "batch_id", None) for e in sibs}
         bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch).all()}
-        atts = (db.query(ExamAttempt)
+        atts = (db.query(ExamAttempt.exam_id, ExamAttempt.student_id, ExamAttempt.total_awarded)
                 .filter(ExamAttempt.exam_id.in_(eids), ExamAttempt.status == "graded").all())
         sids = {a.student_id for a in atts}
         nmap, cmap = {}, {}
         if sids:
-            for spr, nm in (db.query(StudentProfile, User.name)
+            for sid, cls, nm in (db.query(StudentProfile.id, StudentProfile.class_name, User.name)
                             .join(User, User.id == StudentProfile.user_id)
                             .filter(StudentProfile.id.in_(sids)).all()):
-                nmap[spr.id] = nm or "Student"; cmap[spr.id] = spr.class_name or ""
+                nmap[sid] = nm or "Student"; cmap[sid] = cls or ""
         rws = []
         for a in atts:
             bid = exam_batch.get(a.exam_id)
@@ -4442,16 +4503,12 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
     # copies jinme se ek se zyada student ke scope me match karein. Signature = subject+class+title+
     # chapter+part. Prefer: jis copy pe student ne SUBMIT kiya; warna uske OWN batch wali copy;
     # warna pehli. Submissions count = group ki saari copies ka sum (total across copies).
-    import re as _re_sig
-    def _sig_s(pk):
-        _cl = _re_sig.sub(r"\D", "", str(getattr(pk, "class_name", "") or ""))
-        return "|".join([_subj_norm(pk.subject or ""), _cl, (pk.title or "").strip().lower(),
-                         (pk.chapter or "").strip().lower(), (pk.part or "").strip().lower()])
+    _sig_s = _dpp_sig_local
     _mine_bids = set(_mine_batch_ids_expanded(db, sp, batch))
     _orig_ids = [pk.id for pk in packs]
     _ans_any = {}
     if _orig_ids:
-        for _a in (db.query(DppAnswer).filter(DppAnswer.pack_id.in_(_orig_ids),
+        for _a in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64)).filter(DppAnswer.pack_id.in_(_orig_ids),
                    DppAnswer.student_id == sp.id, DppAnswer.status != "staged")
                    .order_by(DppAnswer.submitted_at.desc())):
             if _a.pack_id not in _ans_any:
@@ -4482,19 +4539,14 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
     pack_ids = [pk.id for pk in packs]
     teacher_ids = list({pk.teacher_id for pk in packs if pk.teacher_id})
 
-    # BATCH 1: teacher name + photo flag (2 queries, not 2 per pack)
+    # Photo presence is enough, even for teachers who uploaded large photos.
     tmap = {}
     if teacher_ids:
-        tps = db.query(TeacherProfile).filter(TeacherProfile.id.in_(teacher_ids)).all()
-        uid_by_tid = {tp.id: tp.user_id for tp in tps}
-        photo_by_tid = {tp.id: bool(tp.photo_b64) for tp in tps}
-        uname = {}
-        _uids = [u for u in uid_by_tid.values() if u]
-        if _uids:
-            for uid, nm in db.query(User.id, User.name).filter(User.id.in_(_uids)):
-                uname[uid] = nm
-        for tid in teacher_ids:
-            tmap[tid] = (uname.get(uid_by_tid.get(tid), "") or "", photo_by_tid.get(tid, False))
+        for tid, name, has_photo in db.query(
+                TeacherProfile.id, User.name,
+                TeacherProfile.photo_b64.isnot(None) & (TeacherProfile.photo_b64 != "")
+        ).outerjoin(User, User.id == TeacherProfile.user_id).filter(TeacherProfile.id.in_(teacher_ids)):
+            tmap[tid] = (name or "", bool(has_photo))
 
     # BATCH 2: my latest answer — already fetched across ALL copies (_ans_any) during dedup.
     my_ans = _ans_any
@@ -4510,24 +4562,30 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
     # BATCH 4: questions-count + q_pdf/s_pdf existence (1 query, WITHOUT loading heavy blobs)
     meta = {}
     if pack_ids:
-        try:
-            for pid, qn, ql, sl in db.query(
-                    DppPack.id,
-                    _func.coalesce(_func.json_length(DppPack.questions), 0),
-                    _func.coalesce(_func.length(DppPack.q_pdf), 0),
-                    _func.coalesce(_func.length(DppPack.s_pdf), 0)).filter(DppPack.id.in_(pack_ids)):
-                meta[pid] = (int(qn or 0), (ql or 0) > 0, (sl or 0) > 0)
-        except Exception:
-            meta = {}   # rare: fall back per-pack below
+        dialect = db.get_bind().dialect.name
+        # JSON_LENGTH is MySQL-only. A failed statement can poison a PostgreSQL
+        # transaction, and per-row lazy fallback would retrieve both full PDFs.
+        if dialect in ("mysql", "mariadb"):
+            count_q = _func.json_length(DppPack.questions)
+        elif dialect in ("postgresql", "sqlite"):
+            from sqlalchemy import case
+            typeof = _func.json_typeof if dialect == "postgresql" else _func.json_type
+            count_q = case((typeof(DppPack.questions) == "array",
+                            _func.json_array_length(DppPack.questions)), else_=0)
+        else:
+            count_q = DppPack.questions
+        for pid, qn, has_q, has_s in db.query(
+                DppPack.id, count_q,
+                DppPack.q_pdf.isnot(None) & (DppPack.q_pdf != ""),
+                DppPack.s_pdf.isnot(None) & (DppPack.s_pdf != "")
+        ).filter(DppPack.id.in_(pack_ids)):
+            meta[pid] = (len(qn) if isinstance(qn, list) else int(qn or 0), bool(has_q), bool(has_s))
 
     out = []
     for pk in packs:
         tname, thas_photo = tmap.get(pk.teacher_id, ("", False))
         ans = my_ans.get(pk.id)
-        if pk.id in meta:
-            qn, has_qpdf, has_spdf = meta[pk.id]
-        else:  # fallback (only if BATCH 4 failed) — lazy load this one pack
-            qn = len(pk.questions or []); has_qpdf = bool(pk.q_pdf); has_spdf = bool(pk.s_pdf)
+        qn, has_qpdf, has_spdf = meta.get(pk.id, (0, False, False))
         _grp_ids = _sig_ids.get(_sig_of.get(pk.id, ""), [pk.id])
         out.append({"id": pk.id, "subject": pk.subject, "chapter": pk.chapter, "part": pk.part,
                     "submissions": sum(subs_map.get(i, 0) for i in _grp_ids),
@@ -4552,6 +4610,8 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
 # ===== DPP RANKING — sabse pehle submit karne wala rank #1 =====
 def _dpp_sig_local(pk):
     """Signature identical across a DPP's batch-copies (subject+class+title+chapter+part)."""
+    if getattr(pk, "copy_group", None):
+        return "cg:" + str(pk.copy_group)
     import re as _r
     cl = _r.sub(r"\D", "", str(getattr(pk, "class_name", "") or ""))
     return "|".join([_subj_norm(pk.subject or ""), cl, (pk.title or "").strip().lower(),
@@ -4566,33 +4626,36 @@ def student_dpp_ranking(pack_id: int, scope: str = "class",
     ke saath). Students ko sirf naam dikhte hain."""
     from models import DppPack, DppAnswer, StudentProfile, User, Batch
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pack_query = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf))
+    pk = pack_query.filter(DppPack.id == pack_id).first()
     if not pk:
         raise HTTPException(404, "DPP pack not found")
     scope = (scope or "class").lower()
     if scope == "all":
         sig = _dpp_sig_local(pk)
-        sibs = db.query(DppPack).filter(DppPack.title == pk.title).all()  # narrow, then sig-filter
+        sibs = pack_query.filter(DppPack.copy_group == pk.copy_group if pk.copy_group else DppPack.title == pk.title).all()
         pack_ids = [p.id for p in sibs if _dpp_sig_local(p) == sig] or [pk.id]
     else:
         pack_ids = [pk.id]
     pack_batch = {}
     bmap = {}
     if scope == "all":
-        for p in db.query(DppPack).filter(DppPack.id.in_(pack_ids)).all():
+        for p in sibs:
+            if _dpp_sig_local(p) != sig:
+                continue
             pack_batch[p.id] = getattr(p, "batch_id", None)
-        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch).all()}
-    rows = (db.query(DppAnswer)
+        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch.id, Batch.name, Batch.session).filter(Batch.id.in_(list(set(pack_batch.values()))))}
+    rows = (db.query(DppAnswer.student_id, DppAnswer.pack_id, DppAnswer.status, DppAnswer.submitted_at)
             .filter(DppAnswer.pack_id.in_(pack_ids), DppAnswer.status != "staged")
             .order_by(DppAnswer.submitted_at.asc(), DppAnswer.id.asc()).all())
     # names in one query
     sids = {a.student_id for a in rows}
     nmap = {}
     if sids:
-        for spr, nm in (db.query(StudentProfile, User.name)
+        for spr, nm in (db.query(StudentProfile.id, User.name)
                         .join(User, User.id == StudentProfile.user_id)
                         .filter(StudentProfile.id.in_(sids)).all()):
-            nmap[spr.id] = nm or "Student"
+            nmap[spr] = nm or "Student"
     out = []
     for i, a in enumerate(rows):
         row = {"rank": i + 1, "name": nmap.get(a.student_id, "Student"),
@@ -4621,7 +4684,7 @@ def student_dpp_track(pack_id: int, payload: dict = Body(...),
     ev = str((payload or {}).get("event") or "").lower()
     if ev not in ("view", "download"):
         raise HTTPException(400, "event must be 'view' or 'download'")
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack.id).filter(DppPack.id == pack_id).first()
     if not pk:
         raise HTTPException(404, "DPP pack not found")
     recent = (db.query(DppEvent)
@@ -4706,7 +4769,7 @@ async def student_dpp_stage(pack_id: int, file: UploadFile = File(...),
     Staged rows kahin count/display NAHI hote (status='staged' filtered)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     data = await file.read()
@@ -4717,7 +4780,7 @@ async def student_dpp_stage(pack_id: int, file: UploadFile = File(...),
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     # one-time submit: pehle se submitted answer hai aur teacher ne re-submit
     # allow nahi kiya -> naya upload block
-    _old = (db.query(DppAnswer)
+    _old = (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
             .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                     DppAnswer.status != "staged").first())
     if _old and not getattr(_old, "allow_resubmit", False):
@@ -4725,7 +4788,7 @@ async def student_dpp_stage(pack_id: int, file: UploadFile = File(...),
                             detail="You have already submitted this DPP. Re-submit tabhi hoga jab teacher allow kare.")
     stored = _store_answer_file(data, file.filename or "dpp-answer.pdf")   # store + verify
     # purane staged uploads saaf (replace)
-    for o in (db.query(DppAnswer)
+    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
               .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                       DppAnswer.status == "staged").all()):
         db.delete(o)
@@ -4744,7 +4807,7 @@ def student_dpp_stage_json(pack_id: int, data: dict = Body(...),
     Frontend XHR se bhejta hai taaki upload progress % bhi dikhe."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     raw = (data or {}).get("file_b64") or ""
@@ -4761,7 +4824,7 @@ def student_dpp_stage_json(pack_id: int, data: dict = Body(...),
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     stored = _store_answer_file(blob, str((data or {}).get("filename") or "dpp-answer.pdf"))   # store + verify
     # purane staged uploads saaf (replace)
-    for o in (db.query(DppAnswer)
+    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
               .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                       DppAnswer.status == "staged").all()):
         db.delete(o)
@@ -4781,7 +4844,7 @@ def student_dpp_chunk(pack_id: int, data: dict = Body(...),
     idx=0 pe naya upload shuru — purane upload ke chunks saaf."""
     from models import DppPack, DppAnswer, DppChunk
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     try:
@@ -4831,7 +4894,7 @@ def student_dpp_assemble(pack_id: int, data: dict = Body(...),
     """Saare chunks jodkar final DppAnswer (submitted) banao — replace semantics."""
     from models import DppPack, DppAnswer, DppChunk
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     ukey = str((data or {}).get("upload_key") or "")[:64]
@@ -4860,7 +4923,7 @@ def student_dpp_assemble(pack_id: int, data: dict = Body(...),
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     fname = (str((data or {}).get("filename") or rows[0].filename or "dpp-answer.pdf"))[:240]
     stored = _store_answer_file(blob, fname)   # store + verify pehle (dud kabhi submit na ho)
-    for o in (db.query(DppAnswer)
+    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
               .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id).all()):
         db.delete(o)
     a = DppAnswer(pack_id=pack_id, student_id=sp.id,
@@ -4880,22 +4943,27 @@ def student_dpp_submit_staged(pack_id: int, data: dict = Body(...),
     """Staged upload ko final submit karo — INSTANT (file server pe pahunch chuki hai)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
     try:
         aid = int((data or {}).get("answer_id") or 0)
     except Exception:
         aid = 0
-    a = (db.query(DppAnswer)
+    a = (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
          .filter(DppAnswer.id == aid, DppAnswer.pack_id == pack_id,
-                 DppAnswer.student_id == sp.id, DppAnswer.status == "staged")
-         .first())
-    if not a:
+                 DppAnswer.student_id == sp.id)
+         .with_for_update().first())
+    # A lost success response may lead to one retry of the same answer ID.
+    if a and a.status in ("submitted", "checked"):
+        return {"ok": True, "status": a.status}
+    if not a or a.status != "staged" or not pk:
         raise HTTPException(status_code=404,
                             detail="Upload nahi mila — file dobara select karke upload complete karo.")
     # baaki sab answers hatao (replace semantics), ye wala submitted
-    for o in (db.query(DppAnswer)
+    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
               .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                       DppAnswer.id != a.id).all()):
+        if o.status != "staged" and not o.allow_resubmit:
+            raise HTTPException(403, "Re-submission is no longer allowed.")
         db.delete(o)
     a.status = "submitted"
     a.allow_resubmit = False   # ek baar ka allowance — use hote hi reset
@@ -4930,10 +4998,10 @@ def student_dpp_questions(pack_id: int, db: Session = Depends(get_db),
     Har question pe Raise Doubt hota hai frontend me."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    pk = db.query(DppPack).options(defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
     if not pk or not _dpp_visible(pk, sp, db):
         raise HTTPException(status_code=404, detail="DPP not found")
-    _ans = (db.query(DppAnswer)
+    _ans = (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
             .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                     DppAnswer.status != "staged")
             .first())
@@ -4951,9 +5019,12 @@ def student_dpp_questions(pack_id: int, db: Session = Depends(get_db),
     tname = ""
     tph = False
     try:
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == pk.teacher_id).first()
-        tname = tp.user.name if tp and tp.user else ""
-        tph = bool(tp and tp.photo_b64)
+        teacher = db.query(
+            User.name, TeacherProfile.photo_b64.isnot(None) & (TeacherProfile.photo_b64 != "")
+        ).select_from(TeacherProfile).outerjoin(User, User.id == TeacherProfile.user_id).filter(
+            TeacherProfile.id == pk.teacher_id).first()
+        if teacher:
+            tname, tph = teacher[0] or "", bool(teacher[1])
     except Exception:
         pass
     return {"id": pk.id, "title": pk.title, "subject": pk.subject, "chapter": pk.chapter,
@@ -5082,16 +5153,11 @@ def student_dpp_file(pack_id: int, kind: str = "q", med: str = "", db: Session =
 def student_batch_board(batch: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
     """Batch-wise XP leaderboard for the student's Progress page —
     podium top 3 + full ranked list (click -> comparison + suggestions)."""
-    import time as _time
     from models import User as _User, StudentBatch, Batch
     sp = get_student_profile(current_user, db)
     _ensure_batch_cols(db)
     batch = _resolve_student_batch(db, sp, batch)
-    # XP map ek hi query-set se banta hai (saare students) — 60s cache, har request par recompute nahi
-    _xc = globals().setdefault("_XPMAP_CACHE", {"t": 0.0, "m": {}})
-    if _time.time() - _xc["t"] > 60:
-        _xc["m"] = _student_xp_map(db); _xc["t"] = _time.time()
-    xp_map = _xc["m"]
+    xp_map = _cached_xp_map(db)
     # Rank within the SELECTED batch: its enrolled students (StudentBatch). Falls back to the
     # student's batch_name so single-batch/legacy students are unaffected.
     my_batch = sp.batch_name or ""
@@ -5190,25 +5256,24 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
                 if my_cls and pk_cls and pk_cls != my_cls:
                     continue
                 counted_ids.add(pk.id)
-        answered_ids = set(a.pack_id for a in db.query(DppAnswer).filter(
+        answered_ids = set(a.pack_id for a in db.query(DppAnswer.pack_id).filter(
             DppAnswer.student_id == sp.id, DppAnswer.status != "staged").all())
         dpp_total += len(counted_ids)
         dpp_done += len(counted_ids & answered_ids)
     except Exception:
         pass
 
-    exam_attempts = db.query(ExamAttempt).filter(ExamAttempt.student_id == sp.id).all()
-    graded = [a for a in exam_attempts if (a.status or "") == "graded"]
-    exams_all = db.query(Exam).filter(Exam.is_active == True,
-                                      _exam_visible_filter(db, sp, batch)).all()
-    exams_mine = exams_all
-    test_total = len(exams_mine)
-    test_done = len(exam_attempts)
-    # avg test score %
+    exams, attempts = _student_exam_cards(db, sp, batch)
+    exams_by_id = {ex.id: ex for ex in exams}
+    visible = [a for eid, a in attempts.items() if eid in exams_by_id
+               and a.status and a.status != "not_attempted"]
+    graded = [a for a in visible if a.status == "graded"]
+    test_total = len(exams)
+    test_done = len(visible)
     pct_list = []
     for a in graded:
-        ex = next((e for e in exams_all if e.id == a.exam_id), None)
-        if ex and ex.total_marks:
+        ex = exams_by_id[a.exam_id]
+        if ex.total_marks:
             pct_list.append(min(100, round((a.total_awarded or 0) / ex.total_marks * 100)))
     avg_test = round(sum(pct_list) / len(pct_list)) if pct_list else 0
 
@@ -5271,29 +5336,23 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
     health_label = ("Excellent" if health >= 80 else "Good" if health >= 60
                     else "Needs Work" if health >= 40 else "At Risk")
 
-    # ---- weekly/monthly/quarterly performance graphs (XP per day buckets)
+    # All charts share one grouped query instead of four overlapping scans.
+    from sqlalchemy import func as _func
+    cal_start = today - timedelta(days=119)
+    day_xp = {str(day): xp or 0 for day, xp in db.query(
+        ActivityLog.day, _func.sum(ActivityLog.xp)
+    ).filter(ActivityLog.student_id == sp.id, ActivityLog.day >= cal_start)
+        .group_by(ActivityLog.day).all()}
+
     def series(days):
         start = today - timedelta(days=days - 1)
-        buckets = {}
-        logs = db.query(ActivityLog).filter(
-            ActivityLog.student_id == sp.id, ActivityLog.day >= start).all()
-        for lg in logs:
-            k = str(lg.day)
-            buckets[k] = buckets.get(k, 0) + (lg.xp or 0)
         out = []
         for i in range(days):
             d = start + timedelta(days=i)
-            out.append({"label": d.strftime("%d/%m"), "value": buckets.get(str(d), 0)})
+            out.append({"label": d.strftime("%d/%m"), "value": day_xp.get(str(d), 0)})
         return out
     graphs = {"weekly": series(7), "monthly": series(30), "quarterly": series(90)}
 
-    # ---- consistency calendar (last ~17 weeks, GitHub style)
-    cal_start = today - timedelta(days=119)
-    cal_logs = db.query(ActivityLog).filter(
-        ActivityLog.student_id == sp.id, ActivityLog.day >= cal_start).all()
-    day_xp = {}
-    for lg in cal_logs:
-        day_xp[str(lg.day)] = day_xp.get(str(lg.day), 0) + (lg.xp or 0)
     calendar = []
     for i in range(120):
         d = cal_start + timedelta(days=i)

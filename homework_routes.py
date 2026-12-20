@@ -10,7 +10,7 @@ Additive only — no existing table/route touched.
 import time as _time
 from datetime import datetime as _dt
 from fastapi import (APIRouter, Depends, HTTPException, Form, UploadFile, File)
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from database import get_db
 from security import get_student, get_teacher
@@ -83,7 +83,7 @@ def _student_user_id(db, m):
 
 def _teacher_user_id(db, m):
     from models import TeacherProfile
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == m.teacher_id).first()
+    tp = db.query(TeacherProfile).options(defer(TeacherProfile.photo_b64)).filter(TeacherProfile.id == m.teacher_id).first()
     return (tp.user_id if tp else None), (tp.user.name if (tp and tp.user) else "Teacher"), tp
 
 
@@ -148,7 +148,7 @@ def _sub_dict(db, m, teacher_name=None, student_name=None, unread=0):
 
 def _versions(db, hid):
     from homework_models import HomeworkVersion
-    vs = db.query(HomeworkVersion).filter(HomeworkVersion.submission_id == hid) \
+    vs = db.query(HomeworkVersion).options(defer(HomeworkVersion.file_url)).filter(HomeworkVersion.submission_id == hid) \
         .order_by(HomeworkVersion.version_no.desc()).all()
     return [{"id": v.id, "version_no": v.version_no, "filename": v.filename,
              "file_size": v.file_size or 0, "remarks": v.remarks or "",
@@ -160,9 +160,11 @@ def _att_dict(a):
             "is_image": (a.mime or "").startswith("image/")}
 
 
-def _msg_dict(db, msg):
-    from homework_models import HomeworkAttachment
-    atts = db.query(HomeworkAttachment).filter(HomeworkAttachment.message_id == msg.id).all()
+def _msg_dict(db, msg, atts=None):
+    if atts is None:
+        from homework_models import HomeworkAttachment
+        atts = db.query(HomeworkAttachment).options(defer(HomeworkAttachment.url)).filter(
+            HomeworkAttachment.message_id == msg.id).all()
     return {"id": msg.id, "sender_role": msg.sender_role or "", "message": msg.message or "",
             "at": str(msg.created_at or "")[:19],
             "read_by_student": bool(msg.read_by_student),
@@ -236,15 +238,22 @@ def student_hw_teachers(db: Session = Depends(get_db), current_user=Depends(get_
     sp = _sp(db, current_user)
     out, seen = [], set()
     _scls = _student_cls(sp)
+    from models import TeacherProfile, User
+    candidates = db.query(
+        TeacherProfile.id, TeacherProfile.subjects, TeacherProfile.subject_classes,
+        User.id.label("uid"), User.name,
+        (TeacherProfile.photo_b64.isnot(None) & (TeacherProfile.photo_b64 != "")).label("has_photo")
+    ).outerjoin(User, TeacherProfile.user_id == User.id).order_by(TeacherProfile.id).all() if sp.subjects else []
     for s in (sp.subjects or []):
-        tp = _teacher_for_subject(db, s, _scls)
         if s in seen:
             continue
         seen.add(s)
+        tp = _teacher_for_subject(db, s, _scls, candidates=candidates)
         out.append({"subject": s,
                     "teacher_id": (tp.id if tp else None),
-                    "teacher_name": (tp.user.name if (tp and tp.user) else None),
-                    "has_teacher": bool(tp and tp.user)})
+                    "teacher_name": (tp.name if tp else None),
+                    "has_teacher": bool(tp and tp.uid is not None),
+                    "has_photo": bool(tp and tp.has_photo)})
     return {"subjects": out}
 
 
@@ -278,15 +287,21 @@ def student_list_homework(db: Session = Depends(get_db), current_user=Depends(ge
     sp = _sp(db, current_user)
     rows = db.query(HomeworkSubmission).filter(HomeworkSubmission.student_id == sp.id) \
         .order_by(HomeworkSubmission.id.desc()).all()
-    from models import TeacherProfile
-    tmap = {t.id: (t.user.name if t.user else "Teacher")
-            for t in db.query(TeacherProfile).filter(TeacherProfile.id.in_([r.teacher_id for r in rows] or [0])).all()}
-    out = []
-    for m in rows:
-        unread = db.query(HomeworkMessage).filter(HomeworkMessage.submission_id == m.id,
-                                                  HomeworkMessage.sender_role == "teacher",
-                                                  HomeworkMessage.read_by_student == False).count()
-        out.append(_sub_dict(db, m, teacher_name=tmap.get(m.teacher_id), unread=unread))
+    if not rows:
+        return {"homework": []}
+    from models import TeacherProfile, User
+    from sqlalchemy import func
+    tmap = {tid: name if uid is not None else "Teacher" for tid, uid, name in db.query(
+        TeacherProfile.id, User.id, User.name
+    ).outerjoin(User, TeacherProfile.user_id == User.id).filter(
+        TeacherProfile.id.in_({r.teacher_id for r in rows}))}
+    unread = dict(db.query(HomeworkMessage.submission_id, func.count(HomeworkMessage.id)).filter(
+        HomeworkMessage.submission_id.in_([r.id for r in rows]),
+        HomeworkMessage.sender_role == "teacher",
+        HomeworkMessage.read_by_student == False
+    ).group_by(HomeworkMessage.submission_id).all())
+    out = [_sub_dict(db, m, teacher_name=tmap.get(m.teacher_id), unread=unread.get(m.id, 0))
+           for m in rows]
     return {"homework": out}
 
 
@@ -359,11 +374,20 @@ def student_msgs(hid: int, db: Session = Depends(get_db), current_user=Depends(g
         if x.sender_role == "teacher" and not x.read_by_student:
             x.read_by_student = True
             changed = True
-    if changed:
-        db.commit()
+    # Read attachment metadata once and serialize before commit expires
+    # the ORM objects. Otherwise every chat poll can issue one query per row.
+    by_msg = {}
+    if msgs:
+        from homework_models import HomeworkAttachment as A
+        for item in db.query(A.message_id, A.id, A.filename, A.mime).filter(
+                A.message_id.in_([x.id for x in msgs])).order_by(A.id):
+            by_msg.setdefault(item.message_id, []).append(item)
+    result = [_msg_dict(db, x, by_msg.get(x.id, [])) for x in msgs]
     st = _chat_status(db, m, "student")
     st["chat_allowed"] = bool(m.chat_allowed)
-    return {"messages": [_msg_dict(db, x) for x in msgs], "status": st}
+    if changed:
+        db.commit()
+    return {"messages": result, "status": st}
 
 
 @router.post("/api/student/homework/{hid}/typing")

@@ -33,7 +33,7 @@ import threading
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from database import get_db
 from security import get_current_user
@@ -286,14 +286,15 @@ def _filter_for_teacher(mats, tp):
     return out, {"subjects": subs}
 
 
-_refreshing = {"on": False}
+_list_lock = threading.Lock()
+_list_pending = None
 
 
 def _do_fetch():
     """Blocking external fetch (Student Portal) -> normalize -> cache mein daalo."""
     url, key = _cfg()
     r = httpx.get(url + "/api/integration/materials",
-                  headers={"X-MVS-KEY": key}, timeout=30)
+                  headers={"X-MVS-KEY": key}, timeout=httpx.Timeout(8.0, connect=3.0))
     r.raise_for_status()
     data = r.json()
     raw = data.get("materials") if isinstance(data, dict) else data
@@ -303,43 +304,41 @@ def _do_fetch():
     return mats
 
 
-def _bg_refresh():
+def _bg_refresh(done):
+    global _list_pending
     try:
         _do_fetch()
     except Exception:
-        pass   # stale data chalta rahega; agli baar phir try
+        pass  # Last successful list stays available, never cache a failed fetch.
     finally:
-        _refreshing["on"] = False
+        with _list_lock:
+            _list_pending = None
+            done.set()
 
 
 def _fetch_list(refresh=False):
-    """SWR: pehle ye endpoint cache stale hote hi external portal ko SYNCHRONOUSLY hit karta tha
-    (httpx timeout 30s) -> har 5 min par kisi student ko 1.5-2.4s block jhelna padta tha. Ab stale
-    hone par TURANT purana data do aur background thread me refresh karo -> student kabhi wait nahi
-    karta. Sirf pehli-baar (cache bilkul khaali) ya explicit refresh par hi blocking fetch."""
-    now = time.time()
-    have = _list_cache["data"] is not None
-    fresh = have and (now - _list_cache["ts"]) < CACHE_SECONDS
-    if not refresh and fresh:
-        return _list_cache["data"], True, False
-    # stale + purana data maujood (aur explicit refresh nahi) -> instant stale + background refresh
-    if have and not refresh:
-        if not _refreshing["on"]:
-            _refreshing["on"] = True
+    """One upstream list fetch per process, even during concurrent cold starts.
+    A slow upstream may finish in the background after the foreground budget."""
+    global _list_pending
+    with _list_lock:
+        previous = _list_cache["data"]
+        if previous is not None and not refresh and time.time() - _list_cache["ts"] < CACHE_SECONDS:
+            return previous, True, False
+        if _list_pending is None:
+            _list_pending = threading.Event()
             try:
-                threading.Thread(target=_bg_refresh, daemon=True).start()
-            except Exception:
-                _refreshing["on"] = False
-        return _list_cache["data"], True, True
-    # cache khaali (pehli baar) ya explicit refresh -> yahan blocking majboori hai
-    try:
-        mats = _do_fetch()
-        return mats, False, False
-    except Exception as e:
-        if _list_cache["data"] is not None:
-            return _list_cache["data"], True, True
-        raise HTTPException(status_code=502,
-                            detail=f"Could not connect to MVS Portal: {e}")
+                threading.Thread(target=_bg_refresh, args=(_list_pending,), daemon=True).start()
+            except RuntimeError:
+                _list_pending = None
+        pending = _list_pending
+    if previous is not None and not refresh:
+        return previous, True, True
+    if pending:
+        pending.wait(timeout=8.0)
+    latest = _list_cache["data"]
+    if latest is None:
+        raise HTTPException(502, "Study material could not be loaded. Please try again.")
+    return latest, latest is previous, latest is previous
 
 
 def portal_get(path, timeout=20):
@@ -363,7 +362,7 @@ def portal_probe_student(phone):
         return "not_configured", "STUDENT_PORTAL_URL / STUDENT_PORTAL_KEY Railway par set nahi hain."
     try:
         r = httpx.get(url + f"/api/integration/student?phone={phone}",
-                      headers={"X-MVS-KEY": key}, timeout=20)
+                      headers={"X-MVS-KEY": key}, timeout=httpx.Timeout(8.0, connect=3.0))
     except Exception as e:
         return "unreachable", f"MVS Portal se connect nahi ho paya: {e}"
     if r.status_code == 404:
@@ -376,6 +375,8 @@ def portal_probe_student(phone):
         d = r.json()
     except Exception:
         return "bad_json", "MVS Portal ne valid JSON nahi bheja."
+    if not isinstance(d, dict):
+        return "bad_json", "MVS Portal response was incomplete."
     if not d.get("found"):
         return "not_on_portal", "Is phone se koi student MVS Portal par nahi mila."
     if not _is_included(d):
@@ -404,8 +405,13 @@ def _is_included(d):
 
 def portal_fetch_student(phone):
     """MVS Portal se ek student ki details (SSO onboarding ke liye)."""
-    d = portal_get(f"/api/integration/student?phone={phone}")
-    if not d or not d.get("found"):
+    d = portal_get(f"/api/integration/student?phone={phone}", timeout=8)
+    return portal_student_record(d, phone)
+
+
+def portal_student_record(d, phone):
+    """Normalize a previously fetched MVS student response without another network call."""
+    if not isinstance(d, dict) or not d.get("found"):
         return None
     subs = []
     for x in (d.get("subjects") or []):
@@ -463,16 +469,17 @@ def ext_materials(refresh: int = 0, db: Session = Depends(get_db),
     role = getattr(current_user.role, "value", str(current_user.role))
     if role == "student":
         from models import StudentProfile
-        sp = db.query(StudentProfile).filter(
+        sp = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(
             StudentProfile.user_id == current_user.id).first()
-        if sp:
-            mats, ctx = _filter_for_student(mats, sp)
-            return {"configured": True, "cached": cached, "stale": stale,
+        if not sp:
+            raise HTTPException(404, "Student profile not found.")
+        mats, ctx = _filter_for_student(mats, sp)
+        return {"configured": True, "cached": cached, "stale": stale,
                     "role": "student", "ctx": ctx, "materials": mats}
 
     if role == "teacher":
         from models import TeacherProfile
-        tp = db.query(TeacherProfile).filter(
+        tp = db.query(TeacherProfile).options(defer(TeacherProfile.photo_b64)).filter(
             TeacherProfile.user_id == current_user.id).first()
         if tp:
             mats, ctx = _filter_for_teacher(mats, tp)
