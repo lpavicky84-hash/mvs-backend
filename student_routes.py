@@ -1420,10 +1420,21 @@ def _teacher_for_subject(db, subject, cls=None, candidates=None):
     # class nahi pata ya match nahi -> galat teacher se behtar unassigned (admin inbox)
     return None
 
+def _verified_doubt_teacher(db, sp, subject, preferred):
+    if faculty_api:
+        return faculty_api.resolve_doubt(db, sp, subject, preferred)
+    # A partial deployment should never treat the submitted ID as authority.
+    teacher = _teacher_for_subject(db, subject, _student_cls(sp))
+    if preferred and (not teacher or teacher.id != preferred):
+        raise HTTPException(409, "Choose the subject again to confirm your teacher.")
+    return teacher
+
+
 @router.get("/teacher-for-subject")
-def teacher_for_subject(subject: str, db: Session = Depends(get_db), current_user=Depends(get_student)):
+def teacher_for_subject(subject: str, db: Session = Depends(get_db), current_user=Depends(get_student),
+                        teacher_id: int = 0):
     _sp = get_student_profile(current_user, db)
-    tp = _teacher_for_subject(db, subject, _student_cls(_sp))
+    tp = _verified_doubt_teacher(db, _sp, subject, teacher_id)
     if not tp or not tp.user:
         return {"found": False, "teacher_name": None, "teacher_id": None}
     return {"found": True, "teacher_name": tp.user.name, "teacher_user_id": tp.user.user_id, "teacher_id": tp.id, "has_photo": bool(tp.photo_b64)}
@@ -1547,12 +1558,7 @@ async def ask_doubt(
         else:
             msg = "You have reached the daily limit of %d doubts. You can ask again in %s." % (_rl["per_day"], wait)
         raise HTTPException(status_code=429, detail=msg)
-    # CLASS-AWARE authoritative routing: is subject+class ka teacher hamesha SAHI class ko jaaye.
-    # Frontend galti se galat teacher_id bhej de (English 202 vs 302) to bhi class ka teacher
-    # override karega. Class-teacher na mile (ambiguous) tabhi student ke chune teacher_id pe.
-    tp = _teacher_for_subject(db, subject, _student_cls(sp))
-    if tp is None and teacher_id:
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == teacher_id).first()
+    tp = _verified_doubt_teacher(db, sp, subject, teacher_id)
     img_b64 = attach_mime = attach_name = None
     if file is not None:
         raw = await file.read()
@@ -1579,12 +1585,12 @@ async def ask_doubt(
         notify(db, tp.user_id, f"New Doubt — {current_user.name}",
                f"Subject: {subject} | Topic: {topic} | {question[:100]}", "new_doubt", ref=doubt.id)
     else:
-        # Is subject ka koi teacher assign nahi — doubt kisi ke paas nahi jaayega.
-        # Admin ko batao taaki Admin Inbox (Doubts page) se reply de sake.
-        for au in db.query(User).filter(User.role == "admin", User.is_active == True).all():
-            notify(db, au.id, "Unassigned Doubt — needs your reply",
-                   f"{current_user.name} asked a {subject} doubt but no teacher is assigned for it. "
-                   f"Open the Doubts page to reply.", "new_doubt")
+        # Unassigned academic questions stay in Doubts, separate from private team chat.
+        from admin_routes import admins_for_section
+        for au in admins_for_section(db, "doubts"):
+            notify(db, au.id, "Unassigned doubt",
+                   f"{current_user.name} asked a question about {subject}. Open Doubts to reply.",
+                   "new_doubt", ref=doubt.id)
     db.commit()
     db.refresh(doubt)
     return {"id": doubt.id, "message": "Doubt sent!" + (f" Teacher: {tp.user.name}" if tp and tp.user else "")}
@@ -1717,16 +1723,22 @@ def student_doubt_respond(doubt_id: int, payload: dict, db: Session = Depends(ge
         raise HTTPException(status_code=400, detail="Response text is required")
     db.add(DoubtResponse(doubt_id=d.id, role="student", author_name=current_user.name, body=body,
                          attach_key=_ak, attach_mime=_am, attach_name=_an))
-    # owner ko notify — admin ke paas ho to sabhi admins, warna current teacher
-    if getattr(d, "assigned_to_admin", False):
-        for au in db.query(User).filter(User.is_active == True, User.role == "admin").all():
-            notify(db, au.id, "💬 Student Follow-up on Doubt",
-                   f"{current_user.name} added a follow-up on their {d.subject or ''} doubt: {body[:120]}", "doubt")
-    elif d.teacher_id:
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == d.teacher_id).first()
-        if tp and tp.user:
-            notify(db, tp.user_id, "💬 Student Follow-up on Doubt",
-                   f"{current_user.name} added a follow-up on their {d.subject or ''} doubt: {body[:120]}", "doubt")
+    # Notify the active owner or the permitted academic inbox, without a reply preview.
+    recipients = []
+    if d.teacher_id and not getattr(d, "assigned_to_admin", False):
+        from models import UserRole
+        owner = (db.query(User.id).join(TeacherProfile, TeacherProfile.user_id == User.id)
+                 .filter(TeacherProfile.id == d.teacher_id, User.role == UserRole.teacher,
+                         User.is_active.is_(True)).scalar())
+        if owner is not None:
+            recipients.append(owner)
+    if not recipients:
+        from admin_routes import admins_for_section
+        recipients = [admin.id for admin in admins_for_section(db, "doubts")]
+    for recipient in recipients:
+        notify(db, recipient, "Student follow-up on doubt",
+               f"{current_user.name} added a follow-up. Open Doubts to reply.",
+               "doubt", ref=d.id)
     db.commit()
     return {"message": "Reply added"}
 

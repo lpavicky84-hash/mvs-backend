@@ -63,6 +63,521 @@ function statCard(label,num,iconKey,accent,nav,blink){
   const bl=(blink&&Number(num)>0)?' stat-blink':'';
   return `<div class="stat-card stat-${accent}${nav?' clickable':''}${bl}"${nav?` onclick="${nav}"`:''}><div class="sc-badge sc-${accent}">${ic(iconKey)}</div><div class="sc-label">${label}</div><div class="sc-num">${num}</div></div>`;
 }
+// MVS Team support. One private thread per student, separate from academic doubts.
+const mvsTeam = (()=>{
+  const allowed=()=>ROLE==='student'||(ROLE==='admin'&&window._adminMe?.full_access===true);
+  const el=id=>document.getElementById(id);
+  const icon=k=>_S+({
+    team:'<path d="M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v6H5a2 2 0 0 1-2-2zm18 0h-4v6h2a2 2 0 0 0 2-2zm-2 6q-1 3-6 3"/>',
+    camera:'<path d="M20 6h-3l-2-3H9L7 6H4a2 2 0 0 0-2 2v11q0 2 2 2h16q2 0 2-2V8q0-2-2-2Z"/><circle cx="12" cy="13" r="4"/>',
+    clip:'<path d="m20 11-8.5 8.5a6 6 0 1 1-8.4-8.6l9.1-9a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.9l8.6-8.6"/>',
+    send:'<path d="M22 2 7 14 2 10l20-8-7 20-5-6 12-14Z"/>',
+    check:'<path d="m3 12 5 5L20 5"/>',seen:'<path d="m1 12 5 5L17 6m-7 9 2 2L23 6"/>',
+    close:'<path d="M6 6l12 12M6 18 18 6"/>',back:'<path d="M19 12H4m6-6-6 6 6 6"/>',
+    lock:'<path d="M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3"/>',
+    down:'<path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>',
+    msg:'<path d="M5 3h14q3 0 3 3v10q0 3-3 3h-9l-7 3V6q0-3 2-3Z"/><path d="M8 9h9M8 13h5"/>',
+    file:'<path d="M5 2h9l5 5v15H5zM14 2v6h5M9 13h6M9 17h4"/>',
+    find:'<circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/>'
+  })[k]+'</svg>';
+  const formats='jpg jpeg png webp gif heic heif avif pdf docx xlsx pptx txt csv zip mp3 m4a wav ogg mp4 mov webm'.split(' ');
+  const accept=formats.map(f=>'.'+f).join(',');
+  const size=b=>b>=1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.ceil(b/1024))+' KB';
+  const img=f=>/^image\/(?:jpeg|png|gif|webp|avif)$/.test(f.type||f.mime||'');
+  const toDate=v=>new Date(v);
+  const fmt=(v,opts)=>Number.isFinite(+toDate(v))?toDate(v).toLocaleString('en-IN',{timeZone:'Asia/Kolkata',...opts}):'';
+  const date=v=>fmt(v,{day:'numeric',month:'short',year:'numeric'});
+  const time=v=>fmt(v,{hour:'numeric',minute:'2-digit',hour12:true}).toUpperCase();
+  const day=v=>date(v)===date(Date.now())?'Today':date(v);
+  const shortTime=v=>day(v)==='Today'?time(v):fmt(v,{day:'numeric',month:'short'});
+  const clientId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('');
+  const avatar=t=>'<span class="mtc-avatar mtc-tone-'+(Number(t.student_id)%4)+'">'+esc(initials(t.name||'Student'))+'</span>';
+  const cap=n=>n>99?'99+':String(n||'');
+  const drafts=new Map(),jobs=new Set();
+  let view=null,badgeTicket=0;
+  function install(role){
+    const admin=role==='admin',root=el(role+'-app'),prefix=admin?'a':'s';
+    const nav=root.querySelector('.sidebar-nav'),main=root.querySelector('.main');
+    if(!allowed()){
+      if(admin){el('a-team-link')?.remove();el('a-page-teamchat')?.remove();}
+      return;
+    }
+    if(!el('mtc-css')){
+      const style=document.createElement('style');style.id='mtc-css';style.textContent="#student-app #s-page-teamchat,#admin-app #a-page-teamchat{padding:20px clamp(18px,2.2vw,38px) 0}\n.mtc{\n --mt-panel:#fff;--mt-ink:#102d40;--mt-sub:#536a79;--mt-line:#d9e6e9;--mt-bg:#f2f8f8;--mt-dot:#1c586810;--mt-tint:#dbf5ef;--mt-accent:#056d61;--mt-own:#046d64;--mt-red:#b52144;\n display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:100%;max-width:980px;margin:auto;min-height:0;position:relative;overflow:hidden;\n background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);box-shadow:0 8px 35px #1039450a,0 2px 6px #0a273705;border-radius:21px;font-size:14px;line-height:1.5}\n.dark .mtc{--mt-panel:#10263a;--mt-ink:#f2fbff;--mt-sub:#b3c7d7;--mt-line:#2b4558;--mt-bg:#091b2b;--mt-dot:#83dfd516;--mt-tint:#104841;--mt-accent:#87efda;--mt-own:#05665e;--mt-red:#ffa3b6}\n.mtc.mtc-admin{grid-template-columns:minmax(265px,31%) minmax(0,1fr);max-width:1480px}\n.mtc [hidden],.mtc :is(.mtc-total,.mtc-files,.mtc-inbox-msg,.mtc-network,.mtc-error):empty{display:none!important}\n.mtc :is(button,a,textarea,input){font:inherit;color:inherit;letter-spacing:inherit;min-width:0}\n.mtc button{background:none;cursor:pointer;border:0;box-shadow:none;display:inline-flex;gap:7px;align-items:center;justify-content:center;font-weight:700;line-height:1.35;padding:0;transition:background-color .15s}\n.mtc button:disabled{cursor:default;opacity:.62}\n.mtc svg{width:20px;height:20px;flex-shrink:0;stroke:currentColor}\n.mtc :is(button,a):focus-visible,.mtc-compose:focus-within,.mtc-find:focus-within{outline:2px solid #18a991;outline-offset:2px}\n.mtc button:not(:disabled):hover{filter:brightness(.94)}\n.mtc-flex{min-width:0;flex:1}\n.mtc-flex>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.mtc-sidebar,.mtc-room{min-width:0;min-height:0;display:flex;flex-flow:column;position:relative}\n.mtc-sidebar{border-right:1px solid var(--mt-line);background:var(--mt-panel)}\n.mtc-sidebar>header{display:flex;align-items:center;gap:6px;justify-content:space-between;padding:21px 18px 14px}\n.mtc-sidebar header strong{font-size:18px;font-weight:800;letter-spacing:-.5px}\n.mtc-total,.mtc-tail b{border-radius:99px;background:#bd2546;color:white;font-weight:800;font-size:11px;padding:4px 8px;white-space:nowrap}\n.mtc .mtc-find{margin:0 16px;display:flex;align-items:center;gap:8px;color:var(--mt-sub);border:1px solid var(--mt-line);background:var(--mt-bg);border-radius:12px;padding:0 12px}\n.mtc .mtc-find input{min-height:41px;padding:0;border:0;background:none;flex:1;box-shadow:none;outline:0;font-size:13px}\n.mtc :is(textarea,input)::placeholder{color:var(--mt-sub);opacity:1}\n.mtc-tabs{display:flex;gap:5px;margin:15px 16px 10px;background:var(--mt-bg);border-radius:12px;padding:4px}\n.mtc .mtc-tabs button{flex:1;min-height:34px;border-radius:9px;font-size:13px;color:var(--mt-sub)}\n.mtc .mtc-tabs button[aria-pressed=true]{background:var(--mt-panel);color:var(--mt-accent);box-shadow:0 1px 4px #072d3a21}\n.mtc-list{min-height:0;flex:1;overflow-y:auto;padding:0 9px 9px}\n.mtc .mtc-contact{width:100%;border-radius:13px;display:flex;gap:10px;text-align:left;align-items:center;padding:15px 10px;min-height:78px;font-size:14px}\n.mtc .mtc-contact:hover{background:var(--mt-bg)}\n.mtc .mtc-contact[aria-pressed=true]{background:var(--mt-tint);filter:none}\n.mtc-avatar,.mtc-mark,.mtc-empty i{display:grid;place-items:center;flex:none;width:42px;height:42px;font-size:14px;border-radius:50%;background:#d6f6ee;color:#006457;font-weight:800;text-transform:uppercase}\n.mtc-tone-1{background:#eae5ff;color:#5b3a9d}.mtc-tone-2{background:#fee7d2;color:#934003}.mtc-tone-3{background:#daebff;color:#1c5294}\n.mtc-contact .mtc-flex span,.mtc-tail time{font-size:12px;font-weight:500;color:var(--mt-sub);margin-top:5px}\n.mtc-tail{align-self:stretch;display:flex;flex-direction:column;align-items:end;justify-content:flex-start;gap:4px}\n.mtc-tail time{margin-top:2px;font-size:10.5px;font-weight:650}\n.mtc-tail b{padding:2px 6px;min-width:20px;text-align:center}\n.mtc-room{background-color:var(--mt-bg);background-image:radial-gradient(var(--mt-dot) 1px,transparent 1px);background-size:18px 18px}\n.mtc-head{flex:none;display:flex;align-items:center;gap:12px;background:radial-gradient(circle at 83% -82%,transparent 125px,#90ffee1e 126px,transparent 127px,transparent 155px,#90ffee1c 156px,transparent 157px),linear-gradient(112deg,#0a253c 0%,#0b3d50 55%,#036a65);color:#fff;padding:18px 24px}\n.mtc-mark{border-radius:15px;color:#adffec;background:#75dec229;border:1px solid #90f3de42;width:48px;height:48px}\n.mtc-mark svg{width:26px;height:26px}\n.mtc .mtc-head strong{font-size:18px;letter-spacing:-.4px;color:#fff;font-weight:800}\n.mtc-head small{color:#d3eee9;font-size:12px;font-weight:500}\n.mtc-head small svg{height:13px;width:13px;vertical-align:-2px;margin-right:4px}\n.mtc button.mtc-return{display:none;color:#fff;width:36px;height:40px}\n.mtc button.mtc-academic{background:#ffffff13;color:white;border:1px solid #ffffff55;border-radius:11px;padding:0 13px;min-height:40px;font-size:13px}\n.mtc-academic svg{width:17px;height:17px}\n.mtc-feed{position:relative;flex:1;min-height:0}\n.mtc-log{height:100%;overflow-y:auto;padding:16px clamp(15px,2vw,32px);overflow-anchor:none}\n.mtc-log,.mtc-list{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--mt-line) transparent}\n.mtc-empty,.mtc-intro,.mtc-inbox-msg{display:grid;place-content:center;justify-items:center;color:var(--mt-sub);text-align:center;min-height:100%;padding:16px}\n.mtc-intro{padding:0}\n.mtc-empty h3{font-size:21px;font-weight:800;color:var(--mt-ink);letter-spacing:-.65px;margin:15px 0 6px}\n.mtc-empty i{width:64px;height:64px;background:var(--mt-tint);color:var(--mt-accent);box-shadow:0 0 0 7px var(--mt-panel);border-radius:22px}\n.mtc-empty i svg{width:29px;height:29px}\n.mtc-empty p{max-width:355px;line-height:1.6;margin:0;color:inherit}\n.mtc-inbox-msg{font-size:13px;min-height:0;padding:24px 12px}\n.mtc-starters{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:20px}\n.mtc .mtc-starters button,.mtc .mtc-more,.mtc .mtc-latest,.mtc .mtc-network button,.mtc .mtc-inbox-msg button{border:1px solid var(--mt-line);color:var(--mt-accent);background:var(--mt-panel);font-size:13px;min-height:38px;border-radius:30px;padding:6px 14px}\n.mtc .mtc-more{display:flex;margin:6px auto 12px}\n.mtc .mtc-latest{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:0 4px 18px #102e4030}\n.mtc-day{display:block;margin:0 auto 18px;width:fit-content;font-size:11px;font-weight:700;padding:4px 12px;background:var(--mt-panel);color:var(--mt-sub);border:1px solid var(--mt-line);border-radius:22px}\n.mtc-bubble{margin:0 0 13px}\n.mtc-content{width:fit-content;max-width:min(80%,540px);padding:11px 15px 8px;background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);border-radius:4px 17px 17px;box-shadow:0 2px 4px #162b3d08}\n.mtc-own .mtc-content{margin-left:auto;background:var(--mt-own);color:white;border-color:transparent;border-radius:17px 4px 17px 17px}\n.mtc-text{font-size:14.5px;line-height:1.52;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}\n.mtc-meta,.mtc-meta span{display:flex;align-items:center;font-size:10.5px;gap:6px;justify-content:end;white-space:nowrap;font-weight:550;color:var(--mt-sub)}\n.mtc-meta{margin-top:5px}\n.mtc-own .mtc-meta,.mtc-own .mtc-meta span{color:#d5fff7}\n.mtc-meta span{gap:3px}.mtc-meta svg{width:16px;height:16px}\n.mtc .mtc-file{display:flex;align-items:center;gap:11px;color:var(--mt-ink);background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:12px;text-align:left;font-size:13px;padding:10px;min-width:0;width:240px;max-width:100%;margin:6px 0 0}\n.mtc-file svg{color:var(--mt-accent)}\n.mtc-file small{color:var(--mt-sub);font-size:11px;font-weight:550;margin-top:3px}\n.mtc-footer{padding:15px 20px 10px;background:var(--mt-panel);border-top:1px solid var(--mt-line)}\n.mtc-compose{width:100%;display:flex;align-items:center;gap:3px;background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:18px;padding:6px}\n.mtc :is(.mtc-compose,.mtc-view,.mtc-files) button{color:var(--mt-accent);height:42px;width:42px;border-radius:13px;flex:none}\n.mtc .mtc-compose button:hover{background:var(--mt-tint)}\n.mtc .mtc-compose button.mtc-send{color:#fff;background:#027466}\n.mtc .mtc-compose textarea{min-height:40px;background:none;outline:none;box-shadow:none;border:0;resize:none;flex:1;max-height:100px;color:var(--mt-ink);line-height:22px;padding:9px 6px;font-size:15px}\n.mtc-hint{font-size:11.5px;color:var(--mt-sub);display:block;text-align:center;margin:6px 0 0}\n.mtc-network,.mtc-error{font-size:12px;color:var(--mt-red);padding:5px 10px;text-align:center;background:var(--mt-panel)}\n.mtc-files{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px}\n.mtc-files .mtc-file{flex:none;width:207px;margin:0;padding:5px 6px 5px 10px}\n.mtc-files .mtc-file img{width:38px;height:38px;object-fit:cover;border-radius:8px}\n.mtc-drop{display:none;position:absolute;inset:6px;border-radius:16px;border:2px dashed var(--mt-accent);background:var(--mt-tint);color:var(--mt-accent);font-size:16px;font-weight:750;align-items:center;justify-content:center;gap:8px;pointer-events:none;z-index:5}\n.mtc-over .mtc-drop{display:flex}\n.mtc .mtc-view{margin:auto;background:var(--mt-panel);color:var(--mt-ink);border:0;padding:10px;max-width:94vw;max-height:94vh;border-radius:18px}\n.mtc-view::backdrop{background:#041323bb}\n.mtc-view img{display:block;object-fit:contain;max-height:72vh;max-width:100%;border-radius:12px}\n.mtc-view footer{display:flex;align-items:center;padding:5px 8px 0;justify-content:space-between}\n.mtc-view footer a{font-weight:700;color:var(--mt-accent)}\n#a-team-link>.badge,#s-team-link>.badge,#student-app .nbi[data-p=teamchat] .bdg{background:#bc2148!important;color:#fff!important;font-weight:800;border-radius:30px;padding:2px 6px;font-size:11px;line-height:1.4}\n#student-app .nbi[data-p=teamchat] .bdg{position:absolute;top:1px;left:54%;right:auto;border:2px solid var(--mt-panel,#fff);min-width:19px}\n@media(max-width:850px){\n .mtc.mtc-admin{grid-template-columns:minmax(0,1fr)}\n .mtc-admin:not(.mtc-selected) .mtc-room,.mtc-admin.mtc-selected .mtc-sidebar{display:none}\n .mtc button.mtc-return{display:inline-flex}\n .mtc-sidebar{border:none}\n}\n@media(max-width:700px){\n #student-app #s-page-teamchat,#admin-app #a-page-teamchat{padding:8px 9px 0!important}\n .mtc{border-radius:17px}\n .mtc-head{gap:9px;padding:14px 12px}\n .mtc .mtc-head strong{font-size:16px}\n .mtc-head small{font-size:11px}\n .mtc-mark{width:40px;height:40px;border-radius:13px}\n .mtc-mark svg{width:22px;height:22px}\n .mtc button.mtc-academic{font-size:12px;padding:0 10px;gap:5px}\n .mtc-log{padding:12px}\n .mtc-content{max-width:90%;padding:10px 12px 7px}\n .mtc-footer{padding:9px 8px 6px}\n .mtc-hint{font-size:10.5px}\n .mtc-hint span{display:none}\n .mtc .mtc-compose textarea{font-size:16px}\n .mtc-compose{gap:0;padding:4px}\n .mtc .mtc-compose :is(.mtc-attach,.mtc-camera){width:39px}\n .mtc-empty{padding:10px}\n .mtc-empty p{font-size:13px}\n .mtc .mtc-find input{font-size:16px}\n #student-app .s-botnav .nbi{min-width:0;padding-inline:0;flex:1}\n #student-app .s-botnav .nbi .l{font-size:clamp(10px,2.75vw,12px)}\n}\n@media(max-width:365px){\n .mtc-academic svg,.mtc-head small svg{display:none}\n .mtc-head small{font-size:10px}\n .mtc-mark{width:34px;height:36px}\n .mtc .mtc-compose textarea{padding:9px 2px}\n}\n/* Keep navigation legible when the host switches to its dark admin palette. */\n.dark #admin-app .sidebar-nav .nav-section{color:#d1e1f1!important}\n.dark #admin-app .sidebar-nav .nav-section.open{color:#88e8d9!important}\n.dark #admin-app .sidebar-nav .nav-item:not(.active){color:#c9d8e7!important}\n.dark #admin-app .sidebar-nav :is(.nav-item,.nav-section) svg{color:inherit;stroke:currentColor}\n.dark #admin-app .sidebar-logo .navcol-btn{color:#bfd2e2!important}\n#admin-app .sidebar-nav #a-team-link.active{color:#fff!important;background:#057268!important;box-shadow:none}\n#admin-app .sidebar-nav #a-team-link.active svg{color:#fff!important}\n#admin-app:not(.nav-collapsed) #a-team-link{padding-right:43px}\n#s-team-link span:not(.badge){text-wrap:balance}\n#student-app .s-botnav .nbi[data-p=teamchat] .bdg{white-space:nowrap}\n@media(max-width:700px) and (max-height:500px){\n  .mtc-hint{display:none}\n  .mtc .mtc-head{padding-block:7px}\n  .mtc .mtc-footer{padding-block:5px}\n}\n";document.head.append(style);
+    }
+    if(!el(prefix+'-team-link')){
+      const link=document.createElement('div');link.id=prefix+'-team-link';link.className='nav-item';
+      link.setAttribute('onclick',prefix+"Page('teamchat',this)");
+      link.innerHTML=icon('team')+'<span>'+(admin?'Student inbox':'Chat with MVS Team')+'</span><span class="badge" id="'+prefix+'-team-badge" style="display:none"></span>';
+      _etActivate(link);
+      const anchor=nav.querySelector('[onclick*="complaints"]');
+      nav.insertBefore(link,anchor||null);
+    }
+    if(!el(prefix+'-page-teamchat')){
+      const page=document.createElement('div');page.id=prefix+'-page-teamchat';page.className='page';
+      main.append(page);
+    }
+    badge();
+  }
+  function badgeSet(n){
+    ++badgeTicket;
+    const label=cap(Number(n)),stu=ROLE==='student';
+    const slot=el(stu?'s-team-badge':'a-team-badge');
+    if(slot){
+      if(slot.textContent!==label)slot.textContent=label;
+      slot.style.display=label?'inline-flex':'none';
+      if(!stu){const secs=[...el('admin-app').querySelectorAll('.nav-section')];_updateSecBadge(_secOf(secs,slot.closest('.nav-item')));}
+    }
+    if(stu)bottom();
+  }
+  function bottom(){
+    const b=document.querySelector('#student-app .nbi[data-p=teamchat]');
+    if(!b)return;
+    const label=el('s-team-badge')?.textContent||'';
+    b.title='Chat with MVS Team';
+    b.setAttribute('aria-label','Chat with MVS Team'+(label?', '+label+' unread':''));
+    let count=b.querySelector('.bdg');
+    if(!label){count?.remove();return;}
+    if(!count){count=document.createElement('span');count.className='bdg';b.append(count);}
+    count.textContent=label;
+  }
+  async function badge(){
+    if(document.hidden||!TOKEN||!allowed())return;
+    const ticket=++badgeTicket;
+    try{
+      const r=await request('/api/'+ROLE+'/team-chat-unread');
+      if(ticket===badgeTicket)badgeSet(r.unread);
+    }catch(_){}
+  }
+  // Authenticated, bounded and deliberately outside the shared JSON GET cache.
+  async function request(path,method='GET',body=null,file=false){
+    const session=_sessionEpoch, ctrl=new AbortController();
+    const timeout=setTimeout(()=>ctrl.abort(),body||file?100000:18000);
+    jobs.add(ctrl);
+    try{
+      const r=await fetch(API+path,{method,body,headers:{Authorization:'Bearer '+TOKEN},cache:'no-store',signal:ctrl.signal});
+      const data=r.ok&&file?await r.blob():await r.json().catch(()=>null);
+      if(session!==_sessionEpoch)throw Error('Session changed.');
+      if(!r.ok||!data){
+        if(r.status===401)_authFail();
+        if(r.status===403){
+          // Clear the private view immediately if access was withdrawn while open.
+          const page=view?.page;
+          reset();
+          if(page)page.innerHTML='<div class="card" role="alert" style="padding:24px">Support chat is unavailable for this account.</div>';
+        }
+        const message=typeof data?.detail==='string'?data.detail:null;
+        throw Error(message||'Could not complete this request. Please retry.');
+      }
+      return data;
+    }catch(e){
+      if(e.name==='AbortError'||e instanceof TypeError)throw Error('Connection interrupted. Please retry.');
+      throw e;
+    }finally{clearTimeout(timeout);jobs.delete(ctrl);}
+  }
+  function leave(){
+    const v=view;if(!v)return;
+    view=null;
+    clearTimeout(v.poll);clearTimeout(v.query);clearTimeout(v.drag);
+    v.cleanup.forEach(stop=>stop());
+    if(v.thread)dispose(v.thread);
+    v.page.replaceChildren();
+  }
+  function reset(){
+    leave();++badgeTicket;
+    jobs.forEach(c=>c.abort());drafts.clear();
+    for(const id of ['a-team-badge','s-team-badge']){const b=el(id);if(b){b.textContent='';b.style.display='none';}}
+    bottom();
+  }
+  function dispose(t){
+    t.preview?.close();t.preview?.remove();
+    t.urls.forEach(url=>URL.revokeObjectURL(url));t.urls.clear();
+    t.pickerURLs.forEach(url=>URL.revokeObjectURL(url));
+  }
+  const valid=v=>view===v&&v.session===_sessionEpoch&&allowed();
+  const active=t=>valid(t.v)&&t.v.thread===t;
+  const base=t=>t.v.path+(t.v.admin?'/'+t.id:'');
+  const bottomGap=node=>node.scrollHeight-node.scrollTop-node.clientHeight;
+  function load(){
+    if(!allowed()||!TOKEN)return;
+    if(view&&valid(view))return tick(view);
+    leave();
+    const admin=ROLE==='admin';
+    const page=el((admin?'a':'s')+'-page-teamchat');
+    const v=view={admin,page,path:'/api/'+ROLE+'/team-chat',session:_sessionEpoch,cleanup:[],thread:null,index:new Map(),filter:false,q:'',serial:0};
+    page.innerHTML='<div class="mtc'+(admin?' mtc-admin':'')+'">'+(admin?
+      '<aside class="mtc-sidebar"><header><strong>Student inbox</strong><span class="mtc-total"></span></header>'+
+      '<label class="mtc-find">'+icon('find')+'<input type="search" aria-label="Search students" maxlength="80" placeholder="Search student names"></label>'+
+      '<div class="mtc-tabs"><button aria-pressed="true">All chats</button><button aria-pressed="false">Unread</button></div>'+
+      '<div class="mtc-inbox-msg" role="status">Opening inbox…</div><div class="mtc-list"></div></aside>':'')+
+      '<section class="mtc-room" aria-label="Support conversation"></section></div>';
+    v.shell=page.firstElementChild;v.room=page.querySelector('.mtc-room');
+    if(admin){
+      v.list=page.querySelector('.mtc-list');
+      v.msg=page.querySelector('.mtc-inbox-msg');
+      v.search=page.querySelector('input');
+      const tabs=[...page.querySelectorAll('.mtc-tabs button')];
+      const filter=(wait=0)=>{
+        ++v.serial;v.wantMore=false;v.listBusy=false;v.q=v.search.value.trim();
+        v.index.clear();v.list.replaceChildren();v.msg.textContent='Finding chats…';v.signature='';
+        clearTimeout(v.query);v.query=setTimeout(()=>{if(valid(v))inbox(v);},wait);
+      };
+      v.search.oninput=()=>filter(240);
+      tabs.forEach((b,i)=>b.onclick=()=>{
+        v.filter=!!i;tabs.forEach(x=>x.setAttribute('aria-pressed',String(x===b)));filter();
+      });
+      choose(v,null);
+    }else choose(v,{student_id:0});
+    const resize=()=>{
+      if(!valid(v)||!page.classList.contains('active'))return;
+      const vh=window.visualViewport?.height||innerHeight;
+      const top=page.getBoundingClientRect().top+parseFloat(getComputedStyle(page).paddingTop);
+      const nav=admin?0:document.querySelector('#student-app .s-botnav')?.offsetHeight||0;
+      const available=vh-Math.max(0,top)-nav-(innerWidth<=700?6:18);
+      const pinned=v.thread&&bottomGap(v.thread.log)<45;
+      v.shell.style.height=Math.max(230,Math.min(1040,available))+'px';
+      if(pinned)v.thread.log.scrollTop=v.thread.log.scrollHeight;
+    };
+    const listen=(target,type,fn)=>{if(target){target.addEventListener(type,fn);v.cleanup.push(()=>target.removeEventListener(type,fn));}};
+    listen(window,'resize',resize);listen(window.visualViewport,'resize',resize);
+    listen(document,'visibilitychange',()=>{if(!document.hidden)tick(v);});
+    listen(window,'online',()=>tick(v));
+    listen(window,'focus',()=>{if(v.thread)markRead(v.thread);});
+    resize();requestAnimationFrame(resize);
+    tick(v);
+  }
+  function tick(v){
+    if(!valid(v))return;
+    clearTimeout(v.poll);
+    if(!document.hidden){
+      if(v.admin)inbox(v);
+      if(v.thread)historyLoad(v.thread);
+    }
+    v.poll=setTimeout(()=>tick(v),document.hidden?20000:5500);
+  }
+  async function inbox(v,more=false){
+    if(!valid(v))return;
+    if(v.listBusy){if(more)v.wantMore=true;return;}
+    v.listBusy=true;
+    const serial=++v.serial;
+    const offset=more?v.index.size:0;
+    const current=()=>valid(v)&&serial===v.serial;
+    try{
+      const r=await request(v.path+'?offset='+offset+'&unread_only='+v.filter+'&q='+encodeURIComponent(v.q));
+      if(!current())return;
+      badgeSet(r.unread);
+      v.shell.querySelector('.mtc-total').textContent=r.unread?cap(r.unread)+' unread':'';
+      // Preserve rows already paged in and the current conversation while polling.
+      const merged=new Map(r.threads.map(row=>[row.student_id,row]));
+      if(more){for(const [id,row] of merged)v.index.set(id,row);}
+      else{
+        if(v.index.size>40&&r.has_more)for(const [id,row] of v.index)if(!merged.has(id))merged.set(id,row);
+        v.index=merged;
+      }
+      if(more||v.index.size<=40)v.hasMore=r.has_more;
+      v.msg.textContent=v.index.size?'':v.q?'No students found.':v.filter?'All caught up.':'No conversations yet.';
+      drawList(v);
+    }catch(e){
+      if(!current())return;
+      v.msg.textContent='Inbox unavailable. ';
+      const b=document.createElement('button');b.textContent='Retry';b.onclick=()=>inbox(v,more);v.msg.append(b);
+    }finally{
+      if(current()){
+        v.listBusy=false;
+        if(v.wantMore){v.wantMore=false;if(v.hasMore)inbox(v,true);}
+      }
+    }
+  }
+  function drawList(v){
+    const stamp=JSON.stringify([[...v.index.values()],v.hasMore,v.thread?.id]);
+    if(stamp===v.signature)return;
+    v.signature=stamp;
+    const pos=v.list.scrollTop;
+    const focus=v.list.contains(document.activeElement)?document.activeElement.dataset.id:null;
+    v.list.replaceChildren();
+    for(const r of v.index.values()){
+      const b=document.createElement('button');b.className='mtc-contact';b.dataset.id=String(r.student_id);
+      b.setAttribute('aria-pressed',String(r.student_id===v.thread?.id));
+      b.innerHTML=avatar(r)+'<span class="mtc-flex"><b>'+esc(r.name||'Student')+'</b><span>'+
+        esc((r.sender==='admin'?'You · ':'')+(r.preview||'Attachment'))+'</span></span><span class="mtc-tail"><time>'+esc(shortTime(r.updated_at))+'</time>'+
+        (r.unread?'<b>'+cap(+r.unread)+'</b>':'')+'</span>';
+      b.onclick=()=>{if(r.student_id!==v.thread?.id)choose(v,r);};
+      v.list.append(b);
+      if(focus===b.dataset.id)b.focus({preventScroll:true});
+    }
+    if(v.hasMore){
+      const next=document.createElement('button');next.className='mtc-more';next.textContent='Show more students';
+      next.onclick=()=>inbox(v,true);v.list.append(next);
+    }
+    v.list.scrollTop=pos;
+  }
+  function choose(v,person){
+    if(v.thread)dispose(v.thread);
+    v.thread=null;
+    v.shell.classList.toggle('mtc-selected',!!person);
+    v.room.ondragover=null;v.room.ondrop=null;v.room.classList.remove('mtc-over');
+    if(!person){
+      v.room.innerHTML='<div class="mtc-empty"><i>'+icon('msg')+'</i><h3>Choose a conversation</h3><p>Select a student to read their messages and reply as the MVS Team.</p></div>';
+      drawList(v);return;
+    }
+    const id=person.student_id,key=v.admin?'a'+id:'self';
+    const draft=drafts.get(key)||{text:'',files:[],sending:false,error:'',nonce:null};
+    drafts.set(key,draft);
+    const t=v.thread={v,id,draft,urls:new Set(),pickerURLs:[],first:0,last:0,seen:0,read:0,loaded:false,more:false,rows:new Map()};
+    const grade=String(person.class_level||'').replace(/^class\s*/i,'');
+    const subtitle=[grade&&'Class '+grade,person.batch,'ID '+id].filter(Boolean).join(' · ');
+    v.room.innerHTML='<header class="mtc-head">'+(v.admin?
+      '<button class="mtc-return" aria-label="Back to inbox">'+icon('back')+'</button>'+avatar(person):
+      '<span class="mtc-mark">'+icon('team')+'</span>')+
+      '<div class="mtc-flex"><strong>'+esc(v.admin?person.name:'MVS Team')+'</strong><small>'+ (v.admin?esc(subtitle):icon('lock')+'Private chat with admins')+'</small></div>'+
+      (!v.admin?'<button class="mtc-academic">'+ic('help')+' Ask Doubt</button>':'')+'</header>'+
+      '<div class="mtc-feed"><div class="mtc-log" role="log" aria-label="Messages" tabindex="0"><button class="mtc-more" hidden>Earlier messages</button>'+
+      '<div class="mtc-stream"></div><div class="mtc-intro">Opening chat…</div></div><button class="mtc-latest" hidden>New messages ↓</button></div>'+
+      '<div class="mtc-network" role="status"></div>'+
+      '<div class="mtc-footer"><div class="mtc-files"></div><div class="mtc-error" role="alert"></div>'+
+      '<div class="mtc-compose"><button aria-label="Attach files" title="Attach files" class="mtc-attach">'+icon('clip')+'</button>'+
+      '<button aria-label="Take a photo" title="Take a photo" class="mtc-camera">'+icon('camera')+'</button>'+
+      '<textarea rows="1" maxlength="4000" placeholder="Write a message…" aria-label="Write a message"></textarea>'+
+      '<button aria-label="Send message" class="mtc-send">'+icon('send')+'</button></div>'+
+      '<small class="mtc-hint">Up to 4 files · 15 MB total<span> · Drop or paste files here</span></small>'+
+      '<input type="file" hidden multiple accept="'+accept+'"><input type="file" hidden accept="image/*" capture="environment"></div>'+
+      '<div class="mtc-drop">'+icon('clip')+' Drop files to attach</div>';
+    const one=s=>v.room.querySelector(s);
+    t.log=one('.mtc-log');t.stream=one('.mtc-stream');t.intro=one('.mtc-intro');t.net=one('.mtc-network');
+    t.before=one('.mtc-more');t.latest=one('.mtc-latest');
+    if(v.admin){one('.mtc-return').onclick=()=>choose(v,null);drawList(v);}
+    else one('.mtc-academic').onclick=()=>sPage('doubts');
+    t.before.onclick=()=>historyLoad(t,true);
+    t.latest.onclick=()=>{t.log.scrollTop=t.log.scrollHeight;markRead(t);};
+    t.log.onscroll=()=>{if(bottomGap(t.log)<35){t.latest.hidden=true;markRead(t);}};
+    bindComposer(t,one);
+    if(v.admin)historyLoad(t);
+  }
+  function markRead(t){
+    if(!active(t)||!t.loaded||document.hidden||t.marking||bottomGap(t.log)>40||
+       t.v.page.closest('[inert]')||document.querySelector('#modal.open,dialog[open]'))return;
+    const unread=t.lastIncoming;
+    if(!unread||unread<=t.read)return;
+    t.marking=true;
+    request(base(t)+'/read?through='+unread,'POST').then(r=>{
+      if(!active(t))return;
+      t.read=unread;
+      if(t.v.admin){
+        const v=t.v,person=v.index.get(t.id);
+        if(person&&person.last_id<=unread){
+          if(v.filter)v.index.delete(t.id);else person.unread=0;
+          drawList(v);
+        }
+        inbox(v);badge();
+      }else badgeSet(r.unread);
+    }).catch(()=>{}).finally(()=>{t.marking=false;});
+  }
+  function receipt(node,seen){
+    if(!node||node.dataset.read===String(seen))return;
+    node.dataset.read=String(seen);
+    node.innerHTML=icon(seen?'seen':'check')+(seen?'Seen':'Sent');
+  }
+  function bubble(t,m){
+    const own=m.sender===ROLE;
+    const row=document.createElement('article');
+    row.className='mtc-bubble'+(own?' mtc-own':'');
+    row.dataset.id=m.id;row.dataset.day=date(m.created_at);
+    row.innerHTML='<time class="mtc-day">'+esc(day(m.created_at))+'</time><div class="mtc-content">'+
+      (m.text?'<div class="mtc-text" dir="auto">'+esc(m.text)+'</div>':'')+
+      '<div class="mtc-meta"><time>'+esc(time(m.created_at))+'</time>'+(own?'<span></span>':'')+'</div></div>';
+    const meta=row.querySelector('.mtc-meta');
+    if(own)receipt(meta.querySelector('span'),m.seen||m.id<=t.seen);
+    else if(!m.seen)t.lastIncoming=Math.max(t.lastIncoming||0,m.id);
+    for(const f of m.files||[]){
+      const show=img(f);
+      const button=document.createElement('button');button.className='mtc-file';
+      button.innerHTML=icon(show?'camera':'file')+'<span class="mtc-flex"><b>'+esc(f.name)+'</b><small>'+size(f.size)+' · '+(show?'View photo':'Download')+'</small></span>'+icon('down');
+      button.onclick=()=>openFile(t,f,button);
+      meta.before(button);
+    }
+    return row;
+  }
+  async function openFile(t,f,b){
+    b.disabled=true;b.setAttribute('aria-busy','true');
+    try{
+      const blob=await request(base(t)+'/files/'+f.id,'GET',null,true);
+      if(!active(t))return;
+      const show=img(f);
+      const url=URL.createObjectURL(blob.slice(0,blob.size,show?f.mime:'application/octet-stream'));
+      t.urls.add(url);
+      const free=()=>{URL.revokeObjectURL(url);t.urls.delete(url);};
+      const a=document.createElement('a');a.href=url;a.download=f.name;
+      if(!show){a.click();setTimeout(free,30000);return;}
+      t.preview?.close();
+      const d=t.preview=document.createElement('dialog');d.className='mtc-view';
+      d.setAttribute('aria-label','Photo preview');
+      d.innerHTML='<img alt=""><footer><button aria-label="Close preview">'+icon('close')+'</button></footer>';
+      const photo=d.querySelector('img');photo.src=url;photo.alt=f.name;
+      a.textContent='Download photo';d.querySelector('footer').prepend(a);
+      d.querySelector('button').onclick=()=>d.close();
+      d.onclose=()=>{d.remove();free();if(t.preview===d)t.preview=null;};
+      t.v.shell.append(d);d.showModal();
+    }catch(e){if(active(t))toast(e.message,true);}
+    finally{b.disabled=false;b.removeAttribute('aria-busy');}
+  }
+  function showMessages(t,messages,older=false,sent=false){
+    const near=sent||!t.loaded||bottomGap(t.log)<60;
+    const beforeHeight=t.log.scrollHeight,oldTop=t.log.scrollTop;
+    let changed=false;
+    for(const m of messages){
+      if(t.rows.has(m.id))continue;
+      const row=bubble(t,m);
+      t.rows.set(m.id,row);
+      if(m.id>t.last){t.stream.append(row);t.last=m.id;}
+      else{
+        const next=[...t.stream.children].find(n=>Number(n.dataset.id)>m.id);
+        t.stream.insertBefore(row,next||null);
+      }
+      t.first=Math.min(t.first||m.id,m.id);
+      changed=true;
+    }
+    if(changed){
+      t.intro.hidden=true;
+      let last='';
+      for(const node of t.stream.children){
+        node.firstChild.hidden=last===node.dataset.day;last=node.dataset.day;
+      }
+    }
+    if(older)t.log.scrollTop=oldTop+t.log.scrollHeight-beforeHeight;
+    else if(near){t.log.scrollTop=t.log.scrollHeight;t.latest.hidden=true;}
+    else if(changed)t.latest.hidden=false;
+  }
+  async function historyLoad(t,older=false){
+    if(!active(t)||t.pending||(!t.more&&older))return;
+    t.pending=true;
+    const after=t.cursor||0;
+    let more=false;
+    try{
+      const r=await request(base(t)+(older?'?before='+t.first:after?'?after='+after:''));
+      if(!active(t))return;
+      t.net.replaceChildren();
+      if(older||!t.loaded){t.more=!!r.has_more;t.before.hidden=!t.more;}
+      if(!older&&r.messages.length)t.cursor=r.messages[r.messages.length-1].id;
+      more=!!(after&&!older&&r.has_more&&r.messages.length);
+      if(r.seen_through>t.seen){
+        t.seen=r.seen_through;
+        for(const [id,node] of t.rows)if(id<=t.seen)receipt(node.querySelector('.mtc-meta span'),true);
+      }
+      if(!t.rows.size&&!r.messages.length&&!t.loaded){
+        t.intro.innerHTML='<div class="mtc-empty"><i>'+icon('msg')+'</i><h3>How can we help?</h3><p>Message the MVS admin team about your batch, app access or documents.</p>'+
+          '<div class="mtc-starters"><button>Batch access</button><button>App issue</button><button>Exam guidance</button></div></div>';
+        t.intro.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{
+          const field=t.v.room.querySelector('textarea');
+          if(!field.value){field.value=['I need help accessing my batch. ','I am having an issue with the app. ','I need guidance about my exam. '][i];field.dispatchEvent(new Event('input'));}
+          field.focus();
+        });
+      }
+      if(!t.loaded&&!t.v.admin&&!r.messages.some(m=>m.sender==='admin'&&!m.seen))badge();
+      showMessages(t,r.messages,older);t.loaded=true;
+      t.paint();markRead(t);
+    }catch(e){
+      if(!active(t))return;
+      t.net.textContent=e.message+' ';
+      if(!t.loaded)t.intro.textContent='';
+      const b=document.createElement('button');b.textContent='Retry';b.onclick=()=>historyLoad(t,older);t.net.append(b);
+    }finally{
+      t.pending=false;
+      if(active(t)&&(more||t.deferred)){t.deferred=false;setTimeout(()=>historyLoad(t),80);}
+    }
+  }
+  function bindComposer(t,one){
+    const v=t.v,box=v.room,d=t.draft;
+    const field=one('textarea'),picker=one('input[multiple]'),camera=one('input[capture]'),send=one('.mtc-send');
+    const list=one('.mtc-files'),error=one('.mtc-error');
+    const resize=()=>{field.style.height='auto';field.style.height=Math.min(100,Math.max(40,field.scrollHeight))+'px';};
+    t.paint=()=>{
+      const ready=t.loaded&&!d.sending;
+      field.readOnly=d.sending;
+      one('.mtc-attach').disabled=one('.mtc-camera').disabled=d.sending;
+      send.disabled=!ready||(!d.text.trim()&&!d.files.length);
+      send.setAttribute('aria-busy',String(!!d.sending));
+      const msg=d.sending?'Sending…':d.error;
+      if(error.textContent!==msg)error.textContent=msg;
+    };
+    function edit(){d.error='';d.nonce=null;t.paint();}
+    function previews(){
+      t.pickerURLs.forEach(u=>URL.revokeObjectURL(u));t.pickerURLs=[];list.replaceChildren();
+      d.files.forEach((f,i)=>{
+        const wrap=document.createElement('div');wrap.className='mtc-file';
+        wrap.innerHTML=icon('file')+'<span class="mtc-flex"><b>'+esc(f.name)+'</b><small>'+size(f.size)+'</small></span><button aria-label="Remove file">'+icon('close')+'</button>';
+        if(img(f)){
+          const photo=new Image();photo.alt='';photo.src=URL.createObjectURL(f);t.pickerURLs.push(photo.src);wrap.firstChild.replaceWith(photo);
+        }
+        wrap.querySelector('button').onclick=()=>{if(!d.sending){d.files.splice(i,1);edit();previews();}};
+        list.append(wrap);
+      });
+    }
+    function add(files){
+      if(!active(t)||d.sending||!files?.length)return;
+      const batch=Array.from(files,f=>{
+        // Some Android file providers return a camera image with no suffix.
+        if(!f.name.includes('.')&&/^image\/(jpeg|png|gif|webp|avif|heic|heif)$/.test(f.type)){
+          return new File([f],'Photo-'+Date.now()+'.'+f.type.slice(6),{type:f.type});
+        }
+        return f;
+      });
+      const all=[...d.files,...batch];
+      if(all.length>4)d.error='Attach up to 4 files per message.';
+      else if(all.some(x=>!x.size))d.error='An empty file cannot be sent.';
+      else if(all.reduce((s,x)=>s+x.size,0)>15*1024*1024)d.error='Choose files totalling up to 15 MB.';
+      else if(all.some(f=>!formats.includes(f.name.toLowerCase().split('.').pop())))d.error='Choose a photo, document, audio, video or ZIP file.';
+      else{d.files=all;edit();previews();}
+      t.paint();
+    }
+    picker.onchange=()=>{add(picker.files);picker.value='';};
+    camera.onchange=()=>{add(camera.files);camera.value='';};
+    one('.mtc-attach').onclick=()=>picker.click();
+    one('.mtc-camera').onclick=()=>camera.click();
+    field.value=d.text;
+    field.oninput=()=>{d.text=field.value;edit();resize();};
+    field.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();add(e.clipboardData.files);}};
+    field.onkeydown=e=>{
+      if(e.key==='Enter'&&!e.isComposing&&!e.shiftKey&&(!matchMedia('(pointer:coarse)').matches||e.ctrlKey||e.metaKey)){
+        e.preventDefault();if(!send.disabled)send.click();
+      }
+    };
+    box.ondragover=e=>{
+      if(!Array.from(e.dataTransfer.types).includes('Files'))return;
+      e.preventDefault();box.classList.add('mtc-over');
+      clearTimeout(v.drag);v.drag=setTimeout(()=>box.classList.remove('mtc-over'),220);
+    };
+    box.ondrop=e=>{
+      e.preventDefault();box.classList.remove('mtc-over');add(e.dataTransfer.files);
+    };
+    t.sync=()=>{field.value=d.text;previews();resize();t.paint();};
+    send.onclick=async()=>{
+      if(d.sending||send.disabled||!active(t))return;
+      d.sending=true;d.error='';t.paint();
+      const data=new FormData();
+      try{
+        if(!d.nonce)d.nonce=clientId();
+        data.append('client_id',d.nonce);data.append('text',d.text.trim());
+        d.files.forEach(f=>data.append('files',f,f.name));
+        const sent=await request(base(t),'POST',data);
+        if(!sent.id)throw Error('Delivery not confirmed. Please retry.');
+        d.text='';d.files=[];d.nonce=null;
+        const target=view?.thread;
+        if(target&&target.draft===d&&active(target)){
+          showMessages(target,[sent],false,true);
+          if(target.pending)target.deferred=true;else historyLoad(target);
+        }
+        if(valid(v)&&v.admin)inbox(v);
+      }catch(e){d.error=e.message;}
+      finally{
+        d.sending=false;
+        if(view?.thread?.draft===d)view.thread.sync();
+      }
+    };
+    t.sync();
+  }
+  return {install,load,leave,reset,badge,bottom};
+})();
+
 function _setPage(p){ _curPage=p; if(TOKEN) _pingNow(); }
 /* browser back/forward support: portal pages become history entries */
 let _navGuard=false, _restoringPortal='';
@@ -792,7 +1307,6 @@ function _studentExamAutosave(path){
   return /^\/api\/student\/exam\/\d+\/save(?:\?|$)/.test(path);
 }
 function _presenceWrite(path){
-  if(/^\/api\/(?:student\/teacher-chat|teacher\/student-chat)\//.test(path)) return true;
   if(_studentExamAutosave(path)) return true;
   return /\/(?:heartbeat|(?:review-)?chat-ping|pair-ping|typing|auth\/ping|student\/ping)$/.test(path.split('?')[0]);
 }
@@ -1345,6 +1859,7 @@ function _authReset(){
     document.getElementById('subject-screen')?.replaceChildren();
   }
   window._sHomeOK=false; window._sHomeName=''; window._sHomeDataAt=window._sPrefetchedAt=0;
+  mvsTeam.reset();
   window._sHomeMats=window._sSearchMats=null; window._sTileBadges={};
   window._earnToken=window._payoutToken=null;
   window._sessionHasPhoto=undefined; window._photoPrompted=false;
@@ -2785,6 +3300,7 @@ async function notifPopupOnOpen(role){
   try{ _pushInit(); }catch(e){}
 }
 async function pollNotifs(role){
+  if(role===ROLE&&(role==='admin'||role==='student'))mvsTeam.badge();
   if(document.hidden) return;   // v167: backgrounded tab poll na kare -> server load kam
   const session=_sessionEpoch;
   let list;
@@ -2798,7 +3314,6 @@ async function pollNotifs(role){
     if(badge.textContent!==String(unread.length)) badge.textContent=String(unread.length);
   }
   _setBellUnread(role,unread.length>0);
-  if(role==='teacher'||role==='student')etFaculty.pollBadge(role).catch(()=>{});
   const prev=_lastUnread[role]||0;
   if(role==='teacher' && unread.length<=prev){
     const old=document.querySelector('#teacher-app #notif-pop');
@@ -3711,6 +4226,9 @@ async function cmpSetFile(key,f){
   if(!f||f.size===0){ toast('This file is empty or could not be read. Please save it to your device first, then upload.',true); return false; }
   if(!_cmpState[key]) _cmpState[key]={file:null,voice:null,imgs:[],_fromImgs:false};
   const st=_cmpState[key]; if(!st.imgs) st.imgs=[];
+  if(key==='sdo'&&(st.file||st.imgs.length)&&(!st.imgs.length||!(f.type||'').startsWith('image/'))){
+    toast('Attach one document or up to 8 photos. Remove the existing attachment to switch.',true);return false;
+  }
   // IMAGES: multiple allowed — sab jama karo, send pe ek image me combine ho jaate hain.
   if((f.type||'').startsWith('image/')){
     if(st.imgs.length>=8){ toast('Aap ek baar me zyada se zyada 8 images laga sakte hain.',true); return false; }
@@ -3777,6 +4295,7 @@ async function cmpVoice(key){
   if(_vRec){ toast('Another recording is in progress.',true); return; }
   try{
     const stream=await navigator.mediaDevices.getUserMedia({audio:true});
+    if(!document.getElementById('cmpv-'+key)||_cmpState[key]!==st||_vRec){stream.getTracks().forEach(track=>track.stop());return;}
     const chunks=[]; const mr=_newRec(stream); _vRec=mr; _vKey=key;
     document.getElementById('cmpv-'+key).classList.add('rec');
     st.recSec=0; st.recTimer=setInterval(()=>{ st.recSec++; cmpChips(key); },1000); cmpChips(key);
@@ -3784,10 +4303,15 @@ async function cmpVoice(key){
     mr.onstop=()=>{
       clearInterval(st.recTimer); st.recTimer=null; stream.getTracks().forEach(t=>t.stop()); _vRec=null; _vKey=null;
       const btn=document.getElementById('cmpv-'+key); if(btn) btn.classList.remove('rec');
-      st.voice=_recBlob(mr,chunks); cmpChips(key);
+      if(_cmpState[key]===st){st.voice=_recBlob(mr,chunks); cmpChips(key);}
     };
     mr.start();
-  }catch(e){ toast('Microphone access denied. Please allow the mic permission.',true); }
+  }catch(e){
+    if(key==='sdo'&&_cmpState[key]===st){
+      document.getElementById('cmpv-sdo')?._sdoPicker?.();
+      toast('Live recording is unavailable. Tap the microphone again to attach a voice note.',true);
+    }else toast('Microphone access denied. Please allow the mic permission.',true);
+  }
 }
 // iOS Safari webm record NAHI karta (mp4/aac record karta hai). Isliye supported mime chuno
 // aur blob ko recorder ke ASAL mimeType se label karo — warna playback "Error" deta tha.
@@ -4391,15 +4915,15 @@ const etTeach=window.etTeach=(()=>{
  lectures:['Lecture reports','history'],tchatmgr:['Task chats','team'],doubts:['Student doubts','help'],homework:['Homework','edit'],
  performance:['Performance','chart'],predicted:['Predicted results','target'],attendance:['Attendance','finger'],payout:['Payout','wallet'],
  mysubjects:['My subjects','book'],subjectmaterials:['Subject materials','folder'],matchecker:['Check materials','check'],
- inbox:['Student chat','chat'],notify:['Notify students','megaphone'],admin:['Message admin','team'],profile:['My profile','user'],
- notifications:['Notifications','bell'],tools:['All tools','grid'],newchat:['New chat','chat'],signout:['Sign out','back'],download:['Install app','download']
+ notify:['Notify students','megaphone'],admin:['Message admin','team'],profile:['My profile','user'],
+ notifications:['Notifications','bell'],tools:['All tools','grid'],signout:['Sign out','back'],download:['Install app','download']
  };
  const groups=[
  ['Teaching',['timetable','acalendar','tmybatches','students','mysubjects','lectures','subjectmaterials','matchecker']],
  ['Coursework',['tests','dpp','material','extmat','homework','predicted']],
- ['Messages & tasks',['vtasks','inbox','doubts','tchatmgr','notify','admin','notifications']],
+ ['Messages & tasks',['vtasks','doubts','tchatmgr','notify','admin','notifications']],
  ['My workspace',['attendance','performance','payout','profile','download','signout']]];
- const tint={timetable:'teal',vtasks:'blue',inbox:'plum',students:'blue',tests:'amber',tmybatches:'amber',dpp:'plum',lectures:'plum',acalendar:'blue',doubts:'amber',homework:'teal',predicted:'blue',attendance:'plum',payout:'amber',notify:'blue',material:'blue',profile:'teal',admin:'teal',notifications:'plum',signout:'rose'};
+ const tint={timetable:'teal',vtasks:'blue',students:'blue',tests:'amber',tmybatches:'amber',dpp:'plum',lectures:'plum',acalendar:'blue',doubts:'amber',homework:'teal',predicted:'blue',attendance:'plum',payout:'amber',notify:'blue',material:'blue',profile:'teal',admin:'teal',notifications:'plum',signout:'rose'};
  const chevron='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M9 5l7 7-7 7"/></svg>';
  const logo='<span class="eth-mark"><img alt="MVS Foundation Teacher" width="44" height="44" src="data:image/png;base64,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"></span>';
  const mark=logo+'<span>Exam <b>Tutor</b></span>';
@@ -4412,8 +4936,6 @@ const etTeach=window.etTeach=(()=>{
    if(k==='week')return !!weekRoot()&&allowed('timetable');
    if(['dashboard','tools','profile','signout','admin'].includes(k))return true;
    if(k==='students')return !!window._tCanSeeStudents&&_tFeatureOn('students');
-   if(k==='newchat')return !!window._tCanSeeStudents&&_tFeatureOn('students');
-   if(k==='inbox')return _tFeatureOn('doubts')||_tFeatureOn('students');
    if(k==='notify')return _tFeatureOn('students');
    if(k==='download')return !!app()?.querySelector('.js-dlapp-btn:not([style*="none"])')&&!matchMedia('(display-mode:standalone)').matches;
    if(k==='attendance'&&window._tAttOff)return false;
@@ -4466,8 +4988,6 @@ const etTeach=window.etTeach=(()=>{
  function go(k){
    if(!allowed(k))return;
    switch(k){
-    case 'inbox':return window.etStudentInbox();
-    case 'newchat':return window.etNewStudentChat();
     case 'profile':return openTeacherProfile();
     case 'notify':return openTeacherNotify();
     case 'admin':return openMessageAdmin();
@@ -4480,7 +5000,7 @@ const etTeach=window.etTeach=(()=>{
  // Search inside the current workspace without switching to Home or losing a draft.
  const keywords={
    timetable:'schedule classes today week chapter lesson time table क्लास समय',vtasks:'video assignments review deadline work project काम टास्क',
-   tchatmgr:'video discussion task messages',inbox:'messages inbox chat बात',newchat:'message student write start conversation नया मैसेज',
+   tchatmgr:'video discussion task messages',
    dpp:'daily practice problems sheet question अभ्यास',tests:'exams paper quiz assessment परीक्षा',students:'roster learners pupils विद्यार्थी बच्चे',
    attendance:'punch target leave छुट्टी हाजिरी',payout:'salary pay earnings payment वेतन',doubts:'questions help doubt सवाल',
    material:'uploads notes pdf',extmat:'resources books material',lectures:'report topics progress',performance:'score ranking results',
@@ -4494,7 +5014,7 @@ const etTeach=window.etTeach=(()=>{
    if(!fresh() || document.querySelector('dialog[open],#modal.open,#pj-ov,.p-modal-wrap'))return;
    if(typeof HTMLDialogElement==='undefined'||!HTMLDialogElement.prototype.showModal){tools(true);return;}
    const d=document.createElement('dialog');
-   const permitted=[...new Set([...pins(),'newchat',...items])].filter(k=>allowed(k)&&!['signout','download'].includes(k));
+   const permitted=[...new Set([...pins(),...items])].filter(k=>allowed(k)&&!['signout','download'].includes(k));
    d.id='eth-jump';d.setAttribute('aria-label','Find a teaching tool');
    d.innerHTML=`<div class="eth-jump-bar">${ic('search')}<input placeholder="Find a tool" type="text" inputmode="search" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus aria-label="Find a tool" role="combobox" aria-controls="eth-jump-options" aria-autocomplete="list" aria-expanded="true" enterkeyhint="go"><button type="button" aria-label="Close search">×</button></div>
       <div class="eth-jump-hint" role="status"></div><div id="eth-jump-options" role="listbox" aria-label="Teaching tools"></div>`;
@@ -4548,7 +5068,7 @@ const etTeach=window.etTeach=(()=>{
    ['work','Video tasks','play',['vtasks','tchatmgr']],
    ['teaching','Teaching','calendar',['timetable','acalendar','tmybatches','mysubjects','students']],
    ['content','Content','folder',['matchecker','subjectmaterials','dpp','lectures','tests','material','extmat']],
-   ['support','Support','chat',['inbox','doubts','homework']],
+   ['support','Support','chat',['doubts','homework']],
    ['progress','Performance','chart',['performance','predicted','attendance','payout']],
    ['account','Account','user',['notifications','notify','admin']]
  ];
@@ -4713,15 +5233,13 @@ const etTeach=window.etTeach=(()=>{
      const b=by(k==='doubts'?'t-doubt-badge':'t-vt-badge');
      if(b&&b.style.display!=='none')stat(k,+b.textContent);
    }
-   const counter=nav.querySelector('.eth-rail-chat [data-et-student-unread]');
-   if(counter&&!counter.hidden&&counter.textContent)root.querySelectorAll('[data-et-student-unread]').forEach(n=>{n.textContent=counter.textContent;n.hidden=false;});
  }
 
- const badge=k=>k==='inbox'?'<span data-et-student-unread class="eth-badge" hidden></span>':k==='vtasks'||k==='doubts'?`<span class="eth-badge" data-eth-count="${k}" hidden></span>`:'';
+ const badge=k=>k==='vtasks'||k==='doubts'?`<span class="eth-badge" data-eth-count="${k}" hidden></span>`:'';
  function pins(){
    const valid=k=>items.includes(k)&&!['signout','download'].includes(k);
    try{const saved=JSON.parse(localStorage.getItem(navKey));if(Array.isArray(saved)&&saved.length&&saved.every(valid))return [...new Set(saved)].slice(0,4);}catch(e){}
-   return [...new Set(['vtasks','timetable','inbox','doubts','performance','notifications','profile',...items].filter(valid))].slice(0,4);
+   return [...new Set(['vtasks','timetable','doubts','performance','notifications','profile',...items].filter(valid))].slice(0,4);
  }
  function mount(){
    const root=app(),bar=root.querySelector('.topbar'),nav=root.querySelector('.sidebar-nav');
@@ -4731,12 +5249,6 @@ const etTeach=window.etTeach=(()=>{
    else bar.querySelector('.bell-wrap')?.removeAttribute('hidden');
    navKey='et_teacher_favourites_'+(window._tProfile?.user_id||NAME)+'_'+workspace();
    items=groups.flatMap(g=>g[1]).filter(allowed);
-   if(!nav.querySelector('.eth-rail-chat')){
-     const inbox=document.createElement('div');
-     inbox.className='nav-item eth-rail-chat';inbox.dataset.teachGo='inbox';
-     inbox.innerHTML=icon('inbox')+'<span>Student chat</span>'+badge('inbox');
-     (nav.querySelector('[onclick*="doubts"]')||nav.lastElementChild).before(inbox);
-   }
    for(const n of nav.querySelectorAll('.nav-item')){
      const oc=n.getAttribute('onclick')||'';
      const key=(oc.match(/(?:tPage\(|navTo\('teacher-app',\s*)'([^']+)'/)||[])[1]|| (oc.includes('openTeacherNotify')?'notify':oc.includes('openMessageAdmin')?'admin':n.dataset.teachGo);
@@ -4772,7 +5284,7 @@ const etTeach=window.etTeach=(()=>{
    }
    const b=by('t-topavatar'); if(b){b.onclick=()=>openTeacherProfile();b.setAttribute('aria-label','My profile');}
    by('eth-bottom')?.remove();
-   const keys=[['dashboard','Home'],['vtasks','Tasks'],['week','Classes'],['inbox','Messages'],['tools','Menu']].filter(x=>allowed(x[0]));
+   const keys=[['dashboard','Home'],['vtasks','Tasks'],['week','Classes'],['doubts','Doubts'],['tools','Menu']].filter(x=>allowed(x[0]));
    root.insertAdjacentHTML('beforeend',`<nav id="eth-bottom" aria-label="Teacher navigation">${keys.map(([k,name])=>`<button type="button" data-teach-go="${k}">${icon(k)}${badge(k)}${name}</button>`).join('')}</nav>`);
    buildRail(root,nav);
    by('t-subjects').textContent='Teacher';
@@ -4825,8 +5337,7 @@ const etTeach=window.etTeach=(()=>{
    return `<section class="eth-hero"><div class="eth-hello"><div class="eth-date">${ic('calendar')}<span data-eth-date>${esc(date)}</span></div>
      <h2>Good <span data-eth-salut>${salut}</span>, <em>${esc(first())}!</em></h2>
      <div class="eth-today-info" id="eth-today-info">${esc(category||'Your teaching schedule')}</div>
-     <div class="eth-actions">${!category&&allowed('timetable')?'<button type="button" data-teach-go="timetable">'+ic('clock')+'Timetable</button>':''}
-     ${allowed('newchat')?'<button type="button" data-teach-go="newchat">'+ic('chat')+'New chat</button>':''}</div></div>
+     <div class="eth-actions">${!category&&allowed('timetable')?'<button type="button" data-teach-go="timetable">'+ic('clock')+'Timetable</button>':''}</div></div>
      <div class="eth-art" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 220" fill="none">
 <defs>
  <linearGradient id="ethpaper" x2=".9" y2=".2"><stop stop-color="#ffe2aa"/><stop offset=".3" stop-color="#fffbee"/><stop offset=".87" stop-color="#f8eaca"/><stop offset="1" stop-color="#e7c382"/></linearGradient>
@@ -5232,7 +5743,6 @@ function enterTeacherApp(profile,menu,policy){
  initTeacherCategories(menu);
  try{initNavAccordion();initNavCollapse();}catch(e){}
  etTeach.mount();
- etFaculty.initTeacher();
  _enterSection('teacher');
  try{_applyPushDeepLink('teacher');}catch(e){}
  startHeartbeat();
@@ -5509,7 +6019,6 @@ function tPage(page,el){
   _curLoader=function(){ _tLoadPage(page); };
   _tSectionPrepare(page,panel);
   if(fromWeek||page==='week'||page==='vtasks'||page==='payout'||openToday||!_pgSkipLoad('teacher',page)) _tLoadPage(page);
-  if((page==='dashboard'||page==='doubts')&&etTeach.allowed('inbox')) etFaculty.refreshBadge();
 }
 function _tLoadPage(page){
   if(page==='dashboard'){ if(_tIsCatWorkspace()) loadTCatDashboard(); else loadTDashboard(); }
@@ -7438,25 +7947,18 @@ function viewKytPhoto(key,title){
   requestAnimationFrame(()=>ov.classList.add('show'));
 }
 // ===== KNOW YOUR TEACHER (student) =====
-// Academic conversations are scoped to one authenticated session, participant and subject.
+// Faculty profiles, qualifications and the permission-gated student directory.
 const etFaculty=(()=>{
   const byId=id=>document.getElementById(id);
-  const directory='/api/student/my-teachers', inboxPath='/api/teacher/student-chats';
+  const directory='/api/student/my-teachers';
   const grade='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M2 8l10-5 10 5-10 5zM6 10v6q6 5 12 0v-6M22 8v7"/></svg>';
   const go='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12h15m-6-6 6 6-6 6"/></svg>';
-  const sendIcon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"><path d="M22 2 2 10l9 3 3 9zM11 13 22 2"/></svg>';
-  const count=n=>Number(n)>0?`<span class="etf-count" aria-label="${+n} unread">${n>99?'99+':+n}</span>`:'';
-  const drafts=new Map(), staff=new Map();
-  let modal=null, generation=0, inboxSeq=0, listSeq=0, lastBadge=0;
+  const staff=new Map();
+  let modal=null, generation=0, listSeq=0;
   _PG_ALWAYS_FRESH.student.teachers=1;
   window.addEventListener('popstate',e=>{if(modal&&!e.etKeepTeacherDialog)dismiss();});
   // Use the portal's authenticated transport, without the global spinner or GET cache.
   const request=(path,data)=>_apiCore(path,data?'POST':'GET',data||null,{background:true});
-  const when=value=>{
-    const d=new Date(value);
-    if(!Number.isFinite(d.getTime())) return '';
-    return d.toLocaleString('en-IN',{day:'numeric',month:'short',hour:'numeric',minute:'2-digit',timeZone:'Asia/Kolkata'});
-  };
   function disconnect(){
     ++generation;
     modal?.dispose?.();
@@ -7497,14 +7999,13 @@ const etFaculty=(()=>{
   function picture(t,suffix=''){
     if(t.has_photo) return _loadPhotoInto('etf-photo-'+(+t.teacher_id)+suffix,'/api/student/teacher/'+(+t.teacher_id)+'/photo');
   }
-  const unread=t=>t.items.reduce((n,s)=>n+(+s.unread||0),0);
-  const chatItems=t=>t.items.filter(s=>s.chat_enabled&&s.subject);
+  const askItems=t=>t.items.filter(s=>s.subject);
   function profile(t){
-    const permitted=chatItems(t);
+    const permitted=askItems(t);
     screen('Teacher profile',`<div class="etf-scroll etf-profile" data-hue="${t.hue}">
       <div class="etf-head">${avatar(t,'-profile')}<strong>${esc(t.full)}</strong><span>${esc(t.items.map(s=>s.subject).join(' · '))}</span></div>
       <div class="etf-qual"><b>${grade} Qualifications</b><p>${esc(t.qualification||'Qualifications have not been added yet.')}</p></div>
-      ${permitted.length?`<b>${permitted.length>1?'Choose a subject to chat':'Ask a question'}</b>${permitted.map(s=>`<button type="button" class="etf-start">${ic('chat')} ${esc(s.subject)} chat ${count(s.unread)} ${go}</button>`).join('')}`:'<p>Chat is not enabled yet.</p>'}
+      ${permitted.length?`<b>Ask Doubt</b>${permitted.map(s=>`<button type="button" class="etf-start">${ic('help')} Ask Doubt · ${esc(s.subject)} ${go}</button>`).join('')}`:''}
     </div>`);
     if(t.has_photo){
       const photo=byId('etf-photo-'+(+t.teacher_id)+'-profile');
@@ -7520,20 +8021,11 @@ const etFaculty=(()=>{
       };
       photo.onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();photo.click();}};
     }
-    modal.querySelectorAll('.etf-start').forEach((btn,i)=>btn.onclick=()=>studentChat(t,permitted[i]));
+    modal.querySelectorAll('.etf-start').forEach((btn,i)=>btn.onclick=()=>askDoubt(t,[permitted[i]]));
   }
-  function studentChat(t,s){
-    conversation('student',t.teacher_id,t.full,s.subject,()=>profile(t),()=>{
-      s.unread=0;
-      const current=byId('s-teachers-content')?._etfPeople?.get(+t.teacher_id)||t;
-      const item=current.items.find(x=>x.subject===s.subject);
-      if(item) item.unread=0;
-      const badge=byId('etf-unread-'+(+t.teacher_id));
-      if(badge) badge.innerHTML=count(unread(current));
-      const people=byId('s-teachers-content')?._etfPeople;
-      if(people)studentBadge([...people.values()].flatMap(t=>t.items));
-      _apiForget(directory);
-    });
+  function askDoubt(t,items){
+    dismiss();
+    _sdoOpen(t.full,+t.teacher_id,items.map(item=>item.subject));
   }
   async function directoryView(){
     const el=byId('s-teachers-content'), seq=++listSeq;
@@ -7548,21 +8040,8 @@ const etFaculty=(()=>{
       if(seq!==listSeq||ROLE!=='student') return;
       el.querySelector('.etf-retry')?.remove();
       if(!Array.isArray(list)) throw new Error('Invalid teacher list');
-      studentBadge(list);
-      // A revalidation returns new objects even when nothing changed. Keep the
-      // live controls, avatar nodes and open profile bindings on badge updates.
-      const shape=JSON.stringify(list,(key,value)=>key==='unread'?undefined:value);
-      if(el._etfShape===shape && el._etfPeople?.size && el.querySelector('.etf-card')){
-        for(const row of list){
-          const t=el._etfPeople.get(+row.teacher_id);
-          const item=t?.items.find(s=>s.subject===row.subject);
-          if(!item||(+item.unread||0)===(+row.unread||0)) continue;
-          item.unread=row.unread;
-          const badge=byId('etf-unread-'+(+t.teacher_id));
-          if(badge) badge.innerHTML=count(unread(t));
-        }
-        return;
-      }
+      const shape=JSON.stringify(list,(k,v)=>k==='unread'||k==='chat_enabled'?undefined:v);
+      if(el._etfShape===shape && el._etfPeople?.size && el.querySelector('.etf-card'))return;
       const grouped=new Map();
       list.forEach(row=>{
         const id=+row.teacher_id;
@@ -7587,7 +8066,7 @@ const etFaculty=(()=>{
             ${avatar(t)}<strong>${esc(t.full)}</strong><span class="etf-topics">${t.items.map(s=>`<span>${esc(s.subject)}</span>`).join('')}</span>
           </button>
           <div class="etf-actions"><button type="button" class="etf-view">${grade} Profile</button>
-            ${chatItems(t).length?`<button type="button" class="etf-message">${ic('chat')} Chat<span id="etf-unread-${+t.teacher_id}">${count(unread(t))}</span></button>`:''}</div>
+            <button type="button" class="etf-message" aria-label="Ask Doubt · ${esc(t.full)}">${ic('help')} Ask Doubt</button></div>
         </article>`).join('')}</div>
         <div class="etf-empty" role="status" hidden>No matching teachers. Try a different name or subject.</div></div>`;
       if(prior){
@@ -7601,8 +8080,7 @@ const etFaculty=(()=>{
       teachers.forEach((t,i)=>{
         const c=cards[i];
         c.querySelector('.etf-person').onclick=c.querySelector('.etf-view').onclick=()=>profile(t);
-        const chat=c.querySelector('.etf-message'), subjects=chatItems(t);
-        if(chat) chat.onclick=()=>subjects.length===1?studentChat(t,subjects[0]):profile(t);
+        c.querySelector('.etf-message').onclick=()=>askDoubt(t,askItems(t));
         picture(t);
       });
       search.oninput=()=>{
@@ -7624,66 +8102,10 @@ const etFaculty=(()=>{
       if(!retry.isConnected) el.append(retry);
     }
   }
-  // My Students and a student's own chat thread are separate permissions.
-  // The server validates every list, history, read and send request.
-  const contactsPath='/api/teacher/student-chat-roster';
-  const hasInbox=()=>ROLE==='teacher' && (typeof etTeach==='undefined'||etTeach.allowed('inbox'));
-  const canStart=()=>ROLE==='teacher' && window._tCanSeeStudents===true &&
+  const canViewRoster=()=>ROLE==='teacher' && window._tCanSeeStudents===true &&
     (typeof _tFeatureOn!=='function'||_tFeatureOn('students'));
   const classLabel=v=>v?(/^class\s/i.test(String(v))?String(v):'Class '+v):'';
   const denied=e=>[401,403,404].includes(+e?.status);
-  const details=t=>[classLabel(t.class_level),t.batch_name].filter(Boolean).join(' · ');
-  const renderCounter=(el,n)=>{
-    if(!el)return;
-    const label=n>0?(n>99?'99+':String(n)):'';
-    if(el.textContent!==label) el.textContent=label;
-    el.hidden=!label;
-    if(label) el.setAttribute('aria-label',n+' unread messages');
-    else el.removeAttribute('aria-label');
-  };
-  let teacherUnread=0,studentUnread=0,studentSeq=0;
-  function studentBadge(rows){
-    if(ROLE!=='student')return;
-    ++studentSeq;
-    if(Array.isArray(rows))studentUnread=rows.reduce((n,s)=>n+(s.chat_enabled?+s.unread||0:0),0);
-    if(studentUnread)document.querySelectorAll('#student-app .s-tile[onclick*="teachers"],#student-app .et-quick[onclick*="teachers"]').forEach(el=>{
-      if(el.querySelector('[data-et-teacher-unread],.tbg'))return;
-      const counter=document.createElement('span');counter.dataset.etTeacherUnread='';
-      el.append(counter);
-    });
-    document.querySelectorAll('#student-app [data-et-teacher-unread]').forEach(el=>renderCounter(el,studentUnread));
-  }
-  // Reuse the portal's visible notification poll. Never redraw the page,
-  // move focus, or fetch portraits and profiles for a badge.
-  async function pollBadge(role){
-    if(document.hidden||ROLE!==role||modal?.open)return;
-    if(role==='teacher'){if(hasInbox())refreshBadge();return;}
-    if(role!=='student')return;
-    const page=_sCurrentPage();
-    if((page!=='dashboard'&&page!=='teachers')||!_sAvailable('teachers'))return;
-    const session=_sessionEpoch,epoch=_sBatchEpoch,seq=++studentSeq;
-    const current=()=>session===_sessionEpoch&&epoch===_sBatchEpoch&&seq===studentSeq&&ROLE==='student'&&!modal?.open;
-    try{
-      const data=await request('/api/student/teacher-chat-badge');
-      if(!current()||!Number.isInteger(data?.unread_total))return;
-      studentUnread=data.unread_total;
-      studentBadge();
-      const people=byId('s-teachers-content')?._etfPeople;
-      if(people&&(!studentUnread||data.unread_by_teacher))people.forEach((t,id)=>{
-        const n=Number(data.unread_by_teacher?.[id]||0);
-        const el=byId('etf-unread-'+id);
-        if(el&&el.textContent!==(n?(n>99?'99+':String(n)):''))el.innerHTML=count(n);
-        if(!n)t.items.forEach(item=>item.unread=0);
-        else if(Array.isArray(data.threads))t.items.forEach(item=>{
-          const one=data.threads.find(row=>+row.teacher_id===+id&&row.subject===item.subject);
-          item.unread=one?.unread||0;
-        });
-        else if(t.items.length===1)t.items[0].unread=n;
-      });
-    }catch(e){
-      if(current()&&denied(e))studentBadge([]);
-    }
-  }
   function fitHub(){
     const viewport=window.visualViewport,target=modal;
     if(!viewport)return ()=>{};
@@ -7701,189 +8123,7 @@ const etFaculty=(()=>{
       viewport.removeEventListener('resize',fit);viewport.removeEventListener('scroll',fit);
     };
   }
-  function initTeacher(){
-    if(ROLE!=='teacher') return;
-    const section=byId('t-doubts-content');
-    if(section&&!section.parentNode.querySelector('.etf-inbox')){
-      const btn=document.createElement('button');
-      btn.className='etf etf-inbox'; btn.type='button';
-      btn.innerHTML=ic('chat')+' Student messages <span></span>'+go;
-      btn.onclick=()=>inbox();
-      section.before(btn);
-    }
-    refreshBadge();
-  }
-  function paintBadge(){
-    document.querySelectorAll('.etf-inbox>span').forEach(el=>el.innerHTML=count(teacherUnread));
-    document.querySelectorAll('[data-et-student-unread]').forEach(el=>renderCounter(el,teacherUnread));
-  }
-  function refreshBadge(){
-    if(!hasInbox()) return;
-    paintBadge();
-    if(Date.now()-lastBadge>20000&&!document.hidden)badges();
-  }
-  function updateBadge(data){
-    teacherUnread=Number(data.unread_total??(data.threads||[]).reduce((sum,t)=>sum+(+t.unread||0),0))||0;
-    paintBadge();
-  }
-  async function badges(){
-    if(ROLE!=='teacher')return;
-    lastBadge=Date.now();
-    const n=++inboxSeq;
-    try{
-      const data=await request(inboxPath+'?badge=true');
-      if(n===inboxSeq&&ROLE==='teacher') updateBadge(data);
-    }catch(e){if(n===inboxSeq&&denied(e))updateBadge({unread_total:0});}
-  }
   const navSearch=(placeholder,q='')=>`<label class="etf-search">${ic('search')}<input type="search" maxlength="80" autocomplete="off" autocapitalize="off" enterkeyhint="search" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" value="${esc(q)}"></label>`;
-  function inbox(options={}){
-    if(!hasInbox())return;
-    const direct=options.studentId>0, roster=!!options.newChat;
-    const permitted=canStart();
-    const filter=options.q||'';
-    const valid=screen(direct?'Choose a subject':'Student messages',`
-      <div class="etf-hubtop">
-        ${direct?'':`<div class="etf-views" role="group" aria-label="Message view">
-         <button type="button" data-view="inbox" aria-pressed="${!roster}">${ic('chat')} Inbox <span data-et-student-unread></span></button>
-         ${permitted?`<button type="button" data-view="new" aria-pressed="${roster}">${ic('edit')} New chat</button>`:''}
-        </div>`}
-        ${roster&&!direct&&permitted?navSearch('Search by name or batch',filter):''}
-        ${direct||roster?`<p>${direct?'Select a subject to open this conversation.':'Choose a student and subject from your assigned classes.'}</p>`:''}
-      </div>
-      <div class="etf-scroll">
-        <div class="etf-list"></div>
-        <div role="status" class="etf-note" aria-live="polite"></div>
-        <button type="button" class="etf-start etf-more" hidden>Load more</button>
-      </div>`,options.back||null,'etf-hub');
-    const list=modal.querySelector('.etf-list'), status=modal.querySelector('.etf-note'), more=modal.querySelector('.etf-more');
-    const box=modal.querySelector('.etf-scroll'), search=modal.querySelector('input');
-    const contacts=modal.querySelector('[data-view="new"]'), recent=modal.querySelector('[data-view="inbox"]');
-    paintBadge();
-    if(recent)recent.onclick=()=>{if(roster)inbox();};
-    if(contacts)contacts.onclick=()=>{if(!roster)inbox({newChat:true});};
-    if(roster&&!permitted){
-      status.textContent='Starting a new chat requires My Students access. You can still reply to student messages in your inbox.';
-      return;
-    }
-    let offset=0,run=0,delay=0,poll=0,firstKey='',firstLoading=true;
-    const seen=new Set();
-    // Reopen the same portion of the list using fresh permission-checked data.
-    // Keep the previous offset only while restoring, never for another search.
-    let restoreEnd=options.restoreEnd||0;
-    const snapshot=rows=>JSON.stringify(rows.slice(0,25).map(t=>[t.student_id,t.student_name,t.class_level,t.batch_name,t.subject,t.last_at,t.last_message,t.unread]));
-    const buildRow=t=>{
-      const row=document.createElement('button');
-      row.className='etf-thread';row.type='button';row.dataset.hue=String(Number(t.student_id)%4);
-      const nm=t.student_name||'Student';
-      const path='/api/teacher/student-chat/'+(+t.student_id)+'?subject='+encodeURIComponent(t.subject);
-      const draft=drafts.get(path);
-      const info=details(t);
-      const line=roster?'':`<span class="etf-snippet">${draft?.text&&!draft.pending?'<em>Draft</em> '+esc(draft.text):esc(t.last_message||'')}</span>`;
-      row.innerHTML=`<span class="etf-photo" aria-hidden="true">${esc(initials(nm).toUpperCase())}</span>
-       <span><b>${esc(nm)} ${count(t.unread)}</b><small>${esc(t.subject)}</small>
-       ${info?`<span class="etf-class">${esc(info)}</span>`:''}${line}
-       ${!roster&&t.last_at?`<time>${esc(when(t.last_at))}</time>`:''}</span>${go}`;
-      row.onclick=()=>{
-        if(!valid())return;
-        const q=search?.value||'',top=box.scrollTop;
-        const restoreEnd=offset;
-        const back=()=>inbox({...options,q,top,restoreEnd});
-        conversation('teacher',t.student_id,nm,t.subject,back,badges,info);
-      };
-      return row;
-    };
-    function empty(){
-      status.classList.add('etf-none');
-      if(roster){
-        status.textContent=direct?'No eligible chat subject for this student.':search?.value.trim()?'No matching students. Try another name or batch.':'No active students are currently assigned for chat.';
-      }else{
-        status.innerHTML=`<span aria-hidden="true">${ic('chat')}</span><b>No conversations yet</b><p>${permitted?'Start with a class reminder or a question about an assignment.':'You can reply here when a student sends you a message.'}</p>${permitted?'<button type="button" class="etf-start">Start a chat</button>':''}`;
-        const btn=status.querySelector('button');if(btn)btn.onclick=()=>inbox({newChat:true});
-      }
-    }
-    async function load(silent=false){
-      if(!valid()||document.hidden)return;
-      clearTimeout(delay);clearTimeout(poll);
-      const seq=++run, badgeSeq=roster?0:++inboxSeq;
-      const start=silent?0:offset;
-      const size=silent?25:Math.min(100,Math.max(25,restoreEnd-start));
-      const params=new URLSearchParams({offset:String(start),limit:String(size)});
-      if(search&&search.value.trim())params.set('q',search.value.trim());
-      if(direct)params.set('student_id',String(options.studentId));
-      if(!silent){
-        more.hidden=true;
-        status.classList.remove('etf-none');
-        status.textContent=roster?'Finding students…':'Checking messages…';
-      }
-      try{
-        const data=await request((roster?contactsPath:inboxPath)+'?'+params);
-        if(!valid()||seq!==run)return;
-        const entries=roster?data.students:data.threads;
-        if(!Array.isArray(entries))throw new Error('No list');
-        if(!start&&!roster&&badgeSeq===inboxSeq)updateBadge(data);
-        if(!start&&!roster){
-          const nextKey=snapshot(entries);
-          if(silent&&firstKey===nextKey)return;
-          if(silent&&(box.scrollTop>8||list.contains(document.activeElement)||seen.size>25)){
-            more.hidden=false;more.textContent='Show latest messages';more.onclick=()=>inbox();return;
-          }
-          firstKey=nextKey;
-        }
-        status.textContent='';status.classList.remove('etf-none');
-        if(!start){list.replaceChildren();seen.clear();}
-        const fragment=document.createDocumentFragment();
-        for(const t of entries){
-          if(!Number.isSafeInteger(+t.student_id)||+t.student_id<=0||!t.subject)continue;
-          if(direct&&+t.student_id!==+options.studentId)continue;
-          const key=t.student_id+':'+t.subject;
-          if(seen.has(key))continue;
-          seen.add(key);fragment.append(buildRow(t));
-        }
-        list.append(fragment);
-        offset=+data.next_offset||start+size;
-        more.hidden=!data.has_more||offset<=start;
-        more.textContent='Load more';more.onclick=()=>load();
-        if(!seen.size&&more.hidden)empty();
-        if(firstLoading&&restoreEnd&&options.top)box.scrollTop=options.top;
-        if(!more.hidden&&restoreEnd>offset)return load();
-        firstLoading=false;restoreEnd=0;
-      }catch(e){
-        if(!valid()||seq!==run)return;
-        if(denied(e)){
-          list.replaceChildren();more.hidden=true;
-          status.textContent=roster?'New chat is unavailable. Check your assigned subjects and My Students access.':'The inbox is unavailable for this account.';
-          return;
-        }
-        if(!silent||!seen.size){
-          more.hidden=false;more.textContent='Try again';more.onclick=()=>load();
-          status.textContent=roster?'Students could not be loaded.':'Could not load messages.';
-        }
-      }finally{
-        if(valid()&&seq===run&&!roster&&!document.hidden)poll=setTimeout(()=>load(true),30000);
-      }
-    }
-    if(search){
-      search.oninput=()=>{
-        if(!valid())return;
-        ++run;clearTimeout(delay);offset=0;restoreEnd=0;seen.clear();
-        more.hidden=true;list.replaceChildren();status.classList.remove('etf-none');
-        status.textContent='Finding students…';
-        delay=setTimeout(()=>load(),240);
-      };
-      search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();search.oninput();clearTimeout(delay);load();}};
-    }
-    function resume(){
-      clearTimeout(poll);
-      if(!document.hidden&&valid()&&(!roster||!list.childElementCount))load(!roster&&!firstLoading);
-    }
-    document.addEventListener('visibilitychange',resume);
-    const release=fitHub();
-    modal.dispose=()=>{++run;release();clearTimeout(delay);clearTimeout(poll);document.removeEventListener('visibilitychange',resume);};
-    load();
-  }
-  window.etNewStudentChat=(sid=0)=>inbox({newChat:true,studentId:Number.isSafeInteger(+sid)?+sid:0});
-  window.etStudentInbox=()=>inbox();
-
   // Teacher directory only. Admin keeps its own endpoint, controls and actions.
   // Fetch one page, then only the portraits that can actually be seen.
   const pictures=new Map(),waiting=new Map(),portraitQueue=[];
@@ -7895,12 +8135,12 @@ const etFaculty=(()=>{
     pictures.forEach(url=>URL.revokeObjectURL(url));pictures.clear();
   }
   function paintPortrait(node,url){
-    if(node.isConnected&&canStart()&&modal?.contains(node)){
+    if(node.isConnected&&canViewRoster()&&modal?.contains(node)){
       node.style.backgroundImage='url("'+url+'")';node.textContent='';
     }
   }
   function portrait(node,id){
-    if(!node||!Number.isSafeInteger(+id)||+id<=0||!canStart())return;
+    if(!node||!Number.isSafeInteger(+id)||+id<=0||!canViewRoster())return;
     id=Number(id);
     if(pictures.has(id)){paintPortrait(node,pictures.get(id));return;}
     if(waiting.has(id)){waiting.get(id).nodes.push(node);return;}
@@ -7913,7 +8153,7 @@ const etFaculty=(()=>{
     try{
       while(portraitQueue.length){
         const item=portraitQueue.shift(),{id,nodes,session}=item;
-        const live=()=>session===_sessionEpoch&&waiting.get(id)===item&&canStart()&&nodes.some(n=>modal?.contains(n));
+        const live=()=>session===_sessionEpoch&&waiting.get(id)===item&&canViewRoster()&&nodes.some(n=>modal?.contains(n));
         let timeout=0;
         try{
           if(!live())continue;
@@ -7939,23 +8179,21 @@ const etFaculty=(()=>{
     screen('My students','<div class="etf-scroll"><p>My Students access is required to view this directory.</p></div>');
   }
   function teacherStudent(s,back){
-    if(!canStart())return rosterError();
+    if(!canViewRoster())return rosterError();
     const fields=[['Phone',s.phone],['User ID',s.user_id],['Email',s.email],['Medium',s.medium],['Batch',s.batch_label||s.batch],['Section',s.class_name],['NIOS Ref',s.nios_ref],['Exam session',s.exam_session_label||s.exam_session],['Stream',s.exam_stream],['Goal',s.goal],['Verified',s.is_verified?'Yes':''],['Last active',s.last_seen]];
     const subjects=(s.all_subjects||s.subjects||[]).map(v=>`<span>${esc(v)}</span>`).join('');
     const nm=s.name||'Student';
     screen('Student details',`<div class="etf-scroll etf-details">
       <div class="etf-identity"><span class="etf-photo" aria-hidden="true">${esc(initials(nm))}</span>
       <div><strong>${esc(nm)}</strong><span>${esc([classLabel(s.class),s.batch_label||s.batch].filter(Boolean).join(' · '))}</span></div></div>
-      <button type="button" class="etf-start">${ic('chat')} Message student ${go}</button>
       <dl>${fields.filter(f=>f[1]!==null&&f[1]!==undefined&&f[1]!=='').map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join('')}</dl>
       ${subjects?`<b>Subjects</b><div class="etf-topics">${subjects}</div>`:''}
     </div>`,back,'etf-hub');
     if(s.has_photo)portrait(modal.querySelector('.etf-photo'),s.id);
-    modal.querySelector('.etf-start').onclick=()=>inbox({newChat:true,studentId:+s.id,back:()=>teacherStudent(s,back)});
   }
   async function students(subject='',cls='',code='',state={}){
     if(ROLE!=='teacher')return;
-    if(!canStart())return rosterError();
+    if(!canViewRoster())return rosterError();
     const label=[subject&&subject+(code?' ('+code+')':''),cls&&cls!=='?'?classLabel(cls):'','Students'].filter(Boolean).join(' · ');
     const valid=screen(label,`<div class="etf-hubtop">
         ${navSearch('Name, phone, ID or batch',state.q||'')}
@@ -7996,7 +8234,7 @@ const etFaculty=(()=>{
       session.value=state.session||'';
       const frag=document.createDocumentFragment();
       list.removeAttribute('aria-busy');
-      hint.textContent=total?total+' student'+(total===1?'':'s')+' · Select a student for details and chat.':'No students match these filters.';
+      hint.textContent=total?total+' student'+(total===1?'':'s')+' · Select a student for details.':'No students match these filters.';
       pager.hidden=pages<=1;
       pager.querySelector('span').textContent=state.page+' / '+pages;
       prev.disabled=state.page<=1;next.disabled=state.page>=pages;
@@ -8030,7 +8268,7 @@ const etFaculty=(()=>{
     }
     async function load(){
       if(!valid())return;
-      if(!canStart())return rosterError();
+      if(!canViewRoster())return rosterError();
       if(state.legacy)return draw(local(state.legacy));
       const run=++generation;
       const params=new URLSearchParams({page:state.page||1,size});
@@ -8042,7 +8280,7 @@ const etFaculty=(()=>{
       try{
         const data=await request('/api/teacher/my-students-list?'+params);
         if(!valid()||run!==generation)return;
-        if(Array.isArray(data)||!canStart())return rosterError();
+        if(Array.isArray(data)||!canViewRoster())return rosterError();
         if(!Array.isArray(data.students))throw new Error();
         // Older servers accept the URL but return the full directory.
         if(!data.page){
@@ -8073,206 +8311,6 @@ const etFaculty=(()=>{
     return schedule(state.page||1,0,true);
   }
 
-  function conversation(role,id,name,subject,back,clearBadge,context=''){
-    if(ROLE!==role) return;
-    const base=(role==='student'?'/api/student/teacher-chat/':'/api/teacher/student-chat/')+(+id);
-    const path=base+'?subject='+encodeURIComponent(subject);
-    const valid=screen(name,`<div class="etf-subject">${ic('book')}<span>${esc(subject)}${context?'<small>'+esc(context)+'</small>':''}</span></div>
-      <div class="etf-history" tabindex="0" aria-label="Message history">
-        <button type="button" class="etf-previous" hidden>Earlier messages</button>
-        <div class="etf-log" role="log" aria-live="polite" aria-relevant="additions"></div>
-        <div class="etf-note" role="status">Loading messages…</div></div>
-      <button class="etf-jump" type="button" hidden>New messages ↓</button>
-      <div class="etf-info" role="status"></div>
-      <button class="etf-reconnect" type="button" hidden>Retry now</button>
-      <form class="etf-compose">
-        <label for="etf-text">Keep it about class. Don’t share personal details.</label>
-        <div><textarea id="etf-text" rows="2" maxlength="1500" placeholder="Write a message…" aria-label="Write a message" required></textarea>
-        <button type="submit" aria-label="Send message">${sendIcon}</button></div>
-        <div role="alert" class="etf-error"></div>
-      </form>`,back,'etf-chat');
-    const box=modal.querySelector('.etf-history'), log=box.querySelector('.etf-log'), older=box.querySelector('button');
-    const note=box.querySelector('.etf-note'), info=modal.querySelector('.etf-info'), error=modal.querySelector('.etf-error');
-    const form=modal.querySelector('form'), text=byId('etf-text'), send=form.querySelector('button');
-    const jump=modal.querySelector('.etf-jump'), retry=modal.querySelector('.etf-reconnect');
-    const draft=drafts.get(path)||{text:'',client:'',pending:false};
-    drafts.set(path,draft);
-    let authorized=false;
-    function sync(){
-      text.readOnly=draft.pending; text.value=draft.text;
-      send.disabled=!authorized||draft.pending||!text.value.trim();
-      send.innerHTML=draft.pending?'…':sendIcon;
-    }
-    draft.sync=sync; sync();
-    text.oninput=()=>{draft.client='';draft.text=text.value;error.textContent='';send.disabled=!authorized||draft.pending||!draft.text.trim();};
-    const records=new Map();
-    let cursor=0, first=0, through=0, readTo=0, highestRead=0, reading=false, ticking=false, timer=0, failures=0, queued=false, stopped=false;
-    function revoke(){
-      if(!valid()||stopped)return;
-      stopped=true;authorized=false;clearTimeout(timer);
-      log.replaceChildren();records.clear();note.textContent='';
-      older.hidden=retry.hidden=jump.hidden=form.hidden=true;
-      info.textContent='This conversation is no longer available.';
-      draft.text=draft.client=text.value='';drafts.delete(path);
-    }
-    function merge(data,prepend=false){
-      const bottom=box.scrollHeight-box.clientHeight-box.scrollTop<=32;
-      const delta=data.messages.filter(m=>!records.has(m.id));
-      const frag=document.createDocumentFragment();
-      for(const m of delta){
-        const mine=m.sender===role;
-        const el=document.createElement('div'); el.className='etf-bubble'+(mine?' etf-mine':'');
-        el.innerHTML=`<p>${esc(m.text)}</p><time>${esc(when(m.created_at))}${mine?'<span> · '+(m.read?'Read':'Sent')+'</span>':''}</time>`;
-        records.set(m.id,el); el.dataset.id=m.id;
-        if(!prepend && +log.lastElementChild?.dataset.id>m.id){
-          const ref=Array.from(log.children).find(item=>+item.dataset.id>m.id);
-          log.insertBefore(el,ref);
-        }else frag.append(el);
-        if(!mine&&!m.read) through=Math.max(through,m.id);
-        first=first?Math.min(first,m.id):m.id;
-      }
-      if(frag.childElementCount){
-        if(prepend) log.prepend(frag); else log.append(frag);
-      }
-      if(data.read_through>highestRead) records.forEach((el,n)=>{
-        const receipt=el.querySelector('time span');
-        if(n<=data.read_through && receipt && receipt.textContent!==' · Read') receipt.textContent=' · Read';
-      });
-      highestRead=Math.max(highestRead,data.read_through||0);
-      const hint=records.size?'':role==='teacher'?'Write a message to '+name+' about '+subject+'.':'Start the conversation with a question about '+subject+'.';
-      if(note.textContent!==hint) note.textContent=hint;
-      if(prepend) return;
-      if(delta.length){
-        if(bottom||!cursor||delta.some(m=>m.sender===role)){
-          jump.hidden=true; box.scrollTop=box.scrollHeight;
-        }else jump.hidden=false;
-      }
-      markRead();
-    }
-    async function markRead(){
-      if(!valid()||stopped||document.hidden||box.scrollHeight-box.scrollTop-box.clientHeight>32) return;
-      if(!jump.hidden) jump.hidden=true;
-      if(reading||through<=readTo) return;
-      const target=through;
-      reading=true;
-      try{
-        await request(base+'/read',{subject,through:target});
-        if(valid()&&!stopped){ readTo=target; if(readTo>=through) clearBadge(); }
-      }catch(e){if(denied(e)) revoke();}finally{
-        reading=false;
-        if(readTo===target && through>readTo) markRead();
-      }
-    }
-    jump.onclick=()=>{jump.hidden=true; box.scrollTop=box.scrollHeight; markRead();};
-    retry.onclick=()=>{retry.disabled=true; tick();};
-    box.onscroll=markRead;
-    older.onclick=async()=>{
-      older.disabled=true;
-      try{
-        const data=await request(path+'&before='+first);
-        if(!valid()||stopped) return;
-        // Keep the visible text still even when the pagination button goes away.
-        const anchor=log.firstElementChild, y=anchor?.getBoundingClientRect().top;
-        merge(data,true); older.hidden=!data.has_more;
-        if(anchor) box.scrollTop+=anchor.getBoundingClientRect().top-y;
-        older.textContent='Earlier messages';
-      }catch(e){if(denied(e))revoke();else if(valid()&&!stopped) older.textContent='Try earlier messages again';}
-      finally{older.disabled=false;}
-    };
-    async function tick(){
-      if(!valid()||document.hidden||stopped) return;
-      if(ticking){queued=true;return;}
-      ticking=true; clearTimeout(timer);
-      try{
-        const data=await request(path+(cursor?'&after='+cursor:''));
-        if(!valid()||stopped||document.hidden) return;
-        if(!cursor){
-          if(older.hidden===!!data.has_more) older.hidden=!data.has_more;
-        }
-        else if(data.has_more&&data.messages.length) queued=true;
-        merge(data);
-        if(!authorized){
-          authorized=true;send.disabled=draft.pending||!text.value.trim();
-        }
-        if(data.messages.length) cursor=data.messages[data.messages.length-1].id;
-        failures=0; if(info.textContent) info.textContent=''; if(!retry.hidden) retry.hidden=true;
-      }catch(e){
-        if(!valid()) return;
-        failures++;
-        if(denied(e)) revoke();
-        else if(!stopped&&(!records.size || failures>=2)){
-          note.textContent='';
-          info.textContent='Could not update messages. Retrying…';
-          retry.hidden=false;
-        }
-      }finally{
-        ticking=false; if(retry.disabled) retry.disabled=false;
-        if(valid()&&!document.hidden&&!stopped){
-          timer=setTimeout(tick,queued?100:Math.min(60000,7000*2**failures));queued=false;
-        }
-      }
-    }
-    // Some mobile browsers overlay the keyboard without changing CSS viewport
-    // units. Keep the composer above that keyboard and preserve reading position.
-    const viewport=window.visualViewport;
-    function fitKeyboard(){
-      if(!valid()||!viewport) return;
-      const nearEnd=box.scrollHeight-box.scrollTop-box.clientHeight<90;
-      const frame=modal.firstElementChild;
-      if(viewport.scale===1&&window.innerHeight-viewport.height>100){
-        const height=Math.max(210,Math.floor(viewport.height)-12);
-        modal.style.top=Math.max(0,Math.round(viewport.offsetTop)+6)+'px';
-        modal.style.marginBlock='0';
-        modal.style.maxHeight=frame.style.maxHeight=height+'px';
-      }else{
-        modal.removeAttribute('style'); frame.style.removeProperty('max-height');
-      }
-      if(nearEnd) box.scrollTop=box.scrollHeight;
-    }
-    viewport?.addEventListener('resize',fitKeyboard);
-    viewport?.addEventListener('scroll',fitKeyboard);
-    document.addEventListener('visibilitychange',tick);
-    modal.dispose=()=>{
-      clearTimeout(timer);document.removeEventListener('visibilitychange',tick);
-      viewport?.removeEventListener('resize',fitKeyboard);
-      viewport?.removeEventListener('scroll',fitKeyboard);
-      draft.sync=null;
-      if(!draft.pending&&!draft.text) drafts.delete(path);
-    };
-    text.onkeydown=e=>{
-      if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&window.matchMedia('(pointer: fine)').matches){
-        e.preventDefault(); if(!send.disabled) form.requestSubmit();
-      }
-    };
-    form.onsubmit=async e=>{
-      e.preventDefault();
-      const message=draft.text.trim();
-      if(!authorized||!valid()||!message||draft.pending||stopped) return;
-      // Retries of an unconfirmed send reuse its ID, even after closing and reopening.
-      draft.client ||= crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
-      draft.pending=true; sync(); error.textContent='';
-      try{
-        const data=await request(base,{subject,text:message,client_id:draft.client});
-        if(!data.message?.id) throw new Error();
-        draft.text='';draft.client='';
-        // Read from the last observed cursor, so a simultaneous reply is never skipped.
-        if(valid()&&!stopped) {
-          if(!records.has(data.message.id)){
-            // Show the confirmed send now, even on a slow history fetch. The
-            // next cursor response inserts any intervening replies in order.
-            merge({messages:[data.message]});
-          }
-          tick();
-        }
-      }catch(e){
-        if(denied(e))revoke();
-        else if(valid()&&!stopped) error.textContent=e.status===429?'Please wait before sending another message.':'Send not confirmed. Your draft is saved here. Try again.';
-      }finally{
-        draft.pending=false;draft.sync?.();
-      }
-    };
-    tick();
-  }
   function remember(list){
     staff.clear();
     list.forEach(t=>staff.set(+t.profile_id,{name:t.name,qualification:t.qualification||''}));
@@ -8306,17 +8344,14 @@ const etFaculty=(()=>{
     };
   }
   function reset(){
-    ++listSeq; ++inboxSeq;
-    dismiss(); staff.clear();drafts.clear(); lastBadge=0;clearPictures();
-    ++studentSeq;teacherUnread=studentUnread=0;paintBadge();
-    document.querySelectorAll('[data-et-teacher-unread]').forEach(el=>renderCounter(el,0));
+    ++listSeq;
+    dismiss();staff.clear();clearPictures();
     const directoryEl=byId('s-teachers-content');
     if(directoryEl){
       delete directoryEl._etfShape; delete directoryEl._etfPeople; directoryEl.replaceChildren();
     }
-    document.querySelectorAll('.etf-inbox').forEach(el=>el.remove());
   }
-  return {directoryView,initTeacher,reset,remember,field,edit,refreshBadge,students,studentBadge,paintBadge,pollBadge,canStart};
+  return {directoryView,reset,remember,field,edit,students};
 })();
 async function loadSTeachers(){return etFaculty.directoryView();}
 // ===== STUDENTS LIST MODAL (teacher + admin) =====
@@ -18835,13 +18870,6 @@ async function openTStudentProfile(sid,encName){
     const body=document.getElementById('tsp-body-'+sid);
     if(body) body.innerHTML=`<div class="sp-grid">${info.map(function(kv){return '<div class="sp-cell"><div class="sp-k">'+kv[0]+'</div><div class="sp-v">'+esc(kv[1])+'</div></div>';}).join('')}</div>`
       +`<div class="sp-cell" style="margin-top:12px"><div class="sp-k">Subjects (with you)</div><div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap">${subs}</div></div>`;
-    if(body&&etFaculty.canStart()){
-      const direct=document.createElement('button');
-      direct.type='button'; direct.className='btn btn-primary';direct.style.marginBottom='12px';
-      direct.innerHTML=ic('chat')+' Message student';
-      direct.onclick=()=>window.etNewStudentChat(+sid);
-      body.prepend(direct);
-    }
     if(s.has_photo){ try{ loadImgInto('tsp-'+sid,'/api/teacher/student/'+sid+'/photo'); }catch(e){} }
   }catch(e){
     const body=document.getElementById('tsp-body-'+sid);
@@ -19379,6 +19407,7 @@ async function fetchAdminMe(){
   applyAdminAccess();
 }
 function adminAllowed(page){
+  if(page==='teamchat')return window._adminMe?.full_access===true;
   const me=window._adminMe;
   if(!me||me.full_access) return true;
   const secs=me.sections||[];
@@ -19438,6 +19467,7 @@ async function openAdmin(){
   try{ initAdminCategories(); }catch(e){}
   try{ initAdminMatCheck(); }catch(e){}
   try{ initAdminSupport(); }catch(e){}
+  mvsTeam.install('admin');
   try{ initAdminProdMonitor(); }catch(e){}
   try{ initAdminLiveTracker(); }catch(e){}
   try{ initAdminUploadSchedule(); }catch(e){}
@@ -19616,7 +19646,7 @@ async function openUserSessions(uid){
 // Master list of admin section titles (page key -> title). SINGLE SOURCE OF TRUTH:
 // koi bhi naya section yahan add karo -> nav title bhi milega AUR admin-user access
 // dropdown (ADMIN_SECTIONS) mein apne aap aa jaayega (neeche derive hota hai).
-const ADMIN_PAGE_TITLES={dashboard:'Dashboard',chatmgr:'Chat Manager',community:'Community',approvals:'Approvals',teachers:'Teachers',tranks:'Teacher Ranking',vtasks:'Task Manager',ytasks:'YouTuber Tasks',urgent:'Urgent Videos',students:'Students',admins:'Admin Users',subjects:'Subjects',syllabus:'Syllabus Manager',timetable:'Time Table',counts:'Student Count',live:'Live Users',compliance:'Class Compliance',material:'Classes Material',qbank:'Study Material',tests:'Tests Tracker',dpptracker:'DPP Tracker',batches:'Batches',attendance:'Teacher Attendance',payouts:'Payouts',prodteam:'Production Team',prodtrack:'Live Tracker',prodmon:'Production Overview',prodboard:'Production Board',upsched:'Upload Schedule',translation:'Translation Center',categories:'Teacher Categories',matcheck:'Material Checker',complaints:'Complaints & Resolution',feedback:'Feedback & Ratings',doubts:'Doubts',reports:'Teacher Reports',requests:'Student Requests',notify:'Send Notice',services:'MVS Services',acalendar:'Academic Calendar',appcontent:'App Content',sales_overview:'Sales Intelligence',sales_batches:'Batch Performance',sales_daily:'Daily Sales',sales_txns:'Transactions',sales_imports:'Imports & History',sales_alerts:'Alerts & Insights'};
+const ADMIN_PAGE_TITLES={teamchat:'Student inbox',dashboard:'Dashboard',chatmgr:'Chat Manager',community:'Community',approvals:'Approvals',teachers:'Teachers',tranks:'Teacher Ranking',vtasks:'Task Manager',ytasks:'YouTuber Tasks',urgent:'Urgent Videos',students:'Students',admins:'Admin Users',subjects:'Subjects',syllabus:'Syllabus Manager',timetable:'Time Table',counts:'Student Count',live:'Live Users',compliance:'Class Compliance',material:'Classes Material',qbank:'Study Material',tests:'Tests Tracker',dpptracker:'DPP Tracker',batches:'Batches',attendance:'Teacher Attendance',payouts:'Payouts',prodteam:'Production Team',prodtrack:'Live Tracker',prodmon:'Production Overview',prodboard:'Production Board',upsched:'Upload Schedule',translation:'Translation Center',categories:'Teacher Categories',matcheck:'Material Checker',complaints:'Complaints & Resolution',feedback:'Feedback & Ratings',doubts:'Doubts',reports:'Teacher Reports',requests:'Student Requests',notify:'Send Notice',services:'MVS Services',acalendar:'Academic Calendar',appcontent:'App Content',sales_overview:'Sales Intelligence',sales_batches:'Batch Performance',sales_daily:'Daily Sales',sales_txns:'Transactions',sales_imports:'Imports & History',sales_alerts:'Alerts & Insights'};
 // Dynamic admin pages: inka page-div STATIC HTML me nahi hota — openAdmin() ke init me banta hai.
 // page-key -> uska init function (jo a-page-<key> div banata hai). aPage() navigate se PEHLE isse
 // ensure karta hai ki div zaroor exist kare. (Teacher/Student ke notification-target pages — timetable,
@@ -19633,6 +19663,8 @@ function _aEnsurePage(page){
 let _adminNavSeq=0;
 function aPage(page,el){
   if(!adminAllowed(page)){ toast('You do not have access to this section.',true); return; }
+  if(page!=='teamchat')mvsTeam.leave();
+  else if(!document.getElementById('a-page-teamchat')?.classList.contains('active')){document.querySelector('#admin-app .main').scrollTop=0;window.scrollTo(0,0);}
   const seq=++_adminNavSeq;
   navPush('admin-app',page);
   // BULLETPROOF: dynamic section ka div missing ho to uska init turant (sync) chala do — taaki
@@ -19658,7 +19690,7 @@ function aPage(page,el){
     return true;
   }
   const ready=activate();
-  if(!_pgSkipLoad('admin',page)) _aLoadPage(page);
+  if(page==='teamchat'||!_pgSkipLoad('admin',page)) _aLoadPage(page);
   if(!ready && !activate()){
     let attempts=0;
     const iv=setInterval(()=>{ if(activate() || ++attempts>=40) clearInterval(iv); },25);
@@ -19684,6 +19716,7 @@ async function adminRefreshSection(btn){
   }
 }
 function _aLoadPage(page){
+  if(page==='teamchat')return mvsTeam.load();
   if(page==='dashboard') return loadADashboard();
   else if(page==='chatmgr') return loadAdminChat();
   else if(page==='community') return loadACommunity();
@@ -30935,7 +30968,7 @@ const _ADMIN_SEC_ORDER=['dashboard','approvals','live','timetable','qbank','mate
 const ADMIN_SECTIONS=(function(){
   var out=[], seen={}, T=(typeof ADMIN_PAGE_TITLES!=='undefined')?ADMIN_PAGE_TITLES:{};
   _ADMIN_SEC_ORDER.forEach(function(k){ if(T[k]!==undefined && !seen[k]){ seen[k]=1; out.push([k,T[k]]); } });
-  Object.keys(T).forEach(function(k){ if(!seen[k]){ seen[k]=1; out.push([k,T[k]]); } });
+  Object.keys(T).forEach(function(k){ if(k!=='teamchat'&&!seen[k]){ seen[k]=1; out.push([k,T[k]]); } });
   return out;
 })();
 let _aaFull=false, _aaSel=new Set(['dashboard']), _aaEdit={};
@@ -31148,6 +31181,7 @@ function enterStudentApp(){
   applyBatchMode();
   document.getElementById('s-batch').textContent=window._sBatch||'Student';
   window._sHomeName=NAME; window._sHomeSub=window._sBatch||'MVS Student';
+  mvsTeam.install('student');
   _etStudentNav();
   if(!_sHandleDeepLink()) _enterSection('student');
   notifPopupOnOpen('student');
@@ -31719,6 +31753,7 @@ function sPage(page,el){
   if(!el) el=document.querySelector("#student-app .nav-item[onclick*=\"sPage('"+page+"'\"]");
   const workspace=document.getElementById('student-app');
   const previous=_sCurrentPage();
+  if(page!=='teamchat')mvsTeam.leave();
   if(previous==='classes'){
     clearTimeout(window._sClassBoundary); window._sClassBoundary=null;
     workspace.querySelector('#s-cal-ov')?.classList.remove('show');
@@ -31735,14 +31770,15 @@ function sPage(page,el){
     if(main) main.scrollTop=0;
     if(_sPhone() && window.scrollY) window.scrollTo(0,0);
   }
-  const titles={dashboard:'Home',mybatches:'My batches',timetable:'Timetable',materials:'Class materials',services:'MVS Services',teachers:'My teachers',dpp:'DPP practice',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
+  const titles={dashboard:'Home',teamchat:'Support chat',mybatches:'My batches',timetable:'Timetable',materials:'Class materials',services:'MVS Services',teachers:'My teachers',dpp:'DPP practice',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
   _setPage(titles[page]||page);
   document.getElementById('s-title').textContent=titles[page]||page;
   workspace._studentRail?.sync(el);
   stopCountdown();
   _curLoader=function(){ return _sLoadPage(page); };
   const pg=document.getElementById('s-page-'+page);
-  if(!_sHasDraft(pg)){
+  if(page==='teamchat')mvsTeam.load();
+  else if(!_sHasDraft(pg)){
     if(!_pgSkipLoad('student',page) || (page==='dashboard' && !_sPhone() && !pg.querySelector('#s-quick'))) _sLoadPage(page);
     else if(page==='dashboard'){
       if(_sPhone()) window._sBuildHome?.(document.getElementById('student-app'));
@@ -31752,6 +31788,7 @@ function sPage(page,el){
   return page;
 }
 function _sLoadPage(page){
+  if(page==='teamchat')return mvsTeam.load();
   if(page==='dashboard') loadSDashboard();
   else if(page==='timetable') loadSTimetable();
   else if(page==='materials') loadSMaterials();
@@ -32417,7 +32454,7 @@ function _etMountStudentRail(app,nav){
     ['practice','Practice','target',['dpp','tests','doubts','homework']],
     ['resources','Resources','folder',['qbank','materials','downloads','tutorial','live','services']],
     ['progress','Progress','chart',['syllabus','progress','resultcard']],
-    ['support','Support','chat',['community','complaints','feedback']],
+    ['support','Support','chat',['teamchat','community','complaints','feedback']],
     ['account','Account','user',['notifications','profile']]
   ];
   const titles={dashboard:'Home',teachers:'My teachers',timetable:'Timetable',acalendar:'Academic calendar',materials:'Class materials',qbank:'Study material',mybatches:'My batches',dpp:'DPP practice',doubts:'Ask a doubt',homework:'Homework',syllabus:'Syllabus tracker',resultcard:'Report card',tutorial:'App tutorial',live:'Live events',profile:'My profile'};
@@ -32438,7 +32475,6 @@ function _etMountStudentRail(app,nav){
       el.insertAdjacentHTML('afterbegin',ic(icons[key]));
     }
     el.querySelector('svg')?.setAttribute('aria-hidden','true');
-    if(key==='teachers')el.insertAdjacentHTML('beforeend','<span data-et-teacher-unread hidden></span>');
     if(key==='notifications')el.insertAdjacentHTML('beforeend','<span class="ets-count" hidden></span>');
     _etActivate(el);
   }
@@ -32481,7 +32517,7 @@ function _etMountStudentRail(app,nav){
     for(const button of sections){
       let total=0;
       for(const row of button._items){
-        if(!row.classList.contains('s-unavailable'))total+=countOf(row.querySelector('.badge,.ets-count,[data-et-teacher-unread]'));
+        if(!row.classList.contains('s-unavailable'))total+=countOf(row.querySelector('.badge,.ets-count'));
       }
       const badge=button.querySelector('.ets-count');
       paint(badge,button._open?0:total);
@@ -32641,7 +32677,7 @@ function _etMountStudentRail(app,nav){
   if(tablet.addEventListener)tablet.addEventListener('change',fit);else tablet.addListener(fit);
   // Observe only upstream counts. Changing a parent total cannot feed this observer.
   const observer=new MutationObserver(counts);
-  for(const el of [...nav.querySelectorAll('.badge,[data-et-teacher-unread]'),bell]){
+  for(const el of [...nav.querySelectorAll('.badge'),bell]){
     if(el)observer.observe(el,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['style','hidden']});
   }
   app._studentRail={show,close,sync,availability,reset,onNavigate,onBack};
@@ -32696,7 +32732,7 @@ function _etRailStyle(){
 @media(hover:hover){#student-app #ets-nav :is(.nav-item,.ets-group):hover{background:#ffffff14;color:white!important}}
 #student-app #ets-nav .nav-item.active{background:var(--ets-active)!important;color:white!important;font-weight:750!important;box-shadow:none}
 #student-app #ets-nav .nav-item.active svg{color:white}
-#student-app #ets-nav :is(.badge,.ets-count,[data-et-teacher-unread]){
+#student-app #ets-nav :is(.badge,.ets-count){
  position:static!important;flex:none;box-shadow:0 0 0 1px #ffffff18!important;background:#c52846!important;
  color:white!important;min-width:22px;padding:3px 7px;margin:0 0 0 auto;height:auto;white-space:nowrap;text-align:center;
  border-radius:999px;line-height:1.35;font-size:11px;font-weight:750;font-variant-numeric:tabular-nums;transform:none!important
@@ -33032,11 +33068,11 @@ async function loadSDashboard(){
   setIf(el.querySelector('#et-greeting'),_etWelcome(false));
   const list=[['qbank','book','Study material','Books & notes','jade'],['materials','folder','Class materials','Latest uploads','blue'],
     ['dpp','edit','DPP practice','Daily questions','amber'],['tests','clipboard','Tests','Attempt or review','purple'],
-    ['doubts','chat','Ask a doubt','Get help','rose'],['teachers','users','My teachers','Profile & chat','sky']];
+    ['doubts','chat','Ask a doubt','Get help','rose'],['teachers','users','My teachers','Profile & doubts','sky']];
   const tiles=list.filter(([p])=>_sAvailable(p));
   setIf(el.querySelector('#s-quick'),`<div class="et-heading"><h3>Quick access</h3><button onclick="_etFind()">All sections ${_etArrow}</button></div><div class="et-actions" style="--tiles:${tiles.length}">${tiles.map(t=>_etRow(...t)).join('')}</div>`);
   _renderTodayClassesStudent();
-  loadStudentLiveBanner();loadStudentEventBanner();_sDashboardExtras();etFaculty.studentBadge();
+  loadStudentLiveBanner();loadStudentEventBanner();_sDashboardExtras();
   get('/api/student/performance'+q+(q?'&':'?')+'summary=true').then(perf=>{
     if(valid())_etOverview(el.querySelector('#s-overview'),perf);
   });
@@ -36524,22 +36560,266 @@ function _etNoticePhotos(root){
   },{rootMargin:'160px'});
   all.forEach(n=>io.observe(n));
 }
+function _sdoOpen(name,id,subjects){
+  if(ROLE!=='student'||sPage('doubts')===false)return;
+  const select=document.getElementById('sdo-subject');
+  if(!select || select.closest('.sdo-compose').inert)return;
+  select._sdoRequest={name,id,subjects};
+  _sdoApply(select);
+}
+function _sdoApply(select){
+  const request=select._sdoRequest;
+  if(!request || !select.dataset.subjects)return;
+  delete select._sdoRequest;
+  const box=select.closest('.sdo-compose').querySelector('.sdo-choice');
+  box.replaceChildren();
+  const match=value=>value.trim().toLowerCase().replace(/\s+/g,' ');
+  const choices=Array.from(select.options).map(o=>o.value).filter(x=>x && request.subjects.some(s=>match(s)===match(x)));
+  const state=_cmpState.sdo||{};
+  const draft=!!(val('cmpt-sdo')||val('sdo-topic')||state.file||state.voice||state.imgs?.length||(_vKey==='sdo'&&_vRec));
+  const mapping={id:request.id,subjects:choices};
+  function pick(subject){
+    select._sdoMapping=mapping;
+    select.value=subject;
+    sdoFetchTeacher(request.id);
+  }
+  if(choices.length===1 && (!draft || (select.value===choices[0] && +val('sdo-tid')===request.id))){
+    pick(choices[0]);return;
+  }
+  box.hidden=false;
+  if(!draft){
+    select.selectedIndex=0;
+    select._sdoReady=false;
+    select._sdoMapping=mapping;
+    document.getElementById('sdo-tid').value='';
+    document.getElementById('sdo-teacher-wrap').style.display='none';
+    document.getElementById('sdo-status').replaceChildren();
+    document.getElementById('cmps-sdo').disabled=false;
+  }
+  const intro=document.createElement('strong');
+  intro.textContent=!choices.length?'No matching subject found. Check your batch or choose a subject below.':
+    (draft?'Move this draft to ':'Choose a subject for ')+request.name+(draft?'?':'');
+  box.append(intro);
+  choices.forEach(s=>{
+    const btn=document.createElement('button');
+    btn.type='button';btn.textContent=s;btn.onclick=()=>pick(s);
+    box.append(btn);
+  });
+  if(draft){
+    const stay=document.createElement('button');
+    stay.type='button';stay.textContent='Keep current draft';stay.onclick=()=>{box.hidden=true;};
+    box.append(stay);
+  }
+}
+function _sdoFilters(root,rows){
+  const history=root.querySelector('.s-dlist');
+  const empty=root.querySelector('.sdo-no-match');
+  const input=root.querySelector('.sdo-search input');
+  const filters=root.querySelector('.sdo-filters');
+  const buttons=Array.from(filters.children);
+  const cards=Array.from(history.querySelectorAll('.dbt-card'));
+  const texts=rows.map(d=>[d.subject,d.topic,d.question,d.answer,d.teacher_name,...(d.responses||[]).map(x=>x.body||x.message||x.text)].join(' ').toLowerCase());
+  const pending=cards.filter(c=>c.classList.contains('pend')).length;
+  const counts={all:rows.length,pend:pending,res:rows.length-pending};
+  root.querySelector('.sdo-controls').hidden=!rows.length;
+  buttons.forEach(b=>{
+    b.querySelector('span').textContent=counts[b.dataset.filter];
+    b.onclick=()=>{filters.dataset.active=b.dataset.filter;show();};
+  });
+  function show(){
+    const mode=filters.dataset.active||'all',q=input.value.trim().toLowerCase();
+    buttons.forEach(b=>b.setAttribute('aria-pressed',String(mode===b.dataset.filter)));
+    let visible=0;
+    cards.forEach((card,i)=>{
+      card.hidden=!(mode==='all'||card.classList.contains(mode))||!texts[i].includes(q);
+      if(!card.hidden)visible++;
+    });
+    empty.hidden=!rows.length||visible>0;
+    history.scrollTop=0;
+  }
+  input.oninput=show;
+  empty.querySelector('button').onclick=()=>{filters.dataset.active='all';input.value='';show();};
+  show();
+}
 async function loadSDoubts(){
   window._dbtRole='student';
   const el=document.getElementById('s-doubts-content');
   if(!el) return;
   const read=el._supportRead={};
+  if(!document.getElementById('sdo-theme')){
+    const style=document.createElement('style');
+    style.id='sdo-theme';
+    style.textContent=`#student-app #s-doubts-content .sdo-workspace{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.06fr);gap:20px;align-items:start;max-width:1440px;margin-inline:auto}
+#student-app #s-doubts-content .sdo-workspace section{min-width:0;border:1px solid var(--et-line);border-radius:20px;color:var(--et-ink);background:var(--et-card);box-shadow:0 6px 22px #092a3a07;scroll-margin-top:85px}
+#student-app #s-doubts-content .sdo-history{padding:20px}
+#student-app #s-doubts-content :is(.sdo-heading,.sdo-intro,.sdo-search,#sdo-teacher-box,.sdo-filters,.sdo-badge,.sdo-head,.sdo-choice){display:flex;align-items:center;gap:12px}
+#student-app #s-doubts-content .sdo-intro{padding:24px;border-radius:19px 19px 0 0;background:radial-gradient(circle at 97% 135%,transparent 26%,#81ebdd22 26.4%,transparent 26.7%,transparent 31%,#81ebdd22 31.4%,transparent 31.7%),linear-gradient(114deg,#0d2941 20%,#006b67);color:#c7eae8;font-size:.83rem;line-height:1.5}
+#student-app #s-doubts-content .sdo-workspace h2{font-size:1.2rem;line-height:1.35;letter-spacing:-.035em;margin:0;color:var(--et-ink)}
+#student-app #s-doubts-content .sdo-intro h2{color:#fff!important;margin-bottom:3px}
+#student-app #s-doubts-content .sdo-workspace button{font-family:inherit;cursor:pointer}
+#student-app #s-doubts-content .sdo-workspace button:disabled{cursor:default;opacity:.68}
+#student-app #s-doubts-content :is(.sdo-mark,.sdo-refresh,.sdo-jump){display:grid;place-items:center;border-radius:13px;background:var(--et-soft);color:var(--et-accent);width:42px;height:42px;flex:none;border:0}
+#student-app #s-doubts-content .sdo-mark svg{width:23px;height:23px}
+#student-app #s-doubts-content .sdo-intro :is(.sdo-mark,.sdo-jump){background:#ffffff15;border:1px solid #ffffff2d;color:#9cfae1}
+#student-app #s-doubts-content .sdo-refresh{margin-left:auto;background:var(--et-card);border:1px solid var(--et-line)}
+#student-app #s-doubts-content .sdo-jump{margin-left:auto;display:none}
+#student-app #s-doubts-content .sdo-form{display:grid;gap:18px;padding:22px}
+#student-app #s-doubts-content .sdo-form>*{min-width:0}
+#student-app #s-doubts-content .sdo-form :is(#sdo-status,#sdo-ratehint):empty{display:none}
+#student-app #s-doubts-content .sdo-form #sdo-ratehint>div:not(.alert){color:var(--et-muted)!important;font-weight:550}
+#student-app #s-doubts-content .sdo-form label{display:flex;gap:6px;margin-bottom:8px;align-items:center}
+#student-app #s-doubts-content .sdo-form label small{font-size:.75rem;color:var(--et-muted);font-weight:500}
+#student-app #s-doubts-content .sdo-form label span{color:var(--et-danger,#ad2343)}
+#student-app #s-doubts-content .sdo-form .form-control{width:100%;border-radius:11px;min-height:46px}
+#student-app #s-doubts-content #sdo-teacher-box,#student-app #s-doubts-content .sdo-choice{background:var(--et-soft);padding:12px;border-radius:13px;font-size:.89rem}
+#student-app #s-doubts-content .sdo-choice{flex-wrap:wrap;gap:8px}
+#student-app #s-doubts-content .sdo-choice strong{flex-basis:100%;margin-bottom:3px}
+#student-app #s-doubts-content :is(.sdo-choice,.sdo-retry,.sdo-no-match,#sdo-tsub) button{border:1px solid var(--et-line);background:var(--et-card);color:var(--et-accent);padding:9px 13px;font-size:.84rem;font-weight:700;border-radius:10px}
+#student-app #s-doubts-content #sdo-tsub{font-size:.78rem;color:var(--et-accent);margin-top:2px}
+#student-app #s-doubts-content #sdo-tavatar{display:grid;place-items:center;width:42px;height:42px;flex:none;border-radius:50%;background-color:#007369;background-image:none;color:white;font-weight:750}
+#student-app #s-doubts-content .sdo-form .cmp{border:1px solid var(--et-line);padding:12px;border-radius:14px;background:var(--et-card);min-width:0}
+#student-app #s-doubts-content .sdo-form .cmp:focus-within,#student-app #s-doubts-content .sdo-workspace :is(.form-control,.sdo-search):focus-within,#student-app #s-doubts-content .sdo-form .cmp.dragging{border-color:var(--et-accent);box-shadow:0 0 0 3px var(--et-soft)}
+#student-app #s-doubts-content .sdo-form .cmp.dragging{background:var(--et-soft)}
+#student-app #s-doubts-content .sdo-form .cmp-ta{min-height:106px;font-size:.92rem;margin:0;padding:0 2px;color:var(--et-ink);background:transparent}
+#student-app #s-doubts-content .cmp-bar{border-top:1px solid var(--et-line);padding:11px 0 0;gap:7px;display:flex;flex-wrap:wrap}
+#student-app #s-doubts-content .sdo-form .cmp-ib{width:40px;height:42px;border-radius:11px}
+#student-app #s-doubts-content #cmps-sdo{margin-left:auto;padding:8px 15px;border-radius:11px}
+#student-app #s-doubts-content .sdo-tip{font-size:.74rem;color:var(--et-muted);margin-top:8px}
+#student-app #s-doubts-content .sdo-filters{gap:5px;margin:18px 0 12px;padding:4px;background:var(--et-bg);border:1px solid var(--et-line);border-radius:13px}
+#student-app #s-doubts-content .sdo-filters button{display:flex;flex:1 1 auto;align-items:center;justify-content:center;gap:7px;flex-wrap:wrap;padding:9px 5px;font-size:.82rem;background:none;border:0;border-radius:10px;min-height:39px;font-weight:700;color:var(--et-muted)}
+#student-app #s-doubts-content .sdo-filters span{font-size:.74rem;min-width:20px;padding:1px 4px;border-radius:7px;background:var(--et-card);color:var(--et-ink)}
+#student-app #s-doubts-content .sdo-filters button[aria-pressed=true]{background:#006f65;color:#fff;box-shadow:0 3px 6px #00363011}
+#student-app #s-doubts-content .sdo-filters button[aria-pressed=true] span{background:#ffffff29;color:#fff}
+#student-app #s-doubts-content .sdo-workspace .sdo-search{padding:0 12px;gap:9px;min-height:44px;color:var(--et-muted);border:1px solid var(--et-line);border-radius:11px;margin-bottom:16px}
+#student-app #s-doubts-content .sdo-search input{flex:1;min-width:0;outline:none;border:0;color:var(--et-ink);background:none;font:inherit;font-weight:500}
+#student-app #s-doubts-content .s-dlist{max-height:clamp(390px,55vh,680px);overflow:auto;scrollbar-width:thin;scrollbar-color:var(--et-line) transparent}
+#student-app #s-doubts-content .sdo-workspace .dbt-card{border:1px solid var(--et-line)!important;padding:16px;box-shadow:none!important;margin:0 0 14px;content-visibility:visible}
+#student-app #s-doubts-content .sdo-head{justify-content:space-between;align-items:flex-start;margin-bottom:10px;flex-wrap:wrap;gap:8px}
+#student-app #s-doubts-content .sdo-head>div{flex:1 1 160px;min-width:0}
+#student-app #s-doubts-content .sdo-head .dbt-name{font-size:.93rem}
+#student-app #s-doubts-content .sdo-head .dbt-meta{font-size:.74rem;margin-top:5px}
+#student-app #s-doubts-content .sdo-badge{gap:5px;flex:none;padding:5px 9px;border-radius:20px;color:var(--et-accent);background:var(--et-soft);font-size:.72rem;font-weight:750}
+#student-app #s-doubts-content .sdo-badge svg{width:15px;height:15px}
+#student-app #s-doubts-content .pend .sdo-badge{color:#8a5205;background:#fff2d6}
+.dark #student-app #s-doubts-content .pend .sdo-badge{color:#ffd58b;background:#4f3b1d}
+#student-app #s-doubts-content .sdo-workspace .dbt-q{border:0;padding:0;background:transparent;line-height:1.55}
+#student-app #s-doubts-content .sdo-workspace .dbt-a{border:0;color:var(--et-ink)!important;line-height:1.55}
+#student-app #s-doubts-content .dbt-a-head small{display:block;color:var(--et-accent);font-weight:600;font-size:.72rem}
+#student-app #s-doubts-content .dbt-a-head :is(.dbt-a-ava,.dbt-a-init){background-color:#006d61;box-shadow:none;border:0;flex:none}
+#student-app #s-doubts-content :is(.sdo-none,.sdo-retry){display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;min-height:215px;padding:20px;gap:9px;font-size:.88rem;color:var(--et-muted)}
+#student-app #s-doubts-content .sdo-none b{color:var(--et-ink);font-size:1rem}
+#student-app #s-doubts-content .sdo-none svg{color:var(--et-accent);background:var(--et-soft);padding:14px;width:52px;height:52px;border-radius:17px;margin-bottom:6px}
+#student-app #s-doubts-content .sdo-none span{max-width:245px;line-height:1.55}
+#student-app #s-doubts-content .sdo-workspace :is(.sdo-refresh,.sdo-choice button,.sdo-filters button[aria-pressed=false],.cmp-ib):hover{box-shadow:inset 0 0 0 1px var(--et-accent)}
+@media(max-width:1100px){
+  #student-app #s-doubts-content .sdo-workspace{grid-template-columns:minmax(0,1fr);max-width:760px;gap:15px}
+  #student-app #s-doubts-content .s-dlist{max-height:none;overflow:visible}
+  #student-app #s-doubts-content .sdo-jump{display:grid}
+}
+@media(max-width:650px){
+  #student-app #s-doubts-content .sdo-form,#student-app #s-doubts-content .sdo-history{padding:15px;gap:15px}
+  #student-app #s-doubts-content .sdo-intro{padding:18px 15px;gap:10px;font-size:.75rem}
+  #student-app #s-doubts-content .sdo-workspace h2{font-size:1.1rem}
+  #student-app #s-doubts-content .sdo-form .cmp-ta,#student-app #s-doubts-content .sdo-search input{font-size:16px}
+  #student-app #s-doubts-content .sdo-filters button{font-size:.78rem;gap:4px;padding:8px 3px}
+  #student-app #s-doubts-content .sdo-form .cmp-bar .btn{flex-basis:100%;width:100%;margin-top:4px}
+  #student-app #s-doubts-content .sdo-tip{display:none}
+  #student-app #s-doubts-content .sdo-workspace .dbt-card{padding:13px}
+}
+@media(max-width:385px){
+  #student-app #s-doubts-content .sdo-filters button{flex-direction:column}
+  #student-app #s-doubts-content .sdo-intro .sdo-mark{display:none}
+}
+#student-app #s-doubts-content .sdo-workspace .sdo-form #cmp-sdo{border-color:var(--et-line)!important}
+#student-app #s-doubts-content .sdo-workspace .sdo-form #cmp-sdo:is(:focus-within,.dragging){border-color:var(--et-accent)!important}
+#student-app #s-doubts-content .sdo-workspace .cmp-ib:not(.rec),#student-app #s-doubts-content .sdo-workspace .cmp-chip{color:var(--et-accent)!important;background:var(--et-soft)!important;border-color:var(--et-line)!important}
+#student-app #s-doubts-content .sdo-workspace .cmp-chip{max-width:100%;min-width:0}
+#student-app #s-doubts-content .sdo-workspace .cmp-chip audio{min-width:0}
+#student-app #s-doubts-content .sdo-workspace #cmps-sdo{justify-content:center;text-align:center}
+#student-app #s-doubts-content .sdo-workspace .sdo-form #cmp-sdo .cmp-ta:focus{outline:none!important;box-shadow:none!important}
+#student-app #s-doubts-content .sdo-workspace .sdo-form #cmp-sdo:focus-within{box-shadow:0 0 0 3px var(--et-soft)!important}
+#student-app #s-doubts-content .sdo-again{display:inline-flex;align-items:center;gap:6px;padding:9px 0 1px;font-weight:700;font-size:13px;color:var(--et-accent);border:0;background:none}
+#student-app #s-doubts-content .sdo-again svg{width:16px;height:16px}
+#student-app #s-doubts-content .sdo-again:hover{text-decoration:underline}
+#student-app #s-doubts-content .sdo-compose .cmp-chip audio{max-width:min(245px,50vw);height:38px}
+`;
+    document.head.appendChild(style);
+  }
   if(!el.querySelector('#cmp-sdo')){
-    const html=`<div class="grid-2"><div class="card"><div class="card-header"><h3>Ask a Doubt</h3></div><div class="card-body">
-      <div class="form-group"><label for="sdo-subject">Subject <span style="color:var(--danger)">*</span></label><select class="form-control" id="sdo-subject" onchange="sdoFetchTeacher()"><option value="" selected disabled>\u2014 Select Subject \u2014</option></select></div>
-      <div class="form-group" id="sdo-teacher-wrap" style="display:none"><label>Your doubt will go to</label><div class="form-control" id="sdo-teacher-box" style="display:flex;align-items:center;gap:11px;min-height:52px"><div class="sdo-tavatar" id="sdo-tavatar">?</div><div style="min-width:0"><div id="sdo-tname" style="font-weight:800;font-size:.92rem"></div><div id="sdo-tsub" style="font-size:.72rem;color:var(--text-muted)"></div></div></div></div>
-      <input type="hidden" id="sdo-tid">
-      <div class="form-group"><label for="sdo-topic">Topic</label><input class="form-control" id="sdo-topic" placeholder="e.g. EM Waves"></div>
-      <div class="form-group"><label for="cmpt-sdo">Your Doubt</label>${composerHTML('sdo','Write your doubt here... or record a voice note','submitDoubt()','Submit Doubt')}</div>
-      <div id="sdo-status" role="status" style="margin-top:10px"></div>
-      <div id="sdo-ratehint" style="margin-top:8px"></div>
-    </div></div><div class="card"><div class="card-header"><h3>My Doubts</h3></div><div class="card-body hide-scroll s-dlist">`;
-    el.innerHTML=html+'<div class="spinner"></div></div></div></div>';
+    el.innerHTML=`<div class="sdo-workspace">
+      <section class="sdo-compose" aria-labelledby="sdo-ask-title">
+        <header class="sdo-intro">
+          <div class="sdo-mark">${ic('help')}</div>
+          <div><h2 id="sdo-ask-title">Ask a doubt</h2><div>Get help from your subject teacher</div></div>
+          <button type="button" class="sdo-jump" aria-label="Jump to My doubts">${ic('history')}</button>
+        </header>
+        <div class="sdo-form">
+          <div class="sdo-choice" hidden></div>
+          <div><label for="sdo-subject">Subject <span aria-hidden="true">*</span></label>
+            <select class="form-control" id="sdo-subject" required onchange="sdoFetchTeacher()">
+              <option value="" disabled selected>Choose a subject</option>
+            </select>
+          </div>
+          <div id="sdo-teacher-wrap" style="display:none" role="status">
+            <div id="sdo-teacher-box"><div class="sdo-tavatar" id="sdo-tavatar" aria-hidden="true">?</div>
+              <div><strong id="sdo-tname"></strong><div id="sdo-tsub"></div></div>
+            </div>
+          </div>
+          <input type="hidden" id="sdo-tid">
+          <div><label for="sdo-topic">Topic <small>Optional</small></label>
+            <input class="form-control" id="sdo-topic" placeholder="e.g. Electric fields"></div>
+          <div><label for="cmpt-sdo">Your question</label>
+            ${composerHTML('sdo','Where did you get stuck? Type or record a voice note.','submitDoubt()','Submit Doubt')}
+            <div class="sdo-tip">Drop a file here or paste a screenshot</div>
+          </div>
+          <div id="sdo-status" role="status"></div><div id="sdo-ratehint"></div>
+        </div>
+      </section>
+      <section class="sdo-history" aria-labelledby="sdo-mine-title">
+        <header class="sdo-heading"><div class="sdo-mark">${ic('history')}</div>
+          <h2 id="sdo-mine-title" tabindex="-1">My doubts</h2>
+          <button type="button" class="sdo-refresh" aria-label="Refresh doubt history" title="Refresh doubt history" onclick="_apiForget('/api/student/doubts');loadSDoubts()">${ic('refresh')}</button>
+        </header>
+        <div class="sdo-controls" hidden>
+          <div class="sdo-filters" role="group" aria-label="Filter doubts">
+            <button type="button" data-filter="all">All <span></span></button>
+            <button type="button" data-filter="pend">Pending <span></span></button>
+            <button type="button" data-filter="res">Answered <span></span></button>
+          </div>
+          <label class="sdo-search">${ic('search')}<input type="search" aria-label="Search doubts and replies" placeholder="Search doubts and replies"></label>
+        </div>
+        <div class="sdo-no-match sdo-none" hidden>${ic('search')}<b>No matching doubts</b><button type="button">Clear filters</button></div>
+        <div class="s-dlist"><div class="spinner" role="status" aria-label="Loading doubts"></div></div>
+      </section>
+    </div>`;
+    el.querySelector('.cmp-bar > div:first-child').outerHTML=`<button type="button" class="cmp-ib" title="Attach a file" aria-label="Attach a file" onclick="cmpPick('sdo',false)">${_CLIPSVG}</button>
+      <button type="button" class="cmp-ib" title="Take a photo" aria-label="Take a photo" onclick="cmpPick('sdo',true)">${_CAMSVG}</button>`;
+    el.querySelector('.sdo-jump').onclick=()=>{
+      el.querySelector('#sdo-mine-title').focus({preventScroll:true});
+      el.querySelector('.sdo-history').scrollIntoView({block:'start'});
+    };
+    // The portal may disallow a live mic. Use the device's audio picker in that case.
+    const mic=el.querySelector('#cmpv-sdo');
+    const audio=document.createElement('input');
+    audio.type='file';audio.hidden=true;audio.accept='audio/*';audio.setAttribute('capture','user');
+    mic.after(audio);
+    const pickVoice=()=>{
+      mic.title='Attach a voice note';
+      mic.setAttribute('aria-label',mic.title);
+      mic.onclick=()=>audio.click();
+    };
+    audio.onchange=()=>{
+      const file=audio.files[0];audio.value='';
+      if(!file||!audio.isConnected)return;
+      if(!file.size||file.size>10*1024*1024||!file.type.startsWith('audio/')){
+        toast('Choose an audio recording up to 10 MB.',true);return;
+      }
+      _cmpState.sdo.voice=file;
+      cmpChips('sdo');
+    };
+    mic._sdoPicker=pickVoice;
+    const policy=document.permissionsPolicy||document.featurePolicy;
+    if(!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder || policy?.allowsFeature?.('microphone')===false)pickVoice();
     sdoBindPaste();
   }
   const subject=el.querySelector('#sdo-subject');
@@ -36549,13 +36829,15 @@ async function loadSDoubts(){
   api('/api/student/profile').then(p=>{
     if(el._supportRead!==read) return;
     el.querySelector('#sdo-retry')?.remove();
-    const subjects=p.subjects||[], old=subject.value;
+    const subjects=[...new Set((Array.isArray(p.subjects)?p.subjects:typeof p.subjects==='string'?p.subjects.split(/[,|]/):[]).filter(x=>typeof x==='string').map(x=>x.trim()).filter(Boolean))], old=subject.value;
     if(JSON.stringify(subjects)!==subject.dataset.subjects || subject.options[0]?.textContent==='Subjects unavailable'){
-      subject.innerHTML='<option value="" disabled selected>— Select Subject —</option>'+subjects.map(x=>`<option>${esc(x)}</option>`).join('');
+      subject.innerHTML='<option value="" disabled selected>Choose a subject</option>'+subjects.map(x=>`<option>${esc(x)}</option>`).join('');
       subject.dataset.subjects=JSON.stringify(subjects);
       if(old && subjects.includes(old)) subject.value=old;
       else { el.querySelector('#sdo-tid').value=''; el.querySelector('#sdo-teacher-wrap').style.display='none'; }
     }
+    if(!subjects.length)subject.options[0].textContent='No subjects assigned';
+    _sdoApply(subject);
   }).catch(()=>{
     if(el._supportRead===read && !subject.value){
       subject.options[0].textContent='Subjects unavailable';
@@ -36570,9 +36852,11 @@ async function loadSDoubts(){
     if(history.closest('.page.active')){
       _sDoubtMarkAllSeen(mine); window._sTileBadges=window._sTileBadges||{}; delete window._sTileBadges.doubts;
     }
+    el.querySelector('.sdo-retry')?.remove();
+    if(!Array.isArray(mine))throw new Error('Invalid history');
     if(_etCareSame(history.querySelector('.dbt-card,.empty-state'),mine)) return;
     let html='';
-    if(mine.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No doubts yet.</p></div>`;
+    if(!mine.length)html=`<div class="empty-state sdo-none">${ic('chat')}<b>No doubts yet</b><span>Your questions and your teachers’ replies will appear here.</span></div>`;
     else html+=mine.map(d=>{
       const media=`${d.has_voice?`<button class="btn btn-ghost btn-sm" onclick="playDoubtVoice(this,'/api/student/doubt/${d.id}/voice')">${ic('play')} My Voice Note</button>`:''}${d.has_file?doubtAttachHtml('student',d.id,d.attach_mime,d.attach_name,false):''}`;
       const ansv=`${d.has_answer_voice?`<button class="btn btn-success btn-sm" style="margin-top:8px" onclick="playDoubtVoice(this,'/api/student/doubt/${d.id}/answer-voice')">${ic('play')} Voice Answer</button>`:''}${d.has_answer_file?doubtAttachHtml('student',d.id,d.answer_attach_mime,d.answer_attach_name,true):''}`;
@@ -36583,18 +36867,44 @@ async function loadSDoubts(){
         : (d.has_teacher_photo
           ? `<div class="dbt-a-ava" id="dbtava-${d.id}" data-tid="${d.teacher_id}"></div>`
           : `<div class="dbt-a-init">${esc(initials(d.teacher_name||'T'))}</div>`);
-      const ansHead=d.official
-        ? `<div style="min-width:0"><div style="font-weight:800;font-size:.86rem;color:#8a6d10">${esc(d.teacher_name||'MVS Foundation')}</div><div style="font-size:.66rem;font-weight:800;color:#a8841a;letter-spacing:.06em">OFFICIAL RESPONSE</div></div>`
-        : `<div style="min-width:0"><div style="font-weight:800;font-size:.86rem;color:#166534">${esc(d.teacher_name||'Teacher')}</div><div style="font-size:.66rem;font-weight:700;color:#4d7c5f;letter-spacing:.04em">TEACHER'S REPLY</div></div>`;
-      const ansBlock=d.answer?`<div class="dbt-a"${d.official?' style="border-color:rgba(201,162,39,.55);background:linear-gradient(135deg,rgba(201,162,39,.08),rgba(201,162,39,.02))"':''}><div class="dbt-a-head">${tAva}${ansHead}</div><div id="dbta-${d.id}">${_doubtFmt(d.answer)}</div>${linkPreviews(d.answer)}</div>`:'';
-      return `<div class="dbt-card ${d.status==='resolved'?'res':'pend'}"><div class="dbt-head"><div style="min-width:0"><div class="dbt-name">${esc(d.subject)}${d.topic?' \u2014 '+esc(d.topic):''}</div><div class="dbt-meta">${esc(fmtDT(d.created_at))}${d.official?' \u00b7 with <b>MVS Foundation</b>':''}</div></div><div class="dbt-badges"><span class="dbt-pill ${d.status==='resolved'?'res':'open'}">${d.status==='resolved'?'\u2713 Resolved':'Pending'}</span></div></div><div class="dbt-q" id="dbtq-${d.id}">${_doubtFmt(d.question||'')}</div>${linkPreviews(d.question||'')}${media?`<div class="dbt-media">${media}</div>`:''}${ansBlock}${ansv?`<div class="dbt-media">${ansv}</div>`:''}${dbtThreadHTML(d)}${d.status==='resolved'?'<div class="dbt-reask">Is topic par aur samajhna hai? Upar "Ask a Doubt" se ek naya doubt poochho.</div>':''}</div>`;
+      const ansHead=`<div><strong>${esc(d.teacher_name||(d.official?'MVS Foundation':'Teacher'))}</strong><small>${d.official?'Official reply':'Teacher’s reply'}</small></div>`;
+      const ansBlock=d.answer||ansv?`<div class="dbt-a"><div class="dbt-a-head">${tAva}${ansHead}</div>${d.answer?`<div id="dbta-${d.id}">${_doubtFmt(d.answer)}</div>${linkPreviews(d.answer)}`:''}${ansv?`<div class="dbt-media">${ansv}</div>`:''}</div>`:'';
+      const done=d.status==='resolved';
+      return `<article class="dbt-card ${done?'res':'pend'}">
+        <header class="sdo-head"><div><div class="dbt-name">${esc(d.subject)}${d.topic?' · '+esc(d.topic):''}</div><div class="dbt-meta">${esc(fmtDT(d.created_at))}${!done&&d.teacher_name?' · '+esc(d.teacher_name):''}</div></div>
+          <span class="sdo-badge">${ic(done?'check':'history')}${done?'Answered':'Pending'}</span></header>
+        <div class="dbt-q" id="dbtq-${d.id}">${_doubtFmt(d.question||'')}</div>${linkPreviews(d.question||'')}${media?`<div class="dbt-media">${media}</div>`:''}${ansBlock}${dbtThreadHTML(d)}
+      </article>`;
     }).join('');
     const pos=history.scrollTop;
     el._mediaObserver?.disconnect();
     history.querySelectorAll('img.doubt-thumb').forEach(im=>{ if(im._blobUrl) URL.revokeObjectURL(im._blobUrl); });
     history.innerHTML=html;
     history.firstElementChild._etCareValue=mine;
-    _etFindCare(history,'.dbt-card','doubts and replies');
+    _sdoFilters(el,mine);
+    history.querySelectorAll('.dbt-card').forEach((card,i)=>{
+      const row=mine[i];
+      if(row.status!=='resolved')return;
+      const ask=document.createElement('button');
+      ask.type='button';ask.className='sdo-again';
+      ask.innerHTML=ic('help')+' Ask another question';
+      ask.onclick=()=>{
+        const form=el.querySelector('.sdo-compose'),field=el.querySelector('#cmpt-sdo'),topic=el.querySelector('#sdo-topic'),st=_cmpState.sdo||{};
+        if(!form||form.inert)return;
+        const option=[...subject.options].find(o=>o.value && o.value.trim().toLowerCase()===String(row.subject||'').trim().toLowerCase());
+        const draft=!!(field.value.trim()||topic.value.trim()||st.file||st.voice||st.imgs?.length||(_vKey==='sdo'&&_vRec));
+        if(!draft&&option){
+          subject.value=option.value;
+          topic.value=row.topic||'';
+          delete subject._sdoMapping;
+          sdoFetchTeacher();
+        }else if(draft)toast('Finish your current draft before starting a new question.');
+        else toast('Choose a subject in your current batch.');
+        form.scrollIntoView({block:'start'});
+        (draft||!option?subject:field).focus({preventScroll:true});
+      };
+      card.append(ask);
+    });
     history.scrollTop=pos;
     const cards=history.querySelectorAll('.dbt-card');
     function reveal(card){
@@ -36608,7 +36918,14 @@ async function loadSDoubts(){
       }),{rootMargin:'200px'});
       cards.forEach(c=>io.observe(c));
     }else cards.forEach(reveal);
-  }catch(e){ if(el._supportRead===read) history.innerHTML=errHtml(e); }
+  }catch(e){
+    if(el._supportRead!==read)return;
+    if(!history.firstElementChild?._etCareValue || [401,403].includes(e.status)){
+      history.replaceChildren();
+      el.querySelector('.sdo-controls').hidden=true;
+    }
+    if(!el.querySelector('.sdo-retry'))history.insertAdjacentHTML('beforebegin','<div role="status" class="sdo-retry">Couldn’t update your doubts. <button type="button" onclick="loadSDoubts()">Try again</button></div>');
+  }
 }
 // Ask-a-Doubt ke neeche halka hint: kitne doubts bache / abhi cooldown to nahi
 async function _sdoRateHint(){
@@ -36651,6 +36968,7 @@ function _activeComposerKey(){
 function sdoBindPaste(){
   if(window._sdoPasteBound) return; window._sdoPasteBound=true;
   window.addEventListener('paste',e=>{
+    if(e.target?.closest?.('.mtc')||document.querySelector('.app.active .page.active .mtc'))return;
     const key=_activeComposerKey(); if(!key) return;
     let files=[];
     const items=e.clipboardData&&e.clipboardData.items;
@@ -36666,7 +36984,25 @@ function sdoBindPaste(){
   },true);
 }
 sdoBindPaste(); // load par hi bind — teacher composers ke liye bhi
-async function sdoFetchTeacher(){
+async function sdoFetchTeacher(preferred=0){
+  const selector=document.getElementById('sdo-subject');
+  const host=selector.closest('.sdo-workspace');
+  const mapping=selector._sdoMapping;
+  if(mapping?.subjects.includes(selector.value))preferred=mapping.id;
+  else delete selector._sdoMapping;
+  selector._sdoReady=false;
+  host.querySelector('#sdo-status').replaceChildren();
+  host.querySelector('.sdo-choice').hidden=true;
+  function staleAssignment(){
+    selector.selectedIndex=0;
+    delete selector._sdoMapping;
+    document.getElementById('sdo-tid').value='';
+    document.getElementById('sdo-tname').textContent='Teacher assignment changed';
+    document.getElementById('sdo-tsub').textContent='Choose your subject again or check My teachers.';
+    submit.disabled=false;
+  }
+  const submit=host.querySelector('#cmps-sdo');
+  submit.disabled=true;
   const sub=val('sdo-subject'); if(!sub) return;
   const wrap=document.getElementById('sdo-teacher-wrap'); wrap.style.display='block';
   const ticket=wrap._lookup={};
@@ -36677,12 +37013,17 @@ async function sdoFetchTeacher(){
   const avatar=document.getElementById('sdo-tavatar');
   avatar.textContent='?'; avatar.style.backgroundImage='';
   try{
-    const t=await api('/api/student/teacher-for-subject?subject='+encodeURIComponent(sub));
+    const t=await api('/api/student/teacher-for-subject?subject='+encodeURIComponent(sub)+(preferred?'&teacher_id='+preferred:''));
     if(!current()) return;
-    const box=document.getElementById('sdo-teacher-box');
+    if(typeof t?.found!=='boolean' || (t.found && !(+t.teacher_id>0)))throw new Error('Unavailable teacher');
+    if(preferred && (!t.found || +t.teacher_id!==preferred)){
+      return staleAssignment();
+    }
+    selector._sdoReady=true;
+    submit.disabled=false;
     if(t.found){
       document.getElementById('sdo-tname').textContent=t.teacher_name;
-      document.getElementById('sdo-tsub').textContent=t.teacher_user_id+' \u00b7 '+sub;
+      document.getElementById('sdo-tsub').textContent=sub+' · Subject teacher';
       document.getElementById('sdo-tavatar').textContent=(t.teacher_name||'?').split(' ').map(w=>w[0]).join('').slice(0,2).toUpperCase();
       document.getElementById('sdo-tid').value=t.teacher_id;
       if(t.has_photo){
@@ -36699,8 +37040,14 @@ async function sdoFetchTeacher(){
       document.getElementById('sdo-tavatar').textContent='?';
       document.getElementById('sdo-tid').value='';
     }
-    box.classList.remove('teacher-flash'); void box.offsetWidth; box.classList.add('teacher-flash');
-  }catch(e){ if(current() && !val('sdo-tid')) document.getElementById('sdo-tname').textContent='Teacher details unavailable'; }
+  }catch(e){
+    if(!current()||selector._sdoReady)return;
+    if(e.status===409||e.status===403)return staleAssignment();
+    document.getElementById('sdo-tname').textContent='Couldn’t check the teacher';
+    const retry=document.createElement('button');
+    retry.type='button';retry.textContent='Try again';retry.onclick=()=>sdoFetchTeacher(preferred);
+    document.getElementById('sdo-tsub').replaceChildren(retry);
+  }
 }
 async function submitDoubt(){
   const epoch=_sessionEpoch;
@@ -36710,7 +37057,12 @@ async function submitDoubt(){
   if(!subject){ toast('Please select a subject first \u2014 your doubt goes to that subject\'s teacher.',true); const sel=document.getElementById('sdo-subject'); sel.classList.add('teacher-flash'); setTimeout(()=>sel.classList.remove('teacher-flash'),2800); return; }
   if(!question&&!st.voice&&!st.file){ toast('Please write your doubt, record a voice note or attach a file.',true); return; }
   if(_vKey==='sdo' && _vRec){ toast('Finish recording before submitting.',true); return; }
-  const btn=document.getElementById('cmps-sdo'); if(!btn || btn.disabled) return; btn.disabled=true; btn.textContent='Submitting...';
+  const btn=document.getElementById('cmps-sdo');
+  const form=btn?.closest('.sdo-compose'), select=document.getElementById('sdo-subject');
+  if(!form||btn.disabled||!select._sdoReady||form.inert)return;
+  form.inert=true;
+  try{
+  btn.disabled=true; btn.textContent='Submitting...';
   const fd=new FormData();
   fd.append('subject',subject); fd.append('topic',topic); fd.append('question',question||(st.voice?'(voice note)':(st.file?'(photo / attachment)':'(no text)')));
   fd.append('teacher_id', val('sdo-tid')||'0');
@@ -36740,8 +37092,17 @@ async function submitDoubt(){
     const r=await fetch(API+'/api/student/doubts',{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
     const d=await r.json();
     if(epoch!==_sessionEpoch) return;
+    if(!form.isConnected)return;
     if(!r.ok){
+      if(r.status===409||r.status===403){
+        select.selectedIndex=0;select._sdoReady=false;delete select._sdoMapping;
+        document.getElementById('sdo-tid').value='';
+        document.getElementById('sdo-teacher-wrap').style.display='none';
+        _apiForget('/api/student/teacher-for-subject');
+        _apiForget('/api/student/my-teachers');
+      }
       if(r.status===429){
+        _apiForget('/api/student/doubt-rate-status');
         btn.disabled=false; btn.textContent='Submit Doubt';
         const stt=await _doubtRateStatus();
         if(epoch!==_sessionEpoch) return;
@@ -36752,20 +37113,26 @@ async function submitDoubt(){
       throw new Error(d.detail||'Error');
     }
     _apiForget('/api/student/doubts');
+    _apiForget('/api/student/doubt-rate-status');
     _apiForget('/api/student/progress');
     window._sHomeDataAt=0;
-    if(val('cmpt-sdo')===question) document.getElementById('cmpt-sdo').value='';
-    if(val('sdo-topic')===topic) document.getElementById('sdo-topic').value='';
-    if(val('sdo-subject')===subject && !val('cmpt-sdo') && !val('sdo-topic')){
-      document.getElementById('sdo-subject').selectedIndex=0;
-      document.getElementById('sdo-tid').value='';
-      document.getElementById('sdo-teacher-wrap').style.display='none';
-    }
+    if(!form.isConnected)return;
+    document.getElementById('cmpt-sdo').style.height='';
+    document.getElementById('cmpt-sdo').value='';
+    document.getElementById('sdo-topic').value='';
+    select.selectedIndex=0;delete select._sdoMapping;select._sdoReady=false;
+    document.getElementById('sdo-tid').value='';
+    document.getElementById('sdo-teacher-wrap').style.display='none';
+    form.querySelector('.sdo-choice').hidden=true;
     _cmpState['sdo']={file:null,voice:null,imgs:[]}; cmpChips('sdo');
+    const workspace=form.closest('.sdo-workspace');
+    workspace.querySelector('.sdo-search input').value='';
+    workspace.querySelector('[data-filter="all"]').click();
     btn.disabled=false; btn.textContent='Submit Doubt';
-    document.getElementById('sdo-status').innerHTML=`<div class="alert alert-success">${esc(d.message)}</div>`;
+    document.getElementById('sdo-status').innerHTML=`<div class="alert alert-success">${esc(d.message||'Your doubt was sent.')}</div>`;
     toast('Doubt submitted.'); loadSDoubts();
-  }catch(e){ if(epoch!==_sessionEpoch) return; document.getElementById('sdo-status').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Submit Doubt'; }
+  }catch(e){ if(epoch!==_sessionEpoch||!form.isConnected) return; document.getElementById('sdo-status').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; }
+  }finally{form.inert=false;btn.disabled=false;btn.textContent='Submit Doubt';}
 }
 
 // ============ ACADEMIC PERFORMANCE DASHBOARD ============
@@ -38991,7 +39358,7 @@ function _updateSecBadge(sec){
     // .badge class + inline id-badges (Material Checker=a-matcheck-badge, Complaints,
     // Feedback, Student Requests) + production ps-badge — sabko rollup me count karo.
     if(it.classList.contains('nav-feat-off')&&it.closest('#teacher-app'))return;
-    var b=it.querySelector('.badge, .ps-badge, [id$="-badge"], [data-nav-badge], .eth-badge[data-et-student-unread]:not([hidden])');
+    var b=it.querySelector('.badge, .ps-badge, [id$="-badge"], [data-nav-badge]');
     // visible = jab tak explicitly display:none na ho. Kuch badges display:'' (khaali)
     // se dikhaye jaate hain (doubts/complaints/feedback) — unhe bhi count karo.
     if(b && (!b.style || b.style.display!=='none')){
@@ -63465,13 +63832,13 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     _def:'<circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/>'
   };
   var COLORS=['g1','g2','g3','g4','g5','g6','g7','g8','g9','g10','g11','g12'];
-  function svg(id){ return '<svg viewBox="0 0 24 24" fill="none" stroke-width="2">'+(IC[id]||IC._def)+'</svg>'; }
+  function svg(id){ return '<svg viewBox="0 0 24 24" fill="none" stroke-width="2">'+(IC[id==='teamchat'?'doubts':id]||IC._def)+'</svg>'; }
   function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
 
   /* the 12 main sections shown as home tiles; everything else -> More sheet */
   var MAIN=['qbank','materials','teachers','doubts','dpp','tests','syllabus','timetable','progress','resultcard','acalendar','services'];
   var MORE_GRP={ mybatches:'My Stuff', homework:'My Stuff', notifications:'My Stuff', profile:'My Stuff',
-                 community:'Community & Help', complaints:'Community & Help', feedback:'Community & Help' };
+                 teamchat:'Community & Help', community:'Community & Help', complaints:'Community & Help', feedback:'Community & Help' };
 
   var CSS =
   /* ===== premium theme — STUDENT portal only, LIGHT mode only (dark + teacher/admin untouched) ===== */
@@ -64158,7 +64525,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       html+='<div class="s-tile'+(badge?' has-new':'')+'" onclick="_sGo(\''+id+'\')"><div class="ti '+col+'">'+svg(id)+'</div>'+(badge?('<span class="tbg">'+esc(badge)+'</span>'):'')+'<div class="tl">'+esc(it.label)+'</div></div>';
     });
     setIf(host,html);
-    host.querySelectorAll('.s-tile').forEach(_etActivate);etFaculty.studentBadge();
+    host.querySelectorAll('.s-tile').forEach(_etActivate);
     // more-bar subtitle (non-main items)
     _etActivate(el.querySelector('.s-morebar'));
     var sub=el.querySelector('#s-moresub');
@@ -64522,9 +64889,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         window._sPrefetchedAt=0;
         return;
       }
-      api(p,'GET',null,true).then(function(data){
-        if(session===_sessionEpoch&&epoch===_sBatchEpoch&&p==='/api/student/my-teachers')etFaculty.studentBadge(data);
-      }).catch(function(){});
+      api(p,'GET',null,true).catch(function(){});
     }, 1200+i*750); }); };
     try{ if(window.requestIdleCallback){ window.requestIdleCallback(function(){ run(); }, {timeout:4000}); } else { setTimeout(run, 1800); } }
     catch(e){ setTimeout(run, 1800); }
@@ -64694,7 +65059,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     // Classes has its own entry. Loading Home underneath triggered unrelated calls
     // and made reload/back return to Home even while the schedule was visible.
     if(!_sLeaveAttempt()) return;
-    navPush('student-app','classes');
+    mvsTeam.leave();navPush('student-app','classes');
     app.querySelectorAll('.page.active').forEach(p=>p.classList.remove('active'));
     stopCountdown(); _setPage('Classes');
     _curLoader=function(){ buildClasses(app); };
@@ -64707,7 +65072,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   /* -------- bottom nav -------- */
   // "Classes" ab FULL time table nahi kholta — ek premium daily/weekly schedule page (s-classes)
   // kholta hai (day tabs + date pick). Poora Time Table "Time Table" tile (timetable) par hi rehta hai.
-  var BOT=[['dashboard','Home'],['classes','Classes'],['tests','Tests'],['dpp','DPP'],['__more','More']];
+  var BOT=[['dashboard','Home'],['classes','Classes'],['tests','Tests'],['dpp','DPP'],['teamchat','Chat'],['__more','More']];
   function syncActive(page){ var app=document.getElementById('student-app'); if(!app) return; var map={}; var act=map[page]||page;
     app.querySelectorAll('.s-botnav .nbi').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-p')===act); }); }
   function buildBar(app){ if(app.querySelector('.s-botnav')) return;
@@ -64715,7 +65080,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     BOT.forEach(function(it){ var id=it[0],lab=it[1]; var b=document.createElement('button'); b.className='nbi'; b.setAttribute('data-p',id);
       var ic=(id==='__more')?'<svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>':svg(id);
       b.innerHTML=ic+'<span class="l">'+lab+'</span>'; b.onclick=(id==='__more')?function(){ if(app._studentRail)app._studentRail.show(b);else openSheet(); }:function(){ sGo(id); }; bar.appendChild(b); });
-    app.appendChild(bar);
+    app.appendChild(bar);mvsTeam.bottom();
     var sheet=document.createElement('div'); sheet.className='s-sheet'; sheet.onclick=function(e){ if(e.target===sheet) closeSheet(); }; app.appendChild(sheet);
   }
 
