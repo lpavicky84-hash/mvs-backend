@@ -1516,7 +1516,7 @@ def _class_filter(tp, entries):
             out.append(e)
     return out
 
-def _subj_scope_for(db, model, subjects):
+def _subj_scope_for(db, model, subjects, *constraints):
     """Assigned subjects + DB me stored unke variants (e.g. 'X (229)') ka map:
     {stored_subject: canonical_assigned_subject}. Exact naam ho to wahi."""
     scope, norm = {}, {}
@@ -1528,7 +1528,7 @@ def _subj_scope_for(db, model, subjects):
     if not norm:
         return scope
     try:
-        for (v,) in db.query(model.subject).distinct().all():
+        for (v,) in db.query(model.subject).filter(*constraints).distinct().all():
             if v and v not in scope and _subj_norm(v) in norm:
                 scope[v] = norm[_subj_norm(v)]
     except Exception:
@@ -2983,18 +2983,28 @@ def teacher_set_subjects(payload: dict, db: Session = Depends(get_db), current_u
 
 # ===== TEACHER: VIEW TIMETABLE (by their subjects, admin-uploaded) =====
 @router.get("/my-timetable")
-def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher), permissions: bool = False):
+def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher),
+                 permissions: bool = False, week_start: Optional[date] = None):
+    """Teacher timetable or seven IST calendar dates from week_start, inclusive."""
     from models import TimetableEntry
+    from sqlalchemy import or_
     tp = _schedule_profile(current_user, db)
     subs = tp.subjects or []
     if not subs:
         return []
-    from sqlalchemy import or_
-    # Naam me code-suffix variant ho ('X (229)') to bhi match — display canonical naam se
-    scope = _subj_scope_for(db, TimetableEntry, subs)
-    es = db.query(TimetableEntry).filter(TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(scope)),
-        or_(TimetableEntry.status==None, TimetableEntry.status!='pending')).order_by(
-        TimetableEntry.subject, TimetableEntry.entry_date).all()
+    days = ()
+    if week_start is not None:
+        # Dates are civil dates in the timetable. Do not convert through UTC.
+        if week_start > date.max - timedelta(days=6):
+            raise HTTPException(422, "Choose a valid seven-day window")
+        days = (TimetableEntry.entry_date.between(week_start, week_start + timedelta(days=6)),)
+    # Match subject aliases inside the same date window. Never load report
+    # history or unpublished shift plans for a seven-day summary.
+    scope = _subj_scope_for(db, TimetableEntry, subs, *days)
+    es = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
+        TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(scope)),
+        or_(TimetableEntry.status.is_(None), TimetableEntry.status != "pending"), *days
+    ).order_by(TimetableEntry.subject, TimetableEntry.entry_date).all()
     es = _class_filter(tp, es)
     if permissions:
         return [dict(_serialize_tt(e, scope.get(e.subject)), can_delete=_can_delete_schedule(tp, e)) for e in es]
@@ -3046,12 +3056,11 @@ def today_classes(db: Session = Depends(get_db), current_user=Depends(get_teache
         kinds = {m.material_type for m in by_chapter.get((_subj_norm(e.subject), e.chapter or ""), [])
                  if _matches(m, e)}
         notes, dpp = "notes" in kinds, "dpp" in kinds
-        # De-dupe: ek hi lecture jo alag-alag batch me copy ho (ya galti se do baar bane) —
-        # teacher ko ek hi card dikhe. Same subject+class+part(Day N)+date+time = wahi class.
-        # Complete karne pe _crash_propagate baaki batches me bhi mark kar deta hai.
-        _k = ((e.subject or "").strip().lower(), (e.class_name or "").strip().lower(),
-              (e.part or "").strip().lower(), str(e.entry_date or ""),
-              (e.time_text or "").strip().lower())
+        # Match the seven-day view. Collapse only copies of the same
+        # lesson across batches, keeping different chapters and events.
+        _k = tuple(str(value or "").strip().lower() for value in (
+            scope.get(e.subject) or e.subject, e.class_name, e.chapter, e.part,
+            e.entry_date, e.time_text, e.entry_type or "chapter"))
         if _k in _seen:
             continue
         _seen.add(_k)
@@ -5185,15 +5194,24 @@ def teacher_compliance(db: Session = Depends(get_db), current_user=Depends(get_t
 
 # ===== TEACHER: DOUBT STATS (pending, resolved, avg response time) =====
 @router.get("/doubt-stats")
-def teacher_doubt_stats(db: Session = Depends(get_db), current_user=Depends(get_teacher), badge: bool = False):
+def teacher_doubt_stats(db: Session = Depends(get_db), current_user=Depends(get_teacher), badge: bool = False, activity: bool = False):
     from models import Doubt
     import doubt_metrics as _dm
     tp = _teacher_directory_scope(current_user, db)
     if badge:
         from sqlalchemy import or_
-        return {"pending":db.query(func.count(Doubt.id)).filter(
+        # A single scoped aggregate keeps the badge light, including on teachers
+        # whose new and resolved doubts offset each other between two checks.
+        columns = [func.count(Doubt.id)]
+        if activity:
+            columns.append(func.max(Doubt.id))
+        row = db.query(*columns).filter(
             Doubt.teacher_id == tp.id, Doubt.status == "pending",
-            or_(Doubt.assigned_to_admin == False, Doubt.assigned_to_admin.is_(None))).scalar()}
+            or_(Doubt.assigned_to_admin == False, Doubt.assigned_to_admin.is_(None))).one()
+        result = {"pending": row[0]}
+        if activity:
+            result["latest_pending_id"] = row[1] or 0
+        return result
     # sirf zaroori columns — blob (image/audio base64) load NAHI karte -> tez + kam RAM.
     rows = (db.query(Doubt.status, Doubt.resolved_at, Doubt.created_at, Doubt.assigned_to_admin,
                      Doubt.sla_snapshot)
