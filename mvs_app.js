@@ -71,6 +71,7 @@ function navPush(appId,page){
     const current=history.state;
     if(current&&current.mvs&&current.app===appId&&current.pg===page&&!current.view&&(appId!=='teacher-app'||current.workspace===window._tActiveCat?.id)) return;
     const state={mvs:1,app:appId,pg:page};
+    if(appId==='student-app'&&document.getElementById(appId)?._studentRail?.onNavigate(state))return;
     if(appId==='teacher-app')state.workspace=window._tActiveCat?.id;
     if(appId==='teacher-app'&&_ethClosing){
       _ethClosing.next=state;
@@ -142,6 +143,7 @@ function _etCloseLayer(){
 }
 window.addEventListener('popstate',e=>{
   const st=e.state, layer=_ethLayer, closing=_ethClosing;
+  if(ROLE==='student'&&document.getElementById('student-app')?._studentRail?.onBack(st))return;
   _ethLayer=null;_ethClosing=null;
   if(closing&&closing.epoch===_sessionEpoch&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&
       st.pg===closing.layer.pg&&st.workspace===closing.layer.workspace&&!st.ethLayer){
@@ -1326,6 +1328,7 @@ function _authReset(){
   _tcMode='today'; _tcDate=null;
   const studentApp=document.getElementById('student-app');
   if(studentApp){
+    studentApp._studentRail?.close(false);
     studentApp.classList.remove('s-on-home','s-on-classes');
     studentApp.querySelectorAll('.s-srch,.s-cal-ov').forEach(el=>el.remove());
     studentApp.querySelector('.s-sheet')?.replaceChildren();
@@ -26183,6 +26186,7 @@ function _sResetBatchPages(){
   _sttActiveSub=''; _sttEntries=[];
   window._sHomeDataAt=0; window._sTodayPlan=[]; window._sNewAll=[]; window._sSearchMats=null;
   window._sTileBadges={}; window._sMatNew=new Set();
+  _matBadge('student');
   ['s-continue','s-stats','s-tt','s-new'].forEach(function(id){
     const node=document.getElementById(id); if(node) node.innerHTML='';
   });
@@ -31629,6 +31633,7 @@ function applyBatchMode(){
     const id=(n.getAttribute('onclick')||'').match(/sPage\(['"]([^'"]+)/)?.[1];
     n.classList.toggle('s-unavailable',!_sAvailable(id));
   });
+  document.getElementById('student-app')._studentRail?.availability();
   document.querySelector('#student-app .s-botnav [data-p="dpp"]')?.classList.toggle('s-unavailable',!_sAvailable('dpp'));
 }
 // A blur, a cache expiry, or a notification write should never cost a draft.
@@ -31730,17 +31735,10 @@ function sPage(page,el){
     if(main) main.scrollTop=0;
     if(_sPhone() && window.scrollY) window.scrollTo(0,0);
   }
-  if(el){ document.querySelectorAll('#student-app .nav-item').forEach(n=>n.classList.remove('active')); el.classList.add('active'); }
   const titles={dashboard:'Home',mybatches:'My batches',timetable:'Timetable',materials:'Class materials',services:'MVS Services',teachers:'My teachers',dpp:'DPP practice',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
   _setPage(titles[page]||page);
   document.getElementById('s-title').textContent=titles[page]||page;
-  const studentNav=document.querySelector('#student-app .sidebar-nav');
-  if(el && studentNav){
-    const section=_secOf([...studentNav.querySelectorAll('.nav-section')],el);
-    if(section&&!section._open) _setNavSec(section,true);
-    studentNav.querySelector('[aria-current]')?.removeAttribute('aria-current');
-    el.setAttribute('aria-current','page');
-  }
+  workspace._studentRail?.sync(el);
   stopCountdown();
   _curLoader=function(){ return _sLoadPage(page); };
   const pg=document.getElementById('s-page-'+page);
@@ -32407,31 +32405,387 @@ function _etActivate(node){
   node.dataset.etKeys='1';node.setAttribute('role','button');node.tabIndex=0;
   node.addEventListener('keydown',e=>{if(e.target===node&&(e.key==='Enter'||e.key===' ')){e.preventDefault();node.click();}});
 }
+// Student menu. Keep the actual route nodes (and their access checks, search
+// labels and badge IDs) in one place for the desktop rail and touch drawer.
+function _etMountStudentRail(app,nav){
+  if(app._studentRail){app._studentRail.reset();return;}
+  const aside=app.querySelector('.sidebar'),brand=aside.querySelector('.sidebar-logo');
+  const tablet=matchMedia('(max-width:1000px)');
+  const toggle=brand.querySelector('.navcol-btn');
+  const groups=[
+    ['learn','My learning','book',['timetable','teachers','acalendar','mybatches']],
+    ['practice','Practice','target',['dpp','tests','doubts','homework']],
+    ['resources','Resources','folder',['qbank','materials','downloads','tutorial','live','services']],
+    ['progress','Progress','chart',['syllabus','progress','resultcard']],
+    ['support','Support','chat',['community','complaints','feedback']],
+    ['account','Account','user',['notifications','profile']]
+  ];
+  const titles={dashboard:'Home',teachers:'My teachers',timetable:'Timetable',acalendar:'Academic calendar',materials:'Class materials',qbank:'Study material',mybatches:'My batches',dpp:'DPP practice',doubts:'Ask a doubt',homework:'Homework',syllabus:'Syllabus tracker',resultcard:'Report card',tutorial:'App tutorial',live:'Live events',profile:'My profile'};
+  const icons={dashboard:'grid',timetable:'clock',teachers:'users',acalendar:'calendar',mybatches:'bag',dpp:'edit',tests:'clipboard',doubts:'help',homework:'check',qbank:'book',materials:'folder',downloads:'download',tutorial:'play',live:'calendar',services:'team',syllabus:'target',progress:'chart',resultcard:'trophy',community:'megaphone',complaints:'alert',feedback:'chat',notifications:'bell',profile:'user'};
+  const rows=new Map(),sections=[];
+  aside.id='ets-rail'; nav.id='ets-nav';nav.setAttribute('aria-label','Student sections');
+  for(const el of nav.querySelectorAll('.nav-item')){
+    const fn=el.getAttribute('onclick')||'';
+    const key=fn.includes('openDownloads')?'downloads':fn.match(/(?:sPage|openAppVideos)\(\s*['"]([^'"]+)/)?.[1];
+    if(!key)continue;
+    rows.set(key,el);
+    el.dataset.etsPage=key;el.id=el.id||'ets-item-'+key;
+    el.style.removeProperty('display');
+    const label=el.querySelector('span:not(.badge)');
+    if(titles[key]&&label)label.textContent=titles[key];
+    if(icons[key]){
+      el.querySelector(':scope > svg')?.remove();
+      el.insertAdjacentHTML('afterbegin',ic(icons[key]));
+    }
+    el.querySelector('svg')?.setAttribute('aria-hidden','true');
+    if(key==='teachers')el.insertAdjacentHTML('beforeend','<span data-et-teacher-unread hidden></span>');
+    if(key==='notifications')el.insertAdjacentHTML('beforeend','<span class="ets-count" hidden></span>');
+    _etActivate(el);
+  }
+  nav.querySelectorAll('.nav-section').forEach(s=>s.remove());
+  const home=rows.get('dashboard');
+  if(home){nav.prepend(home);home.title='Home';home.setAttribute('aria-label','Home');}
+  // Any unrecognised links remain in the menu with their original actions.
+  for(const [key,label,icon,keys] of groups){
+    const links=keys.map(k=>rows.get(k)).filter(Boolean);
+    if(!links.length)continue;
+    const section=document.createElement('button');
+    section.type='button';section.className='nav-section ets-group';section.id='ets-'+key;section.title=label;
+    section.innerHTML=ic(icon)+'<span class="ets-label">'+label+'</span><span class="ets-count" hidden></span>'+ic('chev-down');
+    section.querySelectorAll('svg').forEach(s=>s.setAttribute('aria-hidden','true'));
+    section.setAttribute('aria-controls',links.map(n=>n.id).join(' '));
+    section._items=links;sections.push(section);nav.append(section);
+    for(const link of links){link.dataset.etsParent=key;nav.append(link);}
+    section.onclick=()=>{
+      const mini=app.classList.contains('nav-collapsed');
+      if(mini)size(false,true);
+      const next=section._open&&!mini?null:section;
+      expand(next);
+      if(next)reveal(next);
+    };
+  }
+  const bell=app.querySelector('#s-notif-badge');
+  function countOf(el){
+    if(!el||el.hidden||el.style.display==='none')return 0;
+    const text=el.textContent.trim();
+    return text.endsWith('+')?100:parseInt(text,10)||0;
+  }
+  function paint(badge,n){
+    if(!badge)return;
+    const text=n>99?'99+':n>0?String(n):'';
+    if(badge.textContent!==text)badge.textContent=text;
+    if(badge.hidden!==!text)badge.hidden=!text;
+  }
+  function counts(){
+    paint(rows.get('notifications')?.querySelector('.ets-count'),countOf(bell));
+    for(const button of sections){
+      let total=0;
+      for(const row of button._items){
+        if(!row.classList.contains('s-unavailable'))total+=countOf(row.querySelector('.badge,.ets-count,[data-et-teacher-unread]'));
+      }
+      const badge=button.querySelector('.ets-count');
+      paint(badge,button._open?0:total);
+      const title=button.title+(badge.hidden?'':', '+badge.textContent+' new');
+      if(button.getAttribute('aria-label')!==title)button.setAttribute('aria-label',title);
+    }
+  }
+  function availability(){
+    for(const button of sections){
+      const allowed=button._items.filter(row=>!row.classList.contains('s-unavailable'));
+      button.hidden=!allowed.length;
+      for(const row of button._items)row.classList.toggle('ets-last',row===allowed[allowed.length-1]);
+    }
+    counts();
+  }
+  function expand(chosen){
+    for(const button of sections){
+      const open=button===chosen&&!button.hidden&&!app.classList.contains('nav-collapsed');
+      if(button._open===open)continue;
+      button._open=open;
+      button.setAttribute('aria-expanded',String(open));
+      for(const row of button._items)row.hidden=!open;
+    }
+    counts();
+  }
+  function reveal(button){
+    // Only move the navigation scroller. Never scroll the study page.
+    const box=nav.getBoundingClientRect(),top=button.getBoundingClientRect().top;
+    const end=button._items.find(item=>item.classList.contains('ets-last'));
+    const bottom=(button._open&&end?end:button).getBoundingClientRect().bottom;
+    const offset=top-box.top-5;
+    nav.scrollTop+=offset<0?offset:Math.min(offset,Math.max(0,bottom-box.bottom+8));
+  }
+  function sync(item){
+    const selected=sections.find(s=>s._items.includes(item));
+    for(const row of rows.values()){
+      row.classList.toggle('active',row===item);
+      if(row===item)row.setAttribute('aria-current','page');else row.removeAttribute('aria-current');
+    }
+    for(const button of sections)button.classList.toggle('ets-current',button===selected);
+    expand(selected);
+    if(!selected)nav.scrollTop=0;
+    else if(!tablet.matches)reveal(selected);
+  }
+  function size(compact,save){
+    const small=compact&&!tablet.matches;
+    app.classList.toggle('nav-collapsed',small);
+    if(toggle){
+      toggle.title=small?'Expand sidebar':'Collapse sidebar';
+      toggle.setAttribute('aria-label',toggle.title);toggle.setAttribute('aria-controls',nav.id);
+      toggle.setAttribute('aria-expanded',String(!small));
+    }
+    if(save)try{localStorage.setItem('et_student_sidebar',small?'mini':'wide');}catch(_){}
+    expand(small?null:sections.find(s=>s.classList.contains('ets-current')));
+  }
+  if(toggle)toggle.onclick=()=>size(!app.classList.contains('nav-collapsed'),true);
+  brand.insertAdjacentHTML('beforeend','<button type="button" class="ets-close" aria-label="Close menu">'+_S+'<path d="M6 6l12 12M6 18 18 6"/></svg></button>');
+  const closeButton=brand.querySelector('.ets-close');
+  const backdrop=document.createElement('div');backdrop.className='ets-scrim';backdrop.setAttribute('aria-hidden','true');app.append(backdrop);
+  const options=document.createElement('button');
+  options.className='ets-options';options.type='button';options.innerHTML=ic('grid')+'App options';
+  aside.querySelector('.sb-actions')?.prepend(options);
+  options.onclick=()=>window._sOpenSheet?.();
+  let opener=null,start=null,closing=null;
+  const muted=new Set();
+  function pushMenu(){
+    const state=history.state;
+    if(closing||state?.etsMenu||state?.app!=='student-app'||state.view)return;
+    try{history.pushState({...state,etsMenu:true},'');}catch(_){}
+  }
+  // A click that opens a page reuses the drawer entry. Close alone pops it.
+  // Neither case should reload the section behind the menu.
+  function onNavigate(state){
+    if(closing){closing.next=state;return true;}
+    if(!history.state?.etsMenu)return false;
+    history.replaceState(state,'');
+    if(app.classList.contains('ets-menu-open'))close(false,false);
+    return true;
+  }
+  function onBack(st){
+    const pending=closing;
+    closing=null;
+    const shown=app.classList.contains('ets-menu-open');
+    if(!shown&&!pending)return false;
+    const same=st?.app==='student-app'&&st.pg===(pending?.page||_sCurrentPage())&&!st.etsMenu;
+    if(shown&&(!pending||!same))close(true,false);
+    if(!same||!TOKEN||ROLE!=='student'||(pending&&pending.session!==_sessionEpoch))return false;
+    if(pending?.next)history.pushState(pending.next,'');
+    if(app.classList.contains('ets-menu-open'))pushMenu();
+    return true;
+  }
+  function menuState(open){
+    app.classList.toggle('ets-menu-open',open);
+    document.body.classList.toggle('ets-lock',open);
+    aside.setAttribute('aria-label','Student menu');
+    if(open){
+      aside.setAttribute('role','dialog');aside.setAttribute('aria-modal','true');
+      for(const el of app.querySelectorAll('.main,.s-botnav')){
+        if(!el.hasAttribute('inert')){el.setAttribute('inert','');muted.add(el);}
+      }
+    }else{
+      aside.removeAttribute('role');aside.removeAttribute('aria-modal');
+      for(const el of muted)el.removeAttribute('inert');
+      muted.clear();
+    }
+    app.querySelectorAll('.hamburger,.ets-menu-btn,.s-botnav [data-p="__more"]').forEach(b=>{
+      b.setAttribute('aria-controls',aside.id);b.setAttribute('aria-expanded',String(open));
+    });
+  }
+  function close(restore=true,pop=true){
+    if(!app.classList.contains('ets-menu-open'))return;
+    menuState(false);
+    if(restore&&opener?.isConnected)opener.focus({preventScroll:true});
+    opener=null;
+    if(pop&&history.state?.etsMenu){
+      const session=_sessionEpoch;
+      setTimeout(()=>{
+        if(closing||!history.state?.etsMenu||session!==_sessionEpoch||app.classList.contains('ets-menu-open'))return;
+        closing={session,page:history.state.pg};
+        try{history.back();}catch(_){closing=null;}
+      },0);
+    }
+  }
+  function show(trigger){
+    if(!tablet.matches||!app.classList.contains('active'))return;
+    opener=trigger;pushMenu();menuState(true);
+    closeButton.focus({preventScroll:true});
+    const current=sections.find(s=>s._open);
+    if(current)reveal(current);else nav.scrollTop=0;
+  }
+  closeButton.onclick=backdrop.onclick=()=>close();
+  aside.addEventListener('click',e=>{
+    if(e.target.closest('.nav-item,.user-info,.sb-actions button'))close();
+  },true);
+  aside.addEventListener('keydown',e=>{
+    if(!app.classList.contains('ets-menu-open'))return;
+    if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();return;}
+    if(e.key!=='Tab')return;
+    const focusable=[...aside.querySelectorAll('button:not(:disabled),[tabindex="0"]')].filter(n=>n.getClientRects().length);
+    const first=focusable[0],last=focusable[focusable.length-1];
+    if(e.shiftKey&&e.target===first){e.preventDefault();last.focus();}
+    else if(!e.shiftKey&&e.target===last){e.preventDefault();first.focus();}
+  });
+  aside.addEventListener('touchstart',e=>{start=e.touches.length===1?e.touches[0]:null;},{passive:true});
+  aside.addEventListener('touchend',e=>{
+    const end=e.changedTouches[0];
+    if(start&&end&&start.clientX-end.clientX>72&&Math.abs(end.clientY-start.clientY)<45)close();
+    start=null;
+  },{passive:true});
+  function fit(){
+    close(false);
+    let compact=false;
+    try{compact=localStorage.getItem('et_student_sidebar')==='mini';}catch(_){}
+    size(compact,false);
+  }
+  function reset(){closing=null;fit();availability();sync(home);menuState(false);}
+  if(tablet.addEventListener)tablet.addEventListener('change',fit);else tablet.addListener(fit);
+  // Observe only upstream counts. Changing a parent total cannot feed this observer.
+  const observer=new MutationObserver(counts);
+  for(const el of [...nav.querySelectorAll('.badge,[data-et-teacher-unread]'),bell]){
+    if(el)observer.observe(el,{childList:true,characterData:true,subtree:true,attributes:true,attributeFilter:['style','hidden']});
+  }
+  app._studentRail={show,close,sync,availability,reset,onNavigate,onBack};
+  _etRailStyle();
+  reset();
+}
+
+function _etRailStyle(){
+  if(document.getElementById('ets-rail-style'))return;
+  const style=document.createElement('style');style.id='ets-rail-style';
+  style.textContent=`
+/* The colours are deliberately constant in both themes, as on the teacher menu. */
+#student-app #ets-rail{--ets-line:#466679;--ets-active:#08766b;background:linear-gradient(165deg,#0c233a,#0c2c42 75%,#093745)!important;color:#fff;overflow:hidden;top:0;bottom:0;height:auto}
+#student-app #ets-rail .sidebar-logo{flex:none;gap:11px;min-height:82px;padding:17px 16px}
+#student-app #ets-rail .sidebar-logo span{font-size:17px;white-space:nowrap}
+#student-app #ets-rail .sidebar-logo span b{color:#84ebd5}
+#student-app #ets-rail .sidebar-logo small{font-size:11px;letter-spacing:.015em;color:#bed2dd;margin-top:2px}
+#student-app #ets-rail .logo-icon{box-shadow:0 0 0 1px #d5fffb29;background:#11695f!important}
+#student-app #ets-rail .navcol-btn{opacity:.85;width:32px;height:36px;padding:5px}
+#student-app #ets-rail .navcol-btn:hover{opacity:1;background:#ffffff14!important}
+#student-app #ets-nav{padding:16px 13px 24px;overflow-x:hidden;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#ffffff33 transparent}
+#student-app #ets-nav::-webkit-scrollbar{display:block;width:4px}
+#student-app #ets-nav::-webkit-scrollbar-thumb{border-radius:8px;background:#ffffff33}
+#student-app #ets-nav :is(.ets-group,.nav-item){
+ display:flex;align-items:center;justify-content:flex-start;text-align:left;position:relative;width:100%;min-height:46px;
+ margin:4px 0!important;padding:10px 12px!important;gap:12px;letter-spacing:-.012em;text-transform:none;
+ border:0;border-radius:12px;background:none;color:#def0fa!important;box-shadow:none;
+ font:650 14px/1.42 "Plus Jakarta Sans","Noto Sans Devanagari",system-ui,sans-serif!important;
+ transition:background-color .14s,color .14s;cursor:pointer;overflow:visible
+}
+#student-app #ets-nav :is(.nav-item,.ets-group)>svg{width:20px;height:20px;flex:none;color:#b7d0df;stroke-width:1.85}
+#student-app #ets-nav :is(.ets-label,.nav-item>span:first-of-type){flex:1;min-width:0;overflow-wrap:anywhere}
+#student-app #ets-nav .ets-group>svg:last-child{width:16px;height:16px;margin-left:auto;opacity:.8;transition:transform .16s}
+#student-app #ets-nav .ets-group[aria-expanded=true]>svg:last-child{transform:rotate(180deg)}
+#student-app #ets-nav [data-ets-page=dashboard]{margin-top:0!important;margin-bottom:15px!important}
+#student-app #ets-nav [data-ets-page=dashboard]::after{content:"";position:absolute;bottom:-8px;left:6px;right:6px;height:1px;background:#ffffff20}
+#student-app #ets-nav .ets-group[aria-expanded=true]{color:white!important;background:#ffffff0c}
+#student-app #ets-nav .ets-group.ets-current[aria-expanded=false]{background:#104a51;color:#a5ffeb!important}
+#student-app #ets-nav .ets-group:is([aria-expanded=true],.ets-current)>svg{color:#7ee4cf}
+#student-app #ets-nav .nav-item[data-ets-parent]{
+ margin:0 0 0 34px!important;min-height:43px;width:calc(100% - 34px);padding:9px 10px!important;gap:10px;
+ font-size:13px!important;font-weight:550!important;color:#cfe2ee!important;border-radius:10px
+}
+#student-app #ets-nav [data-ets-parent]>svg{height:17px;width:17px}
+#student-app #ets-nav [data-ets-parent]::before,
+#student-app #ets-nav [data-ets-parent]:not(.ets-last)::after{
+ content:"";position:absolute;pointer-events:none;top:0;left:-12px;width:11px;height:50%;
+ box-sizing:border-box;border:0 solid var(--ets-line);border-left-width:1.5px;border-bottom-width:1.5px;border-radius:0 0 0 10px
+}
+#student-app #ets-nav [data-ets-parent]:not(.ets-last)::after{top:calc(50% - 9px);height:calc(50% + 10px);width:0;border-radius:0;border-bottom:none}
+#student-app #ets-nav [data-ets-parent].active::before{border-color:#70ebd1}
+@media(hover:hover){#student-app #ets-nav :is(.nav-item,.ets-group):hover{background:#ffffff14;color:white!important}}
+#student-app #ets-nav .nav-item.active{background:var(--ets-active)!important;color:white!important;font-weight:750!important;box-shadow:none}
+#student-app #ets-nav .nav-item.active svg{color:white}
+#student-app #ets-nav :is(.badge,.ets-count,[data-et-teacher-unread]){
+ position:static!important;flex:none;box-shadow:0 0 0 1px #ffffff18!important;background:#c52846!important;
+ color:white!important;min-width:22px;padding:3px 7px;margin:0 0 0 auto;height:auto;white-space:nowrap;text-align:center;
+ border-radius:999px;line-height:1.35;font-size:11px;font-weight:750;font-variant-numeric:tabular-nums;transform:none!important
+}
+#student-app #ets-nav .nav-item.s-unavailable,#student-app #ets-nav [hidden]{display:none!important}
+#student-app #ets-rail :is(button,.nav-item,.user-info):focus-visible{outline:2px solid #82f1dc;outline-offset:1px}
+#student-app #ets-rail .sidebar-bottom{padding:14px 18px;background:#0b293e;border-color:#ffffff1c}
+#student-app #ets-rail .user-info{gap:11px;min-width:0;border-radius:10px}
+#student-app #ets-rail .user-info>div:not(.avatar){min-width:0}
+#student-app #ets-rail :is(#s-name,#s-batch){display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+#student-app #ets-rail #s-avatar{display:flex;align-items:center;justify-content:center;flex:none;width:37px;height:37px;border-radius:50%;box-shadow:0 0 0 1px #99dacb}
+#student-app.ets-menu-open :is(.main,.s-botnav){pointer-events:none;overflow:hidden}
+#student-app #ets-rail :is(.ets-close,.ets-options),#student-app .ets-scrim{display:none}
+@media(min-width:1001px){
+ #student-app{--rail:clamp(246px,18vw,270px)}
+ #student-app.nav-collapsed #ets-rail .sidebar-logo{flex-direction:column;gap:7px;padding:14px 0 10px}
+ #student-app.nav-collapsed #ets-rail .navcol-btn svg{transform:scaleX(-1)}
+ #student-app.nav-collapsed #ets-nav{padding-inline:9px}
+ #student-app.nav-collapsed #ets-nav :is(.ets-group,[data-ets-page=dashboard]){
+  justify-content:center;width:100%;min-height:48px;margin-inline:0!important;gap:0;padding:0!important
+ }
+ #student-app.nav-collapsed #ets-nav :is(.ets-label,.ets-group>svg:last-child,[data-ets-parent]),
+ #student-app.nav-collapsed #ets-rail .sb-actions{display:none!important}
+ #student-app.nav-collapsed #ets-rail .sidebar-bottom{padding:15px 5px}
+ #student-app.nav-collapsed #ets-rail .user-info{margin:0;padding:4px}
+ #student-app.nav-collapsed #ets-nav .ets-count{position:absolute!important;top:0;right:0;padding:2px 4px;font-size:10px;min-width:17px}
+}
+@media(max-width:1000px){
+ body.ets-lock{overflow:hidden!important;overscroll-behavior:none}
+ #student-app.ets-menu-open .ets-scrim{display:block;position:fixed;inset:0;z-index:1240;background:#041627a3;touch-action:none}
+ #student-app #ets-rail{
+  display:flex!important;position:fixed;visibility:hidden;pointer-events:none;transform:translateX(-101%)!important;
+  width:min(336px,89vw)!important;max-width:94vw;z-index:1250;border-radius:0 22px 22px 0;
+  padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom) env(safe-area-inset-left);
+  transition:transform .19s ease-out,visibility 0s .19s;box-shadow:none
+ }
+ #student-app.ets-menu-open #ets-rail{visibility:visible;pointer-events:auto;transform:none!important;transition:transform .19s ease-out;box-shadow:10px 0 40px #071e3636}
+ #student-app #ets-rail .navcol-btn{display:none!important}
+ #student-app #ets-rail .sidebar-logo{min-height:72px;padding:12px 17px}
+ #student-app #ets-rail .ets-close,#student-app #ets-rail .sb-actions :is(.sb-logout,.ets-options){
+  display:flex;align-items:center;justify-content:center;border-radius:12px;gap:8px;font-size:13px;font-weight:650;
+  height:43px;padding:9px 11px;color:#ebf8ff;border:1px solid #ffffff22;background:#ffffff0c;box-shadow:none
+ }
+ #student-app #ets-rail .ets-close{width:43px;margin-left:auto}
+ #student-app #ets-rail .ets-close svg{width:20px;height:20px}
+ #student-app #ets-rail .sb-actions{display:flex;flex-direction:row;gap:8px;margin-top:12px}
+ #student-app #ets-rail .sb-actions>button{flex:1 0 auto}
+ #student-app #ets-rail .sb-actions .sb-logout{color:#ffd6dc}
+ #student-app #ets-nav .nav-item[data-ets-parent]{min-height:46px;font-size:14px!important}
+ #student-app #ets-rail .sidebar-bottom{padding:13px 17px}
+ #student-app #ets-rail .user-info>div:not(.avatar){display:block}
+ #student-app .ets-menu-btn{border:none;background:none;display:grid;place-items:center;color:var(--et-ink);width:40px;height:42px;margin-left:-6px;flex:none}
+ #student-app .ets-menu-btn svg{width:23px;height:23px}
+ #student-app .s-hero .s-hi{gap:7px}
+}
+@media(min-width:901px) and (max-width:1000px){
+ #student-app .topbar .hamburger{display:flex!important}
+ #student-app #ets-rail .ets-options{display:none!important}
+}
+@media(max-width:383px){
+ #student-app .s-hero .s-hi{gap:5px}
+ #student-app .s-hero .s-hi strong{font-size:15px}
+ #student-app .s-hero .s-hacts{gap:4px}
+ #student-app .s-hero .s-hic{width:38px;min-width:36px}
+ #student-app .s-hero .s-hi .s-av{width:32px;height:32px}
+}
+@media(max-width:345px){
+ #student-app .s-hero .s-hi .s-av{display:none}
+ #student-app #ets-rail .sb-actions :is(.sb-logout,.ets-options){font-size:12px;gap:5px;padding:7px}
+}
+@media(max-width:1000px) and (max-height:540px){
+ #student-app #ets-rail .sidebar-logo{padding:4px 14px;min-height:50px}
+ #student-app #ets-rail .sidebar-bottom{display:flex;align-items:center;padding:6px 14px;gap:7px}
+ #student-app #ets-rail .user-info{flex:1}
+ #student-app #ets-rail .sb-actions{margin:0}
+ #student-app #ets-rail .sb-actions :is(.sb-logout,.ets-options){font-size:0;gap:0;padding:10px}
+ #student-app #ets-rail .sb-actions svg{width:18px;height:18px}
+ #student-app #ets-nav{padding-top:5px}
+}
+@media(prefers-reduced-motion:reduce){#student-app #ets-rail,#student-app #ets-nav *{transition:none!important}}
+`;
+  document.head.append(style);
+}
+
 function _etStudentNav(){
   const app=document.getElementById('student-app'),nav=app.querySelector('.sidebar-nav');
   const brand=app.querySelector('.sidebar-logo span');
   if(brand){brand.innerHTML='Exam <b>Tutor</b>'; brand.parentElement.querySelector('small').textContent='MVS Foundation';}
-  // Leave staff navigation untouched. Each student group can stay expanded.
-  const groups=[['My learning',['dashboard','timetable','teachers','acalendar','mybatches']],['Practice',['dpp','tests','doubts','homework']],['Resources',['qbank','materials','downloads','tutorial','live','services']],['Progress',['syllabus','progress','resultcard']],['Support',['community','notifications','complaints','feedback','profile']]];
-  const titles={teachers:'My teachers',timetable:'Timetable',acalendar:'Academic calendar',materials:'Class materials',qbank:'Study material',mybatches:'My batches',dpp:'DPP practice',doubts:'Ask a doubt',homework:'Homework',syllabus:'Syllabus tracker',resultcard:'Report card'};
-  const secs=[...nav.querySelectorAll('.nav-section')],links=[...nav.querySelectorAll('.nav-item')];
-  const items=new Map(links.map(el=>{const fn=el.getAttribute('onclick')||'';return [fn.includes('openDownloads')?'downloads':fn.match(/'([^']+)'/)?.[1],el];}));
-  if(secs.length===groups.length){
-    groups.forEach(([title,ids],i)=>{
-      let sec=secs[i];
-      let node=[...sec.childNodes].find(n=>n.nodeType===3&&n.textContent.trim());
-      if(node)node.textContent=title;
-      nav.appendChild(sec);
-      for(const id of ids){
-        const item=items.get(id); if(!item)continue;
-        if(titles[id] && item.querySelector('span')) item.querySelector('span').textContent=titles[id];
-        nav.appendChild(item);items.delete(id);
-      }
-    });
-    items.forEach(it=>nav.appendChild(it));
-  }
-  _accGroupClose(nav,true);
-  nav.querySelectorAll('.nav-section,.nav-item').forEach(_etActivate);
+  _etMountStudentRail(app,nav);
   const bar=app.querySelector('.topbar-actions');
   if(!bar.querySelector('.et-launch')){
     bar.insertAdjacentHTML('afterbegin','<button class="et-launch" onclick="_etFind()">'+ic('search')+' Search sections <kbd>/</kbd></button>');
@@ -32445,7 +32799,7 @@ function _etStudentNav(){
   if(!app.dataset.etShortcuts){
     app.dataset.etShortcuts=1;
     document.addEventListener('keydown',e=>{
-      if(e.key!=='/'||e.ctrlKey||e.altKey||e.metaKey||!_sCurrentPage()||_sPhone()||window._examPlayerOpen||document.querySelector('dialog[open]')||e.target.closest('input,textarea,select,[contenteditable]'))return;
+      if(e.key!=='/'||e.ctrlKey||e.altKey||e.metaKey||app.classList.contains('ets-menu-open')||!_sCurrentPage()||_sPhone()||window._examPlayerOpen||document.querySelector('dialog[open]')||e.target.closest('input,textarea,select,[contenteditable]'))return;
       e.preventDefault();_etFind();
     });
   }
@@ -38442,7 +38796,7 @@ function initNavCollapse(){
   }
   var collapsed=false; try{ collapsed=localStorage.getItem('mvs_nav_collapsed')==='1'; }catch(e){}
   document.querySelectorAll('.app').forEach(function(app){
-    if(app.id!=='teacher-app')app.classList.toggle('nav-collapsed',collapsed);
+    if(app.id!=='teacher-app'&&app.id!=='student-app')app.classList.toggle('nav-collapsed',collapsed);
     // collapse toggle ab SIDEBAR LOGO ke andar (topbar me nahi) — panel-collapse icon
     var lg=app.querySelector('.sidebar-logo');
     if(lg && !lg.querySelector('.navcol-btn')){
@@ -38580,7 +38934,7 @@ function initNavAccordion(){
   document.querySelectorAll('.app .sidebar-nav').forEach(function(nav){
     try{ _teacherNavRegroup(nav); }catch(e){}
     try{ _adminNavRegroup(nav); }catch(e){}
-    if(nav.closest('#teacher-app'))return;
+    if(nav.closest('#teacher-app,#student-app'))return;
     _accGroupClose(nav, true);
     if(!nav._accObs){
       nav._accObs=new MutationObserver(function(){
@@ -38592,7 +38946,7 @@ function initNavAccordion(){
   });
 }
 function _accGroupClose(nav, forceAll){
-  if(nav.closest('#teacher-app'))return;
+  if(nav.closest('#teacher-app,#student-app'))return;
   var secs=[].slice.call(nav.querySelectorAll('.nav-section'));
   secs.forEach(function(sec){
     var items=[], n=sec.nextElementSibling;
@@ -38608,7 +38962,7 @@ function _accGroupClose(nav, forceAll){
     if(!sec.querySelector('.nav-sec-chev')){ var ch=document.createElement('span'); ch.className='nav-sec-chev'; ch.textContent='\u25be'; sec.appendChild(ch); }
     if(!sec._accClick){ sec._accClick=true; sec.addEventListener('click',function(){
       var willOpen=!sec._open;
-      if(willOpen && !nav.closest('#student-app')){
+      if(willOpen){
         // accordion: ek section khule to baaki sab band ho jaayein
         var all=nav.querySelectorAll('.nav-section');
         for(var i=0;i<all.length;i++){ if(all[i]!==sec && all[i]._open) _setNavSec(all[i],false); }
@@ -38616,16 +38970,13 @@ function _accGroupClose(nav, forceAll){
       _setNavSec(sec, willOpen);
     }); }
   });
-  const student=!!nav.closest('#student-app');
-  secs.forEach(function(sec,i){
-    if(student) _setNavSec(sec,forceAll||sec._open==null ? i<3 : !!sec._open);
-    else if(forceAll || !sec._open) _setNavSec(sec,false);
+  secs.forEach(function(sec){
+    if(forceAll || !sec._open) _setNavSec(sec,false);
   });
 }
 function _secOf(secs,item){ for(var i=0;i<secs.length;i++){ if((secs[i]._items||[]).indexOf(item)>=0) return secs[i]; } return null; }
 function _setNavSec(sec,open){
   if(!sec) return; sec._open=open; sec.classList.toggle('open',open);
-  if(sec.closest('#student-app'))sec.setAttribute('aria-expanded',String(open));
   (sec._items||[]).forEach(function(it){ it.style.display=open?'':'none'; });
   try{ _updateSecBadge(sec); }catch(e){}
   // chevron ki rotation CSS (.nav-section.open .nav-sec-chev) se hoti hai
@@ -38634,7 +38985,7 @@ function _setNavSec(sec,open){
 // (Doubts 6 jaise) to parent pe total dikhe (kuch naya hai andar). Khula ho to items apna
 // badge dikhate hain, section badge chhup jaata hai.
 function _updateSecBadge(sec){
-  if(!sec) return;
+  if(!sec || sec.classList.contains('ets-group')) return;
   var total=0;
   (sec._items||[]).forEach(function(it){
     // .badge class + inline id-badges (Material Checker=a-matcheck-badge, Complaints,
@@ -38661,7 +39012,7 @@ function _updateSecBadge(sec){
 }
 function _updateAllSecBadges(){
   try{
-    document.querySelectorAll('.app .sidebar-nav .nav-section').forEach(function(sec){
+    document.querySelectorAll('.app:not(#student-app) .sidebar-nav .nav-section').forEach(function(sec){
       if(!sec._items){
         var items=[], n=sec.nextElementSibling;
         while(n && !n.classList.contains('nav-section')){ if(n.classList.contains('nav-item')) items.push(n); n=n.nextElementSibling; }
@@ -38673,7 +39024,8 @@ function _updateAllSecBadges(){
 }
 // counts periodically change (polling) — section badge + teacher regroup refresh karte raho
 setInterval(function(){
-  if(ROLE==='student' || ROLE==='admin'){ if(!document.hidden) _updateAllSecBadges(); return; }
+  if(ROLE==='student')return; // The student menu observes its own badge sources.
+  if(ROLE==='admin'){ if(!document.hidden) _updateAllSecBadges(); return; }
   try{ document.querySelectorAll('.app .sidebar-nav').forEach(_teacherNavRegroup); }catch(e){}
   try{ _updateAllSecBadges(); }catch(e){}
   try{ if(typeof _applyMvsLogos==='function') _applyMvsLogos(); }catch(e){}
@@ -38705,14 +39057,14 @@ function errHtml(e){ return `<div class="alert alert-danger"> ${esc(e.message)}<
     var tb=appEl.querySelector('.topbar'); if(!tb) return;
     var h=document.createElement('button'); h.className='hamburger'; h.type='button'; h.setAttribute('aria-label','Menu');
     h.innerHTML='<span></span><span></span><span></span>';
-    h.addEventListener('click',function(e){ e.stopPropagation(); if(appEl.id==='teacher-app')etTeach.tools(false,h);else openSidebar(appEl); });
+    h.addEventListener('click',function(e){ e.stopPropagation(); if(appEl.id==='teacher-app')etTeach.tools(false,h);else if(appEl._studentRail)appEl._studentRail.show(h);else openSidebar(appEl); });
     tb.insertBefore(h, tb.firstChild);
   });
   // tap on any nav item closes the drawer — DELEGATED so dynamically-added items
   // (e.g. Material Checker, which is injected after load) also close the sidebar.
   document.addEventListener('click',function(e){
     var t=e.target; if(!t||!t.closest) return;
-    if(t.closest('.sidebar .nav-item')&&!t.closest('#teacher-app')) closeSidebar();
+    if(t.closest('.sidebar .nav-item')&&!t.closest('#teacher-app,#student-app')) closeSidebar();
   });
   // swipe-left on open drawer closes it
   var tx=null;
@@ -63710,7 +64062,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     if(!el.querySelector('.s-hero')){   // build the shell ONLY once -> no flicker/reload on re-visit
     el.innerHTML=
       '<div class="s-hero"><div class="s-htop">'+
-        '<div class="s-hi"><button class="s-av" id="s-hav" aria-label="My profile" onclick="_sGo(\'profile\')">S</button><strong>Exam <b>Tutor</b></strong></div>'+
+        '<div class="s-hi"><button type="button" class="ets-menu-btn" aria-label="Student menu" aria-controls="ets-rail" aria-expanded="false" onclick="this.closest(&quot;#student-app&quot;)._studentRail.show(this)">'+_S+'<path d="M3 6h18M3 12h18M3 18h12"/></svg></button><button class="s-av" id="s-hav" aria-label="My profile" onclick="_sGo(\'profile\')">S</button><strong>Exam <b>Tutor</b></strong></div>'+
         '<div class="s-hacts">'+
           '<button class="s-hic s-do-refresh" title="Refresh Home" aria-label="Refresh Home" onclick="_sRefreshSection(this)">'+ic('refresh')+'</button>'+
           '<button class="s-hic" aria-label="Notifications" onclick="_sGo(\'notifications\')">'+svg('notifications')+'<span class="s-hbadge" id="s-hbadge" style="display:none"></span></button>'+
@@ -64347,6 +64699,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     stopCountdown(); _setPage('Classes');
     _curLoader=function(){ buildClasses(app); };
     app.classList.remove('s-on-home'); app.classList.add('s-on-classes');
+    app._studentRail?.sync(null);
     buildClasses(app); syncActive('classes');
     safe(function(){ var m=app.querySelector('.main'); if(m) m.scrollTop=0; try{ window.scrollTo(0,0); }catch(e){} });
   }
@@ -64361,7 +64714,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var bar=document.createElement('div'); bar.className='s-botnav';
     BOT.forEach(function(it){ var id=it[0],lab=it[1]; var b=document.createElement('button'); b.className='nbi'; b.setAttribute('data-p',id);
       var ic=(id==='__more')?'<svg viewBox="0 0 24 24" fill="none" stroke-width="2"><circle cx="5" cy="12" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="19" cy="12" r="1.7"/></svg>':svg(id);
-      b.innerHTML=ic+'<span class="l">'+lab+'</span>'; b.onclick=(id==='__more')?openSheet:function(){ sGo(id); }; bar.appendChild(b); });
+      b.innerHTML=ic+'<span class="l">'+lab+'</span>'; b.onclick=(id==='__more')?function(){ if(app._studentRail)app._studentRail.show(b);else openSheet(); }:function(){ sGo(id); }; bar.appendChild(b); });
     app.appendChild(bar);
     var sheet=document.createElement('div'); sheet.className='s-sheet'; sheet.onclick=function(e){ if(e.target===sheet) closeSheet(); }; app.appendChild(sheet);
   }
