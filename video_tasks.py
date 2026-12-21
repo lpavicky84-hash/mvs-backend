@@ -5423,16 +5423,37 @@ def vt_my_tasks(db: Session = Depends(get_db), current_user=Depends(get_teacher)
              V.cancelled.isnot(True))
     regular = (*scope, or_(NOT_SPECIAL, V.kind == "urgent"))
     if banner:
-        rows = db.query(V.id,V.teacher_id,V.collab_teacher_ids,V.status,V.title,V.channel_name,V.deadline).filter(
+        rows = db.query(V.id,V.teacher_id,V.collab_teacher_ids,V.status,V.title,V.channel_name,
+                        V.deadline,V.streaming,V.content_format).filter(
             *regular,V.status.in_(VT_OPEN_STATUSES),V.no_resubmit.isnot(True),
             or_(V.proposal_ok == None,V.proposal_ok.notin_(["pending","rejected"]))
         ).order_by(V.created_at.desc(), V.id.desc())
         rows = [r for r in rows if tid in _collab_all_ids(r)]
+        now = _now_ist()
         nxt = min((r for r in rows if r.deadline),key=lambda r:r.deadline,default=None)
-        return {"active":len(rows), "next_deadline": {
-            "title":nxt.title, "channel":nxt.channel_name or "",
-            "deadline_nice":nxt.deadline.strftime("%d %b %Y, %I:%M %p"),
-            "seconds_left":int((nxt.deadline-_now_ist()).total_seconds())} if nxt else None}
+
+        # Use the nearest coming deadline for recording work. A stale overdue
+        # item must not permanently mask this week's shoots. Keep the earlier
+        # next_deadline contract for older clients and for all-assignment counts.
+        def shoot_order(row):
+            if not row.deadline:
+                return (2, 0)
+            seconds = (row.deadline - now).total_seconds()
+            return (0, seconds) if seconds >= 0 else (1, -seconds)
+
+        shoot = min((r for r in rows if (r.streaming or "").strip().lower() != "live"
+                     and (r.content_format or "").strip().lower() != "live"),
+                    key=shoot_order, default=None)
+
+        def summary(row):
+            if not row:
+                return None
+            return {"title":row.title, "channel":row.channel_name or "",
+                    "deadline_nice":row.deadline.strftime("%d %b %Y, %I:%M %p") if row.deadline else "",
+                    "seconds_left":int((row.deadline-now).total_seconds()) if row.deadline else None}
+
+        return {"active":len(rows), "next_deadline":summary(nxt),
+                "next_shoot":dict(summary(shoot),id=shoot.id,status=shoot.status) if shoot else None}
     groups = _admin_task_rows(db.query(V).filter(*regular).order_by(V.created_at.desc()),omit_media=compact)
     tasks = [t for t,_ in groups if tid in _collab_all_ids(t)]
     projects = _admin_task_rows(db.query(V).filter(*scope,V.kind.in_(["one_shot","rapid_revision","project"]))

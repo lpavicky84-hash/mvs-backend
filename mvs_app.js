@@ -121,7 +121,7 @@ function _enterSection(role){
 // Closing a dialog may asynchronously consume a history entry. If the
 // teacher already opened another section, keep the new view and its scroll.
 let _ethLayer=null, _ethClosing=null;
-const _ethDialog=()=>document.querySelector('#modal.open,dialog.etf[open],#eth-jump[open]');
+const _ethDialog=()=>document.querySelector('#modal.open,dialog.etf[open],#eth-jump[open],#eth-tools[open]');
 function _etPushLayer(){
   const s=history.state;
   if(ROLE!=='teacher'||s?.app!=='teacher-app'||!TOKEN)return;
@@ -152,6 +152,7 @@ window.addEventListener('popstate',e=>{
   }
   if(layer&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&!st.ethLayer){
     document.querySelector('#eth-jump[open]')?.close();
+    if(document.querySelector('#eth-tools[open]'))etTeach.closeTools();
     if(document.querySelector('#modal.open'))closeModal();
     if(st.pg===layer.pg&&st.workspace===layer.workspace)return;
   }
@@ -1149,7 +1150,7 @@ function _silentSafe(){
     if(document.getElementById('prod-chap-drawer')) return false;
     if(document.getElementById('pj-ov')) return false;
     if(document.getElementById('pn-panel')) return false;
-    if(document.getElementById('notif-pop')) return false;
+    if(document.getElementById('notif-pop') && ROLE!=='teacher') return false;
     var _m=document.getElementById('modal'); if(_m && _m.classList.contains('open')) return false;
     try{ if(window._chatOpen && window._chatOpen()) return false; }catch(e){}
     // user is typing / interacting with a control -> skip (never steal focus or input)
@@ -1174,7 +1175,7 @@ function _collectOpenCards(root){ var m={}; try{ root=root||document;
   // (vt-os-<id>), so a silent re-render re-opens exactly the ones the user had open.
   root.querySelectorAll('.vt-os.open[id]').forEach(function(c){ m['o'+c.id]=1; });
 }catch(e){} return m; }
-function _forceOpenCard(c, kind){ try{ c.classList.add(kind+'-open'); c.classList.remove(kind+'-collapsed'); var b=c.querySelector('.'+kind+'-viewdet'); if(b){ b.classList.add('on'); var s=b.querySelector('span'); if(s) s.textContent='Hide Details'; } }catch(e){} }
+function _forceOpenCard(c, kind){ try{ c.classList.add(kind+'-open'); c.classList.remove(kind+'-collapsed'); var b=c.querySelector('.'+kind+'-viewdet'); if(b){ b.classList.add('on'); if(b.hasAttribute('aria-expanded')) b.setAttribute('aria-expanded','true'); var s=b.querySelector('span'); if(s) s.textContent='Hide Details'; } }catch(e){} }
 function _applyOpenCards(root, m){ if(!m) return; try{ root=root||document;
   root.querySelectorAll('.ptc[data-ptc]').forEach(function(c){ if(m['p'+c.getAttribute('data-ptc')]) _forceOpenCard(c,'yt'); });
   root.querySelectorAll('.vt-card[data-tid-card]').forEach(function(c){ if(m['t'+c.getAttribute('data-tid-card')]) _forceOpenCard(c,'vt'); });
@@ -1190,6 +1191,8 @@ window._silentAutoSync=function(){
       const tasks=document.getElementById('t-vtasks-content');
       if(tasks && tasks.offsetParent!==null){
         _tSilentSync().catch(()=>{});
+      }else if(document.querySelector('#t-page-dashboard.active')&&!_ethDialog()){
+        teacherVideoActions.refresh(true);
       }
       return;
     }
@@ -2505,7 +2508,9 @@ async function openNotifPanel(role){
     return;
   }
   let list;
+  const freshNotice=role==='teacher'?etTeach.stamp():null;
   try{ list=await fetchNotifs(role); }catch(e){ if(e&&e.status===401){ _authFail(); return; } list=[]; }
+  if(freshNotice&&!freshNotice())return;
   _ensureNotifCss();
   const fbPage=role==='admin'?'dashboard':'notifications';
   const html=list.length?('<div class="npnl">'+list.map(n=>{
@@ -2708,7 +2713,48 @@ async function markAllRead(role){
   closeModal(); refreshNotifBadge(role); _lastUnread[role]=0; var _np=document.getElementById('notif-pop'); if(_np)_np.remove(); toast('All marked as read.');
 }
 let _notifInt=null, _lastUnread={};
+// One non-modal teacher banner, with the same inbox and bulk action as the old duplicate card.
+function _etTeacherNotice(unread){
+  const main=document.querySelector('#teacher-app .main');
+  if(!main||ROLE!=='teacher')return;
+  main.querySelector('#notif-pop')?.remove();
+  const n=unread[0];
+  if(!n)return;
+  const node=document.createElement('section');
+  node.className='notif-pop'; node.id='notif-pop';
+  node.dataset.latest=String(n.id||'');
+  node.setAttribute('aria-label','Unread notifications');
+  node.innerHTML=`<span class="eth-n-icon" aria-hidden="true">${ic('bell')}</span>
+    <div class="np-body" role="status"><div class="np-title">${unread.length} new notification${unread.length===1?'':'s'}</div>
+      <div class="np-msg">${esc(n.title||'Update')}</div></div>
+    <button type="button" class="eth-n-view" aria-label="View notifications">View</button>
+    <button type="button" class="eth-n-read" title="Mark all read" aria-label="Mark all notifications as read">${ic('check')}<span>Mark all read</span></button>
+    <button type="button" class="np-close" title="Dismiss" aria-label="Dismiss notifications banner">×</button>`;
+  node.querySelector('.np-close').onclick=()=>node.remove();
+  node.querySelector('.eth-n-view').onclick=()=>openNotifPanel('teacher');
+  const read=node.querySelector('.eth-n-read');
+  read.onclick=async()=>{
+    const fresh=etTeach.stamp();
+    if(read.disabled||!fresh())return;
+    read.disabled=true;
+    try{
+      await api(notifEp('teacher','/notifications/read-all'),'PATCH');
+      if(!fresh()||main.querySelector('#notif-pop')&&main.querySelector('#notif-pop')!==node)return;
+      _lastUnread.teacher=0;
+      const b=main.querySelector('#t-notif-badge');
+      if(b){b.textContent='0';b.style.display='none';}
+      _setBellUnread('teacher',false);
+      node.remove();
+      toast('All notifications marked as read.');
+    }catch(e){if(fresh()){read.disabled=false;toast('Could not mark notifications as read. Please try again.',true);}}
+  };
+  const top=main.querySelector('.topbar');
+  if(top)top.after(node);else main.prepend(node);
+}
+
+
 function showNotifPop(role,unread){
+  if(role==='teacher')return _etTeacherNotice(unread);
   const appId=role==='teacher'?'teacher-app':role==='admin'?'admin-app':'student-app';
   // The persistent bell and inbox already show these notices on both layouts.
   if(role==='student'){document.querySelector('#student-app #notif-pop')?.remove();return;}
@@ -2747,6 +2793,10 @@ async function pollNotifs(role){
   _setBellUnread(role,unread.length>0);
   if(role==='teacher'||role==='student')etFaculty.pollBadge(role).catch(()=>{});
   const prev=_lastUnread[role]||0;
+  if(role==='teacher' && unread.length<=prev){
+    const old=document.querySelector('#teacher-app #notif-pop');
+    if(old && (unread.length!==prev || old.dataset.latest!==String(unread[0]?.id||'')))showNotifPop(role,unread);
+  }
   if(unread.length>prev){ showNotifPop(role,unread); try{ window._silentAutoSync(); }catch(e){} }   // new activity -> refresh the open list silently, right away
   _lastUnread[role]=unread.length;
   if(role==='admin') _avtBadgePoll();   // v115: Task Manager badge bhi saath refresh
@@ -2967,7 +3017,7 @@ async function openTeacherProfile(){
   showModal(' My Profile',
  `<div class="tprof-hero"><div class="tprof-ava" id="tprof-ava">${esc(initials(p.name||'T'))}</div><div style="min-width:0"><div style="font-weight:900;font-size:1.15rem">${esc(p.name||'Teacher')}${suf}</div><div style="font-size:.76rem;color:var(--text-muted);font-weight:700">${esc(p.user_id||'')}</div><div style="margin-top:6px;display:flex;gap:6px;flex-wrap:wrap">${(p.subjects||[]).map(s=>`<span class="xm-chip">${esc(s)}</span>`).join('')||'<span style="font-size:.76rem;color:var(--text-muted)">No subjects set</span>'}</div></div></div><div class="tprof-grid">${cell('Teacher ID',esc(p.user_id||''))}${cell('Phone',esc(p.phone||''))}${cell('Batch',esc(p.batch||''))}${cell('Classes',clsTxt)}</div>`,
  `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  if(p.has_photo) _loadPhotoInto('tprof-ava',_selfPhoto('teacher'));
+  if(p.has_photo) _etLoadSelfPortrait(true);
 }
 // ===== ADMIN PDF UPLOAD =====
 async function pdfSubjOptions(selId,cls){
@@ -4271,7 +4321,7 @@ const etTeach=window.etTeach=(()=>{
    document.body.append(el);return el;
  }
  function changeWorkspace(){
-   by('eth-jump')?.close();todayRows=[];dayKey='';nextChange=Infinity;
+   by('eth-jump')?.close();closeTools();teacherVideoActions.reset();todayRows=[];dayKey='';nextChange=Infinity;
    if(ROLE!=='teacher'||!TOKEN){_ethLayer=null;_ethClosing=null;}
    window._tvtReset?.();
    ++workGeneration;++paintNo;
@@ -4281,7 +4331,7 @@ const etTeach=window.etTeach=(()=>{
    edit=false;lastPage='';lastHome=0;
    clearInterval(window._tvtBannerInt);clearInterval(_pwInt);_pwInt=null;
    window._tClasses=[];window._ttBatchList=null;_ttEntries=[];_ttBatch='';_ttClass='';_ttActiveSub='';_ttTab='today';
-   for(const n of ['t-vt-banner','t-reminder-banner']){const el=by(n);if(el){el.style.display='none';el.replaceChildren();}}
+   for(const n of ['t-reminder-banner']){const el=by(n);if(el){el.style.display='none';el.replaceChildren();}}
    app()?.querySelectorAll('.page > [id$="-content"]').forEach(e=>{e.replaceChildren();delete e.__h;delete e.dataset.sig;});
    for(const key of Object.keys(window._pgLoadedAt||{}))if(key.startsWith('teacher|'))delete window._pgLoadedAt[key];
    _apiForget('/api/teacher/');
@@ -4326,7 +4376,7 @@ const etTeach=window.etTeach=(()=>{
    const prev=by('eth-jump');
    if(prev){prev.close();return;}
    const fresh=stamp();
-   if(!fresh() || document.querySelector('dialog[open],#modal.open,#notif-pop,#pj-ov,.p-modal-wrap'))return;
+   if(!fresh() || document.querySelector('dialog[open],#modal.open,#pj-ov,.p-modal-wrap'))return;
    if(typeof HTMLDialogElement==='undefined'||!HTMLDialogElement.prototype.showModal){tools(true);return;}
    const d=document.createElement('dialog');
    const permitted=[...new Set([...pins(),'newchat',...items])].filter(k=>allowed(k)&&!['signout','download'].includes(k));
@@ -4380,13 +4430,22 @@ const etTeach=window.etTeach=(()=>{
    if(!field||(!edit&&!field.value))return;
    edit=false;field.value='';redraw();
  }
- function tools(focus=false){
-   resetTools();
-   if(!by('t-page-dashboard')?.classList.contains('active'))tPage('dashboard');
-   const el=by('eth-tools'); if(!el)return;
-   el.scrollIntoView({block:'start',behavior:'instant'});
+ function closeTools(){
+   const pane=by('eth-tools');
+   if(!pane?.hasAttribute('open'))return;
+   if(typeof pane.close==='function')pane.close();else pane.removeAttribute('open');
+   resetTools();syncBottom();_etCloseLayer();
+ }
+ function tools(focus=false,editPins=false){
+   const pane=by('eth-tools');if(!pane||pane.hasAttribute('open'))return;
+   resetTools();edit=editPins;redraw();
+   by('eth-tools-title').textContent=edit?'Edit shortcuts':'Teaching tools';
+   if(typeof pane.showModal==='function')pane.showModal();else pane.setAttribute('open','');
+   pane.scrollTop=0;by('eth-grid').scrollTop=0;
+   _etPushLayer();syncBottom();
    if(focus)by('eth-find')?.focus({preventScroll:true});
  }
+
  const badge=k=>k==='inbox'?'<span data-et-student-unread class="eth-badge" hidden></span>':k==='vtasks'||k==='doubts'?`<span class="eth-badge" data-eth-count="${k}" hidden></span>`:'';
  function pins(){
    const valid=k=>items.includes(k)&&!['signout','download'].includes(k);
@@ -4419,22 +4478,34 @@ const etTeach=window.etTeach=(()=>{
  }
  function buildTools(){
    by('eth-fav')?.remove();by('eth-tools')?.remove();
-   const tools=document.createElement('section');tools.id='eth-tools';tools.className='eth-panel';
-   tools.innerHTML=`<div class="eth-panel-heading"><h3>Teaching tools</h3><label class="eth-find">${ic('search')}<input type="search" id="eth-find" aria-label="Search teaching tools" placeholder="Find a tool"></label></div>
+   const tools=document.createElement('dialog');tools.id='eth-tools';tools.className='eth-panel';
+   tools.setAttribute('aria-labelledby','eth-tools-title');
+   tools.innerHTML=`<div class="eth-panel-heading"><h3 id="eth-tools-title">Teaching tools</h3>
+      <button type="button" id="eth-tools-close" aria-label="Close tools" autofocus>×</button></div>
+      <label class="eth-find">${ic('search')}<input type="search" id="eth-find" aria-label="Search teaching tools" placeholder="Find a tool"></label>
       <div id="eth-pins-title"><h4>My shortcuts</h4><button type="button" id="eth-edit">Edit</button></div>
       <p class="eth-help" id="eth-edit-note" role="status" hidden></p><div id="eth-pins"></div><div id="eth-grid"></div>`;
    const fav=document.createElement('section');fav.id='eth-fav';
    fav.append(tools.querySelector('#eth-pins-title'),tools.querySelector('#eth-pins'));
    tools.querySelector('#eth-edit-note').insertAdjacentHTML('beforebegin','<button id="eth-finish" type="button" hidden>Save shortcuts</button>');
-   by('t-page-dashboard').append(fav,tools);
+   by('t-page-dashboard').append(fav);app().append(tools);
+   by('eth-tools-close').onclick=closeTools;
+   tools.oncancel=e=>{e.preventDefault();closeTools();};
+   tools.addEventListener('click',ev=>{
+     if(ev.target.closest('[data-teach-go]'))closeTools();
+     if(ev.target===tools){
+       const b=tools.getBoundingClientRect();
+       if(ev.clientX<b.left||ev.clientX>b.right||ev.clientY<b.top||ev.clientY>b.bottom)closeTools();
+     }
+   },true);
    by('eth-find').oninput=redraw;
    by('eth-find').onkeydown=e=>{
      if(e.isComposing||e.key!=='Enter'||edit||!e.target.value.trim())return;
      e.preventDefault();
      by('eth-grid').querySelector('button:not([data-teach-go="signout"])')?.click();
    };
-   by('eth-edit').onclick=()=>{edit=!edit;by('eth-find').value='';redraw();if(edit)window.requestAnimationFrame(()=>tools.scrollIntoView({block:'start',behavior:'instant'}));};
-   by('eth-finish').onclick=()=>{edit=false;by('eth-find').value='';redraw();fav.scrollIntoView({block:'center',behavior:'instant'});by('eth-edit').focus({preventScroll:true});};
+   by('eth-edit').onclick=()=>etTeach.tools(false,true);
+   by('eth-finish').onclick=closeTools;
    tools.addEventListener('click',e=>{
      const k=e.target.closest('[data-eth-pin]')?.dataset.ethPin;if(!k||!edit)return;
      let a=pins();
@@ -4497,26 +4568,19 @@ const etTeach=window.etTeach=(()=>{
    const keys=[['dashboard','Home'],['vtasks','Tasks'],['timetable','Classes'],['inbox','Messages'],['tools','Tools']].filter(x=>allowed(x[0]));
    root.insertAdjacentHTML('beforeend',`<nav id="eth-bottom" aria-label="Teacher navigation">${keys.map(([k,name])=>`<button type="button" data-teach-go="${k}">${icon(k)}${badge(k)}${name}</button>`).join('')}</nav>`);
    buildTools();
-   const dashboard=by('t-page-dashboard');
-   for(const name of ['t-reminder-banner','t-vt-banner']){const x=by(name);if(x)dashboard.insertBefore(x,by('eth-tools'));}
    by('t-subjects').textContent='Teacher';
    syncBottom();
  }
  function syncBottom(){
    const pg=app().querySelector('.page.active')?.id.slice(7)||'dashboard';
-   const menu=by('eth-tools'),atTools=pg==='dashboard'&&menu&&menu.getBoundingClientRect().top<170;
+   const atTools=by('eth-tools')?.hasAttribute('open');
    for(const n of app().querySelectorAll('#eth-bottom button')){
      const selected=n.dataset.teachGo===(atTools?'tools':pg);
      if(selected)n.setAttribute('aria-current','page');else n.removeAttribute('aria-current');
    }
  }
- let scheduled=false;
- window.addEventListener('scroll',()=>{
-   if(!document.body.classList.contains('et-teacher-session')||scheduled||innerWidth>900)return;
-   scheduled=true;requestAnimationFrame(()=>{scheduled=false;syncBottom();});
- },{passive:true});
  function onPage(page){
-   if(lastPage==='dashboard')resetTools();
+   closeTools();
    const root=app();root.classList.toggle('eth-homepage',page==='dashboard');
    if(page==='dashboard')by('t-title').textContent='Overview';
    else if(titles[page])by('t-title').textContent=label(page);
@@ -4528,7 +4592,11 @@ const etTeach=window.etTeach=(()=>{
      if(lastPage==='dashboard')lastHome=window.scrollY;
      window.scrollTo({top:0,behavior:'instant'});
    }
-   lastPage=page;syncBottom();if(page==='dashboard'&&dayKey===istDateKey())tickDay();
+   lastPage=page;syncBottom();
+   if(page==='dashboard'){
+     if(dayKey===istDateKey())tickDay();
+     teacherVideoActions.refresh();
+   }
  }
  function stat(k,val){
    const n=Number(val),v=val!=null&&Number.isFinite(n)?n:'—';
@@ -4700,7 +4768,7 @@ const etTeach=window.etTeach=(()=>{
       <div class="eth-panel-heading"><h3>Today’s classes</h3><button type="button" data-teach-go="timetable">View all ${chevron}</button></div>
       <div id="eth-complete"></div><div id="t-today-wrap" aria-busy="true"><div class="eth-loader"></div></div></section>
       <div class="eth-punch-col"><div id="t-punch-wrap"></div></div></div>
-      <div id="t-rev-banner"></div>`;
+      `;
    }
    const apply=async (path,fn,fail)=>{
       try{const data=await api('/api/teacher/'+path,'GET',null,true);if(current())fn(data);}
@@ -4724,15 +4792,15 @@ const etTeach=window.etTeach=(()=>{
      by('t-today-wrap').innerHTML='<button type="button" class="btn btn-ghost" onclick="loadTDashboard()">Retry schedule</button>';
    }):null;
    
-   if(allowed('vtasks')){loadVTBanner();loadTReviewBanner();}
+
    if(window._tAttOff){
      const policy=window._tPolicy||{};
      by('t-punch-wrap').innerHTML=`<div class="eth-panel"><div class="eth-panel-heading"><h3>My daily target</h3></div><p class="eth-help">${esc(String(policy.required||8))} hours · ${esc(policy.label||'Daily target')}</p><p class="eth-help">Attendance is managed in your other app.</p>${allowed('payout')?'<button class="btn btn-ghost" onclick="tPage(\'payout\')">View estimated earnings</button>':''}</div>`;
    }else if(window._tActiveCat?.internal_key!=='bosse')renderPunchCard('t-punch-wrap');
-   if(allowed('notifications')&&!by('whats-new-card'))_mountWhatsNew('teacher');
+   // notifPopupOnOpen already renders the same unread items in the teacher header.
    return Promise.allSettled([summary,agenda]);
  }
- return {entry:0,boot,theme,leave,changeWorkspace,allowed,stamp,onPage,stat,mount,dashboard,hero,lesson,finder,asSlot,tickDay,updateAgenda};
+ return {entry:0,boot,theme,leave,changeWorkspace,allowed,stamp,onPage,stat,mount,dashboard,hero,lesson,finder,asSlot,tickDay,updateAgenda,tools,closeTools};
 })();
 
 // Teacher workspace. Resolve permissions before mounting any section, including a restored tab.
@@ -5364,28 +5432,124 @@ async function submitClassReport(id){
   }
 }
 async function loadTDashboard(){return etTeach.dashboard();}
-// Dashboard blinking banner: edited videos waiting for THIS teacher to review.
-async function loadTReviewBanner(){
-  try{ _reviewEnsureCss(); }catch(e){}
-  const wrap=document.getElementById('t-rev-banner'); if(!wrap) return;
-  let vids=[];
-  try{ const d=await api('/api/teacher/review-videos?banner=true','GET',null,true); vids=(d&&d.videos)||[]; }catch(e){ wrap.innerHTML=''; return; }
-  const pend=vids.filter(v=>(v.teacher_review_status||'')!=='approved');
-  if(!pend.length){ wrap.innerHTML=''; return; }
-  const first=pend[0];
-  const many=pend.length>1;
-  const main=many?`${pend.length} edited videos are ready for your review`:`Please check your edited video`;
-  // Banner click routes to the RIGHT place: a normal task -> My Tasks (review filter); a project
-  // CHAPTER -> straight to that chapter's review modal (no digging into the project section).
-  const _goFn=first.is_chapter?`tGotoChapterReview(${first.task_id},${first.chapter_id})`:`tGotoReview(${first.id})`;
-  const _ttl=first.is_chapter?`${esc(first.title||'Chapter')}${first.project_title?` · ${esc(first.project_title)}`:''}`:`“${esc(first.title||('Task #'+first.id))}”`;
-  const sub=many?`Watch, then Approve or request changes`:`${_ttl}${first.editor_name?` · submitted by ${esc(first.editor_name)}`:''}`;
-  wrap.innerHTML=`<div class="trev-banner" onclick="${_goFn}">
-    <div class="tb-ic">${ic('video')}</div>
-    <div class="tb-body"><div class="tb-k">Edited video ready</div><div class="tb-main">${main}</div><div class="tb-sub">${sub}</div></div>
-    <button class="tb-cta" onclick="event.stopPropagation();${_goFn}">${ic('play')} Review now →</button>
-  </div>`;
-}
+// Home video actions are independent of the schedule and of the My Tasks editor.
+// A refresh only repaints a card when its contents or selected item changed.
+const teacherVideoActions=(()=>{
+  const shootURL='/api/teacher/video-tasks/my?banner=true', reviewURL='/api/teacher/review-videos?banner=true';
+  const id=x=>document.getElementById(x);
+  const target=()=>id('eth-video-priorities');
+  let run=0,selected='',pending=[];
+  const reviewKey=v=>v.is_chapter?'chapter-'+v.chapter_id:'video-'+v.id;
+  function reset(){
+    ++run;selected='';pending=[];
+    clearInterval(window._tvtBannerInt);window._tvtBannerInt=null;
+    for(const key of ['t-vt-banner','t-rev-banner']){
+      const el=id(key);if(!el)continue;
+      el.replaceChildren();el.hidden=true;delete el.dataset.etKey;
+    }
+    if(target())target().hidden=true;
+  }
+  const symbol=isReview=>'<svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.8" aria-hidden="true">'+
+    (isReview?'<rect x="2.5" y="4.5" width="19" height="15" rx="4"/><path d="M10 9l5 3-5 3z" fill="currentColor" stroke-width="1.2"/>':'<rect x="2" y="5.5" width="13.5" height="13" rx="3"/><path d="m15.5 10 6-3v10l-6-3"/><path d="M6 9h2"/>')+'</svg>';
+  function paint(host,key,content,action){
+    host.hidden=!key;
+    const zone=target();
+    zone.hidden=!zone.querySelector('.eth-priority:not([hidden])');
+    if(key===host.dataset.etKey)return;
+    host.dataset.etKey=key;
+    const focus=host.contains(document.activeElement)?document.activeElement?.getAttribute('data-et-action'):null;
+    host.innerHTML=content||'';
+    if(action)host.querySelector('.eth-priority-main').onclick=action;
+    if(focus)host.querySelector('[data-et-action="'+focus+'"]')?.focus({preventScroll:true});
+  }
+  function button(review,label,title,caption,action,extra=''){
+    return `<button type="button" class="eth-priority-main" data-et-action="go">
+      <span class="eth-priority-icon">${symbol(review)}</span>
+      <span class="eth-priority-copy"><span class="eth-priority-type"><i aria-hidden="true"></i>${label}</span>
+        <strong>${esc(title)}</strong><span class="eth-priority-meta">${esc(caption)}${extra}</span></span>
+      <span class="eth-priority-go">${action}<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12h16m-6-6 6 6-6 6"/></svg></span>
+    </button>`;
+  }
+  function showReview(){
+    const host=id('t-rev-banner');
+    if(!pending.length){selected='';paint(host,'');return;}
+    const i=Math.max(0,pending.findIndex(v=>reviewKey(v)===selected));
+    const item=pending[i];selected=reviewKey(item);
+    const many=pending.length>1;
+    const sub=[item.project_title,item.editor_name?'Edited by '+item.editor_name:''].filter(Boolean).join(' · ')||'Approve or request changes';
+    const title=item.title||(item.is_chapter?'Chapter review':'Edited video');
+    const markup=button(true,'Ready for review',title,sub,'Review now')+
+      (many?`<div class="eth-review-nav"><button data-et-action="prev" type="button" aria-label="Previous review">‹</button><span>${i+1} / ${pending.length}</span><button data-et-action="next" type="button" aria-label="Next review">›</button></div>`:'');
+    paint(host,JSON.stringify([selected,title,sub,i,pending.length]),markup,()=>{
+      if(!etTeach.allowed('vtasks'))return;
+      if(item.is_chapter){delete _apiCache['GET '+_tTaskListURL];tGotoChapterReview(item.task_id,item.chapter_id);}
+      else tGotoReview(item.id);
+    });
+    if(many)for(const [name,delta] of [['prev',-1],['next',1]])host.querySelector('[data-et-action="'+name+'"]').onclick=()=>{
+      selected=reviewKey(pending[(i+delta+pending.length)%pending.length]);showReview();
+    };
+  }
+  function showShoot(data,silent){
+    const host=id('t-vt-banner');
+    const count=data.active??(data.tasks||[]).filter(_tvtIsOpen).length;
+    etTeach.stat('vtasks',count);
+    const badge=id('t-vt-badge');
+    if(badge){badge.style.display=count?'inline-block':'none';badge.textContent=String(count);}
+    if(!silent&&count)window._tWarmAssignedTasks?.(count);
+    // Old servers still return next_deadline only.
+    const task='next_shoot' in data?data.next_shoot:data.next_deadline;
+    clearInterval(window._tvtBannerInt);window._tvtBannerInt=null;
+    if(!task){paint(host,'');return;}
+    const title=task.title||'Video assignment';
+    const when=task.deadline_nice;
+    const timed=task.seconds_left!=null&&Number.isFinite(Number(task.seconds_left));
+    const key=JSON.stringify([task.id,title,task.status,task.channel,when,timed]);
+    const sub=[task.channel,when?'Due '+when:'No deadline set'].filter(Boolean).join(' · ');
+    const label=['reshoot','rejected'].includes(task.status)?'Reshoot needed':'Next shoot';
+    const markup=button(false,label,title,sub,'Open task',timed?'<span class="eth-eta" id="tvt-banner-cd"></span>':'');
+    paint(host,key,markup,()=>{
+      if(!etTeach.allowed('vtasks'))return;
+      const tid=Number(task.id);
+      const list=_apiCache['GET '+_tTaskListURL]?.d;
+      if(tid&&list&&!list.tasks?.some(t=>t.id===tid&&_tvtIsOpen(t)))delete _apiCache['GET '+_tTaskListURL];
+      _tvtClearFilters();_tvtView='tasks';_tvtPendingShoot=tid||0;
+      tPage('vtasks');
+    });
+    if(!timed)return;
+    const cd=id('tvt-banner-cd'),cached=_apiCache['GET '+shootURL];
+    const due=(cached?.d===data?cached.t:Date.now())+Number(task.seconds_left)*1000;
+    function update(){
+      if(document.hidden||!cd.isConnected||!cd.closest('.page.active'))return;
+      const minutes=Math.ceil((due-Date.now())/60000),n=Math.abs(minutes);
+      const dur=n>=1440?Math.floor(n/1440)+'d '+Math.floor(n%1440/60)+'h':n>=60?Math.floor(n/60)+'h '+n%60+'m':n+'m';
+      const text=minutes===0?'Due now':minutes<0?dur+' overdue':dur+' left';
+      if(cd.textContent!==text)cd.textContent=text;
+    }
+    update();window._tvtBannerInt=setInterval(update,15000);
+  }
+  function refresh(silent=false){
+    const zone=target();
+    if(!zone||!id('t-page-dashboard')?.classList.contains('active')||!etTeach.allowed('vtasks'))return;
+    const serial=++run,valid=etTeach.stamp();
+    const read=async (url,apply)=>{
+      try{
+        const d=await api(url,'GET',null,true);
+        if(d&&serial===run&&valid()&&zone===target()&&etTeach.allowed('vtasks'))apply(d);
+      }catch(error){
+        // Preserve the last good card while offline. Never retain access after a refusal.
+        if(serial===run&&valid()&&[401,403].includes(error?.status))reset();
+      }
+    };
+    return Promise.all([read(shootURL,d=>showShoot(d,silent)),read(reviewURL,data=>{
+      if(!Array.isArray(data.videos))return;
+      pending=data.videos.filter(_etReviewPending);
+      showReview();
+    })]);
+  }
+  return {refresh,reset};
+})();
+
+
 // ---- Per-teacher targets editor (individual): auto (timetable) ya manual ----
 const TT_ACTS=[['classes','Classes'],['dpp','DPP'],['videos','Videos'],['shorts','Shorts'],['live','YouTube Live'],['tests','Weekly Tests']];
 let _ttCur=null;
@@ -6633,6 +6797,10 @@ function _selfPhoto(role){
   return '/api/'+(role==='teacher'?'teacher':role==='admin'?'admin':'student')+'/my-photo'+(n?('?v='+n):'');
 }
 function _freshSessionPhotos(){
+  _etSelfPhotoJob=null;
+  window._ttTeacherMap=null;
+  const zoom=document.querySelector('#pz-ov img');
+  if(zoom && zoom.src===window._myPhotoUrl)zoom.closest('#pz-ov').remove();
   window._sessNonce=Date.now();
   try{ for(var _u in _imgBlobCache){ try{ URL.revokeObjectURL(_imgBlobCache[_u]); }catch(_){} delete _imgBlobCache[_u]; } }catch(e){}
   try{ window._photoUrls={}; }catch(e){}
@@ -6645,8 +6813,85 @@ function _freshSessionPhotos(){
     });
   }catch(e){}
 }
+// The timetable may mount before the signed-in teacher's photo finishes loading.
+// Share one decoded object URL per session and update just the image slots in place.
+let _etSelfPhotoJob=null;
+function _etPlanPortraits(url){
+  const plan=document.getElementById('t-tline-wrap');
+  if(!plan || ROLE!=='teacher')return;
+  if(!url){
+    const hero=plan.querySelector('.ov2-av');
+    if(hero)hero.textContent=initials(NAME||window._tProfile?.name||'Teacher');
+    return;
+  }
+  for(const el of plan.querySelectorAll('.ov2-av,.stl-dot.tav,.stt-tav,.wkc-tav')){
+    el.textContent='';
+    el.style.backgroundImage='url("'+url+'")';
+    if(el.classList.contains('ov2-av'))el.classList.add('photo');
+    el.style.cursor='zoom-in';
+    el.title='View teacher photo';
+    el.setAttribute('role','button');
+    el.setAttribute('aria-label','View teacher photo');
+    el.tabIndex=0;
+    el.onclick=e=>{
+      e.stopPropagation();
+      if(ROLE==='teacher' && TOKEN && window._myPhotoUrl===url)photoZoom(url,NAME);
+    };
+    el.onkeydown=e=>{
+      if(e.key==='Enter'||e.key===' '){e.preventDefault();el.click();}
+    };
+  }
+}
+function _etApplySelfPortrait(url){
+  if(!TOKEN || ROLE!=='teacher')return;
+  for(const id of ['t-avatar','t-topavatar','tprof-ava']){
+    const el=document.getElementById(id);
+    if(!el)continue;
+    el.style.backgroundImage=url?'url("'+url+'")':'';
+    el.textContent=url?'':initials(NAME||window._tProfile?.name||'Teacher');
+  }
+  if(!url)return;
+  for(const info of Object.values(window._ttTeacherMap||{}))info.url=url;
+  _etPlanPortraits(url);
+}
+async function _etLoadSelfPortrait(hasPhoto){
+  if(!TOKEN || ROLE!=='teacher')return;
+  const epoch=_sessionEpoch, path=_selfPhoto('teacher');
+  if(_etSelfPhotoJob?.epoch===epoch && _etSelfPhotoJob.path===path)return _etSelfPhotoJob.promise;
+  _etApplySelfPortrait(window._myPhotoUrl);
+  if(hasPhoto===false||window._myPhotoUrl)return;
+  const job=_etSelfPhotoJob={epoch,path};
+  const valid=()=>_etSelfPhotoJob===job && epoch===_sessionEpoch && TOKEN && ROLE==='teacher' && path===_selfPhoto('teacher');
+  job.promise=(async()=>{
+    let url;
+    const controller=typeof AbortController==='function'?new AbortController():null;
+    const timer=controller?setTimeout(()=>controller.abort(),12000):null;
+    try{
+      const response=await fetch(API+path,{headers:{Authorization:'Bearer '+TOKEN},cache:'no-store',signal:controller?.signal});
+      if(!valid()||!response.ok)return;
+      const blob=await response.blob();
+      if(!valid()||!blob.size)return;
+      url=URL.createObjectURL(blob);
+      const img=new Image();
+      await new Promise((ok,fail)=>{img.onload=ok;img.onerror=fail;img.src=url;});
+      if(!valid()||!img.naturalWidth||!img.naturalHeight)return;
+      window._myPhotoUrl=url;
+      url=null;
+      _etApplySelfPortrait(window._myPhotoUrl);
+    }catch(_){
+      // Keep the teacher's initials for an unavailable or undecodable source.
+    }finally{
+      if(timer)clearTimeout(timer);
+      if(url)URL.revokeObjectURL(url);
+      if(_etSelfPhotoJob===job)_etSelfPhotoJob=null;
+    }
+  })();
+  return job.promise;
+}
+
 let _sAvatarJob=null;
 async function loadTopAvatar(role,hasPhoto){
+  if(role==='teacher')return _etLoadSelfPortrait(hasPhoto);
   if(role!=='student') return _loadTopAvatarImage(role,hasPhoto);
   if(_sAvatarJob?.session===_sessionEpoch && _sAvatarJob.nonce===window._sessNonce) return _sAvatarJob.promise;
   const job=_sAvatarJob={session:_sessionEpoch,nonce:window._sessNonce};
@@ -19157,7 +19402,7 @@ async function tvtSendNeeds(id){
 }
 // Teacher My Tasks. Read endpoints share api()'s session cache and in-flight request.
 let _tvtTimer=null, _tvtSeq=0, _tvtData=null, _tvtReviewRows=null, _tvtPatchReviews=null;
-let _tvtPendingChapter=null, _tvtPendingReview=0, _tvtStamp=0, _tvtReviewError=false, _tvtSearch='', _tvtSearchTimer;
+let _tvtPendingChapter=null, _tvtPendingShoot=0, _tvtPendingReview=0, _tvtStamp=0, _tvtReviewError=false, _tvtSearch='', _tvtSearchTimer;
 let _tvtLimit={tasks:18,urgent:9,projects:18,chapters:18};
 const _tvtDrafts=new Map(), _tvtSaving=new Set(), _tvtProjectCount=new Map();
 const _tTaskListURL='/api/teacher/video-tasks/my?compact=1';
@@ -19172,7 +19417,7 @@ function _tvtLeave(){
   // Keep the rendered snapshot for instant return. Next entry rebinds timers and
   // consumes any background cache fills without waiting for a network round trip.
   if(window._pgLoadedAt) delete window._pgLoadedAt['teacher|vtasks'];
-  _tvtPendingChapter=null; _tvtPendingReview=0; _tvtPatchReviews=null;
+  _tvtPendingChapter=null; _tvtPendingShoot=0; _tvtPendingReview=0; _tvtPatchReviews=null;
   clearInterval(_tvtTimer); _tvtTimer=null;
   clearTimeout(_tvtSearchTimer);
   if(ROLE==='teacher' && window._focusTaskPoll){
@@ -19205,6 +19450,9 @@ function _tvtMore(key,total){
   if(total<=_tvtLimit[key])return '';
   return '<button class="btn btn-ghost btn-sm et-task-more" onclick="_tvtShowMore(\''+key+'\')">Show more ('+_tvtLimit[key]+' of '+total+')</button>';
 }
+function _etReviewPending(v){
+  return !!v && !['changes','approved'].includes(v.teacher_review_status);
+}
 function _tvtIsOpen(t){
   return !t.cancelled && !t.no_resubmit && !['pending','rejected'].includes(t.proposal_ok) &&
     ['assigned','reshoot','rejected'].includes(t.status);
@@ -19212,7 +19460,7 @@ function _tvtIsOpen(t){
 function _tvtMatches(t){
   const b=window._tvtStat;
   if(!b) return true;
-  if(b==='review') return !!window._trevMap[t.id] && window._trevMap[t.id].teacher_review_status!=='approved';
+  if(b==='review') return _etReviewPending(window._trevMap[t.id]);
   if(['pending','rejected'].includes(t.proposal_ok)) return false;
   const done=['approved','editing_soon','editing_done','uploaded','completed'].includes(t.status);
   if(b==='completed')return done;
@@ -19337,7 +19585,19 @@ async function loadTVTasks(){
     _tvtReviewError=rows===null;
     _tvtReviews(rows===undefined?null:rows||[]);
     if(!_tvtView)_tvtView=!d.tasks.length&&d.special?.length?'projects':'tasks';
-    _tvtRender(); ready=true;
+    const shootId=_tvtPendingShoot;
+    _tvtPendingShoot=0;
+    _tvtPrioritize=shootId||null;
+    try{_tvtRender();ready=true;}finally{_tvtPrioritize=null;}
+    if(shootId){
+      const card=el.querySelector('[data-tid-card="'+shootId+'"]');
+      if(card){
+        const btn=card.querySelector('.vt-viewdet');
+        if(btn&&!card.classList.contains('vt-open'))tCardToggle(btn);
+        btn?.focus({preventScroll:true});
+        card.scrollIntoView({block:'start',behavior:'instant'});
+      }else toast('This assignment is no longer in your task list.');
+    }
     if(_tvtPendingChapter){
       const [tid,cid]=_tvtPendingChapter;_tvtPendingChapter=null;
       if((window._tvtMap[tid]?.chapters||[]).some(c=>c.id===cid)) tvtReviewEdit(tid,cid);
@@ -19351,7 +19611,7 @@ async function loadTVTasks(){
     }
   }catch(e){
     if(!current())return;
-    _tvtPendingReview=0;
+    _tvtPendingShoot=_tvtPendingReview=0;
     delete window._pgLoadedAt['teacher|vtasks'];
     if(el.querySelector('.vtm-cards')) toast('Could not refresh My Tasks. Previous results retained.',true);
     else el.innerHTML=errHtml(e)+'<button class="btn btn-primary" onclick="loadTVTasks()">Retry</button>';
@@ -19398,7 +19658,7 @@ function _tvtRender(){
     const editing=el.contains(previousFocus)&&previousFocus.id?previousFocus.id:'';
     const caret=editing && previousFocus.tagName==='INPUT' ? [previousFocus.selectionStart,previousFocus.selectionEnd] : null;
     const tasks=d.tasks||[],_revs=_tvtReviewRows||[];
-    const _revPending=_revs.filter(v=>v.teacher_review_status!=='approved').length;
+    const _revPending=_revs.filter(_etReviewPending).length;
     const active=tasks.filter(_tvtIsOpen);
     const badge=document.getElementById('t-vt-badge');
     etTeach.stat('vtasks',active.length);
@@ -19475,7 +19735,9 @@ function _tvtRender(){
       const _revApproved=!!(_rev&&(_rev.teacher_review_status||'')==='approved');
       let reviewBox='';
       if(_rev){
-        if(_revApproved){
+        if(_rev.teacher_review_status==='changes'){
+          reviewBox=`<button class="vt-rev-btn done" onclick="tReviewOpen(${t.id})">${ic('edit')} Changes requested</button>`;
+        }else if(_revApproved){
           const _rn=_rev.teacher_reviewer_name?esc(_rev.teacher_reviewer_name):'you';
           const _ra=_rev.teacher_reviewed_at?esc(_rev.teacher_reviewed_at):'';
           reviewBox=`<button class="vt-rev-btn done" onclick="tReviewOpen(${t.id})"><span class="vt-rev-ttl">${ic('check')} Edited Video Approved</span><span class="vt-rev-sub">by ${_rn}${_ra?` · ${_ra}`:''}</span></button>`;
@@ -19505,7 +19767,7 @@ function _tvtRender(){
       // Attention: an edited video waiting for THIS teacher's review, a reshoot/rejection, or a delayed
       // task -> the whole card border + status chip blink in the attention colour, so it stands out.
       let _tAttnCol='';
-      if(_rev && !_revApproved) _tAttnCol='#2563eb';
+      if(_etReviewPending(_rev)) _tAttnCol='#2563eb';
       else if(_open&&(t.status==='reshoot'||t.status==='rejected')) _tAttnCol='#dc2626';
       else if(_open&&t.overdue===true) _tAttnCol='#dc2626';
       const _tAttn=!!_tAttnCol;
@@ -19522,11 +19784,11 @@ function _tvtRender(){
           ${t.reject_count>0?`<span style="color:var(--text-muted);font-weight:700">Reshoot/Rejection count: ${t.reject_count}</span>`:''}
         </div>
         <div data-tvt-review>${reviewBox}${_tExtras}</div>${thumbBox}${rejNote}${subBox}${finalRejBox}${doneBox}`;
-      return `<div class="vt-card st-${t.status} vt-col vt-collapsed${_tAttn?' vt-attn':''}" data-tid-card="${t.id}" data-vttitle="${esc(t.title||'')}" data-treview="${_rev?(_revApproved?'done':'pending'):''}" data-fstatus="${esc(t.status||'')}" data-fsub="${t.submitted_at?'1':'0'}" data-fontime="${t.on_time===true?'1':(t.on_time===false?'0':'')}" data-fdelayed="${((t.on_time===false)||(_tvtIsOpen(t)&&t.seconds_left!=null&&t.seconds_left<0))?'1':'0'}"${_tAttn?` style="--tatt:${_tAttnCol}"`:''}>${_vtThumb(t,'t')}<div class="vt-body">
+      return `<div class="vt-card st-${t.status} vt-col vt-collapsed${_tAttn?' vt-attn':''}" data-tid-card="${t.id}" data-vttitle="${esc(t.title||'')}" data-treview="${_rev?(_etReviewPending(_rev)?'pending':'done'):''}" data-fstatus="${esc(t.status||'')}" data-fsub="${t.submitted_at?'1':'0'}" data-fontime="${t.on_time===true?'1':(t.on_time===false?'0':'')}" data-fdelayed="${((t.on_time===false)||(_tvtIsOpen(t)&&t.seconds_left!=null&&t.seconds_left<0))?'1':'0'}"${_tAttn?` style="--tatt:${_tAttnCol}"`:''}>${_vtThumb(t,'t')}<div class="vt-body">
         <div class="vt-chips">${propNote}${t.is_collab?_vtCollabChip(t,'t'):''}${t.kind==='urgent'?`<span class="vt-pill" style="background:rgba(220,38,38,.15);color:#dc2626;font-weight:800">${ic('alert')} URGENT</span>`:''}${reviewNote}${_vtTypeBadge(t)}${t.channel?`<span class="vt-pill editing_soon">${ic('play')} ${esc(t.channel)}</span>`:''}</div>
         <div class="vt-title">${esc(t.title)}</div>
-        <button type="button" class="vt-viewdet" onclick="event.stopPropagation();tCardToggle(this)">${ic('chev-down')}<span>View Details</span></button>
-        <div class="vt-collapse">${_collapseInner}</div>
+        <div class="eth-task-controls"><button type="button" class="vt-viewdet" aria-expanded="false" onclick="event.stopPropagation();tCardToggle(this)">${ic('chev-down')}<span>View Details</span></button>
+        <div class="vt-collapse">${_collapseInner}</div></div>
       </div></div>`;
     };
     // ---- v73: master Task/Project cards + subject & type filters ----
@@ -19546,7 +19808,7 @@ function _tvtRender(){
     const urgentT=matching.filter(t=>t.kind==='urgent');
     const urgentEnabled=d.urgent_enabled!==false;
     const fTasks=matching.filter(t=>t.kind!=='urgent');
-    const reviewChapters=window._tvtStat==='review'?_revs.filter(v=>v.is_chapter&&v.teacher_review_status!=='approved'&&_tvtSearchMatch(v)&&(!_tvtSpecSub||v.subject===_tvtSpecSub)):[];
+    const reviewChapters=window._tvtStat==='review'?_revs.filter(v=>v.is_chapter&&_etReviewPending(v)&&_tvtSearchMatch(v)&&(!_tvtSpecSub||v.subject===_tvtSpecSub)):[];
     const chapterLinks=reviewChapters.slice(0,_tvtLimit.chapters).map(v=>`<button class="btn btn-ghost" onclick="tvtReviewEdit(${v.task_id},${v.chapter_id})">${esc(v.project_title)} · ${esc(v.title)}</button>`).join('');
     const masterCards=`<div class="vtm-cards">
       <button type="button" aria-pressed="${showTasks}" class="vtm-card ${_tvtView==='tasks'?'on':''}" onclick="tvtView('tasks')">
@@ -19619,7 +19881,7 @@ function _tvtRender(){
     warn();
     _tvtPatchReviews=()=>{
       warn();
-      const n=(_tvtReviewRows||[]).filter(v=>v.teacher_review_status!=='approved').length;
+      const n=(_tvtReviewRows||[]).filter(_etReviewPending).length;
       const chip=el.querySelector('[data-tbucket="review"]');
       if(chip){chip.querySelector('.vs-n').textContent=_tvtReviewError?'—':n; chip.classList.toggle('vt-stat-blink',n>0);}
       for(const node of el.querySelectorAll('[data-tid-card]')){
@@ -19629,7 +19891,7 @@ function _tvtRender(){
         const sample=document.createElement('template');sample.innerHTML=card(window._tvtMap[id]);
         const fresh=sample.content.querySelector('[data-tvt-review]');
         if(fresh)node.querySelector('[data-tvt-review]')?.replaceWith(fresh);
-        const pending=review.teacher_review_status!=='approved';
+        const pending=_etReviewPending(review);
         node.dataset.treview=pending?'pending':'done';
         if(pending){node.classList.add('vt-attn');node.style.setProperty('--tatt','#2563eb');}
       }
@@ -20440,37 +20702,6 @@ window._briefPromptAfterSubmit=function(id){
   dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
   document.body.appendChild(dr);
 };
-/* dashboard countdown banner */
-async function loadVTBanner(){
-  const el=document.getElementById('t-vt-banner'); if(!el) return;
-  try{
-    const stamp=etTeach.stamp();const d=await api('/api/teacher/video-tasks/my?banner=true','GET',null,true);
-    if(!stamp())return;
-    // v115: My Tasks ka sidebar badge bhi dashboard pe hi refresh ho
-    const _actN=d.active??(d.tasks||[]).filter(t=>t.status==='assigned').length;
-    etTeach.stat('vtasks',_actN);window._tWarmAssignedTasks?.(_actN);
-    const _tb=document.getElementById('t-vt-badge'); if(_tb){ _tb.style.display=_actN?'inline-block':'none'; _tb.textContent=_actN; }
-    const nxt=d.next_deadline;
-    clearInterval(window._tvtBannerInt);
-    if(!nxt){ el.style.display='none'; el.innerHTML=''; return; }
-    el.style.display='block';
-    el.innerHTML=`<div class="vt-banner" onclick="tPage('vtasks',null)" style="cursor:pointer">
-      <div style="width:40px;height:40px;border-radius:11px;background:rgba(184,148,31,.15);color:#8a6d10;display:flex;align-items:center;justify-content:center;flex-shrink:0">${ic('clipboard')}</div>
-      <div style="flex:1;min-width:160px"><div style="font-weight:800;font-size:.86rem">${esc(nxt.title)}</div>
-        <div style="font-size:.7rem;color:var(--text-muted)">${nxt.channel?esc(nxt.channel)+' · ':''}Due ${esc(nxt.deadline_nice)} — tap to open My Tasks</div></div>
-      <div class="vt-count" id="tvt-banner-cd" data-secs="${nxt.seconds_left||0}"></div></div>`;
-    const cd=document.getElementById('tvt-banner-cd');
-    const due=(_apiCache['GET /api/teacher/video-tasks/my?banner=true']?.t||Date.now())+Number(cd.dataset.secs)*1000; const paint=()=>{ const s=Math.max(0,Math.ceil((due-Date.now())/1000));
-      const m=Math.floor(s%3600/60),ss=s%60;
-      const cls=s<=0?'over':(s<86400?'urgent':'');
-      const cells=s>=86400?[[''+Math.floor(s/86400),'days'],[''+String(Math.floor(s%86400/3600)).padStart(2,'0'),'hrs'],[''+String(m).padStart(2,'0'),'min'],[''+String(ss).padStart(2,'0'),'sec']]
-        :[[''+String(Math.floor(s/3600)).padStart(2,'0'),'hrs'],[''+String(m).padStart(2,'0'),'min'],[''+String(ss).padStart(2,'0'),'sec']];
-      cd.innerHTML=cells.map(x=>`<div class="vt-cd ${cls}"><b>${x[0]}</b><small>${x[1]}</small></div>`).join(''); };
-    paint(); if(window._tvtBannerInt) clearInterval(window._tvtBannerInt);
-    window._tvtBannerInt=setInterval(()=>{ if(!cd.isConnected){clearInterval(window._tvtBannerInt);return;} if(!document.hidden && el.closest('.page.active'))paint(); },1000);
-  }catch(e){ el.style.display='none'; }
-}
-
 /* ================= VIDEO TASK MANAGER (admin) ================= */
 let _vtTeachers=[], _vtChannels=[], _vtTypes=[], _vtF={teacher_id:0,status:'',channel_id:0,video_type:'',collab:'',q:'',editor_id:0}, _vtTimer=null;
 // v134: video type ko streaming (live/recorded/both) ke hisaab se filter karo
@@ -20601,13 +20832,39 @@ function _absThumb(u){
   if(u.charAt(0)==='/' && /^\/api\//.test(u)) return (typeof API!=='undefined'&&API?API:'')+u;
   return u;
 }
+// Use only the approved asset. The designer comes from the graphics assignment,
+// independent of the editor who handles the finished video.
+function _vtTeacherThumb(t){
+  const info=t.thumbnail&&typeof t.thumbnail==='object'?t.thumbnail:{};
+  const designer=String(info.designer||'').trim()||String(t.graphics_name||'').trim();
+  const link=String(_vtThumbUrl(t)||'').trim();
+  const external=/^https?:\/\//i.test(link);
+  const has=link&&(external||/^\/(?!\/)|^data:image\//i.test(link));
+  const openAsWebPage=external&&!/\/api\/vt-thumb\/|\.(?:png|jpe?g|webp|gif|bmp)(?:[?#]|$)/i.test(link);
+  const id=Number(t.id);
+  const label=has?'Preview unavailable':designer?'Thumbnail by':'Thumbnail';
+  const line=designer||(has?'':'Pending');
+  const status=_vtPill(t,false,'t');
+  const art=`<div class="eth-media-note${designer?' eth-media-assigned':''}">
+    <span class="eth-thumb-icon" aria-hidden="true">${ic(designer&&!has?'edit':'image')}</span>
+    <span>${label}</span>${!line?'':`<strong title="${esc(line)}">${esc(line)}</strong>`}
+  </div>`;
+  // Preserve Drive links that open correctly but cannot be embedded as an image.
+  const photo=has?`<button type="button" class="eth-media-open" aria-label="Open thumbnail for ${esc(t.title)}" onclick="vtThumbOpen(${id},'t')">
+    <img loading="lazy" decoding="async" src="${esc(link)}" alt="" onerror="this.parentElement.classList.add('eth-unavailable');this.remove()">
+    <span class="vt-dl">${ic('expand')} View</span>
+  </button>`:'';
+  return `<div class="vt-thumb eth-media${has?' click':''}${openAsWebPage?' eth-web-link':''}">${photo}${art}<div class="vt-status">${status}</div></div>`;
+}
+
 function _vtThumb(t,who){
+  if(who==='t')return _vtTeacherThumb(t);
   const gth=_vtThumbUrl(t);
   const has=!!gth;
   const _is='width:100%;height:100%;object-fit:cover;display:block';
   const img=gth?`<img loading="lazy" src="${esc(gth)}" onerror="this.remove()" alt="" style="${_is}">`:'';
   const blink=who==='t' && !t.no_resubmit && t.proposal_ok!=='rejected';
-  return `<div class="vt-thumb${has?' click':''}" style="aspect-ratio:16/9;height:auto;overflow:hidden;position:relative"${has?` onclick="vtThumbOpen(${t.id},'${who||'t'}')" title="Open full screen — download available"`:''}>${img||(who==='t'?`<span class="eth-task-subject">${ic('play')}<span>${esc(t.subject||'Video task')}</span></span>`:esc((t.title||'V').slice(0,1).toUpperCase()))}<div class="vt-status">${_vtPill(t,blink,who)}</div>${has?`<span class="vt-dl">${ic('download')} View</span>`:''}</div>`;
+  return `<div class="vt-thumb${has?' click':''}" style="aspect-ratio:16/9;height:auto;overflow:hidden;position:relative"${has?` onclick="vtThumbOpen(${t.id},'${who||'t'}')" title="Open full screen — download available"`:''}>${img||esc((t.title||'V').slice(0,1).toUpperCase())}<div class="vt-status">${_vtPill(t,blink,who)}</div>${has?`<span class="vt-dl">${ic('download')} View</span>`:''}</div>`;
 }
 function _vtTypeBadge(t){ return t.video_type?`<span class="vt-type">${ic('play')} ${esc(t.video_type)}</span>`:''; }
 function vtThumbOpen(id,who){
@@ -36538,7 +36795,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
       : `<div class="fbar"><div class="fbar-chips">${isWeek?`<button class="fchip ${allSel?'on':''}" onclick="${_tab}('__all')">All Subjects</button>`:''}${subjects.map(s=>{ const n=_countBookChapters(tl[s])||tl[s].length; return `<button class="fchip ${(!allSel&&s===active)?'on':''}" onclick="${_tab}('${encodeURIComponent(s)}')">${esc(s)}<span class="fchip-n">${n}</span></button>`; }).join('')}</div></div>`);
   const wkSubs=(_ttView==='weekly'&&opts.activeSubject==='__all')?subjects:(_ttView==='weekly'?[active]:subjects);
   const body=_ttView==='weekly'
-    ? renderStudentWeekly(tl,wkSubs,opts)
+    ? renderStudentWeekly(tl,wkSubs,containerId==='t-tline-wrap'?{...opts,etFacultyWeek:true}:opts)
     : (active
         ? renderStudentChapters(tl[active],active,opts)
         : `<div class="card"><div class="card-body"><div class="empty-state"><p>${_noCls?'Select a class to begin, then choose a subject to view its progress and timetable.':'Now select a subject from the dropdown above to view its progress and timetable.'}</p></div></div></div>`);
@@ -36595,6 +36852,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
   }
   const _hd=opts.heading===undefined?'My Timetable':opts.heading;
   el.innerHTML=`<div class="stt-head">${_hd?`<h2>${esc(_hd)}</h2>`:'<span></span>'}${toggle}</div>${overall}<div class="subj-tabs">${tabs}</div>${body}`;
+  if(containerId==='t-tline-wrap' && ROLE==='teacher')_etPlanPortraits(window._myPhotoUrl);
 }
 function renderStudentChapters(list, subject, opts){
   // class-aware teacher: is subject ke entries ki class se sahi teacher (Class 12 English -> Pooja)
@@ -36717,14 +36975,16 @@ function renderStudentWeekly(tl, subjects, opts){
   const _tzW0=_wkBaseDate();
   const _dowW0=(_tzW0.getDay()+6)%7; const _monW0=new Date(_tzW0); _monW0.setDate(_tzW0.getDate()-_dowW0);
   const _sunW0=new Date(_monW0); _sunW0.setDate(_monW0.getDate()+6);
-  const _wsKW=opts.etToday?istDateKey(_monW0):_monW0.toLocaleDateString('en-CA'), _weKW=opts.etToday?istDateKey(_sunW0):_sunW0.toLocaleDateString('en-CA');
+  const etClock=opts.etFacultyWeek?istNow():null;
+  const slotContext=etClock?{etToday:istDateKey(etClock),etClock}:opts.etToday?opts:null;
+  const _wsKW=slotContext?istDateKey(_monW0):_monW0.toLocaleDateString('en-CA'), _weKW=slotContext?istDateKey(_sunW0):_sunW0.toLocaleDateString('en-CA');
   subjects.forEach(s=>tl[s].forEach(it=>{ const arr=it.kind==='chapter'?it.parts:[it.data]; arr.forEach(p=>{
     if(!p.date) return;
-    const day=opts.etToday?days[(new Date(p.date+'T00:00:00').getDay()+6)%7]||p.day:p.day;
+    const day=slotContext?days[(new Date(p.date+'T00:00:00').getDay()+6)%7]||p.day:p.day;
     if(!day) return;
     if(p.date<_wsKW||p.date>_weKW) return;  // is week ke bahar
     const _k=s+'|'+(p.date||'')+'|'+(p.time||''); if(_seenSlot.has(_k))return; _seenSlot.add(_k);
-    (byDay[day]=byDay[day]||[]).push({...(opts.etToday?{person:p}:{}),subject:s,time:p.time,st:opts.etToday?_etPartStatus(p,opts):_statusOf([p.date]),date:p.date,id:p.id,chapter:(it.kind==='event'?(p.chapter||''):(it.chapter||'')),part:(it.kind==='event'?'':(p.part||'')),start_time:p.start_time,end_time:p.end_time,completed:p.completed});
+    (byDay[day]=byDay[day]||[]).push({...(opts.etToday?{person:p}:{}),subject:s,time:p.time,st:slotContext?_etPartStatus(p,slotContext):_statusOf([p.date]),date:p.date,id:p.id,chapter:(it.kind==='event'?(p.chapter||''):(it.chapter||'')),part:(it.kind==='event'?'':(p.part||'')),start_time:p.start_time,end_time:p.end_time,completed:p.completed});
   }); }));
   window._wkByDay=byDay; window._wkOpts=opts||{};
   // Har subject/day ka CURRENT slot dikhta hai: sabse pehli aane wali (upcoming)
@@ -36733,7 +36993,7 @@ function renderStudentWeekly(tl, subjects, opts){
   const _tz=istNow(); _tz.setHours(0,0,0,0);
   const _dayDate={}; days.forEach((d,i)=>{ const dd=new Date(_monW0); dd.setDate(_monW0.getDate()+i); _dayDate[d]=dd; });
   const _fdD=x=>x.toLocaleDateString('en-GB',{day:'numeric',month:'short'});
-  const _todayKW=opts.etToday?istDateKey(_tz):_tz.toLocaleDateString('en-CA');
+  const _todayKW=slotContext?istDateKey(_tz):_tz.toLocaleDateString('en-CA');
   // DAY ORDER: aaj ka din sabse upar, phir aane wale din, phir beete (done) din sabse neeche —
   // taaki admin ko scroll na karna pade. (Rotation: today=0, tomorrow=1 ... yesterday=6.)
   const _todayIdx=days.indexOf(days[(_tz.getDay()+6)%7]);
@@ -38239,13 +38499,11 @@ function _fmtClock(d){
   return p(h)+':'+p(d.getMinutes())+':'+p(d.getSeconds())+' '+am;
 }
 function _pwTick(){
-  // v102: dashboard + attendance dono punch cards DOM me saath rehte hain (duplicate
-  // id="pw-clock") — getElementById sirf pehla update karta tha, doosra card ka clock
-  // khaali reh jaata tha. Ab class se SAB clocks tick hote hain.
+  // Update only the visible clock. Both layouts show India time.
   if(document.hidden)return;
   const els=document.querySelectorAll('.pw-clock');
   if(!els.length){ clearInterval(_pwInt); _pwInt=null; return; }
-  try{ const t=_fmtClock(new Date()); els.forEach(el=>{ if(el.closest('.page.active')&&el.textContent!==t)el.textContent=t; }); }catch(e){}
+  try{ const t=_fmtClock(istNow()); els.forEach(el=>{ if(el.closest('.page.active')&&el.textContent!==t)el.textContent=t; }); }catch(e){}
 }
 async function _fillPunchRank(wrapId){
   const box=document.getElementById('pw-rank-'+wrapId); if(!box) return;
@@ -38285,20 +38543,20 @@ async function renderPunchCard(wrapId){
     }catch(e){}
     return;
   }
-  const dateLbl=new Date().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'short'});
+  const dateLbl=istNow().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'short'});
   let statusHtml='', btnHtml='';
   if(!d.punch_in){
     statusHtml=`You have not punched in yet today`;
-    btnHtml=`<button class="pw-punchbtn in" id="pw-btn" onclick="doPunch('in')">${ic('finger')} Punch In</button>`;
+    btnHtml=`<button class="pw-punchbtn in" type="button" onclick="doPunch('in')">${ic('finger')} Punch In</button>`;
   } else if(!d.punch_out){
     statusHtml=`<span class="pw-live"><span class="d"></span>ON DUTY SINCE ${esc(d.punch_in)}</span>`;
-    btnHtml=`<button class="pw-punchbtn out" id="pw-btn" onclick="doPunch('out')">${ic('finger')} Punch Out</button>`;
+    btnHtml=`<button class="pw-punchbtn out" type="button" onclick="doPunch('out')">${ic('finger')} Punch Out</button>`;
   } else {
     statusHtml=`<span class="pw-live" style="background:rgba(16,185,129,.12);color:#059669"><span class="d" style="background:#059669;animation:none"></span>DAY COMPLETE - ${d.hours!=null?d.hours+' HOURS':'DONE'}</span>`;
-    btnHtml=`<button class="pw-punchbtn out" id="pw-btn" disabled>${ic('check')} Punched Out at ${esc(d.punch_out)}</button>`;
+    btnHtml=`<button class="pw-punchbtn out" type="button" disabled>${ic('check')} Punched Out at ${esc(d.punch_out)}</button>`;
   }
   wrap.innerHTML=`<div class="pw-shell" style="margin-bottom:18px">
-    <div class="pw-banner">${ic('finger')}<div class="pw-bigdate">${wrapId==='t-punch-wrap'?'Attendance':esc(dateLbl)}</div><div class="pw-clock" id="pw-clock"></div></div>
+    <div class="pw-banner">${ic('finger')}<div class="pw-bigdate">${wrapId==='t-punch-wrap'?'Attendance':esc(dateLbl)}</div><div class="pw-clock" title="India Standard Time"></div></div>
     <div class="pw-body">
       <div class="pw-status">${statusHtml}</div>
       ${btnHtml}
@@ -38310,7 +38568,7 @@ async function renderPunchCard(wrapId){
       </div>
       ${d.punch_in&&d.required_hours?`<div class="wt-prog" style="margin:10px 0 2px"><div class="${(d.net_hours||0)>=d.required_hours?'done':''}" style="width:${Math.min(100,Math.round((d.net_hours||0)/d.required_hours*100))}%"></div></div>
       <div style="display:flex;justify-content:space-between;font-size:.68rem;font-weight:700;color:rgba(255,255,255,.75)"><span>${(d.net_hours||0)} of ${d.required_hours}h counted${d.policy&&d.policy.break_minutes?` (break ${d.policy.break_minutes}m skipped)`:''}</span>${d.extra_hours>0?`<span style="color:#93c5fd">+${d.extra_hours}h extra — no extra payout</span>`:`<span>${Math.min(100,Math.round((d.net_hours||0)/d.required_hours*100))}%</span>`}</div>`:''}
-      <div id="geo-note"></div>
+      <div class="pw-geo-note" role="status"></div>
       <div id="pw-rank-${wrapId}" class="pw-rankwrap"></div>
       <div class="pw-cap">Time is captured automatically in IST. The admin sees your attendance in real time.</div>
     </div></div>`;
@@ -38327,7 +38585,7 @@ async function _loadGeofence(){
   _geoNote();
 }
 function _geoNote(txt,cls){
-  const ns=document.querySelectorAll('#geo-note'); if(!ns.length) return;   // dashboard + attendance dono cards update (DOM me 2 ho sakte hain)
+  const ns=document.querySelectorAll('#teacher-app .pw-geo-note'); if(!ns.length) return;   // dashboard + attendance dono cards update (DOM me 2 ho sakte hain)
   let h='';
   if(txt){
     if(cls==='success'||cls==='error') window._geoFlash={txt,cls,at:Date.now()};   // re-render ke baad bhi dikhe (10 min tak)
@@ -38379,11 +38637,32 @@ function _getLocation(onProg){
     setTimeout(()=>{ if(best&&best.accuracy>=1500) ok(); }, window._GEO_FAST_WAIT||6000);   // IP-based reading (PC) — aur improve nahi hogi
   });
 }
+let _etPendingPunch=null;
 async function doPunch(kind,confirm){
-  const btn=document.getElementById('pw-btn');
+  if(ROLE!=='teacher'||!TOKEN||_etPendingPunch?.epoch===_sessionEpoch)return;
+  const current={epoch:_sessionEpoch};
+  _etPendingPunch=current;
+  const fresh=etTeach.stamp();
+  const buttons=document.querySelectorAll('#teacher-app .pw-punchbtn:not(:disabled)');
+  const btn=document.querySelector('#teacher-app .page.active .pw-punchbtn');
+  const previous=btn?.innerHTML;
+  buttons.forEach(el=>{el.disabled=true;});
+  try{await _etSendPunch(kind,confirm,btn,fresh);}
+  finally{
+    if(_etPendingPunch===current){
+      _etPendingPunch=null;
+      if(fresh()){
+        buttons.forEach(el=>{el.disabled=false;});
+        if(btn?.isConnected && !btn.classList.contains('confirm-arm'))btn.innerHTML=previous;
+      }
+    }
+  }
+}
+async function _etSendPunch(kind,confirm,btn,fresh){
   window._geoFlash=null;
   if(kind==='out'&&!confirm){ window._punchOutArmed=false; }
   if(!window._geoState.checked) await _loadGeofence();
+  if(!fresh())return;
   let payload={}, geoErr=null, wifiWhy=null;
   if(window._geoState.active){
     if(btn){ btn.disabled=true; btn.textContent='Location check...'; }
@@ -38395,7 +38674,7 @@ async function doPunch(kind,confirm){
         if(st&&st.state==='denied'){
           denied=true; geoErr=_geoErrMsg(1);
           if(!window._geoPermWatch){ window._geoPermWatch=true;   // settings me allow karte hi auto-punch
-            st.onchange=()=>{ if(st.state==='granted'){ window._geoPermWatch=false; _geoNote('Permission granted — continuing your punch...','info'); doPunch(kind); } }; }
+            st.onchange=()=>{ if(st.state==='granted'){ window._geoPermWatch=false; if(!fresh()||!btn?.isConnected)return; _geoNote('Permission granted — continuing your punch...','info'); doPunch(kind); } }; }
         }
         else if(st.state==='prompt') _geoNote('The browser will ask for <b>location permission</b> — tap <b>Allow</b> and your punch happens automatically.','info');
         else _geoNote('Checking your location...','info');
@@ -38412,10 +38691,12 @@ async function doPunch(kind,confirm){
       if(payload.accuracy==null) payload=(payload&&payload.lat!=null)?payload:{};
     }
   }
+  if(!fresh())return;
   if(btn){ btn.disabled=true; btn.textContent=kind==='in'?'Punching In...':'Punching Out...'; }
   if(kind==='out'&&confirm) payload.confirm=true;
   try{
     const r=await api('/api/teacher/attendance/punch-'+kind,'POST',payload);
+    if(!fresh())return;
     if(r.need_confirm){
       // <1h punch-out: teacher ko warn karo + dobara press pe confirm
       window._punchOutArmed=true;
@@ -38433,6 +38714,7 @@ async function doPunch(kind,confirm){
     if(r.wifi) _geoNote(`Verified via <b>Office WiFi</b> — you are at <b>${esc(r.office||'office')}</b>. Punch recorded.`,'success');
     else if(r.distance!=null) _geoNote(`Location verified — you are at <b>${esc(r.office||'office')}</b> (<b>${r.distance}m</b> from office).`,'success');
   }catch(e){
+    if(!fresh())return;
     const m=String(e.message||'');
     if(m.startsWith('outside|')){
       const parts=m.split('|');
@@ -38445,8 +38727,8 @@ async function doPunch(kind,confirm){
       toast(_stripTags(wifiWhy||m),true);
     } else { toast(m,true); if(m.includes('Location')||m.includes('GPS')) _geoNote(esc(m),'error'); }
   }
-  if(document.getElementById('t-punch-wrap')) renderPunchCard('t-punch-wrap');
-  if(document.getElementById('ta-punch-wrap')) renderPunchCard('ta-punch-wrap');
+  await Promise.all(['t-punch-wrap','ta-punch-wrap'].map(id=>renderPunchCard(id)));
+  if(!fresh())return;
   if(document.getElementById('ta-timing')) tMyTiming();
   if(document.getElementById('ta-history')) tAttHistory();
 }
@@ -38456,7 +38738,7 @@ let _tAttMonth='';
 async function loadTAttendance(){
   const el=document.getElementById('t-attendance-content');
   if(window._tAttOff){ renderTTargetOnly(el); return; }
-  _tAttMonth=_tAttMonth||curMonth();
+  _tAttMonth=_tAttMonth||istDateKey().slice(0,7);
   el.innerHTML=`<div class="sm-head"><h2>My Attendance</h2><p>Punch in / punch out daily. Your counted hours = punch gap <b>minus lunch break</b> (full time). Leaving before your assigned hours still marks you <b>Present (Short)</b>. Please take prior approval for any leave.</p></div>
     <div id="ta-timing"></div>
     <div class="att-grid">
@@ -38543,8 +38825,11 @@ async function tLeaveApply(){
 async function tAttHistory(){
   const box=document.getElementById('ta-history'); if(!box) return;
   const cal=document.getElementById('ta-cal'), logs=document.getElementById('ta-logs');
+  const request=box.__history=(box.__history||0)+1, fresh=etTeach.stamp();
+  const valid=()=>fresh()&&box.isConnected&&request===box.__history;
   try{
-    const d=await api('/api/teacher/attendance/history?month='+encodeURIComponent(_tAttMonth||curMonth()));
+    const d=await api('/api/teacher/attendance/history?month='+encodeURIComponent(_tAttMonth||istDateKey().slice(0,7)));
+    if(!valid())return;
     const sm=document.getElementById('ta-summary');
     if(sm) sm.innerHTML=`<span class="po-pill green">PRESENT ${d.present_days}</span><span class="po-pill blue">LEAVE ${d.leave_days||0}</span>${d.short_days?`<span class="po-pill amber">SHORT ${d.short_days} (PRESENT)</span>`:''}<span class="po-pill red">AB ${d.absent_days||0}</span><span class="po-pill gold">${d.total_hours} COUNTED HRS</span>${d.extra_hours>0?`<span class="po-pill" style="background:rgba(37,99,235,.12);color:#1d4ed8">+${d.extra_hours}H EXTRA (NO PAYOUT)</span>`:''}`;
     // ---- calendar ----
@@ -38553,8 +38838,8 @@ async function tAttHistory(){
       const daysIn=new Date(yy,mm,0).getDate();
       const byDate={}; d.rows.forEach(r=>byDate[r.date]=r);
       const leaves=new Set(d.leave_dates||[]);
-      const now=new Date(); const isCur=(now.getFullYear()===yy&&now.getMonth()+1===mm);
-      const lastEl=isCur?now.getDate():daysIn;
+      const now=istNow(); const isCur=(now.getFullYear()===yy&&now.getMonth()+1===mm);
+      const futureMonth=yy>now.getFullYear() || (yy===now.getFullYear() && mm>now.getMonth()+1);
       const _off=(new Date(yy,mm-1,1).getDay()+6)%7;
       let cells='';
       for(let _b=0;_b<_off;_b++) cells+='<div class="cal-d blank"></div>';
@@ -38564,10 +38849,10 @@ async function tAttHistory(){
         let cls='';
         if(r){ cls=r.status==='present'?' on':(r.status==='short'?' sh':''); }
         else if(leaves.has(ds)) cls=' lv';
-        else if(day<=lastEl&&!isCur||(isCur&&day<now.getDate())) cls=' ab';
-        if(isCur&&day>now.getDate()) cls='';
+        else if(!futureMonth&&(!isCur||day<now.getDate())) cls=' ab';
+        if(futureMonth||isCur&&day>now.getDate()) cls='';
         const today=isCur&&now.getDate()===day;
-        cells+=`<div class="cal-d${cls}${today?' today':''}${(!cls&&isCur&&day>now.getDate())?' future':''}">${day}</div>`;
+        cells+=`<div class="cal-d${cls}${today?' today':''}${(futureMonth||isCur&&day>now.getDate())?' future':''}">${day}</div>`;
       }
       cal.innerHTML=`<div class="cal-head">
           <div class="cal-stat g"><div class="n">${d.present_days}</div><div class="l">Present</div></div>
@@ -38595,7 +38880,7 @@ async function tAttHistory(){
     box.innerHTML=`<div style="overflow-x:auto"><table class="att-table"><thead><tr><th>Date</th><th>Day</th><th>Punch In</th><th>Punch Out</th><th>Counted</th><th>Extra</th><th>Status</th></tr></thead><tbody>${
       d.rows.map(r=>`<tr><td>${esc(fmtNice(r.date))}</td><td>${esc(r.day)}</td><td>${esc(r.punch_in||'-')}</td><td>${esc(r.punch_out||'-')}</td><td>${r.net_hours!=null?`<b>${r.net_hours} h</b>`:'-'}${r.net_hours!=null&&r.hours!=null&&r.net_hours!==r.hours?`<div class="att-brk">gap ${r.hours}h − break</div>`:''}</td><td>${r.extra_hours>0?`<b style="color:#2563eb">+${r.extra_hours}h</b>`:'—'}</td><td>${stPill(r.status)}</td></tr>`).join('')
     }</tbody></table></div>`;
-  }catch(e){ box.innerHTML=errHtml(e); if(cal)cal.innerHTML=''; if(logs)logs.innerHTML=''; }
+  }catch(e){ if(!valid())return; box.innerHTML=errHtml(e); if(cal)cal.innerHTML=''; if(logs)logs.innerHTML=''; }
 }
 
 // ---- Appointment letter (shared builder) ----
