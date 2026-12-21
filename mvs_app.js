@@ -1,5 +1,5 @@
 // ===== BROWSER TAB TITLE =====
-try{ document.title=_portalFromPath()==='student'?'Exam Tutor | MVS Foundation':'MVS Foundation | '+(_portalFromPath()==='landing'?'Portals':_portalFromPath().replace(/^./,c=>c.toUpperCase())); }catch(e){}
+try{ document.title=_portalFromPath()==='teacher'?'Exam Tutor Teacher | MVS Foundation':_portalFromPath()==='student'?'Exam Tutor | MVS Foundation':'MVS Foundation | '+(_portalFromPath()==='landing'?'Portals':_portalFromPath().replace(/^./,c=>c.toUpperCase())); }catch(e){}
 // ===== PROFESSIONAL SVG ICONS =====
 const _S='<svg class="nav-ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">';
 const ICONS={
@@ -69,9 +69,15 @@ let _navGuard=false, _restoringPortal='';
 function navPush(appId,page){
   try{
     const current=history.state;
-    if(current&&current.mvs&&current.app===appId&&current.pg===page&&!current.view) return;
+    if(current&&current.mvs&&current.app===appId&&current.pg===page&&!current.view&&(appId!=='teacher-app'||current.workspace===window._tActiveCat?.id)) return;
     const state={mvs:1,app:appId,pg:page};
-    if(_navGuard||!current||current.app!==appId) history.replaceState(state,'');
+    if(appId==='teacher-app')state.workspace=window._tActiveCat?.id;
+    if(appId==='teacher-app'&&_ethClosing){
+      _ethClosing.next=state;
+      return;
+    }
+    if(appId==='teacher-app'&&current?.ethLayer)_ethLayer=null;
+    if(_navGuard||!current||current.app!==appId||current.ethLayer) history.replaceState(state,'');
     else history.pushState(state,'');
   }catch(e){}
 }
@@ -96,6 +102,15 @@ function _enterSection(role){
   _navGuard=true;
   try{
     let pg=_openingPage(role);
+    if(role==='teacher' && !_hasPendingDeepLink()){
+      const url=new URL(location.href);
+      const choice=url.searchParams.get('tool')||new URLSearchParams(window._MVS_BOOT_QS||'').get('tool');
+      if(['vtasks','timetable','dpp'].includes(choice)){
+        if(etTeach.allowed(choice))pg=choice;
+        url.searchParams.delete('tool');
+        history.replaceState(history.state,'',url.pathname+url.search+url.hash);
+      }
+    }
     if(role==='admin' && !adminAllowed(pg)){
       pg=Object.keys(ADMIN_PAGE_TITLES).find(adminAllowed);
       if(!pg){ toast('No sections assigned. Contact your administrator.',true); return; }
@@ -103,11 +118,53 @@ function _enterSection(role){
     navTo(role+'-app',pg);
   }finally{ _navGuard=guard; }
 }
+// Closing a dialog may asynchronously consume a history entry. If the
+// teacher already opened another section, keep the new view and its scroll.
+let _ethLayer=null, _ethClosing=null;
+const _ethDialog=()=>document.querySelector('#modal.open,dialog.etf[open],#eth-jump[open]');
+function _etPushLayer(){
+  const s=history.state;
+  if(ROLE!=='teacher'||s?.app!=='teacher-app'||!TOKEN)return;
+  if(_ethClosing)return;
+  try{
+    if(!s.ethLayer)history.pushState({...s,ethLayer:true},'');
+    _ethLayer=history.state;
+  }catch(_){}
+}
+function _etCloseLayer(){
+  const layer=_ethLayer;
+  if(!layer||_ethClosing)return;
+  setTimeout(()=>{
+    if(_ethClosing||_ethLayer!==layer||!history.state?.ethLayer||ROLE!=='teacher'||!TOKEN||_ethDialog())return;
+    _ethClosing={epoch:_sessionEpoch,layer};
+    try{history.back();}catch(e){_ethClosing=null;}
+  },0);
+}
 window.addEventListener('popstate',e=>{
-  const st=e.state;
+  const st=e.state, layer=_ethLayer, closing=_ethClosing;
+  _ethLayer=null;_ethClosing=null;
+  if(closing&&closing.epoch===_sessionEpoch&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&
+      st.pg===closing.layer.pg&&st.workspace===closing.layer.workspace&&!st.ethLayer){
+    e.etKeepTeacherDialog=true;
+    if(closing.next)history.pushState(closing.next,'');
+    if(_ethDialog())_etPushLayer();
+    return;
+  }
+  if(layer&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&!st.ethLayer){
+    document.querySelector('#eth-jump[open]')?.close();
+    if(document.querySelector('#modal.open'))closeModal();
+    if(st.pg===layer.pg&&st.workspace===layer.workspace)return;
+  }
+
   if(!TOKEN || !st || !st.mvs || !st.app || st.app!==_activePortal()+'-app' || !st.pg) return;
   _navGuard=true;
-  try{ navTo(st.app,st.pg); }finally{ _navGuard=false; }
+  try{
+    if(st.app==='teacher-app' && st.workspace && st.workspace!==window._tActiveCat?.id){
+      const requested=(window._tCats||[]).find(c=>c.id===st.workspace);
+      if(requested){_tSetActiveCat(requested,false);_tRenderSwitcher();etTeach.mount();}
+    }
+    navTo(st.app,st.pg);
+  }finally{ _navGuard=false; }
 });
 // Instant re-visit: agar ye section abhi-abhi (TTL ke andar) load hua tha to dobara
 // spinner + refetch mat karo — persisted DOM turant dikhao. Live pages hamesha fresh.
@@ -431,6 +488,146 @@ function _ensureAuth2Css(){
   ].join('');
   document.head.appendChild(st);
 }
+// The teacher sign-in shares the original staff fields and authentication API.
+// A detached template keeps password managers from seeing duplicate credentials.
+const etTeacherGate=(()=>{
+  const words={
+    en:{role:'Teacher portal',intro:'Plan your classes, review assignments and stay in touch with students.',
+      title:'Teacher login',lead:'Use the sign-in details your coordinator shared with you.',
+      id:'User ID',pwd:'Password',idHint:'Enter your user ID',pwdHint:'Enter your password',
+      go:'Sign in',wait:'Signing in…',help:'Need help signing in?',how:'Use your teacher ID. If you forgot your password or need an ID, contact your MVS coordinator.',
+      show:'Show password',hide:'Hide password',night:'Dark mode',missingID:'Enter your user ID.',missingPw:'Enter your password.',
+      wrong:'Check your user ID and password and try again.',roleError:'Use your teacher account to sign in here.',
+      locked:'This account is inactive. Please contact your coordinator.',limit:'Too many attempts. Please wait before trying again.',
+      retry:'Could not sign in. Check your connection and try again.'},
+    hi:{role:'शिक्षक पोर्टल',intro:'क्लास की योजना बनाएँ, असाइनमेंट जाँचें और विद्यार्थियों से जुड़े रहें।',
+      title:'शिक्षक लॉगिन',lead:'अपने कोऑर्डिनेटर से मिली यूज़र आईडी और पासवर्ड डालें।',
+      id:'यूज़र आईडी',pwd:'पासवर्ड',idHint:'अपनी यूज़र आईडी डालें',pwdHint:'अपना पासवर्ड डालें',
+      go:'लॉगिन करें',wait:'लॉगिन हो रहा है…',help:'लॉगिन में मदद चाहिए?',how:'अपनी शिक्षक आईडी से लॉगिन करें। आईडी नहीं मिली या पासवर्ड भूल गए हैं तो अपने MVS कोऑर्डिनेटर से संपर्क करें।',
+      show:'पासवर्ड दिखाएँ',hide:'पासवर्ड छिपाएँ',night:'डार्क मोड',missingID:'यूज़र आईडी डालें।',missingPw:'पासवर्ड डालें।',
+      wrong:'यूज़र आईडी और पासवर्ड जाँचकर फिर से कोशिश करें।',roleError:'यहाँ अपने शिक्षक खाते से लॉगिन करें।',
+      locked:'यह खाता निष्क्रिय है। कृपया अपने कोऑर्डिनेटर से संपर्क करें।',limit:'कई बार कोशिश हो चुकी है। कुछ देर बाद फिर कोशिश करें।',
+      retry:'लॉगिन नहीं हुआ। इंटरनेट कनेक्शन जाँचकर फिर कोशिश करें।'}
+  };
+  let gate=null;
+  function unmount(){
+    if(!gate) return;
+    const {root,host,id,pw,btn,eye,idTag,pwTag,error,original}=gate;
+    gate=null;
+    host.querySelectorAll('.ft-field-icon').forEach(n=>n.remove());
+    error.remove();
+    root.before(host);root.remove();
+    id.value=pw.value='';pw.type='password';
+    for(const field of [id,pw]){
+      field.readOnly=false;field.removeAttribute('aria-invalid');field.removeAttribute('aria-describedby');
+    }
+    btn.disabled=false;btn.removeAttribute('aria-busy');btn.textContent='Login';
+    if(eye){
+      eye.onclick=null;eye.title='Show / hide password';eye.tabIndex=-1;
+      eye.removeAttribute('aria-label');eye.removeAttribute('aria-pressed');eye.innerHTML=ic('eye');
+    }
+    idTag.textContent=id.placeholder='User ID';pwTag.textContent=pw.placeholder='Password';
+    host.querySelector('#login-subtitle').textContent='MVS Foundation Portal';
+    btn.onclick=original.click;pw.onkeydown=original.key;
+  }
+  function mount(screen,box){
+    const tpl=document.getElementById('ft-signin-template');
+    if(!tpl) return false;
+    const root=tpl.content.firstElementChild.cloneNode(true), host=document.getElementById('login-standard');
+    const id=document.getElementById('login-uid'),pw=document.getElementById('login-pass'),btn=document.getElementById('login-btn');
+    const eye=pw.closest('.pw-eye-wrap')?.querySelector('button');
+    const [idTag,pwTag]=host.querySelectorAll('label');
+    const error=document.createElement('div');
+    error.id='ft-error';error.setAttribute('role','alert');
+    const original={click:btn.onclick,key:pw.onkeydown};
+    const view=gate={root,host,id,pw,btn,eye,error,idTag,pwTag,original,touched:false,busy:false,problem:''};
+    let language='en',dark=false;
+    try{language=localStorage.getItem('et_teacher_language')==='hi'?'hi':'en';dark=localStorage.getItem('et_teacher_theme')==='dark';}catch(_){}
+    const form=root.querySelector('#ft-form'),theme=root.querySelector('#ft-theme');
+    const logo=root.querySelector('.et-brand img');
+    logo.onerror=()=>_logoFallback(logo);logo.src=_logoSrc();
+    screen.classList.add('et-login','et-faculty');
+    box.appendChild(root);
+    form.appendChild(host);
+    host.insertBefore(error,btn);
+    btn.onclick=null;pw.onkeydown=null;
+    idTag.htmlFor=id.id;pwTag.htmlFor=pw.id;
+    idTag.insertAdjacentHTML('afterend','<span class="ft-field-icon" aria-hidden="true">'+ic('user')+'</span>');
+    pwTag.insertAdjacentHTML('afterend','<span class="ft-field-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="11" rx="3"/><path d="M7.5 10V7a4.5 4.5 0 0 1 9 0v3m-4.5 5v2"/></svg></span>');
+    const langs=root.querySelectorAll('.et-lang button');
+    const showEye=()=>{
+      if(!eye)return;
+      const visible=pw.type==='text';
+      eye.title=words[language][visible?'hide':'show'];
+      eye.setAttribute('aria-label',eye.title);
+      eye.innerHTML=ic(visible?'eyeOff':'eye');
+    };
+    const update=()=>{
+      const t=words[language];
+      btn.disabled=view.busy;
+      btn.setAttribute('aria-busy',String(view.busy));
+      btn.textContent=view.busy?t.wait:t.go;
+      pw.readOnly=id.readOnly=view.busy;
+      error.textContent=t[view.problem]||'';
+    };
+    const render=()=>{
+      const t=words[language];
+      root.lang=language;
+      screen.toggleAttribute('data-night',dark);
+      theme.setAttribute('aria-label',t.night);theme.setAttribute('aria-pressed',String(dark));
+      theme.innerHTML=ic(dark?'sun':'moon');
+      langs.forEach(b=>b.setAttribute('aria-pressed',String(b.lang===language)));
+      root.querySelectorAll('[data-ft]').forEach(n=>n.textContent=t[n.dataset.ft]);
+      host.querySelector('#login-title').textContent=t.title;
+      host.querySelector('#login-subtitle').textContent=t.lead;
+      idTag.textContent=t.id;pwTag.textContent=t.pwd;id.placeholder=t.idHint;pw.placeholder=t.pwdHint;
+      showEye();update();
+    };
+    const flag=(msg,field)=>{
+      view.problem=msg;
+      for(const n of [id,pw]) n.setAttribute('aria-invalid',String(n===field||msg==='wrong'));
+      update();
+      if(field)field.focus();
+    };
+    for(const field of [id,pw]){
+      field.setAttribute('aria-describedby',error.id);
+      field.setAttribute('aria-invalid','false');
+    }
+    pw.type='password';
+    if(eye){eye.tabIndex=0;eye.onclick=showEye;}
+    const touch=()=>{view.touched=true;};
+    root.addEventListener('pointerdown',touch);
+    root.addEventListener('keydown',touch);
+    form.oninput=()=>{touch();if(view.problem)flag('');};
+    form.onsubmit=e=>{e.preventDefault();doLogin();};
+    langs.forEach(b=>b.onclick=()=>{
+      language=b.lang;
+      try{localStorage.setItem('et_teacher_language',language);}catch(_){}
+      render();
+    });
+    theme.onclick=()=>{
+      dark=!dark;
+      try{localStorage.setItem('et_teacher_theme',dark?'dark':'light');}catch(_){}
+      render();
+    };
+    view.resume=()=>{view.busy=true;flag('');};
+    view.start=()=>{
+      touch();
+      if(view.busy) return false;
+      if(!id.value.trim()){flag('missingID',id);return false;}
+      if(!pw.value){flag('missingPw',pw);return false;}
+      view.resume();
+      return true;
+    };
+    view.valid=()=>gate===view && CURRENT_PORTAL==='teacher' && screen.classList.contains('active');
+    view.reject=reason=>{if(view.valid())flag(reason);};
+    view.finish=()=>{if(gate===view){view.busy=false;update();}};
+    render();
+    return true;
+  }
+  return {mount,unmount,active:()=>gate,touched:()=>!!(gate&&(gate.touched||gate.id.value||gate.pw.value))};
+})();
+
 function _premiumLogin(portal){
   try{
     _ensureAuth2Css();
@@ -442,7 +639,7 @@ function _premiumLogin(portal){
     var oldB=document.getElementById('mvs-auth-brand'); if(oldB) oldB.remove();
     var oldS=document.getElementById('mvs-auth-switch'); if(oldS) oldS.remove();
     scr.style.background='';                       // inline hata do — class handle karti hai
-    scr.classList.remove('auth-light','auth-console','role-teacher','role-admin','et-login');
+    scr.classList.remove('auth-light','auth-console','role-teacher','role-admin','et-login','et-faculty');
     var isStudent=(portal==='student');
     // Teacher aur Admin ko alag pehchan: alag color + icon + badge.
     var roleUI={teacher:{title:'Teacher Console',icon:'users',badge:'Faculty Access'},
@@ -452,6 +649,7 @@ function _premiumLogin(portal){
                 youtuber:{title:'Creator Studio',icon:'users',badge:'Content Creator'},
                 graphics:{title:'Graphics Workspace',icon:'users',badge:'Graphics Access'}};
     if(isStudent){ scr.classList.add('et-login'); return; }
+    if(portal==='teacher' && etTeacherGate.mount(scr,box)) return;
     scr.removeAttribute('data-night');
     scr.classList.add('auth-console',portal==='admin'?'role-admin':'role-teacher');
     var rc=roleUI[portal];
@@ -548,13 +746,14 @@ try{
   });
 }catch(e){}
 function _swrRerender(){
+  if(ROLE==="teacher")return;
   if(_swrT) return;
   _swrT=setTimeout(function(){
     _swrT=null;
     // If the user is mid-interaction (typing, a modal/test open, recent click),
     // DON'T re-render now — retry shortly so it only refreshes when they're idle.
     if(_swrBlocked()){ _swrT=setTimeout(function(){ _swrT=null; _swrRerender(); }, 1200); return; }
-    try{ if(typeof _curLoader==='function') _curLoader(); }catch(e){}
+    try{ if(ROLE!=='teacher'&&typeof _curLoader==='function') _curLoader(); }catch(e){}
   }, 140);
 }
 // The request object acts as a generation marker. Mutations detach older reads
@@ -746,7 +945,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   if(ROLE==='production_manager' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|\/chat-ping\b/.test(path))) _prog=false;
   // Student sections have local first-load feedback. A cache refill must
   // not flash the full-window bar while someone reads or answers a question.
-  if(ticket?.background || (ROLE==='student' && (method==='GET' || _presenceWrite(path)))) _prog=false;
+  if(ticket?.background || ((ROLE==='student'||ROLE==='teacher') && (method==='GET' || _presenceWrite(path)))) _prog=false;
   if(method==='POST' && _studentExamAutosave(path)) _prog=false;
   if(_prog) _progStart();
   const _t0=Date.now();
@@ -944,7 +1143,7 @@ function _silentSafe(){
     // prod-modal, prod-modal2 (collab popup), chapter wizard, youtube/qc modals, etc. — pehle
     // sirf prod-modal check hota tha, isliye collab popup (prod-modal2) khula hone par bhi silent
     // sync chal jaata tha aur popup ke peeche cards reconcile ho jaate the.
-    if(document.querySelector('.p-modal-wrap')) return false;
+    if(document.querySelector('.p-modal-wrap,dialog[open]')) return false;
     if(document.getElementById('prod-modal')) return false;
     if(document.getElementById('prod-drawer')) return false;
     if(document.getElementById('prod-chap-drawer')) return false;
@@ -990,8 +1189,7 @@ window._silentAutoSync=function(){
     if(portal==='teacher'){
       const tasks=document.getElementById('t-vtasks-content');
       if(tasks && tasks.offsetParent!==null){
-        _apiForget('/api/teacher/video-tasks/my'); _apiForget('/api/teacher/review-videos');
-        _tSilentSync();
+        _tSilentSync().catch(()=>{});
       }
       return;
     }
@@ -1065,6 +1263,7 @@ function _teardownOverlays(){
   }catch(e){}
 }
 function _authReset(){
+  window.etTeach?.leave();
   _etLeaveTheme();
   clearInterval(_cdTimer); _cdTimer=null;
   clearTimeout(window._sClassBoundary); window._sClassBoundary=null;
@@ -1074,6 +1273,7 @@ function _authReset(){
   ++_adminNavSeq;
   window._avtResetUI?.();
   window._pmResetTasks?.();
+  _tResetPanels();
   window._pmResetShell?.();
   clearInterval(window._svcBadgeInt); window._svcBadgeInt=null;
   if(window._CM?.portal==='admin') window._CM=null;
@@ -1170,6 +1370,7 @@ function _authReset(){
 // admin -> /admin. Role _authReset se pehle capture karte hain (wo ROLE null kar deta hai).
 function goHome(){ var p=CURRENT_PORTAL||ROLE||'student'; _authReset(); goLogin(p); }
 function goLogin(portal,preserveLocation=false){
+  etTeacherGate.unmount();
   CURRENT_PORTAL=portal;
   try{ _warmBackend(); }catch(e){}   // login screen dikhte hi backend jagao
   if(!preserveLocation){ try{ history.replaceState({mvs:1,auth:portal},'', _portalPath(portal)); }catch(e){} }
@@ -1311,23 +1512,31 @@ async function _restoreSession(){
     // Let a first-time student use the form while optional cookie recovery is in flight.
     // Typing, submitting or changing portal hands control to the user.
     const epoch=_sessionEpoch;
-    const reveal=want==='student'?setTimeout(()=>{ if(!TOKEN && epoch===_sessionEpoch && !CURRENT_PORTAL) goLogin('student',true); },250):null;
+    // The teacher can also sign in without waiting for cookie recovery.
+    const quick=want==='student'||want==='teacher';
+    const reveal=quick?setTimeout(()=>{ if(!TOKEN && epoch===_sessionEpoch && !CURRENT_PORTAL) goLogin(want,true); },250):null;
     try{ var cs=await _fetchSession();
-      if(epoch!==_sessionEpoch || (want==='student' && (_etTouched || TOKEN || (CURRENT_PORTAL && CURRENT_PORTAL!==want)))) return true;
+      if(epoch!==_sessionEpoch || (quick && ((want==='teacher'?etTeacherGate.touched():_etTouched) || TOKEN || (CURRENT_PORTAL && CURRENT_PORTAL!==want)))) return true;
       if(cs&&cs.access_token&&cs.role&&ROLE_PORTAL(cs.role)===want){ s={t:cs.access_token,r:cs.role,n:cs.name||''}; recovered=true; } }catch(e){}finally{clearTimeout(reveal);}
   }
   if(!s||!s.t||!s.r||ROLE_PORTAL(s.r)!==want) return false;
+  // Keep the form in place while a recovered cookie is checked. A slow
+  // teacher profile request must never leave the page blank or allow two logins.
+  const resumingTeacher=recovered&&want==='teacher'?etTeacherGate.active():null;
+  resumingTeacher?.resume();
   if(recovered && want==='student' && _etEl('login-screen').classList.contains('active')){
     _etEl('login-screen').classList.remove('active');
   }
+  let teacherBoot;
   TOKEN=s.t; ROLE=s.r; NAME=s.n||''; CURRENT_PORTAL=ROLE_PORTAL(ROLE);
   window._sessNonce=window._sessNonce||Date.now();  // v165: my-photo cache-buster restored sessions par bhi
   try{
-    const ep=ROLE==='teacher'?'/api/teacher/profile':(ROLE==='student'?'/api/student/profile':(_PROD_PORTALS&&_PROD_PORTALS[ROLE_PORTAL(ROLE)]?'/api/auth/me':'/api/admin/me'));
+    const ep=ROLE==='teacher'?'/api/teacher/profile?workspace=1':(ROLE==='student'?'/api/student/profile':(_PROD_PORTALS&&_PROD_PORTALS[ROLE_PORTAL(ROLE)]?'/api/auth/me':'/api/admin/me'));
     // Production dashboards are expensive to compute. Validate with the lightweight
     // identity endpoint, or reuse the verified cookie recovery on these portals.
     if(ROLE==='student' && !recovered) api('/api/student/my-batches?compact=true').catch(()=>{});
-    if(!recovered || (ep!=='/api/auth/me' && ROLE!=='student')) await api(ep);
+    if(ROLE==='teacher')teacherBoot=await api(ep);
+    else if(!recovered || (ep!=='/api/auth/me' && ROLE!=='student')) await api(ep);
   }catch(e){
     // Sirf token GALAT/EXPIRE (401/403) par hi session clear karo. Network/transient error
     // (APK band->khol pe net ready nahi, server cold-start, proxy hiccup) par session KABHI
@@ -1335,7 +1544,7 @@ async function _restoreSession(){
     // portal optimistically kholo; net aate hi calls normal ho jaati hain, aur token sach me
     // invalid hua to baad ki calls 2-strike (_authFail) se handle hongi.
     var _st=(e&&e.status)||0;
-    if(_st===401 || _st===403){ TOKEN=null; ROLE=null; try{ localStorage.removeItem('mvs_sess_'+want); }catch(_){} return false; }
+    if(_st===401 || _st===403){ resumingTeacher?.finish(); TOKEN=null; ROLE=null; try{ localStorage.removeItem('mvs_sess_'+want); }catch(_){} return false; }
   }
   try{ localStorage.setItem('mvs_sess_'+ROLE_PORTAL(ROLE), JSON.stringify({t:TOKEN,r:ROLE,n:NAME||''})); localStorage.removeItem('mvs_sess'); }catch(e){}
   if(!recovered) _plantAuthCookie();
@@ -1343,7 +1552,7 @@ async function _restoreSession(){
   try{ const ls=document.getElementById('login-screen'); if(ls) ls.classList.remove('active'); }catch(e){}
   _restoringPortal=want;
   try{
-    if(ROLE==='teacher') await openTeacher();
+    if(ROLE==='teacher') await openTeacher(teacherBoot);
     else if(ROLE==='admin') await openAdmin();
     else if(_PROD_PORTALS && _PROD_PORTALS[want]) await openProdPortal(want);
     else await openStudent();
@@ -1359,7 +1568,7 @@ window.addEventListener('DOMContentLoaded', function(){
   //   /  -> Student, /teacher -> Teacher, /admin -> Admin, /portal -> 3-card chooser.
   try{
     Promise.resolve(_restoreSession()).then(function(ok){
-      if(ok || (CURRENT_PORTAL==='student' && _etEl('login-screen').classList.contains('active'))) return;
+      if(ok || ((CURRENT_PORTAL==='student'||CURRENT_PORTAL==='teacher') && _etEl('login-screen').classList.contains('active'))) return;
       var r=_portalFromPath();
       if(r==='landing'){ var ld=document.getElementById('landing'); if(ld) ld.style.display='flex'; }
       else goLogin(r);
@@ -1644,18 +1853,29 @@ function _attachPwEye(input){
 }
 function _setupStaffLoginEye(){ try{ _attachPwEye(document.getElementById('login-pass')); }catch(e){} }
 async function doLogin(){
+  const faculty=CURRENT_PORTAL==='teacher'?etTeacherGate.active():null;
+  if(faculty && (!faculty.valid()||!faculty.start())) return;
   const uid=document.getElementById('login-uid').value.trim();
-  const pass=document.getElementById('login-pass').value.trim();
+  const pass=faculty?faculty.pw.value:document.getElementById('login-pass').value.trim();
   if(!uid||!pass){ toast('Please enter both User ID and password.',true); return; }
-  const btn=document.getElementById('login-btn'); btn.disabled=true; btn.textContent='Logging in...';
+  const btn=document.getElementById('login-btn');
+  if(!faculty){btn.disabled=true;btn.textContent='Logging in...';}
+  let waitTimer;
   try{
  // v164: the login request must never hang forever on a slow/unreachable backend -
  // cap the wait so the button can't get stuck on "Logging in...". On timeout the user
  // gets a clear retry message and can try again without reloading the page.
  const data=await Promise.race([
    api('/api/auth/login','POST',{user_id:uid,password:pass}),
-   new Promise((_,rej)=>setTimeout(()=>rej(new Error('The server is taking too long to respond. Please wait a few seconds and try again.')),30000))
+   new Promise((_,rej)=>{waitTimer=setTimeout(()=>rej(new Error('The server is taking too long to respond. Please wait a few seconds and try again.')),30000);})
  ]);
+ if(faculty){
+   if(!faculty.valid()) return;
+   if(!data?.access_token){faculty.reject('retry');return;}
+   if(data.role!=='teacher'){faculty.reject('roleError');return;}
+   faculty.pw.value=faculty.id.value='';
+   faculty.pw.type='password';
+ }
  if(ROLE_PORTAL(data.role)!==CURRENT_PORTAL){ toast(`This is the ${CURRENT_PORTAL} login, but this account belongs to a ${data.role}!`,true); return; }
  _apiBust(); TOKEN=data.access_token; ROLE=data.role; NAME=data.name;
  _freshSessionPhotos();  // v165: cross-user photo leak fix
@@ -1664,8 +1884,14 @@ async function doLogin(){
  else if(ROLE==='admin') openAdmin();
  else if(_PROD_PORTALS && _PROD_PORTALS[ROLE_PORTAL(ROLE)]) openProdPortal(ROLE_PORTAL(ROLE));
  else openStudent();
-  }catch(e){ toast(e.message,true); }
-  finally{ btn.disabled=false; btn.textContent='Login'; }
+  }catch(e){
+    if(faculty) faculty.reject(({401:'wrong',403:'locked',429:'limit'})[e.status]||'retry');
+    else toast(e.message,true);
+  }finally{
+    clearTimeout(waitTimer);
+    if(faculty) faculty.finish();
+    else {btn.disabled=false;btn.textContent='Login';}
+  }
 }
 
 // The student login and workspace share a device preference. Restore the
@@ -1689,6 +1915,7 @@ function _etLeaveTheme(){
 }
 function toggleDark(){
   const isDark=document.body.classList.toggle('dark');
+  if(ROLE==='teacher'){try{localStorage.setItem('et_teacher_theme',isDark?'dark':'light');}catch(e){}}
   if(ROLE==='student' && document.getElementById('student-app')?.classList.contains('active')){
     _etDark=isDark;
     try{ localStorage.setItem('et_login_theme',isDark?'dark':'light'); }catch(e){}
@@ -2102,11 +2329,13 @@ function _openHomeworkDL(ref,hint,msg){
 function _openVTaskDL(ref,hint,msg){
   var tid=parseInt(ref,10)||0;
   var wantTitle=_quotedFromMsg(msg) || _quotedFromMsg(hint);
-  var tries=0;
+  var tries=0,teacher=ROLE==='teacher',epoch=_sessionEpoch;
   (function go(){
+    if(epoch!==_sessionEpoch || teacher&&!_tvtActive())return;
     var card=null;
     try{
-      var cards=document.querySelectorAll('.vt-card[data-tid-card]');
+      if(teacher)card=_tvtReveal(tid,wantTitle);
+      var cards=teacher?[]:document.querySelectorAll('.vt-card[data-tid-card]');
       for(var i=0;i<cards.length;i++){
         var c=cards[i];
         if(tid && String(c.getAttribute('data-tid-card'))===String(tid)){ card=c; break; }
@@ -2114,7 +2343,7 @@ function _openVTaskDL(ref,hint,msg){
       }
     }catch(e){}
     if(card){ try{ card.scrollIntoView({behavior:'smooth',block:'center'}); }catch(e){} _cardBlink(card); return; }
-    if(tries>=16) return;   // grid nahi aaya / match nahi -> chup-chaap (My Tasks section pe to pahunch gaye)
+    if(tries>=(teacher?80:16)) return;   // grid nahi aaya / match nahi -> chup-chaap (My Tasks section pe to pahunch gaye)
     tries++; setTimeout(go, 200);
   })();
 }
@@ -2420,6 +2649,7 @@ async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint){
   } else { openNotifPanel(role); }
 }
 function _findTaskCard(tid){
+  if(ROLE==='teacher')return _tvtReveal(tid);
   if(ROLE==='admin' && typeof _avtRevealTask==='function') _avtRevealTask(tid);
   let el=document.querySelector('[data-tid-card="'+tid+'"]')
       || document.querySelector('.vt-card [id="tvt-link-'+tid+'"]')
@@ -2515,6 +2745,7 @@ async function pollNotifs(role){
     if(badge.textContent!==String(unread.length)) badge.textContent=String(unread.length);
   }
   _setBellUnread(role,unread.length>0);
+  if(role==='teacher'||role==='student')etFaculty.pollBadge(role).catch(()=>{});
   const prev=_lastUnread[role]||0;
   if(unread.length>prev){ showNotifPop(role,unread); try{ window._silentAutoSync(); }catch(e){} }   // new activity -> refresh the open list silently, right away
   _lastUnread[role]=unread.length;
@@ -2724,8 +2955,11 @@ async function submitTeacherNotify(){
 // ===== v93: teacher profile (sidebar name click) =====
 async function openTeacherProfile(){
   showModal(' My Profile','<div class="spinner"></div>','');
+  const owner=etTeach.stamp(),spin=document.querySelector('#modal-body .spinner');
+  const valid=()=>owner()&&spin?.isConnected&&document.querySelector('#modal.open');
   let p={};
-  try{ p=await api('/api/teacher/profile'); }catch(e){ showModal(' My Profile',errHtml(e)); return; }
+  try{ p=await api('/api/teacher/profile'); }catch(e){ if(valid())showModal(' My Profile',errHtml(e)); return; }
+  if(!valid())return;
   const suf=p.gender==='male'?' Sir':p.gender==='female'?' Ma\'am':'';
   const sc=p.subject_classes||[];
   const clsTxt=sc.length?[...new Set(sc.map(x=>x.class).filter(Boolean))].map(c=>'Class '+c).join(' · '):'\u2014';
@@ -3125,23 +3359,39 @@ function needsTopic(e){
 }
 async function startTopicReminders(){
   clearInterval(_remTimer);
-  try{ _remEntries=await api('/api/teacher/my-timetable'); }catch(e){ _remEntries=[]; }
-  renderTopicReminders();
-  _remTimer=setInterval(renderTopicReminders,60000); // recheck every minute
+  const fresh=etTeach.stamp();
+  let day='',pending=false;
+  const check=async()=>{
+    if(!fresh()||document.hidden||pending)return;
+    etTeach.tickDay();
+    const now=istNow(),key=now.toDateString()+(now.getHours()>=20?' pm':'');
+    if(day!==key){
+      pending=true;
+      try{
+        const rows=await api('/api/teacher/'+(now.getHours()>=20?'my-timetable':'today-classes'),'GET',null,true);
+        if(!fresh())return;
+        if(Array.isArray(rows)){_remEntries=rows;day=key;}
+      }catch(e){return;}finally{pending=false;}
+    }
+    renderTopicReminders();
+  };
+  _remTimer=setInterval(check,60000);check(); // recheck every minute
 }
 function renderTopicReminders(){
   const banner=document.getElementById('t-reminder-banner'); if(!banner) return;
-  const now=new Date(), limit=new Date(now.getTime()+4*60*60000); // next 4 hours
+  if(!etTeach.allowed('timetable'))return;
+  const now=istNow(), limit=new Date(now.getTime()+4*60*60000); // next 4 hours
   const pending=_remEntries.filter(e=>{
- if(!needsTopic(e)) return false;
- const dt=parseClassDT(e.date,e.time);
+ if(e.completed||!needsTopic(e)) return false;
+ const dt=parseClassDT(e.date?e.date+'T00:00:00':'',e.time);
  return dt && dt>now && dt<=limit;
   }).sort((a,b)=>parseClassDT(a.date,a.time)-parseClassDT(b.date,b.time));
   if(!pending.length){ banner.style.display='none'; return; }
   banner.style.display='block';
   banner.className='reminder-banner';
-  banner.innerHTML=`<h3> Topics Pending — please add before the class</h3>`+
+  const html=`<h3> Topics Pending — please add before the class</h3>`+
  pending.map(e=>`<div class="reminder-item"><div class="ri-info">${esc(e.subject)} — ${esc(e.chapter)} (${esc(e.part)})<small>${e.time?' '+esc(e.time):''} ${e.day?'• '+esc(e.day):''}</small></div><button onclick="openEditTopic(${e.id},'${encodeURIComponent(e.part||'')}')"> Add Topic</button></div>`).join('');
+  if(banner._topicHtml!==html||!banner.firstChild){banner.innerHTML=html;banner._topicHtml=html;}
   // one-time popup per pending class
   pending.forEach(e=>{ if(!_remNotified[e.id]){ _remNotified[e.id]=true; toast(' '+e.subject+' class is coming up — please add the topic!'); } });
 }
@@ -3152,7 +3402,7 @@ function openEditTopic(id, currentPart){
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-ghost" onclick="openTTResched(${id})">${ic('calendar')} Reschedule</button><button class="btn btn-primary" onclick="submitEditTopic(${id})">Save</button>`);
 }
 function _ttEntryById(id){
-  const pools=[_ttEntries||[],window._tClasses||[],window._remEntries||[]];
+  const pools=[_ttEntries||[],window._tClasses||[],_remEntries||[]];
   for(const p of pools){ const f=p.find(e=>e.id===id); if(f) return f; }
   return null;
 }
@@ -3756,7 +4006,7 @@ function startDoubtBadge(role){
     if(document.hidden) return;   // v167: hidden tab skip
     try{
       let n=0;
-      if(role==='teacher'){ const st=await api('/api/teacher/doubt-stats'); n=st.pending||0; }
+      if(role==='teacher'){ const fresh=etTeach.stamp();const st=await api('/api/teacher/doubt-stats');if(!fresh())return;n=st.pending||0;etTeach.stat('doubts',n); }
       else{
         if(ROLE!=='admin' || !adminAllowed('doubts')) return;
         const all=await api('/api/admin/doubts?status=pending&badge=1');
@@ -3924,13 +4174,14 @@ function showModal(title,bodyHtml,footerHtml){
   body.innerHTML=bodyHtml;
   document.getElementById('modal-footer').innerHTML=footerHtml||'';
   wrap.classList.add('open');
+  if(ROLE==='teacher')_etPushLayer();
   if(student){
     const close=panel.querySelector('.modal-close');
     panel.setAttribute('role','dialog');
     panel.setAttribute('aria-modal','true');
     panel.setAttribute('aria-labelledby','modal-title');
     close?.setAttribute('aria-label','Close dialog');
-    const report=body.querySelector('.et-ranking,.etc-chapters,.ev-full,.trk-cmp-head');
+    const report=body.querySelector('.et-ranking,.etc-chapters,.ev-full,.trk-cmp-head,.ett-week-report');
     if(report){
       panel.classList.add('et-report');
       if(!report.matches('.ev-full')) panel.classList.add('et-wide');
@@ -3953,6 +4204,7 @@ function closeModal(){
   try{ if(document.getElementById('ex-qs')) _saveQDraft(); }catch(e){}
   try{ if(window._qDraftTimer){ clearInterval(window._qDraftTimer); window._qDraftTimer=null; } }catch(e){}
   document.getElementById('modal').classList.remove('open');
+  if(ROLE==='teacher')_etCloseLayer();
   if(_etModalReturn){
     const from=_etModalReturn;_etModalReturn=null;
     if(from.isConnected && document.body.classList.contains('et-student-session')) from.focus?.({preventScroll:true});
@@ -3965,56 +4217,583 @@ function stopCountdown(){ if(countdownTimer){clearInterval(countdownTimer);count
 //  TEACHER PORTAL
 // ========================================================
 let _tGender='', _tSuffix='';
-async function openTeacher(){
-  try{_saveSession();}catch(e){}
-  try{ _loadBatchCfg(); }catch(e){}   // admin-set batch-compulsory flag portal-wide fetch
-  try{ _initDownloadAppBtns(); _hideBootSplash(); }catch(e){}
-  try{initNavAccordion();}catch(e){} try{initNavCollapse();}catch(e){} [400,1200].forEach(function(d){ setTimeout(function(){ try{ document.querySelectorAll(".app .sidebar-nav").forEach(function(nav){ if(typeof _accGroupClose==="function") _accGroupClose(nav,false); }); }catch(e){} }, d); });
-  try{
- const p=await api('/api/teacher/profile');
- window._sessionHasPhoto=p.has_photo;
- _tGender=p.gender||''; _tSuffix=_tGender==='male'?' Sir':_tGender==='female'?' Ma\'am':'';
- if(p.needs_subjects){ showTeacherSubjectScreen(); return; }
-  }catch(e){}
-  enterTeacherApp();
+// Exam Tutor — teacher workspace, shared by /teacher in a browser and the installed app.
+const etTeach=window.etTeach=(()=>{
+ const by=id=>document.getElementById(id),app=()=>by('teacher-app');
+ let oldTheme=null,workGeneration=0,paintNo=0,navKey='',items=[],edit=false,lastPage='',lastHome=0;
+ const titles={
+ dashboard:['Home','home'],vtasks:['My tasks','clipboard'],timetable:['Timetable','calendar'],
+ acalendar:['Academic calendar','clock'],tmybatches:['My batches','folder'],students:['My students','users'],
+ dpp:['DPP practice','edit'],tests:['Tests','clipboard'],material:['Class materials','folder'],extmat:['Study materials','book'],
+ lectures:['Lecture reports','history'],tchatmgr:['Task chats','team'],doubts:['Student doubts','help'],homework:['Homework','edit'],
+ performance:['Performance','chart'],predicted:['Predicted results','target'],attendance:['Attendance','finger'],payout:['Payout','wallet'],
+ mysubjects:['My subjects','book'],subjectmaterials:['Subject materials','folder'],matchecker:['Check materials','check'],
+ inbox:['Student chat','chat'],notify:['Notify students','megaphone'],admin:['Message admin','team'],profile:['My profile','user'],
+ notifications:['Notifications','bell'],tools:['All tools','grid'],newchat:['New chat','chat'],signout:['Sign out','back'],download:['Install app','download']
+ };
+ const groups=[
+ ['Teaching',['timetable','acalendar','tmybatches','students','mysubjects','lectures','subjectmaterials','matchecker']],
+ ['Coursework',['tests','dpp','material','extmat','homework','predicted']],
+ ['Messages & tasks',['vtasks','inbox','doubts','tchatmgr','notify','admin','notifications']],
+ ['My workspace',['attendance','performance','payout','profile','download','signout']]];
+ const tint={timetable:'teal',vtasks:'blue',inbox:'plum',students:'blue',tests:'amber',tmybatches:'amber',dpp:'plum',lectures:'plum',acalendar:'blue',doubts:'amber',homework:'teal',predicted:'blue',attendance:'plum',payout:'amber',notify:'blue',material:'blue',profile:'teal',admin:'teal',notifications:'plum',signout:'rose'};
+ const chevron='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2"><path d="M9 5l7 7-7 7"/></svg>';
+ const logo='<span class="eth-mark"><svg aria-hidden="true" viewBox="0 0 44 44" fill="none"><rect width="44" height="44" rx="14" fill="#10a890"/><path fill="#fff" d="M7 14q7-1 14 4v15q-7-5-14-4zm30 0q-7-1-14 4v15q7-5 14-4z"/><path fill="#ffde90" d="M22 5q.7 5.1 6 6-5.2.9-6 6-.9-5.1-6-6 5.1-.9 6-6"/></svg></span>';
+ const mark=logo+'<span>Exam <b>Tutor</b></span>';
+ const workspace=()=>window._tActiveCat?.id||'base';
+ const label=k=>titles[k]?.[0]||k;
+ const icon=k=>ic(titles[k]?.[1]||'grid');
+ const first=()=>String(NAME||window._tProfile?.name||'Teacher').trim().split(/\s+/)[0];
+ const stamp=()=>{const sid=_sessionEpoch,g=workGeneration;return ()=>sid===_sessionEpoch&&g===workGeneration&&ROLE==='teacher'&&TOKEN&&app()?.classList.contains('active');};
+ function allowed(k){
+   if(['dashboard','tools','profile','signout','admin'].includes(k))return true;
+   if(k==='students')return !!window._tCanSeeStudents&&_tFeatureOn('students');
+   if(k==='newchat')return !!window._tCanSeeStudents&&_tFeatureOn('students');
+   if(k==='inbox')return _tFeatureOn('doubts')||_tFeatureOn('students');
+   if(k==='notify')return _tFeatureOn('students');
+   if(k==='download')return !!app()?.querySelector('.js-dlapp-btn:not([style*="none"])')&&!matchMedia('(display-mode:standalone)').matches;
+   if(k==='attendance'&&window._tAttOff)return false;
+   if(k==='tchatmgr')return _tFeatureOn('my_tasks');
+   if(window._tActiveCat?.internal_key==='bosse'&&['tmybatches','homework','attendance'].includes(k))return false;
+   if(['mysubjects','subjectmaterials','matchecker'].includes(k)&&!window._tActiveCat)return false;
+   if(!by('t-page-'+k))return false;
+   return !T_NAV_FEATURE[k]||_tFeatureOn(T_NAV_FEATURE[k]);
+ }
+ function theme(){
+   if(oldTheme==null)oldTheme=document.body.classList.contains('dark');
+   document.body.classList.add('et-teacher-session');
+   try{document.body.classList.toggle('dark',localStorage.getItem('et_teacher_theme')==='dark');}catch(e){}
+   setThemeIcon();
+ }
+ function boot(){
+   by('eth-boot')?.remove();const el=document.createElement('div');el.id='eth-boot';
+   el.innerHTML=`<div role="status"><div class="eth-brand">${mark}</div><p>Opening your teaching workspace…</p><div class="eth-loader"></div></div>`;
+   document.body.append(el);return el;
+ }
+ function changeWorkspace(){
+   by('eth-jump')?.close();todayRows=[];dayKey='';nextChange=Infinity;
+   if(ROLE!=='teacher'||!TOKEN){_ethLayer=null;_ethClosing=null;}
+   window._tvtReset?.();
+   ++workGeneration;++paintNo;
+   clearInterval(_remTimer);_remTimer=null;_remEntries=[];_remNotified={};
+   clearInterval(_dbadgeInt);_dbadgeInt=null;
+   for(const id of ['t-vt-badge','t-doubt-badge']){const n=by(id);if(n){n.textContent='';n.style.display='none';}}
+   edit=false;lastPage='';lastHome=0;
+   clearInterval(window._tvtBannerInt);clearInterval(_pwInt);_pwInt=null;
+   window._tClasses=[];window._ttBatchList=null;_ttEntries=[];_ttBatch='';_ttClass='';_ttActiveSub='';_ttTab='today';
+   for(const n of ['t-vt-banner','t-reminder-banner']){const el=by(n);if(el){el.style.display='none';el.replaceChildren();}}
+   app()?.querySelectorAll('.page > [id$="-content"]').forEach(e=>{e.replaceChildren();delete e.__h;delete e.dataset.sig;});
+   for(const key of Object.keys(window._pgLoadedAt||{}))if(key.startsWith('teacher|'))delete window._pgLoadedAt[key];
+   _apiForget('/api/teacher/');
+ }
+ function leave(){
+   ++etTeach.entry;by('eth-boot')?.remove();
+   if(oldTheme===null)return;
+   changeWorkspace();
+   document.body.classList.remove('et-teacher-session');document.body.classList.toggle('dark',oldTheme);
+   oldTheme=null;
+   window._tCanSeeStudents=false;window._tAttOff=false;window._tPolicy=null;
+   window._geoState={checked:false,active:false,offices:[]};window._geoFlash=null;
+   by('eth-fav')?.remove();by('eth-tools')?.remove();by('eth-bottom')?.remove();
+   for(const id of ['t-vt-badge','t-doubt-badge','t-notif-badge']){const b=by(id);if(b){b.textContent='';b.style.display='none';}}
+   by('t-wsswitch')?.replaceChildren();
+   setThemeIcon();
+ }
+ function go(k){
+   if(!allowed(k))return;
+   switch(k){
+    case 'inbox':return window.etStudentInbox();
+    case 'newchat':return window.etNewStudentChat();
+    case 'profile':return openTeacherProfile();
+    case 'notify':return openTeacherNotify();
+    case 'admin':return openMessageAdmin();
+    case 'signout':return logout();
+    case 'download':return openDownloadApp('teacher');
+    case 'tools':return tools();
+    default:tPage(k);break;
+   }
+ }
+ // Search inside the current workspace without switching to Home or losing a draft.
+ const keywords={
+   timetable:'schedule classes today week chapter lesson time table क्लास समय',vtasks:'video assignments review deadline work project काम टास्क',
+   tchatmgr:'video discussion task messages',inbox:'messages inbox chat बात',newchat:'message student write start conversation नया मैसेज',
+   dpp:'daily practice problems sheet question अभ्यास',tests:'exams paper quiz assessment परीक्षा',students:'roster learners pupils विद्यार्थी बच्चे',
+   attendance:'punch target leave छुट्टी हाजिरी',payout:'salary pay earnings payment वेतन',doubts:'questions help doubt सवाल',
+   material:'uploads notes pdf',extmat:'resources books material',lectures:'report topics progress',performance:'score ranking results',
+   homework:'review assignments काम',notify:'broadcast notice announce',acalendar:'events dates academic calendar',profile:'account settings'
+ };
+ function finder(){
+   const prev=by('eth-jump');
+   if(prev){prev.close();return;}
+   const fresh=stamp();
+   if(!fresh() || document.querySelector('dialog[open],#modal.open,#notif-pop,#pj-ov,.p-modal-wrap'))return;
+   if(typeof HTMLDialogElement==='undefined'||!HTMLDialogElement.prototype.showModal){tools(true);return;}
+   const d=document.createElement('dialog');
+   const permitted=[...new Set([...pins(),'newchat',...items])].filter(k=>allowed(k)&&!['signout','download'].includes(k));
+   d.id='eth-jump';d.setAttribute('aria-label','Find a teaching tool');
+   d.innerHTML=`<div class="eth-jump-bar">${ic('search')}<input placeholder="Find a tool" type="text" inputmode="search" autocomplete="off" autocapitalize="off" spellcheck="false" autofocus aria-label="Find a tool" role="combobox" aria-controls="eth-jump-options" aria-autocomplete="list" aria-expanded="true" enterkeyhint="go"><button type="button" aria-label="Close search">×</button></div>
+      <div class="eth-jump-hint" role="status"></div><div id="eth-jump-options" role="listbox" aria-label="Teaching tools"></div>`;
+   const field=d.querySelector('input'),list=d.querySelector('[role=listbox]'),hint=d.querySelector('[role=status]');
+   let index=0,matched=[],closed=false;
+   function finish(){
+     if(closed)return; closed=true;
+     if(d.open)d.close();
+     d.remove();_etCloseLayer();
+   }
+   function pick(i){
+     const key=matched[i];if(!key || !fresh())return;
+     finish();if(allowed(key))go(key);
+   }
+   function highlight(i){
+     if(!matched.length){field.removeAttribute('aria-activedescendant');return;}
+     index=(i+matched.length)%matched.length;
+     Array.from(list.children).forEach((n,j)=>n.setAttribute('aria-selected',String(j===index)));
+     field.setAttribute('aria-activedescendant',list.children[index].id);
+     list.children[index].scrollIntoView({block:'nearest',behavior:'instant'});
+   }
+   function draw(){
+     const query=field.value.trim().toLowerCase(),words=query.split(/\s+/);
+     matched=permitted.filter(k=>words.every(w=>(label(k).toLowerCase()+' '+(keywords[k]||'')).includes(w)));
+     if(query)matched.sort((a,b)=>Number(label(b).toLowerCase().startsWith(query))-Number(label(a).toLowerCase().startsWith(query)));
+     hint.textContent=!matched.length?'No matches. Try a subject tool or task.':query?matched.length+' matching tool'+(matched.length===1?'':'s'):'Your shortcuts first';
+     list.innerHTML=matched.map((k,i)=>`<div id="eth-jump-${i}" role="option" data-result="${i}"><span class="eth-ico ${tint[k]||''}">${icon(k)}</span><span>${esc(label(k))}</span>${chevron}</div>`).join('');
+     list.scrollTop=0;highlight(0);
+   }
+   d.querySelector('button').onclick=finish;
+   d.onclose=finish;
+   d.oncancel=e=>{e.preventDefault();finish();};
+   d.onclick=e=>{if(e.target===d)finish();};
+   list.onclick=e=>{const row=e.target.closest('[data-result]');if(row)pick(+row.dataset.result);};
+   field.oninput=draw;
+   field.onkeydown=e=>{
+     if(e.isComposing)return;
+     if(e.key==='Enter'){e.preventDefault();pick(index);}
+     if(e.key==='ArrowDown'||e.key==='ArrowUp'){e.preventDefault();highlight(index+(e.key==='ArrowDown'?1:-1));}
+     if(e.key==='Escape'){e.preventDefault();finish();}
+   };
+   document.body.append(d);d.showModal();_etPushLayer();draw();field.focus({preventScroll:true});
+ }
+
+
+ function resetTools(){
+   const field=by('eth-find');
+   if(!field||(!edit&&!field.value))return;
+   edit=false;field.value='';redraw();
+ }
+ function tools(focus=false){
+   resetTools();
+   if(!by('t-page-dashboard')?.classList.contains('active'))tPage('dashboard');
+   const el=by('eth-tools'); if(!el)return;
+   el.scrollIntoView({block:'start',behavior:'instant'});
+   if(focus)by('eth-find')?.focus({preventScroll:true});
+ }
+ const badge=k=>k==='inbox'?'<span data-et-student-unread class="eth-badge" hidden></span>':k==='vtasks'||k==='doubts'?`<span class="eth-badge" data-eth-count="${k}" hidden></span>`:'';
+ function pins(){
+   const valid=k=>items.includes(k)&&!['signout','download'].includes(k);
+   try{const saved=JSON.parse(localStorage.getItem(navKey));if(Array.isArray(saved)&&saved.length&&saved.every(valid))return [...new Set(saved)].slice(0,4);}catch(e){}
+   return [...new Set(['vtasks','timetable','inbox','doubts','performance','notifications','profile',...items].filter(valid))].slice(0,4);
+ }
+ function redraw(){
+   const host=by('eth-tools');if(!host)return;
+   const starred=pins(),term=by('eth-find').value.trim().toLowerCase();
+   by('eth-pins').innerHTML=starred.map(k=>`<button type="button" data-teach-go="${k}"><span class="eth-ico ${tint[k]||''}">${icon(k)}${badge(k)}</span>${esc(label(k))}</button>`).join('');
+   by('eth-finish').hidden=!edit;
+   
+   by('eth-edit').textContent=edit?'Done':'Edit';
+   by('eth-edit').setAttribute('aria-pressed',String(edit));
+   by('eth-edit-note').hidden=!edit;
+   by('eth-edit-note').textContent=`Choose up to four shortcuts. ${starred.length} of 4 selected.`;
+   let out='';
+   for(const [name,keys] of groups){
+     const shown=keys.filter(k=>items.includes(k)&&(!term||(label(k)+' '+name+' '+k).toLowerCase().includes(term)));
+     if(!shown.length)continue;
+     out+=`<section class="eth-tool-section"><h4>${name}</h4><div class="eth-tile-grid">${shown.map(k=>{
+       const pin=edit&&k!=='signout'&&k!=='download';
+       return `<button type="button" ${pin?'data-eth-pin="'+k+'" aria-pressed="'+starred.includes(k)+'"':'data-teach-go="'+k+'"'} ${edit&&!pin?'disabled':''}><span class="eth-ico ${tint[k]||''}">${icon(k)}</span><span>${esc(label(k))}</span>${pin?(starred.includes(k)?ic('check'):'<i>+</i>'):chevron}</button>`;
+     }).join('')}</div></section>`;
+   }
+   by('eth-grid').innerHTML=out||'<p role="status" class="eth-help">No matching tools. Try a different name.</p>';
+   for(const k of ['doubts','vtasks']){const b=by(k==='doubts'?'t-doubt-badge':'t-vt-badge'); if(b&&b.style.display!=='none')stat(k,+b.textContent);}
+   const counter=app().querySelector('.eth-rail-chat [data-et-student-unread]');
+   if(counter&&counter.textContent&&+counter.textContent>0)app().querySelectorAll('[data-et-student-unread]').forEach(n=>{n.textContent=counter.textContent;n.hidden=false;});
+ }
+ function buildTools(){
+   by('eth-fav')?.remove();by('eth-tools')?.remove();
+   const tools=document.createElement('section');tools.id='eth-tools';tools.className='eth-panel';
+   tools.innerHTML=`<div class="eth-panel-heading"><h3>Teaching tools</h3><label class="eth-find">${ic('search')}<input type="search" id="eth-find" aria-label="Search teaching tools" placeholder="Find a tool"></label></div>
+      <div id="eth-pins-title"><h4>My shortcuts</h4><button type="button" id="eth-edit">Edit</button></div>
+      <p class="eth-help" id="eth-edit-note" role="status" hidden></p><div id="eth-pins"></div><div id="eth-grid"></div>`;
+   const fav=document.createElement('section');fav.id='eth-fav';
+   fav.append(tools.querySelector('#eth-pins-title'),tools.querySelector('#eth-pins'));
+   tools.querySelector('#eth-edit-note').insertAdjacentHTML('beforebegin','<button id="eth-finish" type="button" hidden>Save shortcuts</button>');
+   by('t-page-dashboard').append(fav,tools);
+   by('eth-find').oninput=redraw;
+   by('eth-find').onkeydown=e=>{
+     if(e.isComposing||e.key!=='Enter'||edit||!e.target.value.trim())return;
+     e.preventDefault();
+     by('eth-grid').querySelector('button:not([data-teach-go="signout"])')?.click();
+   };
+   by('eth-edit').onclick=()=>{edit=!edit;by('eth-find').value='';redraw();if(edit)window.requestAnimationFrame(()=>tools.scrollIntoView({block:'start',behavior:'instant'}));};
+   by('eth-finish').onclick=()=>{edit=false;by('eth-find').value='';redraw();fav.scrollIntoView({block:'center',behavior:'instant'});by('eth-edit').focus({preventScroll:true});};
+   tools.addEventListener('click',e=>{
+     const k=e.target.closest('[data-eth-pin]')?.dataset.ethPin;if(!k||!edit)return;
+     let a=pins();
+     if(a.includes(k)){if(a.length===1)return toast('Keep at least one shortcut.');a=a.filter(x=>x!==k);}
+     else{if(a.length===4)return toast('Remove one shortcut first.');a.push(k);}
+     try{localStorage.setItem(navKey,JSON.stringify(a));}catch(err){return toast('Shortcuts could not be saved on this device.');}
+     redraw();by('eth-grid').querySelector('[data-eth-pin="'+k+'"]')?.focus({preventScroll:true});
+   });
+   redraw();
+ }
+ function mount(){
+   const root=app(),bar=root.querySelector('.topbar'),nav=root.querySelector('.sidebar-nav');
+   if(allowed('doubts'))startDoubtBadge('teacher');
+   if(allowed('timetable'))startTopicReminders();
+   if(!allowed('notifications'))bar.querySelector('.bell-wrap')?.setAttribute('hidden','');
+   else bar.querySelector('.bell-wrap')?.removeAttribute('hidden');
+   navKey='et_teacher_favourites_'+(window._tProfile?.user_id||NAME)+'_'+workspace();
+   items=groups.flatMap(g=>g[1]).filter(allowed);
+   if(!nav.querySelector('.eth-rail-chat')){
+     const inbox=document.createElement('div');
+     inbox.className='nav-item eth-rail-chat';inbox.dataset.teachGo='inbox';
+     inbox.innerHTML=icon('inbox')+'<span>Student chat</span>'+badge('inbox');
+     (nav.querySelector('[onclick*="doubts"]')||nav.lastElementChild).before(inbox);
+   }
+   for(const n of nav.querySelectorAll('.nav-item')){
+     const oc=n.getAttribute('onclick')||'';
+     const key=(oc.match(/(?:tPage\(|navTo\('teacher-app',\s*)'([^']+)'/)||[])[1]|| (oc.includes('openTeacherNotify')?'notify':oc.includes('openMessageAdmin')?'admin':n.dataset.teachGo);
+     if(!key)continue;
+     n.dataset.ethPage=key;n.classList.toggle('nav-feat-off',!allowed(key));
+     n.style.display=allowed(key)?'':'none';
+     n.title=label(key);n.tabIndex=0;n.setAttribute('role','button');
+     const text=n.querySelector('span:not(.badge):not(.eth-badge)');if(text)text.textContent=label(key);
+     if(!n.querySelector('svg'))n.insertAdjacentHTML('afterbegin',icon(key));
+   }
+   _tHideEmptyNavSections(root);
+   const brand=root.querySelector('.sidebar-logo');
+   if(brand&&!brand.querySelector('.eth-brand')){
+     const b=document.createElement('div');b.className='eth-brand';b.innerHTML=logo+'<div><span>Exam <b>Tutor</b></span><small>Teacher</small></div>';
+     brand.prepend(b);
+   }
+   if(!bar.querySelector('.eth-home')){
+     bar.insertAdjacentHTML('afterbegin',`<button class="eth-home" type="button" data-teach-go="dashboard" aria-label="Teacher home">${ic('back')}</button><button type="button" class="eth-mobile-brand eth-brand" data-teach-go="dashboard">${mark}</button>`);
+     bar.querySelector('.topbar-actions').insertAdjacentHTML('afterbegin',`<button type="button" class="eth-find-button" aria-label="Find teaching tools">${ic('search')}<span>Find a tool</span></button>`);
+     bar.querySelector('.eth-find-button').onclick=finder;
+     root.addEventListener('click',ev=>{
+        const b=ev.target.closest('[data-teach-go]');if(!b||b.disabled)return;
+        ev.preventDefault();go(b.dataset.teachGo);
+     });
+     root.addEventListener('keydown',ev=>{
+       if(ev.key==='Escape'&&by('t-wsswitch')?.classList.contains('open')){twsToggle(ev);return;}
+       if(ev.key!=='Enter'&&ev.key!==' ')return;
+       const b=ev.target.closest('.nav-item,.topbar .icon-btn,.topbar-avatar,.sidebar-bottom .user-info,.tws-item,.tws-pill');
+       if(b&&b===ev.target){ev.preventDefault();b.click();}
+     });
+     for(const b of root.querySelectorAll('.topbar .icon-btn,.topbar-avatar,.sidebar-bottom .user-info')){b.tabIndex=0;b.setAttribute('role','button');if(b.title)b.setAttribute('aria-label',b.title);}
+     bar.querySelector('.bell-wrap')?.setAttribute('aria-label','Notifications');
+   }
+   const b=by('t-topavatar'); if(b){b.onclick=()=>openTeacherProfile();b.setAttribute('aria-label','My profile');}
+   by('eth-bottom')?.remove();
+   const keys=[['dashboard','Home'],['vtasks','Tasks'],['timetable','Classes'],['inbox','Messages'],['tools','Tools']].filter(x=>allowed(x[0]));
+   root.insertAdjacentHTML('beforeend',`<nav id="eth-bottom" aria-label="Teacher navigation">${keys.map(([k,name])=>`<button type="button" data-teach-go="${k}">${icon(k)}${badge(k)}${name}</button>`).join('')}</nav>`);
+   buildTools();
+   const dashboard=by('t-page-dashboard');
+   for(const name of ['t-reminder-banner','t-vt-banner']){const x=by(name);if(x)dashboard.insertBefore(x,by('eth-tools'));}
+   by('t-subjects').textContent='Teacher';
+   syncBottom();
+ }
+ function syncBottom(){
+   const pg=app().querySelector('.page.active')?.id.slice(7)||'dashboard';
+   const menu=by('eth-tools'),atTools=pg==='dashboard'&&menu&&menu.getBoundingClientRect().top<170;
+   for(const n of app().querySelectorAll('#eth-bottom button')){
+     const selected=n.dataset.teachGo===(atTools?'tools':pg);
+     if(selected)n.setAttribute('aria-current','page');else n.removeAttribute('aria-current');
+   }
+ }
+ let scheduled=false;
+ window.addEventListener('scroll',()=>{
+   if(!document.body.classList.contains('et-teacher-session')||scheduled||innerWidth>900)return;
+   scheduled=true;requestAnimationFrame(()=>{scheduled=false;syncBottom();});
+ },{passive:true});
+ function onPage(page){
+   if(lastPage==='dashboard')resetTools();
+   const root=app();root.classList.toggle('eth-homepage',page==='dashboard');
+   if(page==='dashboard')by('t-title').textContent='Overview';
+   else if(titles[page])by('t-title').textContent=label(page);
+   for(const n of root.querySelectorAll('[data-eth-page]')){
+     n.classList.toggle('active',n.dataset.ethPage===page);
+     if(n.dataset.ethPage===page)n.setAttribute('aria-current','page');else n.removeAttribute('aria-current');
+   }
+   if(page!==lastPage||page==='dashboard'){
+     if(lastPage==='dashboard')lastHome=window.scrollY;
+     window.scrollTo({top:0,behavior:'instant'});
+   }
+   lastPage=page;syncBottom();if(page==='dashboard'&&dayKey===istDateKey())tickDay();
+ }
+ function stat(k,val){
+   const n=Number(val),v=val!=null&&Number.isFinite(n)?n:'—';
+   for(const x of app().querySelectorAll('[data-eth-stat="'+k+'"]'))x.textContent=String(v);
+   for(const x of app().querySelectorAll('[data-eth-count="'+k+'"]')){x.hidden=!(n>0);x.textContent=n>99?'99+':String(v);}
+ }
+ function hero(category){
+   const now=istNow(),date=now.toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
+   const salut=now.getHours()<12?'morning':now.getHours()<17?'afternoon':'evening';
+   return `<section class="eth-hero"><div class="eth-hello"><div class="eth-date">${ic('calendar')}<span data-eth-date>${esc(date)}</span></div>
+     <h2>Good <span data-eth-salut>${salut}</span>, <em>${esc(first())}!</em></h2>
+     <div class="eth-today-info" id="eth-today-info">${esc(category||'Your teaching schedule')}</div>
+     <div class="eth-actions">${!category&&allowed('timetable')?'<button type="button" data-teach-go="timetable">'+ic('clock')+'Timetable</button>':''}
+     ${allowed('newchat')?'<button type="button" data-teach-go="newchat">'+ic('chat')+'New chat</button>':''}</div></div>
+     <div class="eth-art" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 220" fill="none">
+<defs>
+ <linearGradient id="ethpaper" x2=".9" y2=".2"><stop stop-color="#ffe2aa"/><stop offset=".3" stop-color="#fffbee"/><stop offset=".87" stop-color="#f8eaca"/><stop offset="1" stop-color="#e7c382"/></linearGradient>
+ <linearGradient id="ethbrass" x2="0.9" y2="0.35"><stop stop-color="#e48f46"/><stop offset=".35" stop-color="#ffde8e"/><stop offset=".55" stop-color="#fff1ba"/><stop offset="1" stop-color="#ec9947"/></linearGradient>
+ <linearGradient id="ethmint" x2=".9" y2=".32"><stop stop-color="#9afae1"/><stop offset=".45" stop-color="#4de2bd"/><stop offset="1" stop-color="#0bad91"/></linearGradient>
+ <radialGradient id="ethsea" cx=".24" cy=".24" r=".8"><stop stop-color="#85efef"/><stop offset=".5" stop-color="#3abaca"/><stop offset=".85" stop-color="#167c9d"/><stop offset="1" stop-color="#09577e"/></radialGradient>
+ <clipPath id="ethworld"><circle r="54"/></clipPath>
+ <path id="ethstar" d="M0-8C1-2 2-1 7 0Q1 1 0 8Q-1 1-7 0Q-1-1 0-8" fill="currentColor"/>
+ <g id="ethbook">
+  <path d="M0 1h142l14 6v21H5Q-8 26-8 14T0 1" fill="currentColor"/>
+  <path d="M10 6h142q-5 9 0 18H10C0 24 0 6 10 6" fill="url(#ethpaper)"/>
+  <path d="M-5 6Q-3 2 5 2h136l9 3H7Q0 4-5 6" fill="#fff" opacity=".45"/>
+  <path d="M10 10h138M22 19h126M7 21h108" stroke="#c39658" opacity=".33"/>
+  <path d="M-5 22q5 4 12 4h149" stroke="#071b35" stroke-opacity=".25" stroke-width="3"/>
+ </g>
+</defs>
+<circle cx="217" cy="125" r="116" stroke="#befced" opacity=".12"/><circle cx="217" cy="125" r="103" fill="#a4ffef" opacity=".065"/>
+<path d="M12 133C7 72 139 33 225 43S409 92 395 142 214 209 95 173" stroke="#78e4d1" stroke-dasharray="4 6" opacity=".5"/>
+<g color="#ffe2a0"><use href="#ethstar" x="57" y="99"/><use href="#ethstar" transform="translate(283 40) scale(1.3)"/><use href="#ethstar" transform="translate(125 176) scale(.65)"/></g>
+<g color="#8cf3df"><use href="#ethstar" x="267" y="123"/><use href="#ethstar" transform="translate(380 90) scale(.76)"/><use href="#ethstar" transform="translate(120 24) scale(.65)"/></g>
+<g stroke="#b9fff3" stroke-width="1.6" opacity=".65"><g transform="translate(90 62) rotate(-19)"><ellipse rx="22" ry="8"/><ellipse rx="22" ry="8" transform="rotate(60)"/><ellipse rx="22" ry="8" transform="rotate(120)"/><circle r="2.5" fill="#fff"/></g><path d="m318 65 7 2 3 8 15-21 20 5m-18 6 7 14m-10-4 12-6"/></g>
+<ellipse cx="218" cy="197" rx="172" ry="12" fill="#031d33" opacity=".25"/>
+<g transform="translate(308 175)"><g transform="rotate(16)"><rect x="7" y="-94" width="10" height="94" fill="#ffd176"/><rect x="8" y="-94" width="3" height="94" fill="#fff7cc"/><path d="m7-94 5-16 5 16" fill="#f8e3bf"/><path d="m10-104 2-6 2 6" fill="#163744"/></g>
+<g transform="rotate(-13)"><rect x="0" y="-92" width="12" height="92" rx="3" fill="#fa8263"/><rect x="2" y="-91" width="3" height="87" fill="#ffc18e"/><rect y="-86" width="12" height="6" fill="#fff3ce"/></g>
+<path d="M4-7 23-86" stroke="#b5a4fb" stroke-width="9" stroke-linecap="round"/><path d="m12-7 38-70" stroke="#67e6c7" stroke-width="7" stroke-linecap="round"/>
+<ellipse cy="-45" rx="28" ry="6" fill="#184959" stroke="#78e6d6" stroke-width="3"/><path d="M-29-45q25 9 58 0L23 16q-20 7-46 0z" fill="url(#ethmint)"/><path d="m-19-34 4 43" stroke="#d2fff0" stroke-width="5" stroke-linecap="round" opacity=".43"/></g>
+<use href="#ethbook" color="#917beb" transform="translate(119 165) scale(1.18 1.1)"/>
+<use href="#ethbook" color="#16c4a1" transform="translate(287 144) scale(-1.24 .87)"/>
+<use href="#ethbook" color="#f3a743" transform="translate(117 121) scale(1.06 .91)"/>
+<path d="M153 154h18l-4 34-9-8-8 6z" fill="#ff735b"/>
+<g transform="translate(197 77) scale(.88)">
+ <path d="M-32 50A61 61 0 1 1 32-50M-36 61 36-61" stroke="url(#ethbrass)" stroke-width="6" stroke-linecap="round"/>
+ <g transform="rotate(29)" clip-path="url(#ethworld)">
+ <circle r="54" fill="url(#ethsea)"/>
+ <path d="M-51-35 -28-41 -22-38 -18-42 -5-39 -2-32 -9-26 -5-22 -14-18 -15-11 -24-6 -25 1 -34-2 -38-14 -46-18ZM-27 1 -17-2 -12 2 -7 1 4 8 -1 19 -8 21 -12 31 -19 36 -21 43 -25 30 -22 22 -29 14ZM-6-50 9-49 7-39 1-36ZM11-28 14-39 24-43 31-39 56-40 64-19 50-3 46 4 41 1 39-9 33-6 27-15 18-13 14-19 5-18 4-23ZM12-11 24-11 29-3 40-1 44 9 37 13 38 20 32 29 24 32 21 24 18 11 7 10 3 4 5-6ZM43 21 46 25 41 32 39 28" fill="#9cf0cb"/>
+ <g opacity=".44" stroke="#e2ffff" stroke-width=".9"><ellipse ry="54" rx="22"/><ellipse ry="54" rx="42"/><path d="M-61 0H61M0-60V60M-52-23Q0-16 52-23M-52 23Q0 16 52 23M-42 39Q0 31 42 39M-42-39Q0-31 42-39"/></g>
+ <circle r="53" stroke="#c2fff4" stroke-opacity=".37" stroke-width="2"/></g>
+ <path d="M-27 52Q-22 64-3 64V72" stroke="url(#ethbrass)" stroke-width="7"/>
+ <path d="M-13 66H7L12 71Q29 72 31 77H-37Q-36 72-18 71Z" fill="url(#ethbrass)"/><rect x="-37" y="76" width="68" height="4" rx="2" fill="#aa6239"/>
+</g>
+<g transform="translate(73 165) rotate(-11)"><path d="M-13 5Q-43-18-35-29Q-21-29-13 5" fill="#14b99b"/><path d="M-6 8Q-27-34-8-48Q6-36-6 8" fill="url(#ethmint)"/><path d="M3 7Q11-35 28-32Q29-11 3 7" fill="#7de0b1"/><path d="M-26-1H22L16 33H-20Z" fill="url(#ethpaper)"/><rect x="-29" y="-4" width="54" height="9" rx="4" fill="#ffcf85"/></g></svg>
+</div></section>`;
+ }
+ // The server sends date and local time separately. Track the scheduled
+ // minute in IST without parsing the date as midnight on the device.
+ let todayRows=[],dayKey='',nextChange=Infinity;
+ function asSlot(e){
+   if(!/^\d{4}-\d\d-\d\d$/.test(e.date))return null;
+   const m=String(e.time||'').trim().match(/^(\d{1,2})(?:[:.](\d{2}))?\s*(am|pm)?(?=\s|$|[-–—])/i);
+   if(!m||(!m[2]&&!m[3]))return null;
+   const h=+m[1],min=+(m[2]||0),ap=(m[3]||'').toLowerCase();
+   if((ap?(h<1||h>12):h>23)||min>59)return null;
+   const dt=new Date(e.date+'T00:00:00');
+   if(isNaN(+dt)||istDateKey(dt)!==e.date)return null;
+   dt.setHours(ap?(h%12+(ap==='pm'?12:0)):h,min,0,0);
+   return dt;
+ }
+ function saveCalendar(e){
+   const start=asSlot(e);
+   if(!start||!allowed('timetable')||!todayRows.includes(e)||start<=istNow())return;
+   // A point-in-time event. Class length is unknown until a report is submitted.
+   const utc=d=>d.toISOString().replace(/[-:]/g,'').replace(/\.\d{3}/,'');
+   const escICS=v=>String(v||'').replace(/[\r\n\u0000-\u001f]+/g,' ').replace(/[\\;,]/g,'\\$&');
+   const encode=new TextEncoder();
+   function fold(line){
+     let res='',size=0;
+     for(const ch of line){
+       const n=encode.encode(ch).length;
+       if(size+n>75){res+='\r\n ';size=1;}
+       res+=ch;size+=n;
+     }
+     return res;
+   }
+   const date=utc(new Date(Date.UTC(start.getFullYear(),start.getMonth(),start.getDate(),start.getHours(),start.getMinutes()-330)));
+   const summary=escICS([e.subject||'Class',e.batch_name].filter(Boolean).join(' · '));
+   const info=escICS([e.chapter,e.part].filter(Boolean).join(' · '));
+   const uid=Number(e.id)||0;
+   const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//MVS Foundation//Exam Tutor Teacher//EN',
+      'BEGIN:VEVENT','UID:lesson-'+uid+'-'+date+'@app.mvsfoundation.in','DTSTAMP:'+utc(new Date()),
+      'DTSTART:'+date,'SUMMARY:'+summary,'DESCRIPTION:'+info,'CLASS:PRIVATE',
+      'BEGIN:VALARM','TRIGGER:-PT10M','ACTION:DISPLAY','DESCRIPTION:'+summary,'END:VALARM','END:VEVENT','END:VCALENDAR',''];
+   const a=document.createElement('a');
+   a.href=URL.createObjectURL(new Blob([lines.map(fold).join('\r\n')],{type:'text/calendar;charset=utf-8'}));
+   a.download='ExamTutor-'+e.date+'-'+uid+'.ics';document.body.append(a);a.click();a.remove();
+   setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+ }
+ function updateAgenda(rows){
+   const wrap=by('t-today-wrap'),info=by('eth-today-info');
+   if(!wrap||!info||!allowed('timetable')||_tIsCatWorkspace())return;
+   const now=istNow();
+   if(rows){todayRows=rows;dayKey=istDateKey(now);}
+   const pending=todayRows.filter(e=>!e.completed&&!e.linked_test_id);
+   const next=pending.find(e=>asSlot(e)>now);
+   nextChange=next?+asSlot(next):Infinity;
+   const active=next||pending[0];
+   const msg=!todayRows.length?'No classes scheduled today':!active?'All classes completed today':
+      (next?'Up next':'Pending')+' · '+(active.subject||'Class')+(active.time?' at '+active.time:'');
+   if(info.textContent!==msg)info.textContent=msg;
+   const done=todayRows.length-pending.length;
+   if(rows)by('eth-complete').innerHTML=rows.length?`<span>${done} of ${rows.length} complete</span><progress max="${rows.length}" value="${done}"></progress>`:'';
+   const cards=wrap.querySelectorAll('.eth-class');
+   todayRows.forEach((e,i)=>{
+     const card=cards[i];if(!card)return;
+     const dt=asSlot(e);
+     if(!rows&&dt&&now>=dt&&card.querySelector('.tstatus.upcoming')&&!_isTestEntry(e)){
+       card.querySelector('.eth-controls').innerHTML=_teacherLessonControls(e,now);
+     }
+     card.classList.toggle('eth-next-class',e===next);
+     if(e!==next){card.querySelector('.eth-calendar-save')?.remove();return;}
+     if(card.querySelector('.eth-calendar-save'))return;
+     const btn=document.createElement('button');
+     btn.type='button';btn.className='eth-calendar-save';btn.innerHTML=ic('calendar')+'Add to calendar';
+     btn.title='Download a calendar event with a 10-minute reminder';
+     btn.onclick=()=>saveCalendar(e);
+     card.querySelector('.eth-controls').append(btn);
+   });
+ }
+ function tickDay(){
+   if(!dayKey||ROLE!=='teacher'||document.hidden||!by('t-page-dashboard')?.classList.contains('active')||_tIsCatWorkspace())return;
+   const now=istNow();
+   if(dayKey!==istDateKey(now)){
+     if(document.querySelector('#modal.open,dialog[open]')||navigator.onLine===false)return;
+     const w=by('t-today-wrap');
+     if(!w||w.getAttribute('aria-busy')==='true')return;
+     w.setAttribute('aria-busy','true');
+     _apiForget('/api/teacher/today-classes');
+     loadTDashboard();return;
+   }
+   if(+now>=nextChange)updateAgenda();
+   const greeting=by('t-dashboard-content')?.querySelector('[data-eth-salut]');
+   const text=now.getHours()<12?'morning':now.getHours()<17?'afternoon':'evening';
+   if(greeting&&greeting.textContent!==text)greeting.textContent=text;
+ }
+ document.addEventListener('visibilitychange',tickDay);
+ window.addEventListener('online',tickDay);
+
+
+ function lesson(e,right){
+   const name=String(e.chapter||'').trim(),part=String(e.part||'').trim();
+   const sub=[/^\d+$/.test(e.class_name)?'Class '+e.class_name:e.class_name,e.batch_name].filter(Boolean).join(' · ');
+   return `<article class="today-row eth-class"><div class="eth-class-time">${esc(e.time||'TBA')}</div>
+    <span class="eth-slot${e.completed||e.linked_test_id?' done':''}"></span>
+    <div class="eth-class-main"><div><strong>${esc(e.subject||'Class')}</strong> <small>${esc(sub)}</small></div>
+    <div class="eth-subtitle">${esc([name,part&&name!==part?part:''].filter(Boolean).join(' · '))}</div></div>
+    <div class="eth-controls">${right}</div></article>`;
+ }
+ function dashboard(){
+   const fresh=stamp(),seq=++paintNo,current=()=>fresh()&&seq===paintNo&&!_tIsCatWorkspace();
+   const el=by('t-dashboard-content');
+   if(!el.querySelector('.eth-hero')||!el.querySelector('#eth-stats')){
+     const stats=[['vtasks','Open tasks'],['doubts','Open doubts'],['dpp','DPPs'],['tests','Tests']].filter(([k])=>allowed(k));
+     el.innerHTML=hero()+`<div id="eth-stats">${stats.map(([k,l])=>`<button type="button" data-teach-go="${k}"><span class="eth-ico ${tint[k]}">${icon(k)}</span><span class="eth-metric"><b data-eth-stat="${k}">—</b><span>${l}</span></span>${chevron}</button>`).join('')}</div>
+      <div class="eth-update-anchor"></div>
+      <div class="eth-day"><section id="eth-agenda" class="eth-panel" ${allowed('timetable')?'':'hidden'}>
+      <div class="eth-panel-heading"><h3>Today’s classes</h3><button type="button" data-teach-go="timetable">View all ${chevron}</button></div>
+      <div id="eth-complete"></div><div id="t-today-wrap" aria-busy="true"><div class="eth-loader"></div></div></section>
+      <div class="eth-punch-col"><div id="t-punch-wrap"></div></div></div>
+      <div id="t-rev-banner"></div>`;
+   }
+   const apply=async (path,fn,fail)=>{
+      try{const data=await api('/api/teacher/'+path,'GET',null,true);if(current())fn(data);}
+      catch(e){if(current())fail?.(e);}
+   };
+   const summary=apply('dashboard',d=>{
+     stat('dpp',d.total_dpps);stat('tests',d.total_tests);stat('doubts',d.unresolved_doubts);
+     const b=by('t-doubt-badge');if(b){b.style.display=d.unresolved_doubts?'inline-block':'none';b.textContent=d.unresolved_doubts||0;}
+   },()=>{for(const k of ['dpp','tests','doubts'])stat(k,null);});
+   const agenda=allowed('timetable')?apply('today-classes',today=>{
+     if(!Array.isArray(today))throw new Error('Schedule unavailable');
+     const ordered=today.slice().sort((a,b)=>(+asSlot(a)||Infinity)-(+asSlot(b)||Infinity));
+     const date=el.querySelector('[data-eth-date]');
+     if(date)date.textContent=istNow().toLocaleDateString('en-GB',{weekday:'long',day:'numeric',month:'long'});
+     by('t-today-wrap').setAttribute('aria-busy','false');loadTeacherToday(undefined,ordered);tickDay();
+   },()=>{
+     by('t-today-wrap').setAttribute('aria-busy','false');
+     todayRows=[];dayKey='';nextChange=Infinity;
+     by('eth-today-info').textContent='Schedule unavailable';
+     by('eth-complete').replaceChildren();
+     by('t-today-wrap').innerHTML='<button type="button" class="btn btn-ghost" onclick="loadTDashboard()">Retry schedule</button>';
+   }):null;
+   
+   if(allowed('vtasks')){loadVTBanner();loadTReviewBanner();}
+   if(window._tAttOff){
+     const policy=window._tPolicy||{};
+     by('t-punch-wrap').innerHTML=`<div class="eth-panel"><div class="eth-panel-heading"><h3>My daily target</h3></div><p class="eth-help">${esc(String(policy.required||8))} hours · ${esc(policy.label||'Daily target')}</p><p class="eth-help">Attendance is managed in your other app.</p>${allowed('payout')?'<button class="btn btn-ghost" onclick="tPage(\'payout\')">View estimated earnings</button>':''}</div>`;
+   }else if(window._tActiveCat?.internal_key!=='bosse')renderPunchCard('t-punch-wrap');
+   if(allowed('notifications')&&!by('whats-new-card'))_mountWhatsNew('teacher');
+   return Promise.allSettled([summary,agenda]);
+ }
+ return {entry:0,boot,theme,leave,changeWorkspace,allowed,stamp,onPage,stat,mount,dashboard,hero,lesson,finder,asSlot,tickDay,updateAgenda};
+})();
+
+// Teacher workspace. Resolve permissions before mounting any section, including a restored tab.
+async function openTeacher(snapshot){
+ const serial=++etTeach.entry, epoch=_sessionEpoch;
+ const current=()=>epoch===_sessionEpoch && etTeach.entry===serial && TOKEN && ROLE==='teacher';
+ if(!current())return;
+ try{_saveSession(); _loadBatchCfg(); _initDownloadAppBtns(); _hideBootSplash();}catch(e){}
+ etTeach.theme();
+ document.getElementById('t-subject-screen').style.display='none';
+ const loading=etTeach.boot();
+ try{
+   const info=snapshot||await api('/api/teacher/profile?workspace=1');
+   if(!current())return;
+   const {workspace,work_policy,...p}=info;
+   window._sessionHasPhoto=!!p.has_photo;
+   _tGender=p.gender||'';
+   _tSuffix=_tGender==='male'?' Sir':_tGender==='female'?" Ma'am":'';
+   if(p.needs_subjects){loading.remove();showTeacherSubjectScreen();return;}
+   const [menu,policy]=await Promise.all([workspace||api('/api/teacher/categories'),work_policy||api('/api/teacher/work-policy')]);
+   if(!current())return;
+   _apiRemember('GET /api/teacher/profile',p);
+   _apiRemember('GET /api/teacher/categories',menu);
+   _apiRemember('GET /api/teacher/work-policy',policy);
+   enterTeacherApp(p,menu,policy);
+   loading.remove();
+ }catch(e){
+   if(!current())return;
+   loading.innerHTML='<div><h2>Could not open your workspace</h2><p>Check your connection and try again.</p><button type="button" class="btn btn-primary" onclick="openTeacher()">Try again</button> <button type="button" class="btn btn-ghost" onclick="logout()">Sign out</button></div>';
+   console.warn('Teacher workspace could not open', e?.message);
+ }
 }
-async function _applyTStudentAccess(){
-  try{
-    const p=await api('/api/teacher/profile'); window._tProfile=p;
-    window._tCanSeeStudents=!!p.can_see_students;
-  }catch(e){ window._tCanSeeStudents=false; }
-  const nav=document.getElementById('t-nav-students');
-  if(nav) nav.style.display=window._tCanSeeStudents?'':'none';
+function enterTeacherApp(profile,menu,policy){
+ if(!profile)return openTeacher();
+ _ttClass='';_ttBatch='';_ttActiveSub='';_ttTab='today';_ttEntries=[];
+ window._tClasses=[];window._ttBatchList=null;
+ window._tTestBatch='';window._tTestSub=null;window._tTestFilter='all';window._tExams=null;
+ window._tDppBatch='';window._tDppSub='';window._dppPacks=[];
+ document.getElementById('t-subject-screen').style.display='none';
+ document.getElementById('student-app').classList.remove('active');
+ document.getElementById('teacher-app').classList.add('active');
+ window._tProfile=profile;
+ window._tCanSeeStudents=!!profile.can_see_students;
+ window._tPolicy=policy?.policy||{};
+ window._tAttOff=!!window._tPolicy.disabled;
+ document.getElementById('t-name').textContent=(NAME||profile.name)+_tSuffix;
+ document.getElementById('t-avatar').textContent=initials(NAME||profile.name);
+ loadTopAvatar('teacher',window._sessionHasPhoto);
+ initTeacherMyBatches();initTeacherChat();initTeacherHomework();initTeacherCalendar();
+ initTeacherCategories(menu);
+ try{initNavAccordion();initNavCollapse();}catch(e){}
+ etTeach.mount();
+ etFaculty.initTeacher();
+ _enterSection('teacher');
+ try{_applyPushDeepLink('teacher');}catch(e){}
+ startHeartbeat();
+ notifPopupOnOpen('teacher');
+ 
 }
-function enterTeacherApp(){
-  _ttClass=''; _ttBatch=''; _ttActiveSub=''; _ttTab='today'; _ttEntries=[];
-  window._tClasses=[]; window._ttBatchList=null;
-  window._tTestBatch=''; window._tTestSub=null; window._tTestFilter='all'; window._tExams=null;
-  window._tDppBatch=''; window._tDppSub=''; window._dppPacks=[];
-  document.getElementById('t-subject-screen').style.display='none';
-  document.getElementById('student-app').classList.remove('active');
-  document.getElementById('teacher-app').classList.add('active');
-  try{ _applyPushDeepLink('teacher'); }catch(e){}   // notification tap -> SAHI section (+doubt reply)
-  document.getElementById('t-name').textContent=NAME+_tSuffix;
-  document.getElementById('t-avatar').textContent=initials(NAME);
-  loadTopAvatar('teacher',window._sessionHasPhoto);
-  window._tAttOff=false; _tAttModeInit();
-  _applyTStudentAccess();
-  try{ initTeacherCategories(); }catch(e){}
-  try{ initTeacherMyBatches(); }catch(e){}
-  try{ initTeacherChat(); }catch(e){}
-  etFaculty.initTeacher();
-  try{ initTeacherHomework(); }catch(e){}
-  try{ initTeacherCalendar(); }catch(e){}
-  document.querySelectorAll('#teacher-app .nav-item').forEach(n=>n.classList.remove('active'));
-  document.querySelector('#teacher-app .nav-item').classList.add('active');
-  _enterSection('teacher');
-  startHeartbeat();
-  notifPopupOnOpen('teacher');
-  startDoubtBadge('teacher');
-  startTopicReminders();
-}
-// ===== Teacher first-login: board (NIOS / BOSSE / UG-PG) + premium subject dropdowns =====
+
+
 let _tBoard='', _tSubjSel={'10':[],'12':[],'UG-PG':[]}, _tAvailCache={};
 function _tbsCss(){
   if(document.getElementById('tbs-css')) return;
@@ -4083,12 +4862,68 @@ window._msselToggle=function(id, ev){ var v=decodeURIComponent(ev); var d=window
   if(w){ var fld=w.querySelector('.mssel-field'); if(fld){ var tmp=document.createElement('div'); tmp.innerHTML=_msselFieldHtml(id); if(tmp.firstChild) fld.replaceWith(tmp.firstChild); } var list=document.getElementById(id+'-list'); if(list){ var s=w.querySelector('.mssel-search'); list.innerHTML=_msselOpts(id, s?s.value:''); } }
   if(d.cb){ try{ d.cb(d.selected.slice()); }catch(e){} }
 };
+// Teacher onboarding. Keep the original form and API schema. Use native controls
+// here so selecting multiple subjects doesn't close the list or lose keyboard focus.
+function teacherSubjectChoices(level,items){
+  const id='tbs-ms-'+(level==='UG-PG'?'ug':level);
+  const title=level==='UG-PG'?'UG / PG subjects':'Class '+level+' subjects';
+  const label='Select '+title;
+  const group=document.createElement('div');
+  group.className='tbs-field';
+  group.innerHTML=`<span class="tbs-lbl">${title}</span>
+    <details class="mssel" id="${id}">
+      <summary class="mssel-field"><span class="mssel-val"></span>
+        <span class="mssel-cnt"></span><span aria-hidden="true" class="mssel-arw">▾</span>
+      </summary>
+      <div class="ft-choices">
+        <input type="search" class="mssel-search" aria-label="Search ${title}" placeholder="Search subjects">
+        <div class="mssel-list" role="group" aria-label="${title}"></div>
+        <div class="mssel-empty" hidden>No subjects found</div>
+      </div>
+    </details>`;
+  const popup=group.querySelector('details'), summary=popup.querySelector('summary');
+  const search=popup.querySelector('input'), list=group.querySelector('.mssel-list');
+  const selected=_tSubjSel[level];
+  const update=()=>{
+    const value=summary.querySelector('.mssel-val'), badge=summary.querySelector('.mssel-cnt');
+    value.textContent=selected.length?selected.join(', '):label;
+    value.classList.toggle('ph',!selected.length);
+    summary.setAttribute('aria-label',selected.length?title+', '+value.textContent:label);
+    badge.hidden=!selected.length;badge.textContent=String(selected.length);
+  };
+  const options=[...new Set(items.map(x=>x.name).filter(Boolean))].map(name=>{
+    const row=document.createElement('label'), check=document.createElement('input');
+    check.type='checkbox';check.checked=selected.includes(name);
+    row.className='mssel-opt';row.classList.toggle('on',check.checked);
+    row.append(check,document.createTextNode(name));list.appendChild(row);
+    check.onchange=()=>{
+      if(check.checked) selected.push(name);
+      else selected.splice(selected.indexOf(name),1);
+      row.classList.toggle('on',check.checked);update();
+    };
+    return row;
+  });
+  search.oninput=()=>{
+    const key=search.value.toLowerCase().trim();
+    options.forEach(row=>row.hidden=!row.textContent.toLowerCase().includes(key));
+    group.querySelector('.mssel-empty').hidden=options.some(row=>!row.hidden);
+  };
+  popup.onkeydown=e=>{
+    if(e.key==='Escape'){e.preventDefault();popup.open=false;summary.focus();}
+  };
+  search.oninput();update();
+  return group;
+}
+
 async function showTeacherSubjectScreen(){
   _tBoard=''; _tSubjSel={'10':[],'12':[],'UG-PG':[]}; _tAvailCache={};
   _tbsCss();
-  document.getElementById('t-subject-screen').style.display='flex';
-  var body=document.getElementById('t-subj-body'); if(!body) return;
-  body.innerHTML='<div class="tbs-field"><label class="tbs-lbl">Board</label>'+
+  const setup=document.getElementById('t-subject-screen');
+  try{ setup.toggleAttribute('data-night',localStorage.getItem('et_teacher_theme')==='dark'); }catch(_){}
+  const save=setup.querySelector('#t-save-subj');save.disabled=false;save.textContent='Save & Continue';
+  setup.style.display='flex';
+  var body=document.getElementById('t-subj-body'); if(!body) return; body.inert=false;
+  body.innerHTML='<div class="tbs-field"><label class="tbs-lbl" for="tbs-board">Board</label>'+
     '<select id="tbs-board" class="tbs-board-sel" onchange="tbsBoardChange(this.value)">'+
     '<option value="">— Choose your board —</option>'+
     '<option value="NIOS">NIOS Board</option>'+
@@ -4118,16 +4953,12 @@ async function tbsBoardChange(b){
   if(b==='NIOS'){
     const [s10,s12]=await Promise.all([_tbsFetch('10'),_tbsFetch('12')]);
     if(!current()) return;
-    area.innerHTML='<div class="tbs-field"><label class="tbs-lbl">Class 10 subjects</label>'+
-        _msselHtml('tbs-ms-10', s10.map(function(x){return {v:x.name,l:x.name};}), _tSubjSel['10'], 'Select Class 10 subjects', function(sel){ _tSubjSel['10']=sel.slice(); })+'</div>'+
-      '<div class="tbs-field"><label class="tbs-lbl">Class 12 subjects</label>'+
-        _msselHtml('tbs-ms-12', s12.map(function(x){return {v:x.name,l:x.name};}), _tSubjSel['12'], 'Select Class 12 subjects', function(sel){ _tSubjSel['12']=sel.slice(); })+'</div>';
+    area.replaceChildren(teacherSubjectChoices('10',s10),teacherSubjectChoices('12',s12));
   } else if(b==='UG-PG'){
     var su=await _tbsFetch('UG-PG');
     if(!current()) return;
     if(!su.length){ area.innerHTML='<div class="tbs-info">'+ic('alert')+'<div><b>No UG / PG subjects yet</b><span>Ask the admin to add college (UG/PG) subjects first, then set them here.</span></div></div>'; return; }
-    area.innerHTML='<div class="tbs-field"><label class="tbs-lbl">UG / PG subjects</label>'+
-      _msselHtml('tbs-ms-ug', su.map(function(x){return {v:x.name,l:x.name};}), _tSubjSel['UG-PG'], 'Select your UG / PG subjects', function(sel){ _tSubjSel['UG-PG']=sel.slice(); })+'</div>';
+    area.replaceChildren(teacherSubjectChoices('UG-PG',su));
   }
   }catch(e){
     if(current()) area.innerHTML=errHtml(e)+'<button type="button" class="btn btn-ghost" onclick="tbsBoardChange(_tBoard)">Retry</button>';
@@ -4146,10 +4977,19 @@ async function saveTeacherSubjects(){
     selections=_tSubjSel['UG-PG'].map(function(s){return {subject:s,class:'UG-PG'};});
     if(!selections.length){ toast('Select at least one subject.',true); return; }
   }
-  var btn=document.getElementById('t-save-subj'); btn.disabled=true; btn.textContent='Saving...';
-  try{ await api('/api/teacher/set-subjects','POST',{board:_tBoard, selections:selections}); toast('Saved.'); enterTeacherApp(); }
-  catch(e){ toast(e.message,true); btn.disabled=false; btn.textContent='Save & Continue →'; return; }
-  btn.disabled=false; btn.textContent='Save & Continue →';
+  var btn=document.getElementById('t-save-subj'); if(btn.disabled)return;
+  const epoch=_sessionEpoch;
+  const body=document.getElementById('t-subj-body');
+  body.inert=true;
+  btn.disabled=true; btn.textContent='Saving...';
+  try{
+    await api('/api/teacher/set-subjects','POST',{board:_tBoard, selections:selections});
+    if(epoch===_sessionEpoch&&ROLE==='teacher'){toast('Saved.');enterTeacherApp();}
+  }catch(e){
+    if(epoch===_sessionEpoch)toast(e.message,true);
+  }finally{
+    if(epoch===_sessionEpoch){body.inert=false;btn.disabled=false;btn.textContent='Save & Continue';}
+  }
 }
 // ===== v101: TARGET-ONLY MODE (attendance disabled — punch on the other app) =====
 async function _tAttModeInit(){
@@ -4202,6 +5042,7 @@ function tPage(page,el){
     toast('Punch attendance is turned off for you on this portal — only your daily target shows here.');
     page='dashboard'; el=null;
   }
+  if(!etTeach.allowed(page)){page='dashboard';el=null;}
   const panel=document.getElementById('t-page-'+page);
   if(!panel) return;
   if(!el) el=Array.from(document.querySelectorAll('#teacher-app .nav-item')).find(n=>(n.getAttribute('onclick')||'').includes("'"+page+"'"));
@@ -4215,10 +5056,12 @@ function tPage(page,el){
   titles.lectures='Lectures';
   _setPage(titles[page]||page);
   document.getElementById('t-title').textContent=titles[page]||page;
+  etTeach.onPage(page);
   stopCountdown();
   _curLoader=function(){ _tLoadPage(page); };
-  if(!_pgSkipLoad('teacher',page)||openToday) _tLoadPage(page);
-  if(page==='dashboard'||page==='doubts') etFaculty.refreshBadge();
+  _tSectionPrepare(page,panel);
+  if(page==='vtasks'||page==='payout'||openToday||!_pgSkipLoad('teacher',page)) _tLoadPage(page);
+  if((page==='dashboard'||page==='doubts')&&etTeach.allowed('inbox')) etFaculty.refreshBadge();
 }
 function _tLoadPage(page){
   if(page==='dashboard'){ if(_tIsCatWorkspace()) loadTCatDashboard(); else loadTDashboard(); }
@@ -4292,7 +5135,7 @@ function tTestFromTimetable(ttid){
 function tClassRow(c){
   const topic=c.completed?(c.topic_covered||c.chapter||'—'):(c.chapter||'—');
   // v168: report/mark-completed sirf class ka time nikalne ke baad; pehle "Upcoming"
-  const _dt=parseClassDT(c.date,c.time); const _over=!_dt || istNow()>_dt;
+  const _dt=parseClassDT(c.date?c.date+'T00:00:00':'',c.time); const _over=!_dt || istNow()>_dt;
   // TEST entry: report ka system NAHI — "Create Test" dikhao jo Test section me le jaata hai.
   // Test create hote hi backend us timetable test-entry ko auto 'Done' kar deta hai.
   const btn=c.completed
@@ -4304,29 +5147,59 @@ function tClassRow(c){
             : '<span class="tstatus upcoming">Upcoming</span>'));
   return `<tr><td data-label="Subject"><strong>${esc(c.subject)}</strong></td><td data-label="Batch">${esc(c.class_name||'—')}</td><td data-label="Time">${esc(c.time||'—')}</td><td data-label="Topic">${esc(topic)}</td><td data-label="Status">${c.completed?'<span class="tag tag-done">Completed</span>':statusTag(c.live_status)}</td><td data-label="" class="rt-act" style="text-align:right">${btn}</td></tr>`;
 }
+const _tCompletedRow=c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.topic_covered||c.chapter||'')}</div><div class="qb-meta"><span class="tag tag-done">Completed</span><span>${esc(c.class_name||'')}</span><span>\u00b7 ${esc(c.date||'')}</span>${c.homework?'<span>\u00b7 HW: '+esc(c.homework)+'</span>':''}${c.dpp_given?'<span>\u00b7 DPP</span>':''}</div></div><div class="qb-act"><button class="btn btn-ghost btn-sm" title="Is galat/duplicate entry ko timetable se hatao" onclick="_delReportEntry(${c.id})">${ic('trash')}</button></div></div>`;
+async function _tMoreReports(btn){
+  if(!btn || btn.disabled) return;
+  const owner=_sessionEpoch, list=btn.closest('#t-done-body');
+  if(!list) return;
+  btn.disabled=true;
+  try{
+    const reports=list._reports||await api('/api/teacher/my-classes');
+    if(owner!==_sessionEpoch||!btn.isConnected) return;
+    const done=list._reports||(list._reports=reports.filter(r=>r.completed).reverse());
+    // Reconcile a new snapshot once, then append only one page.
+    const box=list.querySelector('.mat-scroll');
+    if(!list._filled){ box.innerHTML=''; list._filled=0; }
+    const end=Math.min((list._filled||24)+24,done.length);
+    box.insertAdjacentHTML('beforeend',done.slice(list._filled,end).map(_tCompletedRow).join(''));
+    list._filled=end;
+    list.closest('.card').querySelector('h3').textContent='Recently Completed ('+done.length+')';
+    if(end>=done.length) btn.remove();
+  }catch(e){ if(btn.isConnected) toast('Could not load older reports. Retry.',true); }
+  finally{ if(btn.isConnected) btn.disabled=false; }
+}
 async function _renderTodayClasses(targetId){
   const el=document.getElementById(targetId||'t-today-inner');
   if(!el) return;
-  const owner=_sessionEpoch;
+  const owner=_sessionEpoch, token=el._request=Symbol();
+  const current=()=>el.isConnected && owner===_sessionEpoch && token===el._request;
   try{
-    const [all]=await Promise.all([api('/api/teacher/my-classes'),_ensureTBatches()]);
-    if(owner!==_sessionEpoch||!el.isConnected) return;
-    window._tClasses=all;
-    const todayStr=istDateKey();
-    const cls=all.filter(c=>c.date===todayStr);
+    _ensureTBatches();
+    let snapshot=await api('/api/teacher/my-classes?overview=1');
+    if(!current()) return;
+    if(Array.isArray(snapshot)){
+      // Compatible with earlier servers which return an unfiltered list.
+      const all=snapshot, today=istDateKey(), done=all.filter(c=>c.completed);
+      snapshot={today:all.filter(c=>c.date===today),completed:done.length,recent:done.slice(-24).reverse(),
+        missed:all.filter(c=>!c.completed && !_isTestEntry(c) && c.date && c.date<today).length};
+    }
+    const cls=snapshot.today;
+    window._tClasses=cls.concat(snapshot.recent.filter(c=>!cls.some(t=>c.id===t.id)));
     // cards ab list ke SAME data se (pehle compliance.stats se alag count aata tha)
     const _tN=cls.length, _cN=cls.filter(c=>c.completed).length, _pN=cls.filter(c=>!c.completed).length;
     // Tests are NOT "missed classes" — a test is tracked by the test system (upload/connect), not
     // by a class report. (Backend admin compliance already counts only entry_type=='chapter'.)
-    const _mN=all.filter(c=>!c.completed && !_isTestEntry(c) && c.date && c.date<todayStr).length;
+    const _mN=snapshot.missed;
     const cards=`<div class="stats-grid">${statCard("Today's Classes",_tN,'calendar','indigo',"navTo('teacher-app','today')")}${statCard('Completed',_cN,'check','green',"navTo('teacher-app','today')")}${statCard('Pending',_pN,'clipboard','amber',"navTo('teacher-app','today')")}${statCard('Missed',_mN,'help','red',"openMissedClasses()",_mN>0)}</div>`;
     const rows=cls.length?cls.map(tClassRow).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No classes scheduled today.</td></tr>`;
-    const doneAll=all.filter(c=>c.completed).reverse();
-    const doneRows=doneAll.map(c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.topic_covered||c.chapter||'')}</div><div class="qb-meta"><span class="tag tag-done">Completed</span><span>${esc(c.class_name||'')}</span><span>\u00b7 ${esc(c.date||'')}</span>${c.homework?'<span>\u00b7 HW: '+esc(c.homework)+'</span>':''}${c.dpp_given?'<span>\u00b7 DPP</span>':''}</div></div><div class="qb-act"><button class="btn btn-ghost btn-sm" title="Is galat/duplicate entry ko timetable se hatao" onclick="_delReportEntry(${c.id})">${ic('trash')}</button></div></div>`).join('');
-    const doneCard=`<div class="card"><div class="card-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between" onclick="_tToggleDone()"><h3 style="margin:0">Recently Completed (${doneAll.length})</h3><span id="t-done-chev" style="opacity:.6">\u25be</span></div><div class="card-body" id="t-done-body">${doneAll.length?`<div class="mat-scroll" style="max-height:330px;overflow:auto">${doneRows}</div>`:'<div class="empty-state"><p>No completed reports yet.</p></div>'}</div></div>`;
+    const doneAll=snapshot.recent;
+    const doneRows=doneAll.map(_tCompletedRow).join('');
+    const older=snapshot.completed>doneAll.length?'<button class="btn btn-ghost btn-sm" onclick="_tMoreReports(this)">Show older reports</button>':'';
+    const doneCard=`<div class="card"><div class="card-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between" onclick="_tToggleDone()"><h3 style="margin:0">Recently Completed (${snapshot.completed})</h3><span id="t-done-chev" style="opacity:.6">\u25be</span></div><div class="card-body" id="t-done-body">${doneAll.length?`<div class="mat-scroll" style="max-height:330px;overflow:auto">${doneRows}</div>${older}`:'<div class="empty-state"><p>No completed reports yet.</p></div>'}</div></div>`;
     el.innerHTML=`${cards}<div class="card"><div class="card-header"><h3>Today's Classes</h3></div><div class="card-body"><div class="table-wrap"><table class="rtable"><thead><tr><th>Subject</th><th>Batch</th><th>Time</th><th>Topic</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div></div>${doneCard}`;
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
+
 function _tToggleDone(){ var b=document.getElementById('t-done-body'), c=document.getElementById('t-done-chev'); if(b){ var h=b.style.display==='none'; b.style.display=h?'':'none'; if(c) c.textContent=h?'\u25be':'\u25b8'; } }
 async function loadTCompletion(){
   const el=document.getElementById('t-completion-content');
@@ -4490,41 +5363,13 @@ async function submitClassReport(id){
     btn.disabled=false; btn.textContent='Retry & Mark Done';
   }
 }
-async function loadTDashboard(){
-  const el=document.getElementById('t-dashboard-content');
-  const owner=_sessionEpoch, request=el._dashboardRequest=Symbol();
-  const current=()=>owner===_sessionEpoch && request===el._dashboardRequest;
-  try{
- const [stats,today]=await Promise.all([
-   api('/api/teacher/dashboard'),
-   api('/api/teacher/today-classes').catch(error=>({error})),
-   _ensureTBatches()
- ]);
- if(!current()) return;
- // The legacy ClassEntry count includes unrelated dates. Use the same rows as the widget.
- const d={...stats,total_pending:Array.isArray(today)
-   ? today.filter(c=>!c.completed&&!c.linked_test_id).length : '—'};
- document.getElementById('t-subjects').textContent='Teacher';
- var _naT=[];
- if((d.unresolved_doubts||0)>0) _naT.push({label:d.unresolved_doubts+' student doubt'+(d.unresolved_doubts>1?'s':'')+' waiting for your answer',cta:'Answer',urgent:true,onclick:"navTo('teacher-app','doubts')"});
- if((d.total_pending||0)>0) _naT.push({label:d.total_pending+' class'+(d.total_pending>1?'es':'')+' still pending today',cta:'Open',onclick:"navTo('teacher-app','today')"});
- setTimeout(function(){ _mountWhatsNew('teacher'); }, 60);
- el.innerHTML=`${greetingCard(NAME,_tSuffix)}<div id="t-rev-banner"></div>${_nextActionHTML(_naT,'No pending classes or doubts right now.')}<div class="card"><div class="card-header"><h3> Today's Classes</h3></div><div class="card-body"><div id="t-today-wrap"><div class="spinner"></div></div></div></div><div id="t-punch-wrap"></div><div class="stats-grid">${statCard('Classes Done',d.total_done,'check','green',"navTo('teacher-app','today')")}${statCard('Pending',d.total_pending,'clipboard','amber',"navTo('teacher-app','today')")}${statCard('DPPs',d.total_dpps,'clipboard','indigo',"navTo('teacher-app','dpp')")}${statCard('Tests',d.total_tests,'edit','teal',"navTo('teacher-app','tests')")}${statCard('Unresolved Doubts',d.unresolved_doubts,'help','red',"navTo('teacher-app','doubts')",true)}</div>`;
- const badge=document.getElementById('t-doubt-badge');
- if(d.unresolved_doubts>0){ badge.style.display='inline-block'; badge.textContent=d.unresolved_doubts; } else badge.style.display='none';
- renderPunchCard('t-punch-wrap');
- loadVTBanner();
- loadTReviewBanner();
- if(Array.isArray(today)) loadTeacherToday(undefined,today);
- else document.getElementById('t-today-wrap').innerHTML=errHtml(today.error);
-  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
-}
+async function loadTDashboard(){return etTeach.dashboard();}
 // Dashboard blinking banner: edited videos waiting for THIS teacher to review.
 async function loadTReviewBanner(){
   try{ _reviewEnsureCss(); }catch(e){}
   const wrap=document.getElementById('t-rev-banner'); if(!wrap) return;
   let vids=[];
-  try{ const d=await api('/api/teacher/review-videos'); vids=(d&&d.videos)||[]; }catch(e){ wrap.innerHTML=''; return; }
+  try{ const d=await api('/api/teacher/review-videos?banner=true','GET',null,true); vids=(d&&d.videos)||[]; }catch(e){ wrap.innerHTML=''; return; }
   const pend=vids.filter(v=>(v.teacher_review_status||'')!=='approved');
   if(!pend.length){ wrap.innerHTML=''; return; }
   const first=pend[0];
@@ -4898,7 +5743,9 @@ async function renderVideoContribution(wrapId){
   const wrap=document.getElementById(wrapId); if(!wrap) return;
   _ensureVcCss();
   try{
-    const d=await api('/api/teacher/video-contribution');
+    const epoch=_sessionEpoch;
+    const d=await api('/api/teacher/video-contribution?summary=1');
+    if(!wrap.isConnected || epoch!==_sessionEpoch) return;
     _vcData=d;
     const c=d.counts||{};
     if(!(c.proposed>0)){ wrap.innerHTML=`<div class="vc-card vc-empty">${ic('video')||''}<div><b>Video Initiative</b><div class="vc-sub">No video ideas proposed yet. Propose good topics to earn reward points and boost your rank.</div></div></div>`; return; }
@@ -4920,14 +5767,28 @@ async function renderVideoContribution(wrapId){
       ${ti?`<div class="vc-top">${ic('star')||'\u2605'} Top idea: <b>${esc(ti.title)}</b> <span class="vc-top-pts">+${ti.points}</span></div>`:''}
       ${d.duplicates?`<div class="vc-dup">${d.duplicates} possible duplicate/similar proposal(s) flagged</div>`:''}
     </div>`;
-  }catch(e){ wrap.innerHTML=''; }  // performance page na toote
+  }catch(e){ wrap.innerHTML=errHtml(e); }  // performance page na toote
 }
 function _vcStagePill(stage){
   const s=VC_STAGES[stage]||[stage,'#64748b'];
   return `<span class="vc-pill" style="background:${s[1]}22;color:${s[1]}">${esc(s[0])}</span>`;
 }
-function vcHistory(){
-  const d=_vcData; if(!d) return;
+async function vcHistory(){
+  const summary=_vcData; if(!summary) return;
+  let d=summary;
+  if(!d.proposals){
+    showModal('Video Initiative — History & Rewards','<div id="t-vc-pending" class="spinner"></div>');
+    const pending=document.getElementById('t-vc-pending'),epoch=_sessionEpoch;
+    const current=()=>pending?.isConnected && pending.closest('#modal.open') && epoch===_sessionEpoch && _vcData===summary;
+    try{
+      d=await api('/api/teacher/video-contribution');
+      if(!current()) return;
+      _vcData=d;
+    }catch(e){
+      if(current()) pending.outerHTML=errHtml(e);
+      return;
+    }
+  }
   const props=(d.proposals||[]).map(p=>`<div class="vch-row">
     <div class="vch-l"><div class="vch-title">${esc(p.title)}${p.duplicate?'<span class="vch-dup">Duplicate?</span>':''}</div>
       <div class="vch-meta">${p.subject?esc(p.subject)+' \u00b7 ':''}${esc(p.video_type||'')}${p.date?' \u00b7 '+esc(_pfDate(p.date)):''}</div>
@@ -4950,6 +5811,7 @@ function vcHistory(){
     </div>`,
     `<button class="btn btn-primary" onclick="closeModal()">Close</button>`);
 }
+
 function _pfDate(iso){ try{ return new Date(iso).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); }catch(e){ return iso; } }
 function _ensureVcCss(){
   if(document.getElementById('vc-css')) return;
@@ -5619,6 +6481,45 @@ function trkCompare(tid){
      ${gapRows}${suggest}`,
     `<button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
 }
+function _teacherLessonControls(e,now){
+ const dt=etTeach.asSlot(e);
+ const over=dt && now>=dt;
+ const isEvent=e.type==='event';
+ const isTest=(typeof _isTestEntry==='function')?_isTestEntry(e):isEvent;
+ const bareTopic=!isEvent && /^part\s*\d+$/i.test((e.part||'').trim());
+ const enc=x=>encodeURIComponent(x||'').replace(/'/g,'%27'); const ch=enc(e.chapter); const sub=enc(e.subject); const cln=enc(e.class_name);
+ // status / actions
+ let right='';
+ if(bareTopic && !e.completed){
+ right=`<span class="tstatus" style="background:rgba(239,68,68,.15);color:var(--danger)"> Topic Pending</span><button class="btn btn-ghost btn-sm" onclick="openEditTopic(${e.id},'${enc(e.part)}')"> Add Topic</button>`;
+ } else if(isTest){
+ // Test test-system se done hota hai (connect/upload) — koi class report nahi. Connected/done test
+ // ko dashboard pe bhi "Completed" dikhao (Time Table ke saath consistent); baaki "Upcoming".
+ right=(e.completed||e.linked_test_id)
+   ? `<span class="tstatus done">${(typeof ic==='function'?ic('check'):'')} Completed</span>`
+   : `<span class="tstatus upcoming">Upcoming</span>`;
+ } else if(e.notes && e.completed){
+ right=`<span class="tstatus done"> Completed</span>`;
+ } else {
+ // v168: Submit Report ab SIRF class ka time nikalne ke BAAD dikhta hai (over=true).
+ // Class se pehle (Upcoming) report ka button nahi aayega — sirf "Upcoming" chip.
+ let _b='';
+ // Class abhi complete nahi hui -> SIRF "Submit Report" (report modal me hi notes + chapters aa jaate hain).
+ // Report ho chuki par notes pending -> tabhi "Upload Notes" (warna teacher notes add nahi kar payega).
+ if(!e.completed && (over || !dt)){
+   _b+=`<button class="btn btn-success btn-sm" onclick="openClassReport(${e.id})"> Submit Report</button>`;
+ } else if(e.completed && !e.notes){
+   _b+=`<button class="btn btn-primary btn-sm" onclick="openUploadHub({type:'notes',chapter:decodeURIComponent('${ch}'),subject:decodeURIComponent('${sub}'),class_name:decodeURIComponent('${cln}')})"> Upload Notes</button>`;
+ }
+ if(over || e.completed || !dt){
+ _b+=`<span class="tstatus" style="background:rgba(245,158,11,.15);color:var(--warning)">${!e.completed?'Report Pending':'Material Pending'}</span>`;
+ } else {
+ _b+=`<span class="tstatus upcoming">Upcoming</span>`;
+ }
+ right=_b;
+ }
+ return right;
+}
 async function loadTeacherToday(wrapId,loadedClasses){
   const wrap=document.getElementById(wrapId||'t-today-wrap'); if(!wrap) return;
   const owner=_sessionEpoch;
@@ -5628,48 +6529,16 @@ async function loadTeacherToday(wrapId,loadedClasses){
  // A late dashboard load must not drop other dates needed by the missed-class report.
  const todayIds=new Set(cls.map(c=>c.id));
  window._tClasses=cls.concat((window._tClasses||[]).filter(c=>!todayIds.has(c.id)));
- if(cls.length===0){ wrap.innerHTML='<div class="empty-state"><div class="empty-icon"></div><p>No classes today.</p></div>'; return; }
+ if(cls.length===0){ wrap.innerHTML='<div class="empty-state"><div class="empty-icon"></div><p>No classes today.</p></div>'; if(!wrapId)etTeach.updateAgenda([]);return; }
  const now=istNow();
  wrap.innerHTML=cls.map(e=>{
- const dt=parseClassDT(e.date,e.time);
- const over=dt && now>new Date(dt.getTime()+0);
- const isEvent=e.type==='event';
- const isTest=(typeof _isTestEntry==='function')?_isTestEntry(e):isEvent;
- const bareTopic=!isEvent && /^part\s*\d+$/i.test((e.part||'').trim());
- const ch=encodeURIComponent(e.chapter||''); const sub=encodeURIComponent(e.subject); const cln=encodeURIComponent(e.class_name||'');
- // status / actions
- let right='';
- if(bareTopic){
- right=`<span class="tstatus" style="background:rgba(239,68,68,.15);color:var(--danger)"> Topic Pending</span><button class="btn btn-ghost btn-sm" onclick="openEditTopic(${e.id},'${encodeURIComponent(e.part||'')}')"> Add Topic</button>`;
- } else if(isTest){
- // Test test-system se done hota hai (connect/upload) — koi class report nahi. Connected/done test
- // ko dashboard pe bhi "Completed" dikhao (Time Table ke saath consistent); baaki "Upcoming".
- right=(e.completed||e.linked_test_id)
-   ? `<span class="tstatus done">${(typeof ic==='function'?ic('check'):'')} Completed</span>`
-   : `<span class="tstatus upcoming">Upcoming</span>`;
- } else if(e.notes && e.completed){
- right=`<span class="tstatus done"> Lecture Done · Material Done</span>`;
- } else {
- // v168: Submit Report ab SIRF class ka time nikalne ke BAAD dikhta hai (over=true).
- // Class se pehle (Upcoming) report ka button nahi aayega — sirf "Upcoming" chip.
- let _b='';
- // Class abhi complete nahi hui -> SIRF "Submit Report" (report modal me hi notes + chapters aa jaate hain).
- // Report ho chuki par notes pending -> tabhi "Upload Notes" (warna teacher notes add nahi kar payega).
- if(!e.completed && (over || !dt)){
-   _b+=`<button class="btn btn-success btn-sm" onclick="openClassReport(${e.id})"> Submit Report</button>`;
- } else if(e.completed && !e.notes && (over || !dt)){
-   _b+=`<button class="btn btn-primary btn-sm" onclick="openUploadHub({type:'notes',chapter:decodeURIComponent('${ch}'),subject:decodeURIComponent('${sub}'),class_name:decodeURIComponent('${cln}')})"> Upload Notes</button>`;
- }
- if(over){
- _b+=`<span class="tstatus" style="background:rgba(245,158,11,.15);color:var(--warning)">${!e.completed?'Report Pending':'Material Pending'}</span>`;
- } else {
- _b+=`<span class="tstatus upcoming">Upcoming</span>`;
- }
- right=_b;
- }
+ const right=_teacherLessonControls(e,now);
+ const isEvent=e.type==='event',bareTopic=needsTopic(e);
+ if(!wrapId)return etTeach.lesson(e,right);
  const redStyle=bareTopic?'border-color:var(--danger);background:rgba(239,68,68,.04)':'';
  return `<div class="today-row" style="${redStyle}"><div><div class="tr-sub">${isEvent?'':''} ${esc(e.subject)}</div><div class="tr-topic">${esc(e.part||e.chapter||'')}</div></div><div class="tmeta">${e.date?`<span class="tchip date"> ${fmtNice(e.date)}</span>`:''}${e.day?`<span class="tchip">${esc(e.day)}</span>`:''}${e.time?`<span class="tchip"> ${esc(e.time)}</span>`:''}${right}</div></div>`;
  }).join('');
+ if(!wrapId)etTeach.updateAgenda(cls);
   }catch(e){ wrap.innerHTML=errHtml(e); }
 }
 
@@ -5954,7 +6823,7 @@ const etFaculty=(()=>{
   const drafts=new Map(), staff=new Map();
   let modal=null, generation=0, inboxSeq=0, listSeq=0, lastBadge=0;
   _PG_ALWAYS_FRESH.student.teachers=1;
-  window.addEventListener('popstate',()=>{if(modal) dismiss();});
+  window.addEventListener('popstate',e=>{if(modal&&!e.etKeepTeacherDialog)dismiss();});
   // Use the portal's authenticated transport, without the global spinner or GET cache.
   const request=(path,data)=>_apiCore(path,data?'POST':'GET',data||null,{background:true});
   const when=value=>{
@@ -5973,6 +6842,7 @@ const etFaculty=(()=>{
     const old=modal; modal=null;
     if(old.open) old.close();
     old.remove();
+    if(ROLE==='teacher')_etCloseLayer();
   }
   function screen(title,html,back,mode=''){
     disconnect();
@@ -5984,16 +6854,16 @@ const etFaculty=(()=>{
       document.body.appendChild(modal);
     }
     modal.className='etf etf-dialog '+mode;
-    modal.removeAttribute('style');
+    modal.removeAttribute('style'); modal.scrollTop=0;
     modal.innerHTML=`<section><header class="etf-top">${back?`<button type="button" aria-label="Back">${ic('back')}</button>`:''}
       <strong id="etf-title" tabindex="-1">${esc(title)}</strong>
       <button type="button" aria-label="Close">×</button></header>${html}</section>`;
     if(back) modal.querySelector('[aria-label=Back]').onclick=back;
     modal.querySelector('[aria-label=Close]').onclick=dismiss;
-    if(!modal.open) modal.showModal();
+    if(!modal.open){modal.showModal();if(ROLE==='teacher')_etPushLayer();}
     byId('etf-title').focus({preventScroll:true});
-    const token=generation;
-    return ()=>generation===token && modal?.open;
+    const token=generation, owner=ROLE, session=_sessionEpoch;
+    return ()=>generation===token && owner===ROLE && session===_sessionEpoch && modal?.isConnected && modal.open;
   }
   function avatar(t,suffix=''){
     return `<span aria-hidden="true" class="etf-photo" id="etf-photo-${+t.teacher_id}${suffix}">${esc(initials(t.name).toUpperCase())}</span>`;
@@ -6034,6 +6904,8 @@ const etFaculty=(()=>{
       if(item) item.unread=0;
       const badge=byId('etf-unread-'+(+t.teacher_id));
       if(badge) badge.innerHTML=count(unread(current));
+      const people=byId('s-teachers-content')?._etfPeople;
+      if(people)studentBadge([...people.values()].flatMap(t=>t.items));
       _apiForget(directory);
     });
   }
@@ -6050,6 +6922,7 @@ const etFaculty=(()=>{
       if(seq!==listSeq||ROLE!=='student') return;
       el.querySelector('.etf-retry')?.remove();
       if(!Array.isArray(list)) throw new Error('Invalid teacher list');
+      studentBadge(list);
       // A revalidation returns new objects even when nothing changed. Keep the
       // live controls, avatar nodes and open profile bindings on badge updates.
       const shape=JSON.stringify(list,(key,value)=>key==='unread'?undefined:value);
@@ -6125,73 +6998,460 @@ const etFaculty=(()=>{
       if(!retry.isConnected) el.append(retry);
     }
   }
+  // My Students and a student's own chat thread are separate permissions.
+  // The server validates every list, history, read and send request.
+  const contactsPath='/api/teacher/student-chat-roster';
+  const hasInbox=()=>ROLE==='teacher' && (typeof etTeach==='undefined'||etTeach.allowed('inbox'));
+  const canStart=()=>ROLE==='teacher' && window._tCanSeeStudents===true &&
+    (typeof _tFeatureOn!=='function'||_tFeatureOn('students'));
+  const classLabel=v=>v?(/^class\s/i.test(String(v))?String(v):'Class '+v):'';
+  const denied=e=>[401,403,404].includes(+e?.status);
+  const details=t=>[classLabel(t.class_level),t.batch_name].filter(Boolean).join(' · ');
+  const renderCounter=(el,n)=>{
+    if(!el)return;
+    const label=n>0?(n>99?'99+':String(n)):'';
+    if(el.textContent!==label) el.textContent=label;
+    el.hidden=!label;
+    if(label) el.setAttribute('aria-label',n+' unread messages');
+    else el.removeAttribute('aria-label');
+  };
+  let teacherUnread=0,studentUnread=0,studentSeq=0;
+  function studentBadge(rows){
+    if(ROLE!=='student')return;
+    ++studentSeq;
+    if(Array.isArray(rows))studentUnread=rows.reduce((n,s)=>n+(s.chat_enabled?+s.unread||0:0),0);
+    if(studentUnread)document.querySelectorAll('#student-app .s-tile[onclick*="teachers"],#student-app .et-quick[onclick*="teachers"]').forEach(el=>{
+      if(el.querySelector('[data-et-teacher-unread],.tbg'))return;
+      const counter=document.createElement('span');counter.dataset.etTeacherUnread='';
+      el.append(counter);
+    });
+    document.querySelectorAll('#student-app [data-et-teacher-unread]').forEach(el=>renderCounter(el,studentUnread));
+  }
+  // Reuse the portal's visible notification poll. Never redraw the page,
+  // move focus, or fetch portraits and profiles for a badge.
+  async function pollBadge(role){
+    if(document.hidden||ROLE!==role||modal?.open)return;
+    if(role==='teacher'){if(hasInbox())refreshBadge();return;}
+    if(role!=='student')return;
+    const page=_sCurrentPage();
+    if((page!=='dashboard'&&page!=='teachers')||!_sAvailable('teachers'))return;
+    const session=_sessionEpoch,epoch=_sBatchEpoch,seq=++studentSeq;
+    const current=()=>session===_sessionEpoch&&epoch===_sBatchEpoch&&seq===studentSeq&&ROLE==='student'&&!modal?.open;
+    try{
+      const data=await request('/api/student/teacher-chat-badge');
+      if(!current()||!Number.isInteger(data?.unread_total))return;
+      studentUnread=data.unread_total;
+      studentBadge();
+      const people=byId('s-teachers-content')?._etfPeople;
+      if(people&&(!studentUnread||data.unread_by_teacher))people.forEach((t,id)=>{
+        const n=Number(data.unread_by_teacher?.[id]||0);
+        const el=byId('etf-unread-'+id);
+        if(el&&el.textContent!==(n?(n>99?'99+':String(n)):''))el.innerHTML=count(n);
+        if(!n)t.items.forEach(item=>item.unread=0);
+        else if(Array.isArray(data.threads))t.items.forEach(item=>{
+          const one=data.threads.find(row=>+row.teacher_id===+id&&row.subject===item.subject);
+          item.unread=one?.unread||0;
+        });
+        else if(t.items.length===1)t.items[0].unread=n;
+      });
+    }catch(e){
+      if(current()&&denied(e))studentBadge([]);
+    }
+  }
+  function fitHub(){
+    const viewport=window.visualViewport,target=modal;
+    if(!viewport)return ()=>{};
+    const fit=()=>{
+      if(!target.open||target!==modal)return;
+      if(viewport.scale===1&&window.innerHeight-viewport.height>100){
+        target.style.top=Math.max(0,Math.round(viewport.offsetTop)+6)+'px';
+        target.style.marginBlock='0';
+        target.style.maxHeight=Math.max(180,Math.floor(viewport.height)-12)+'px';
+      }else target.removeAttribute('style');
+    };
+    viewport.addEventListener('resize',fit);
+    viewport.addEventListener('scroll',fit);fit();
+    return ()=>{
+      viewport.removeEventListener('resize',fit);viewport.removeEventListener('scroll',fit);
+    };
+  }
   function initTeacher(){
     if(ROLE!=='teacher') return;
-    for(const id of ['t-dashboard-content','t-doubts-content']){
-      const section=byId(id);
-      if(!section||section.parentNode.querySelector('.etf-inbox')) continue;
+    const section=byId('t-doubts-content');
+    if(section&&!section.parentNode.querySelector('.etf-inbox')){
       const btn=document.createElement('button');
       btn.className='etf etf-inbox'; btn.type='button';
       btn.innerHTML=ic('chat')+' Student messages <span></span>'+go;
-      btn.onclick=inbox;
+      btn.onclick=()=>inbox();
       section.before(btn);
     }
     refreshBadge();
   }
+  function paintBadge(){
+    document.querySelectorAll('.etf-inbox>span').forEach(el=>el.innerHTML=count(teacherUnread));
+    document.querySelectorAll('[data-et-student-unread]').forEach(el=>renderCounter(el,teacherUnread));
+  }
   function refreshBadge(){
-    if(ROLE==='teacher' && Date.now()-lastBadge>20000) badges();
+    if(!hasInbox()) return;
+    paintBadge();
+    if(Date.now()-lastBadge>20000&&!document.hidden)badges();
   }
   function updateBadge(data){
-    const n=data.unread_total??(data.threads||[]).reduce((sum,t)=>sum+(+t.unread||0),0);
-    document.querySelectorAll('.etf-inbox>span').forEach(el=>el.innerHTML=count(n));
+    teacherUnread=Number(data.unread_total??(data.threads||[]).reduce((sum,t)=>sum+(+t.unread||0),0))||0;
+    paintBadge();
   }
   async function badges(){
+    if(ROLE!=='teacher')return;
     lastBadge=Date.now();
     const n=++inboxSeq;
     try{
       const data=await request(inboxPath+'?badge=true');
-      if(n===inboxSeq) updateBadge(data);
-    }catch(e){} // The inbox itself offers retry.
+      if(n===inboxSeq&&ROLE==='teacher') updateBadge(data);
+    }catch(e){if(n===inboxSeq&&denied(e))updateBadge({unread_total:0});}
   }
-  function inbox(){
-    if(ROLE!=='teacher') return;
-    const valid=screen('Student messages',`<div class="etf-scroll"><div class="etf-list"></div>
-      <div role="status" class="etf-note"></div><button type="button" class="etf-start" hidden>Load more</button></div>`);
-    const list=modal.querySelector('.etf-list'), status=modal.querySelector('.etf-note'), more=modal.querySelector('.etf-start');
-    const seen=new Set(), seq=++inboxSeq;
-    let offset=0;
-    async function load(){
-      more.hidden=true; status.textContent='Loading messages…';
-      try{
-        const data=await request(inboxPath+'?offset='+offset+'&limit=50');
-        if(!valid()) return;
-        if(!offset&&seq===inboxSeq) updateBadge(data);
-        for(const t of data.threads){
-          const key=t.student_id+':'+t.subject;
-          if(seen.has(key)) continue;
-          seen.add(key);
-          const row=document.createElement('button');
-          row.className='etf-thread'; row.type='button';
-          row.innerHTML=`<span class="etf-photo" aria-hidden="true">${esc(initials(t.student_name))}</span><span>
-            <b>${esc(t.student_name)} ${count(t.unread)}</b>
-            <small>${esc([t.subject,t.class_level?'Class '+t.class_level:'',t.batch_name].filter(Boolean).join(' · '))}</small>
-            <span>${esc(t.last_message)}</span><time>${esc(when(t.last_at))}</time></span>${go}`;
-          row.onclick=()=>conversation('teacher',t.student_id,t.student_name,t.subject,inbox,badges);
-          list.append(row);
-        }
-        offset=data.next_offset||offset+50; more.hidden=!data.has_more; more.textContent='Load more';
-        status.textContent=seen.size?'':'Student questions will appear here.';
-      }catch(e){
-        if(valid()){more.hidden=false; more.textContent='Try again';status.textContent='Could not open your inbox.';}
+  const navSearch=(placeholder,q='')=>`<label class="etf-search">${ic('search')}<input type="search" maxlength="80" autocomplete="off" autocapitalize="off" enterkeyhint="search" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" value="${esc(q)}"></label>`;
+  function inbox(options={}){
+    if(!hasInbox())return;
+    const direct=options.studentId>0, roster=!!options.newChat;
+    const permitted=canStart();
+    const filter=options.q||'';
+    const valid=screen(direct?'Choose a subject':'Student messages',`
+      <div class="etf-hubtop">
+        ${direct?'':`<div class="etf-views" role="group" aria-label="Message view">
+         <button type="button" data-view="inbox" aria-pressed="${!roster}">${ic('chat')} Inbox <span data-et-student-unread></span></button>
+         ${permitted?`<button type="button" data-view="new" aria-pressed="${roster}">${ic('edit')} New chat</button>`:''}
+        </div>`}
+        ${roster&&!direct&&permitted?navSearch('Search by name or batch',filter):''}
+        ${direct||roster?`<p>${direct?'Select a subject to open this conversation.':'Choose a student and subject from your assigned classes.'}</p>`:''}
+      </div>
+      <div class="etf-scroll">
+        <div class="etf-list"></div>
+        <div role="status" class="etf-note" aria-live="polite"></div>
+        <button type="button" class="etf-start etf-more" hidden>Load more</button>
+      </div>`,options.back||null,'etf-hub');
+    const list=modal.querySelector('.etf-list'), status=modal.querySelector('.etf-note'), more=modal.querySelector('.etf-more');
+    const box=modal.querySelector('.etf-scroll'), search=modal.querySelector('input');
+    const contacts=modal.querySelector('[data-view="new"]'), recent=modal.querySelector('[data-view="inbox"]');
+    paintBadge();
+    if(recent)recent.onclick=()=>{if(roster)inbox();};
+    if(contacts)contacts.onclick=()=>{if(!roster)inbox({newChat:true});};
+    if(roster&&!permitted){
+      status.textContent='Starting a new chat requires My Students access. You can still reply to student messages in your inbox.';
+      return;
+    }
+    let offset=0,run=0,delay=0,poll=0,firstKey='',firstLoading=true;
+    const seen=new Set();
+    // Reopen the same portion of the list using fresh permission-checked data.
+    // Keep the previous offset only while restoring, never for another search.
+    let restoreEnd=options.restoreEnd||0;
+    const snapshot=rows=>JSON.stringify(rows.slice(0,25).map(t=>[t.student_id,t.student_name,t.class_level,t.batch_name,t.subject,t.last_at,t.last_message,t.unread]));
+    const buildRow=t=>{
+      const row=document.createElement('button');
+      row.className='etf-thread';row.type='button';row.dataset.hue=String(Number(t.student_id)%4);
+      const nm=t.student_name||'Student';
+      const path='/api/teacher/student-chat/'+(+t.student_id)+'?subject='+encodeURIComponent(t.subject);
+      const draft=drafts.get(path);
+      const info=details(t);
+      const line=roster?'':`<span class="etf-snippet">${draft?.text&&!draft.pending?'<em>Draft</em> '+esc(draft.text):esc(t.last_message||'')}</span>`;
+      row.innerHTML=`<span class="etf-photo" aria-hidden="true">${esc(initials(nm).toUpperCase())}</span>
+       <span><b>${esc(nm)} ${count(t.unread)}</b><small>${esc(t.subject)}</small>
+       ${info?`<span class="etf-class">${esc(info)}</span>`:''}${line}
+       ${!roster&&t.last_at?`<time>${esc(when(t.last_at))}</time>`:''}</span>${go}`;
+      row.onclick=()=>{
+        if(!valid())return;
+        const q=search?.value||'',top=box.scrollTop;
+        const restoreEnd=offset;
+        const back=()=>inbox({...options,q,top,restoreEnd});
+        conversation('teacher',t.student_id,nm,t.subject,back,badges,info);
+      };
+      return row;
+    };
+    function empty(){
+      status.classList.add('etf-none');
+      if(roster){
+        status.textContent=direct?'No eligible chat subject for this student.':search?.value.trim()?'No matching students. Try another name or batch.':'No active students are currently assigned for chat.';
+      }else{
+        status.innerHTML=`<span aria-hidden="true">${ic('chat')}</span><b>No conversations yet</b><p>${permitted?'Start with a class reminder or a question about an assignment.':'You can reply here when a student sends you a message.'}</p>${permitted?'<button type="button" class="etf-start">Start a chat</button>':''}`;
+        const btn=status.querySelector('button');if(btn)btn.onclick=()=>inbox({newChat:true});
       }
     }
-    more.onclick=load; load();
+    async function load(silent=false){
+      if(!valid()||document.hidden)return;
+      clearTimeout(delay);clearTimeout(poll);
+      const seq=++run, badgeSeq=roster?0:++inboxSeq;
+      const start=silent?0:offset;
+      const size=silent?25:Math.min(100,Math.max(25,restoreEnd-start));
+      const params=new URLSearchParams({offset:String(start),limit:String(size)});
+      if(search&&search.value.trim())params.set('q',search.value.trim());
+      if(direct)params.set('student_id',String(options.studentId));
+      if(!silent){
+        more.hidden=true;
+        status.classList.remove('etf-none');
+        status.textContent=roster?'Finding students…':'Checking messages…';
+      }
+      try{
+        const data=await request((roster?contactsPath:inboxPath)+'?'+params);
+        if(!valid()||seq!==run)return;
+        const entries=roster?data.students:data.threads;
+        if(!Array.isArray(entries))throw new Error('No list');
+        if(!start&&!roster&&badgeSeq===inboxSeq)updateBadge(data);
+        if(!start&&!roster){
+          const nextKey=snapshot(entries);
+          if(silent&&firstKey===nextKey)return;
+          if(silent&&(box.scrollTop>8||list.contains(document.activeElement)||seen.size>25)){
+            more.hidden=false;more.textContent='Show latest messages';more.onclick=()=>inbox();return;
+          }
+          firstKey=nextKey;
+        }
+        status.textContent='';status.classList.remove('etf-none');
+        if(!start){list.replaceChildren();seen.clear();}
+        const fragment=document.createDocumentFragment();
+        for(const t of entries){
+          if(!Number.isSafeInteger(+t.student_id)||+t.student_id<=0||!t.subject)continue;
+          if(direct&&+t.student_id!==+options.studentId)continue;
+          const key=t.student_id+':'+t.subject;
+          if(seen.has(key))continue;
+          seen.add(key);fragment.append(buildRow(t));
+        }
+        list.append(fragment);
+        offset=+data.next_offset||start+size;
+        more.hidden=!data.has_more||offset<=start;
+        more.textContent='Load more';more.onclick=()=>load();
+        if(!seen.size&&more.hidden)empty();
+        if(firstLoading&&restoreEnd&&options.top)box.scrollTop=options.top;
+        if(!more.hidden&&restoreEnd>offset)return load();
+        firstLoading=false;restoreEnd=0;
+      }catch(e){
+        if(!valid()||seq!==run)return;
+        if(denied(e)){
+          list.replaceChildren();more.hidden=true;
+          status.textContent=roster?'New chat is unavailable. Check your assigned subjects and My Students access.':'The inbox is unavailable for this account.';
+          return;
+        }
+        if(!silent||!seen.size){
+          more.hidden=false;more.textContent='Try again';more.onclick=()=>load();
+          status.textContent=roster?'Students could not be loaded.':'Could not load messages.';
+        }
+      }finally{
+        if(valid()&&seq===run&&!roster&&!document.hidden)poll=setTimeout(()=>load(true),30000);
+      }
+    }
+    if(search){
+      search.oninput=()=>{
+        if(!valid())return;
+        ++run;clearTimeout(delay);offset=0;restoreEnd=0;seen.clear();
+        more.hidden=true;list.replaceChildren();status.classList.remove('etf-none');
+        status.textContent='Finding students…';
+        delay=setTimeout(()=>load(),240);
+      };
+      search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();search.oninput();clearTimeout(delay);load();}};
+    }
+    function resume(){
+      clearTimeout(poll);
+      if(!document.hidden&&valid()&&(!roster||!list.childElementCount))load(!roster&&!firstLoading);
+    }
+    document.addEventListener('visibilitychange',resume);
+    const release=fitHub();
+    modal.dispose=()=>{++run;release();clearTimeout(delay);clearTimeout(poll);document.removeEventListener('visibilitychange',resume);};
+    load();
   }
-  function conversation(role,id,name,subject,back,clearBadge){
+  window.etNewStudentChat=(sid=0)=>inbox({newChat:true,studentId:Number.isSafeInteger(+sid)?+sid:0});
+  window.etStudentInbox=()=>inbox();
+
+  // Teacher directory only. Admin keeps its own endpoint, controls and actions.
+  // Fetch one page, then only the portraits that can actually be seen.
+  const pictures=new Map(),waiting=new Map(),portraitQueue=[];
+  let loading=0;
+  function clearPictures(){
+    portraitQueue.length=0;
+    waiting.forEach(item=>item.abort?.abort());
+    waiting.clear();
+    pictures.forEach(url=>URL.revokeObjectURL(url));pictures.clear();
+  }
+  function paintPortrait(node,url){
+    if(node.isConnected&&canStart()&&modal?.contains(node)){
+      node.style.backgroundImage='url("'+url+'")';node.textContent='';
+    }
+  }
+  function portrait(node,id){
+    if(!node||!Number.isSafeInteger(+id)||+id<=0||!canStart())return;
+    id=Number(id);
+    if(pictures.has(id)){paintPortrait(node,pictures.get(id));return;}
+    if(waiting.has(id)){waiting.get(id).nodes.push(node);return;}
+    const job={id,nodes:[node],session:_sessionEpoch};
+    waiting.set(id,job);portraitQueue.push(job);drain();
+  }
+  async function drain(){
+    if(loading>=3)return;
+    loading++;
+    try{
+      while(portraitQueue.length){
+        const item=portraitQueue.shift(),{id,nodes,session}=item;
+        const live=()=>session===_sessionEpoch&&waiting.get(id)===item&&canStart()&&nodes.some(n=>modal?.contains(n));
+        let timeout=0;
+        try{
+          if(!live())continue;
+          const ctrl=item.abort=typeof AbortController==='function'?new AbortController():null;
+          if(ctrl)timeout=setTimeout(()=>ctrl.abort(),14000);
+          const r=await fetch(API+'/api/teacher/student/'+id+'/photo',{headers:{Authorization:'Bearer '+TOKEN},signal:ctrl?.signal});
+          if(!r.ok||!live())continue;
+          const blob=await r.blob();
+          if(!blob.size||!live())continue;
+          const url=URL.createObjectURL(blob);
+          if(pictures.size>=72){
+            const key=pictures.keys().next().value;
+            URL.revokeObjectURL(pictures.get(key));pictures.delete(key);
+          }
+          pictures.set(id,url);
+          nodes.forEach(node=>paintPortrait(node,url));
+        }catch(_){/* Keep the initials. */}
+        finally{clearTimeout(timeout);if(waiting.get(id)===item)waiting.delete(id);}
+      }
+    }finally{loading--;}
+  }
+  function rosterError(){
+    screen('My students','<div class="etf-scroll"><p>My Students access is required to view this directory.</p></div>');
+  }
+  function teacherStudent(s,back){
+    if(!canStart())return rosterError();
+    const fields=[['Phone',s.phone],['User ID',s.user_id],['Email',s.email],['Medium',s.medium],['Batch',s.batch_label||s.batch],['Section',s.class_name],['NIOS Ref',s.nios_ref],['Exam session',s.exam_session_label||s.exam_session],['Stream',s.exam_stream],['Goal',s.goal],['Verified',s.is_verified?'Yes':''],['Last active',s.last_seen]];
+    const subjects=(s.all_subjects||s.subjects||[]).map(v=>`<span>${esc(v)}</span>`).join('');
+    const nm=s.name||'Student';
+    screen('Student details',`<div class="etf-scroll etf-details">
+      <div class="etf-identity"><span class="etf-photo" aria-hidden="true">${esc(initials(nm))}</span>
+      <div><strong>${esc(nm)}</strong><span>${esc([classLabel(s.class),s.batch_label||s.batch].filter(Boolean).join(' · '))}</span></div></div>
+      <button type="button" class="etf-start">${ic('chat')} Message student ${go}</button>
+      <dl>${fields.filter(f=>f[1]!==null&&f[1]!==undefined&&f[1]!=='').map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join('')}</dl>
+      ${subjects?`<b>Subjects</b><div class="etf-topics">${subjects}</div>`:''}
+    </div>`,back,'etf-hub');
+    if(s.has_photo)portrait(modal.querySelector('.etf-photo'),s.id);
+    modal.querySelector('.etf-start').onclick=()=>inbox({newChat:true,studentId:+s.id,back:()=>teacherStudent(s,back)});
+  }
+  async function students(subject='',cls='',code='',state={}){
+    if(ROLE!=='teacher')return;
+    if(!canStart())return rosterError();
+    const label=[subject&&subject+(code?' ('+code+')':''),cls&&cls!=='?'?classLabel(cls):'','Students'].filter(Boolean).join(' · ');
+    const valid=screen(label,`<div class="etf-hubtop">
+        ${navSearch('Name, phone, ID or batch',state.q||'')}
+        <div class="etf-filters">
+          <select aria-label="Exam session"><option value="">All sessions</option></select>
+          <select aria-label="Medium"><option value="">All mediums</option><option>Hindi</option><option>English</option></select>
+        </div>
+        <p role="status"></p></div>
+      <div class="etf-scroll"><div class="etf-list"></div></div>
+      <div class="etf-page" hidden><button type="button">‹ Previous</button><span></span><button type="button">Next ›</button></div>`,null,'etf-hub etf-directory');
+    const search=modal.querySelector('input'), [session,medium]=modal.querySelectorAll('select');
+    const list=modal.querySelector('.etf-list'),scroll=modal.querySelector('.etf-scroll'),hint=modal.querySelector('[role=status]');
+    const pager=modal.querySelector('.etf-page'),[prev,next]=pager.querySelectorAll('button');
+    medium.value=state.medium||'';
+    let generation=0, timer=0, observer=null;
+    const size=24;
+    function local(all){
+      const tokens=(state.q||'').trim().toLocaleLowerCase().split(/\s+/);
+      const records=all.filter(s=>{
+        if(state.session&&state.session!==(s.exam_session||'__none__'))return false;
+        if(state.medium&&s.medium!==state.medium)return false;
+        const hay=[s.name,s.phone,s.batch,s.batch_label,s.user_id].join(' ').toLocaleLowerCase();
+        return tokens.every(term=>hay.includes(term));
+      });
+      const page=Math.min(state.page||1,Math.max(1,Math.ceil(records.length/size)));
+      return {students:records.slice((page-1)*size,page*size),page,size,total:records.length,
+        sessions:[...new Set(all.map(s=>s.exam_session).filter(Boolean))].sort(),no_session:all.some(s=>!s.exam_session)};
+    }
+    function draw(data){
+      if(!valid())return;
+      observer?.disconnect();
+      state.page=+data.page||1;
+      const total=+data.total||0,pages=Math.max(1,Math.ceil(total/(+data.size||size)));
+      session.replaceChildren(new Option('All sessions',''));
+      for(const v of data.sessions||[])session.add(new Option(typeof _sylSessName==='function'?_sylSessName(v):v,v));
+      if(data.no_session)session.add(new Option('No session set','__none__'));
+      if(state.session&&![...session.options].some(o=>o.value===state.session))session.add(new Option(state.session,state.session));
+      session.value=state.session||'';
+      const frag=document.createDocumentFragment();
+      list.removeAttribute('aria-busy');
+      hint.textContent=total?total+' student'+(total===1?'':'s')+' · Select a student for details and chat.':'No students match these filters.';
+      pager.hidden=pages<=1;
+      pager.querySelector('span').textContent=state.page+' / '+pages;
+      prev.disabled=state.page<=1;next.disabled=state.page>=pages;
+      prev.onclick=()=>schedule(state.page-1);next.onclick=()=>schedule(state.page+1);
+      for(const s of data.students){
+        const row=document.createElement('button'),nm=s.name||'Student';
+        row.type='button';row.className='etf-thread';
+        const info=[classLabel(s.class),s.batch||'',s.phone].filter(Boolean).join(' · ');
+        row.innerHTML=`<span class="etf-photo" aria-hidden="true">${esc(initials(nm).toUpperCase())}</span><span>
+          <b>${esc(nm)}</b><span class="etf-class">${esc(info)}</span><small>${esc((s.subjects||[]).join(' · '))}</small></span>${go}`;
+        if(s.has_photo)row.firstElementChild.dataset.portrait=s.id;
+        row.onclick=()=>{
+          if(!valid())return;
+          state.top=scroll.scrollTop;
+          teacherStudent(s,()=>students(subject,cls,code,state));
+        };
+        frag.append(row);
+      }
+      list.replaceChildren(frag);
+      scroll.scrollTop=state.top||0;
+      const nodes=list.querySelectorAll('[data-portrait]');
+      if(typeof IntersectionObserver==='function'){
+        observer=new IntersectionObserver((entries,ob)=>{
+          if(!valid()||observer!==ob)return;
+          for(const entry of entries)if(entry.isIntersecting){
+            ob.unobserve(entry.target);portrait(entry.target,entry.target.dataset.portrait);
+          }
+        },{root:scroll,rootMargin:'80px'});
+        nodes.forEach(n=>observer.observe(n));
+      }else nodes.forEach(n=>portrait(n,n.dataset.portrait));
+    }
+    async function load(){
+      if(!valid())return;
+      if(!canStart())return rosterError();
+      if(state.legacy)return draw(local(state.legacy));
+      const run=++generation;
+      const params=new URLSearchParams({page:state.page||1,size});
+      if(subject)params.set('subject',subject);
+      if(cls)params.set('cls',cls);
+      if(state.session)params.set('session',state.session);
+      if(state.medium)params.set('medium',state.medium);
+      if(state.q?.trim())params.set('q',state.q.trim());
+      try{
+        const data=await request('/api/teacher/my-students-list?'+params);
+        if(!valid()||run!==generation)return;
+        if(Array.isArray(data)||!canStart())return rosterError();
+        if(!Array.isArray(data.students))throw new Error();
+        // Older servers accept the URL but return the full directory.
+        if(!data.page){
+          state.legacy=data.students;
+          return draw(local(state.legacy));
+        }
+        draw(data);
+      }catch(e){
+        if(!valid()||run!==generation)return;
+        if(denied(e))return rosterError();
+        list.removeAttribute('aria-busy');
+        hint.textContent='Could not load students.';
+        list.innerHTML='<button type="button" class="etf-start">Try again</button>';
+        list.firstElementChild.onclick=()=>schedule(state.page);
+      }
+    }
+    function schedule(page,delay=0,restore=false){
+      ++generation;clearTimeout(timer);observer?.disconnect();
+      if(!restore) Object.assign(state,{q:search.value,session:session.value,medium:medium.value,page,top:0});
+      pager.hidden=true;list.replaceChildren();list.setAttribute('aria-busy','true');hint.textContent='Finding students…';
+      if(delay)timer=setTimeout(load,delay);else return load();
+    }
+    search.oninput=()=>schedule(1,state.legacy?0:250);
+    search.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){e.preventDefault();schedule(1);}};
+    session.onchange=medium.onchange=()=>schedule(1);
+    const release=fitHub();
+    modal.dispose=()=>{++generation;release();clearTimeout(timer);observer?.disconnect();};
+    return schedule(state.page||1,0,true);
+  }
+
+  function conversation(role,id,name,subject,back,clearBadge,context=''){
     if(ROLE!==role) return;
     const base=(role==='student'?'/api/student/teacher-chat/':'/api/teacher/student-chat/')+(+id);
     const path=base+'?subject='+encodeURIComponent(subject);
-    const valid=screen(name,`<div class="etf-subject">${ic('book')} ${esc(subject)}</div>
+    const valid=screen(name,`<div class="etf-subject">${ic('book')}<span>${esc(subject)}${context?'<small>'+esc(context)+'</small>':''}</span></div>
       <div class="etf-history" tabindex="0" aria-label="Message history">
         <button type="button" class="etf-previous" hidden>Earlier messages</button>
         <div class="etf-log" role="log" aria-live="polite" aria-relevant="additions"></div>
@@ -6211,15 +7471,24 @@ const etFaculty=(()=>{
     const jump=modal.querySelector('.etf-jump'), retry=modal.querySelector('.etf-reconnect');
     const draft=drafts.get(path)||{text:'',client:'',pending:false};
     drafts.set(path,draft);
+    let authorized=false;
     function sync(){
       text.readOnly=draft.pending; text.value=draft.text;
-      send.disabled=draft.pending||!text.value.trim();
+      send.disabled=!authorized||draft.pending||!text.value.trim();
       send.innerHTML=draft.pending?'…':sendIcon;
     }
     draft.sync=sync; sync();
-    text.oninput=()=>{draft.client='';draft.text=text.value;error.textContent='';send.disabled=!draft.text.trim();};
+    text.oninput=()=>{draft.client='';draft.text=text.value;error.textContent='';send.disabled=!authorized||draft.pending||!draft.text.trim();};
     const records=new Map();
     let cursor=0, first=0, through=0, readTo=0, highestRead=0, reading=false, ticking=false, timer=0, failures=0, queued=false, stopped=false;
+    function revoke(){
+      if(!valid()||stopped)return;
+      stopped=true;authorized=false;clearTimeout(timer);
+      log.replaceChildren();records.clear();note.textContent='';
+      older.hidden=retry.hidden=jump.hidden=form.hidden=true;
+      info.textContent='This conversation is no longer available.';
+      draft.text=draft.client=text.value='';drafts.delete(path);
+    }
     function merge(data,prepend=false){
       const bottom=box.scrollHeight-box.clientHeight-box.scrollTop<=32;
       const delta=data.messages.filter(m=>!records.has(m.id));
@@ -6244,7 +7513,7 @@ const etFaculty=(()=>{
         if(n<=data.read_through && receipt && receipt.textContent!==' · Read') receipt.textContent=' · Read';
       });
       highestRead=Math.max(highestRead,data.read_through||0);
-      const hint=records.size?'':'Start the conversation with a question about '+subject+'.';
+      const hint=records.size?'':role==='teacher'?'Write a message to '+name+' about '+subject+'.':'Start the conversation with a question about '+subject+'.';
       if(note.textContent!==hint) note.textContent=hint;
       if(prepend) return;
       if(delta.length){
@@ -6263,7 +7532,7 @@ const etFaculty=(()=>{
       try{
         await request(base+'/read',{subject,through:target});
         if(valid()&&!stopped){ readTo=target; if(readTo>=through) clearBadge(); }
-      }catch(e){}finally{
+      }catch(e){if(denied(e)) revoke();}finally{
         reading=false;
         if(readTo===target && through>readTo) markRead();
       }
@@ -6281,7 +7550,7 @@ const etFaculty=(()=>{
         merge(data,true); older.hidden=!data.has_more;
         if(anchor) box.scrollTop+=anchor.getBoundingClientRect().top-y;
         older.textContent='Earlier messages';
-      }catch(e){if(valid()&&!stopped) older.textContent='Try earlier messages again';}
+      }catch(e){if(denied(e))revoke();else if(valid()&&!stopped) older.textContent='Try earlier messages again';}
       finally{older.disabled=false;}
     };
     async function tick(){
@@ -6290,21 +7559,22 @@ const etFaculty=(()=>{
       ticking=true; clearTimeout(timer);
       try{
         const data=await request(path+(cursor?'&after='+cursor:''));
-        if(!valid() || document.hidden) return;
+        if(!valid()||stopped||document.hidden) return;
         if(!cursor){
           if(older.hidden===!!data.has_more) older.hidden=!data.has_more;
         }
         else if(data.has_more&&data.messages.length) queued=true;
         merge(data);
+        if(!authorized){
+          authorized=true;send.disabled=draft.pending||!text.value.trim();
+        }
         if(data.messages.length) cursor=data.messages[data.messages.length-1].id;
         failures=0; if(info.textContent) info.textContent=''; if(!retry.hidden) retry.hidden=true;
       }catch(e){
         if(!valid()) return;
         failures++;
-        if([401,403,404].includes(e.status)){
-          stopped=true; form.hidden=true; info.textContent='This conversation is no longer available.';
-          log.replaceChildren(); note.textContent=''; older.hidden=retry.hidden=jump.hidden=true;
-        }else if(!records.size || failures>=2){
+        if(denied(e)) revoke();
+        else if(!stopped&&(!records.size || failures>=2)){
           note.textContent='';
           info.textContent='Could not update messages. Retrying…';
           retry.hidden=false;
@@ -6351,7 +7621,7 @@ const etFaculty=(()=>{
     form.onsubmit=async e=>{
       e.preventDefault();
       const message=draft.text.trim();
-      if(!message||draft.pending||stopped) return;
+      if(!authorized||!valid()||!message||draft.pending||stopped) return;
       // Retries of an unconfirmed send reuse its ID, even after closing and reopening.
       draft.client ||= crypto.randomUUID?.() || Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
       draft.pending=true; sync(); error.textContent='';
@@ -6369,7 +7639,8 @@ const etFaculty=(()=>{
           tick();
         }
       }catch(e){
-        if(valid()) error.textContent=e.status===429?'Please wait before sending another message.':'Send not confirmed. Your draft is saved here. Try again.';
+        if(denied(e))revoke();
+        else if(valid()&&!stopped) error.textContent=e.status===429?'Please wait before sending another message.':'Send not confirmed. Your draft is saved here. Try again.';
       }finally{
         draft.pending=false;draft.sync?.();
       }
@@ -6410,14 +7681,16 @@ const etFaculty=(()=>{
   }
   function reset(){
     ++listSeq; ++inboxSeq;
-    dismiss(); staff.clear();drafts.clear(); lastBadge=0;
+    dismiss(); staff.clear();drafts.clear(); lastBadge=0;clearPictures();
+    ++studentSeq;teacherUnread=studentUnread=0;paintBadge();
+    document.querySelectorAll('[data-et-teacher-unread]').forEach(el=>renderCounter(el,0));
     const directoryEl=byId('s-teachers-content');
     if(directoryEl){
       delete directoryEl._etfShape; delete directoryEl._etfPeople; directoryEl.replaceChildren();
     }
     document.querySelectorAll('.etf-inbox').forEach(el=>el.remove());
   }
-  return {directoryView,initTeacher,reset,remember,field,edit,refreshBadge};
+  return {directoryView,initTeacher,reset,remember,field,edit,refreshBadge,students,studentBadge,paintBadge,pollBadge,canStart};
 })();
 async function loadSTeachers(){return etFaculty.directoryView();}
 // ===== STUDENTS LIST MODAL (teacher + admin) =====
@@ -6425,6 +7698,7 @@ let _slistRole='teacher', _slistSubject='';
 let _slistCls='', _slistCode='';
 let _slistSess='', _slistMed='';
 async function openStudentsListModal(role,subject,cls,code){
+  if(role==='teacher')return etFaculty.students(subject,cls,code);
   _slistRole=role; _slistSubject=subject||''; _slistCls=cls||''; _slistCode=code||'';
   _slistSess=''; _slistMed='';
   const ttl=(subject?subject+(_slistCode?' ('+_slistCode+')':'')+' — ':'')+(_slistCls&&_slistCls!=='?'?'Class '+_slistCls+' ':'')+'Students';
@@ -6535,18 +7809,33 @@ function renderSlist(){
 async function loadTStudents(){
   if(window._tCanSeeStudents===false){ const el=document.getElementById('t-students-content'); if(el) el.innerHTML='<div class="alert alert-info">This section is not enabled for your account. Please contact the admin.</div>'; return; }
   const el=document.getElementById('t-students-content');
+  const owner=_sessionEpoch, seq=el._studentsRequest=Symbol();
+  const current=()=>owner===_sessionEpoch && el.isConnected && el._studentsRequest===seq;
+  if(!el.querySelector('#t-student-count-grid')){
+    el.innerHTML=`<div class="alert alert-info">Open a subject to search its students.</div>
+      <div class="card"><div class="card-header"><h3>My Students</h3>
+      <button class="btn btn-primary btn-sm" onclick="openStudentsListModal('teacher','')">${ic('users')} View All + Search</button>
+      </div><div class="card-body" id="t-student-count-grid"><div class="spinner"></div></div></div>
+      <div id="t-engagement"><div class="spinner"></div></div>`;
+  }
+  const grid=el.querySelector('#t-student-count-grid');
+  const counts=api('/api/teacher/student-counts');
+  const activity=loadTEngagement();
   try{
-    const d=await api('/api/teacher/student-counts');
-    let html=`<div class="alert alert-info">Click a card to see that subject's students with a <strong>searchable list</strong>.</div><div class="card"><div class="card-header"><h3>My Students</h3><button class="btn btn-primary btn-sm" onclick="openStudentsListModal('teacher','')">${ic('users')} View All + Search</button></div><div class="card-body">`;
+    const d=await counts;
+    if(!current()) return;
+    let html='';
     if(d.subjects.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No subjects set yet.</p></div>`;
     else{
       html+=`<div class="count-grid"><div class="count-card clickable" onclick="openStudentsListModal('teacher','')"><div class="count-num">${d.total}</div><div class="count-sub">Total Students</div></div>`+d.subjects.map(s=>`<div class="count-card clickable" onclick="openStudentsListModal('teacher','${esc(s.subject).replace(/'/g,'')}','${esc(s.class||'')}','${esc(s.code||'')}')"><div class="count-num">${s.count}</div><div class="count-sub">${esc(s.subject)}${s.code?` <span class="count-code">(${esc(s.code)})</span>`:''}</div>${s.class&&s.class!=='?'?`<div class="count-cls">Class ${esc(s.class)}</div>`:''}</div>`).join('')+`</div>`;
     }
-    html+=`</div></div><div id="t-engagement"><div class="spinner"></div></div>`;
-    el.innerHTML=html;
-    loadTEngagement();
-  }catch(e){ el.innerHTML=errHtml(e); }
+    grid.innerHTML=html;
+  }catch(e){
+    if(current()) grid.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadTStudents()">Retry</button>';
+  }
+  await activity;
 }
+
 
 let _ttTab='today';
 function ttSwitchTab(t){ _ttTab=t; loadTTimetable(); }
@@ -6673,7 +7962,7 @@ async function loadTTimetable(){
       return;
     }
     if(!document.getElementById('t-tline-wrap')) el.innerHTML=tabs+'<div class="spinner"></div>';
-    const [entries]=await Promise.all([api('/api/teacher/my-timetable'),_ensureTBatches()]);
+    const [entries]=await Promise.all([api('/api/teacher/my-timetable?permissions=1'),_ensureTBatches()]);
     if(!current()) return;
     _ttEntries=entries;
     var _bIds={}; (_ttEntries||[]).forEach(function(e){ if(e.batch_id) _bIds[e.batch_id]=1; });
@@ -7191,8 +8480,23 @@ function matAnalyticsCardHTML(types){
 }
 async function loadTEngagement(){
   const wrap=document.getElementById('t-engagement'); if(!wrap) return;
+  const seq=wrap._engReq=Symbol(), owner=_sessionEpoch;
+  const current=()=>owner===_sessionEpoch && wrap._engReq===seq && wrap.isConnected;
   try{
     const eng=await api('/api/teacher/student-engagement');
+    if(!current()) return;
+    wrap._engData=eng;
+    _tPaintEngagement(wrap._engPage||1);
+  }catch(e){
+    if(current()) wrap.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadTEngagement()">Retry</button>';
+  }
+}
+function _tPaintEngagement(page){
+    const wrap=document.getElementById('t-engagement'); if(!wrap) return;
+    const all=wrap._engData||[];
+    const pages=Math.ceil(all.length/30);
+    page=wrap._engPage=Math.max(1,Math.min(pages,page));
+    const eng=all.slice((page-1)*30,page*30);
     if(!eng.length){ wrap.innerHTML=''; return; }
     const rows=eng.map(s=>{
       const dl=s.material_downloads||0;
@@ -7208,22 +8512,27 @@ async function loadTEngagement(){
         +`</tr>`;
     }).join('');
     wrap.innerHTML=`<div class="card"><div class="card-header"><h3>Student Engagement</h3><span class="pager-info">DPP &amp; test completion · material downloads · last active</span></div><div class="card-body"><div class="table-wrap"><table class="rtable"><thead><tr><th>Student</th><th>DPP Done</th><th>Tests Done</th><th>Downloads</th><th>Last Active</th></tr></thead><tbody>${rows}</tbody></table></div></div></div>`;
-  }catch(e){ wrap.innerHTML=''; }
+    if(pages>1) wrap.insertAdjacentHTML('beforeend',`<div style="display:flex;align-items:center;justify-content:center;gap:10px">
+      <button class="btn btn-ghost btn-sm" ${page<=1?'disabled':''} onclick="_tPaintEngagement(${page-1})">Previous</button>
+      <span>${page} / ${pages}</span><button class="btn btn-ghost btn-sm" ${page===pages?'disabled':''} onclick="_tPaintEngagement(${page+1})">Next</button></div>`);
 }
 // Show the list of materials a student has downloaded (from the engagement table).
 async function tShowDownloads(studentId,studentName){
   showModal('Downloads — '+esc(studentName||'Student'),'<div id="tdl-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const body=document.getElementById('tdl-body'), epoch=_sessionEpoch;
   try{
     const r=await api('/api/teacher/student-downloads/'+studentId);
+    if(!body?.isConnected || !body.closest('#modal.open') || epoch!==_sessionEpoch) return;
     const list=(r&&r.downloads)||[];
-    const body=document.getElementById('tdl-body'); if(!body) return;
+
     if(!list.length){ body.innerHTML='<div class="empty-state"><p>No downloads yet for your subjects.</p></div>'; return; }
     body.innerHTML='<div class="tdl-list">'+list.map(function(d){
       const meta=[d.type,d.subject,(d.class_name||''),(d.chapter||'')].filter(Boolean).map(esc).join(' · ');
       return '<div class="tdl-item"><div class="tdl-main"><div class="tdl-t">'+esc(d.title)+'</div>'+(meta?'<div class="tdl-m">'+meta+'</div>':'')+'</div>'+(d.downloaded_at?'<div class="tdl-when">'+esc(d.downloaded_at)+'</div>':'')+'</div>';
     }).join('')+'</div>';
-  }catch(e){ const body=document.getElementById('tdl-body'); if(body) body.innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load')+'</div>'; }
+  }catch(e){ if(body?.isConnected && epoch===_sessionEpoch) body.innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load')+'</div>'; }
 }
+
 async function loadTMaterial(){
   const el=document.getElementById('t-material-content');
   softSpin(el);
@@ -7243,15 +8552,23 @@ async function _renderMaterialTree(wrapId, endpoint, apiBase, keepSub){
   _mtLast={wrapId:wrapId, endpoint:endpoint, apiBase:apiBase};
   if(window._mtBatch===undefined) window._mtBatch='';
   if(window._mtBatchBase!==apiBase){ window._mtBatchList=null; window._mtBatchBase=apiBase; window._mtBatch=''; }
+  const request=wrap._materialRead=Symbol(), epoch=_sessionEpoch;
+  const current=()=>wrap.isConnected && request===wrap._materialRead && epoch===_sessionEpoch;
+  const isTeacher=apiBase==='/api/teacher';
+  const listUrl=endpoint+(window._mtBatch?((endpoint.includes('?')?'&':'?')+'batch='+encodeURIComponent(window._mtBatch)):'');
+  const mainRead=isTeacher?api(listUrl).then(data=>({data}),error=>({error})):null;
   if(!window._mtBatchList){
     try{
       if(apiBase.indexOf('admin')>=0){ var _rb=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); window._mtBatchList=((_rb&&_rb.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }
-      else { var _tb=await api('/api/teacher/tt-batches?compact=1'); window._mtBatchList=(_tb&&_tb.batches)||[]; }
-    }catch(e){ window._mtBatchList=[]; }
+      else { var _tb=await api('/api/teacher/tt-batches?compact=1'); if(!current())return; window._mtBatchList=(_tb&&_tb.batches)||[]; }
+    }catch(e){ if(!current())return; window._mtBatchList=isTeacher?null:[]; }
   }
   var _ep=endpoint+(window._mtBatch?((endpoint.indexOf('?')>=0?'&':'?')+'batch='+encodeURIComponent(window._mtBatch)):'');
   try{
-    const d=await api(_ep);
+    const result=isTeacher?await mainRead:{data:await api(_ep)};
+    if(!current())return;
+    if(result.error)throw result.error;
+    const d=result.data;
     _mtData=d.subjects||[];
     if(!_mtData.length){ _mtSub=null; wrap.innerHTML=_mtBatchBarHTML()+'<div class="card"><div class="card-body"><div class="ws-empty"><div class="big">'+ic('book')+'</div><p>No material'+(window._mtBatch?' for this course':'')+' yet</p><small>Class notes appear here as soon as a class report is submitted.</small></div></div></div>'; return; }
     if(!keepSub||!_mtData.find(s=>s.subject===_mtSub)) _mtSub=null;
@@ -7259,7 +8576,7 @@ async function _renderMaterialTree(wrapId, endpoint, apiBase, keepSub){
     window._mtNew=_matNewIds(_mtRole, _mtData.flatMap(s=>s.chapters.flatMap(c=>c.items)));
     _matBadge(_mtRole);
     _mtPaint(wrapId);
-  }catch(e){ wrap.innerHTML=errHtml(e); }
+  }catch(e){ if(current())wrap.innerHTML=errHtml(e); }
 }
 function _mtBatchCSS(){
   if(document.getElementById('mt-batbar-css')) return;
@@ -7648,7 +8965,9 @@ async function loadTDpp(){
   const current=()=>request===el._dppRequest && owner===_sessionEpoch;
   softSpin(el);
   try{
-    try{ _apiForget('dpp-packs'); }catch(e){}   // hamesha LIVE views/downloads/submissions (stale 0 fix)
+    // Preserve a concurrent warm read. Discard only stale DPP data here.
+    const dppKey='GET /api/teacher/dpp-packs';
+    if(Date.now()-(_apiCache[dppKey]?.t||0)>3000)delete _apiCache[dppKey];
     const [d]=await Promise.all([api('/api/teacher/dpp-packs'),_ensureTBatches()]);
     if(!current()) return;
     window._dppPacks=d.packs||[];
@@ -8986,9 +10305,12 @@ let _lecFiles={pdf:null};
 
 async function loadTLectures(){
   const el=document.getElementById('t-lectures-content');
+  const token=el._lecturesRequest=Symbol(), epoch=_sessionEpoch;
+  const valid=()=>el.isConnected && el._lecturesRequest===token && epoch===_sessionEpoch;
   softSpin(el);
   try{
     const lecs=await api('/api/teacher/lectures');
+    if(!valid())return;
     let html=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2>Lecture Reports</h2><p>Publish a report after teaching in the MVC App. Students mark it done from their portal.</p></div><button class="btn btn-primary btn-sm" onclick="openLectureForm()">${ic('upload')} New Lecture Report</button></div>`;
     if(!lecs.length){ html+=`<div class="card"><div class="card-body"><div class="empty-state"><div class="empty-icon"></div><p>No lecture reports yet. Create one so students can mark it done.</p></div></div></div>`; }
     else{
@@ -8998,7 +10320,7 @@ async function loadTLectures(){
       }).join('');
     }
     el.innerHTML=html;
-  }catch(e){ el.innerHTML=errHtml(e); }
+  }catch(e){ if(valid())el.innerHTML=errHtml(e); }
 }
 
 async function deleteLecture(id){
@@ -10571,7 +11893,7 @@ async function openCreateExam(type,editData){
     :'<div class="alert alert-info">Students select an option. Auto-graded instantly. Write maths like <code>$x^2$</code> and reactions like <code>$\\ce{...}$</code>.</div>';
   await _ensureTBatches();
   showModal(editData?('Edit '+tl+' Test'):('Create '+tl+' Test'),
-    `<div style="display:flex;justify-content:flex-end;margin:-4px 0 6px"><span title="Live app version. If this is not v9 or higher, hard-refresh (Ctrl+Shift+R) to load the latest fixes." style="font-size:.66rem;font-weight:700;letter-spacing:.3px;color:#0a7;background:rgba(10,160,110,.1);border:1px solid rgba(10,160,110,.3);border-radius:999px;padding:2px 9px">build ${window.MVS_BUILD||'?'}</span></div>`
+    (ROLE==='teacher'?'':`<div style="display:flex;justify-content:flex-end;margin:-4px 0 6px"><span title="Live app version. If this is not v9 or higher, hard-refresh (Ctrl+Shift+R) to load the latest fixes." style="font-size:.66rem;font-weight:700;letter-spacing:.3px;color:#0a7;background:rgba(10,160,110,.1);border:1px solid rgba(10,160,110,.3);border-radius:999px;padding:2px 9px">build ${window.MVS_BUILD||'?'}</span></div>`)
     +(editData&&editData.attempts>0?'<div class="alert alert-info">This test is live — <b>'+editData.attempts+' submission(s)</b> have already been received. You may add new questions; previous submissions and their marks will remain safe.</div>':'')+`<div style="display:flex;gap:12px;flex-wrap:wrap"><div class="form-group" style="flex:1;min-width:160px"><label>Subject</label><select class="form-control" id="ex-sub" onchange="examSubjectChange()">${subOpts}</select></div><div class="form-group" style="width:128px" id="ex-cls-test-wrap"><label>Class</label><select class="form-control" id="ex-cls-test" title="Sirf is class ke students ko test dikhega" onchange="_examRefreshTtSlots()"></select></div><div class="form-group" style="width:150px"><label>Duration (min)</label><input type="number" min="0" class="form-control" id="ex-dur" placeholder="No limit" title="Blank or 0 = no time limit. The student can take the test anytime; once they press Start, they must complete it."></div><div class="form-group" style="width:140px"><label>Medium</label><select class="form-control" id="ex-medium" onchange="examMediumChange()"><option>English</option><option>Hindi</option><option>Bilingual</option></select></div><div class="form-group" style="min-width:210px;flex:1"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="ex-sched" title="Students can start only after this date & time"></div></div>`
     +`<div class="form-group"><label>${window._dppMode?'DPP Title':'Test Title'}</label><input class="form-control" id="ex-title" placeholder="e.g. Physics Chapter Test - Electric Charges"></div>`
     +`<div class="form-group"><label>Chapter (optional)</label><input class="form-control" id="ex-ch" placeholder="e.g. Electric Charges"></div>`
@@ -16374,42 +17696,61 @@ async function gradeAttemptNow(attId,examId){
 }
 
 function monthName(ym){ const m=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec']; const mo=parseInt(ym.slice(5))-1; return (m[mo]||ym.slice(5))+" '"+ym.slice(2,4); }
-async function loadTPredicted(target){
+async function loadTPredicted(target='',offset=0){
   const box=document.getElementById('t-predicted-content'); if(!box) return;
-  softSpin(box);
-  try{
-    const d=await api('/api/syllabus/teacher/predicted'+(target?('?target='+target):''));
-    window._tprTarget=target||'';
-    const segB=(t,l)=>'<button class="'+(_tprTarget===t?'on':'')+'" onclick="loadTPredicted(\''+t+'\')">'+l+'</button>';
+  const limit=40, seq=box._predSeq=(box._predSeq||0)+1, epoch=_sessionEpoch;
+  const current=()=>box.isConnected && box._predSeq===seq && epoch===_sessionEpoch;
+  const valid=['','pass','high','top','full'];
+  if(!valid.includes(target)) target='';
+  window._tprTarget=target;
+  if(!offset || !box.querySelector('.syl-panel')){
+    const segB=(t,l)=>'<button class="'+(target===t?'on':'')+'" onclick="loadTPredicted(\''+t+'\')">'+l+'</button>';
     box.innerHTML='<div class="syl-wrap"><div class="syl-panel"><div class="syl-phead">'
-     +'<div><h4>Predicted results &mdash; your students</h4>'
-     +'<p>Auto-generated when a student completes a target in every subject. Highest percentage first.</p></div>'
-     +'<div class="syl-seg">'+segB('','All')+segB('pass','Passing')+segB('high','75%')+segB('top','90%')+'</div></div>'
-     +'<div style="padding:10px 18px 16px">'+_sylPredRows(d.results||[])+'</div></div></div>';
-  }catch(e){ box.innerHTML='<div class="syl-empty">'+esc(e.message)+'</div>'; }
+      +'<div><h4>Predicted results &mdash; your students</h4>'
+      +'<p>Auto-generated when a student completes a target in every subject. Highest percentage first.</p></div>'
+      +'<div class="syl-seg">'+segB('','All')+segB('pass','Passing')+segB('high','75%')+segB('top','90%')+segB('full','Full')+'</div></div>'
+      +'<div id="t-pred-rows" style="padding:10px 18px 16px"></div><div id="t-pred-next" style="padding:8px 18px 16px"></div></div></div>';
+    offset=0;
+  }
+  const rows=box.querySelector('#t-pred-rows'), next=box.querySelector('#t-pred-next');
+  next.innerHTML='<div class="spinner"></div>';
+  const button=(label,start)=>'<button class="btn btn-ghost" onclick="loadTPredicted(\''+target+'\','+start+')">'+label+'</button>';
+  try{
+    const d=await api('/api/syllabus/teacher/predicted?limit='+limit+'&offset='+offset+'&target='+encodeURIComponent(target));
+    if(!current()) return;
+    const list=d.results||[], count=offset+list.length;
+    if(list.length || !offset) rows.insertAdjacentHTML('beforeend',_sylPredRows(list));
+    next.innerHTML=list.length && count<d.total ? button('Show more ('+count+' of '+Number(d.total)+')',count) : '';
+  }catch(e){ if(current()) next.innerHTML='<div class="syl-empty">'+esc(e.message)+'</div>'+button('Retry',offset); }
 }
 
+
 async function loadTPerformance(){
-  const el=document.getElementById('t-performance-content');
+  const el=document.getElementById('t-performance-content'); if(!el) return;
   try{
-    const [pf,comp]=await Promise.all([api('/api/teacher/performance'),api('/api/teacher/compliance')]);
-    const cAcc=comp.band==='green'?'green':comp.band==='yellow'?'amber':'red';
-    const cards=`<div class="stats-grid">${statCard('Classes Assigned',pf.classes_assigned,'calendar','indigo')}${statCard('Classes Completed',pf.classes_completed,'check','green')}${statCard('DPP Uploaded',pf.dpp_uploaded,'clipboard','amber')}${statCard('Materials Uploaded',pf.materials_uploaded,'book','purple')}${statCard('Tests Created',pf.tests_created,'edit','teal')}${statCard('Compliance %',comp.score,'check',cAcc)}</div>`;
-    const max=Math.max(1,...pf.monthly.map(m=>m.count));
-    const bars=pf.monthly.map(m=>{ const h=Math.round(m.count/max*100); return `<div class="bar-col"><div class="bar-val">${m.count}</div><div class="bar" style="height:${Math.max(4,h)}%"></div><div class="bar-lbl">${monthName(m.month)}</div></div>`; }).join('');
-    const chart=`<div class="card"><div class="card-header"><h3>Monthly Classes Completed</h3></div><div class="card-body"><div class="bar-chart">${bars}</div></div></div>`;
-    const tl=pf.recent.length?pf.recent.map(a=>`<div class="act-item"><div class="act-dot ${esc(a.type)}"></div><div><div class="act-text">${esc(a.text)}</div><div class="act-time">${esc(a.at)}</div></div></div>`).join(''):'<div class="empty-state"><p>No recent activity.</p></div>';
-    const timeline=`<div class="card"><div class="card-header"><h3>Recent Activity</h3></div><div class="card-body"><div class="act-list">${tl}</div></div></div>`;
-    const _allTimeHdr='<div style="display:flex;align-items:baseline;gap:8px;margin:18px 2px 8px"><div style="font-size:.82rem;font-weight:800;color:var(--text)">Overall activity</div><span style="font-size:.68rem;font-weight:700;color:var(--text-muted);background:var(--primary-50);padding:2px 8px;border-radius:99px">all-time · leaderboard month se independent</span></div>';
+    const _allTimeHdr='<div style="display:flex;align-items:baseline;gap:8px;margin:18px 2px 8px"><div style="font-size:.82rem;font-weight:800;color:var(--text)">Overall activity</div><span style="font-size:.68rem;font-weight:700;color:var(--text-muted);background:var(--primary-50);padding:2px 8px;border-radius:99px">All months</span></div>';
     _ensureRpDlCss();
     if(!window._myRepP) window._myRepP='month';
-    const myDl=`<div class="card rpdl-card"><div class="card-body"><div class="rpdl-top"><div><b>${ic('download')} Download My Progress</b><div class="rpdl-sub">Premium PDF — aapka poora progress: active hours, classes &amp; hours, on-time vs delayed reports, doubts solved, video tasks</div></div><div class="rpdl-period"><button class="rpdl-pbtn ${window._myRepP==='week'?'on':''}" id="mrp-pw" onclick="_myRepPeriod('week')">Weekly</button><button class="rpdl-pbtn ${window._myRepP==='month'?'on':''}" id="mrp-pm" onclick="_myRepPeriod('month')">Monthly</button></div></div><div class="rpdl-actions"><button class="btn btn-primary" onclick="_dlMyReport()">${ic('download')} Download PDF</button></div></div></div>`;
-    el.innerHTML=`<div id="t-rankboard-wrap"></div><div id="t-vc-wrap"></div>`+_allTimeHdr+cards+myDl+`<div id="t-reports-wrap"></div>`;
-    loadTRankBoard();
-    renderVideoContribution('t-vc-wrap');
-    _renderClassReports('t-reports-wrap','/api/teacher/class-reports');
+    const myDl=`<div class="card rpdl-card"><div class="card-body"><div class="rpdl-top"><div><b>${ic('download')} Download My Progress</b><div class="rpdl-sub">PDF report with active hours, classes, punctuality, doubts resolved and video tasks</div></div><div class="rpdl-period"><button class="rpdl-pbtn ${window._myRepP==='week'?'on':''}" id="mrp-pw" onclick="_myRepPeriod('week')">Weekly</button><button class="rpdl-pbtn ${window._myRepP==='month'?'on':''}" id="mrp-pm" onclick="_myRepPeriod('month')">Monthly</button></div></div><div class="rpdl-actions"><button class="btn btn-primary" onclick="_dlMyReport()">${ic('download')} Download PDF</button></div></div></div>`;
+    el.innerHTML='<div id="t-rankboard-wrap"></div><div id="t-vc-wrap"></div>'+_allTimeHdr+
+      '<div class="stats-grid" id="t-perf-stats"><div class="spinner"></div></div>'+myDl+'<div id="t-reports-wrap"></div>';
+    const stats=el.querySelector('#t-perf-stats');
+    const epoch=_sessionEpoch;
+    const current=()=>stats.isConnected && epoch===_sessionEpoch;
+    let cards='<div class="spinner"></div>', score='';
+    const paint=()=>{ if(current()) stats.innerHTML=cards+score; };
+    const activity=api('/api/teacher/performance?summary=1').then(pf=>{
+      cards=`${statCard('Classes Assigned',pf.classes_assigned,'calendar','indigo')}${statCard('Classes Completed',pf.classes_completed,'check','green')}${statCard('DPP Uploaded',pf.dpp_uploaded,'clipboard','amber')}${statCard('Materials Uploaded',pf.materials_uploaded,'book','purple')}${statCard('Tests Created',pf.tests_created,'edit','teal')}`; paint();
+    }).catch(err=>{cards=errHtml(err);paint();});
+    const compliance=api('/api/teacher/compliance').then(comp=>{
+      const cAcc=comp.band==='green'?'green':comp.band==='yellow'?'amber':'red';
+      score=statCard('Compliance %',comp.score,'check',cAcc); paint();
+    }).catch(err=>{score=errHtml(err);paint();});
+    await Promise.allSettled([activity,compliance,loadTRankBoard(),renderVideoContribution('t-vc-wrap'),
+      _renderClassReports('t-reports-wrap','/api/teacher/class-reports')]);
   }catch(e){ el.innerHTML=errHtml(e); }
 }
+
 
 // Class reports + punctuality/hours analytics. Shared by the teacher Performance
 // page and the admin Teacher Reports page (same renderer, same numbers).
@@ -16868,6 +18209,13 @@ async function openTStudentProfile(sid,encName){
     const body=document.getElementById('tsp-body-'+sid);
     if(body) body.innerHTML=`<div class="sp-grid">${info.map(function(kv){return '<div class="sp-cell"><div class="sp-k">'+kv[0]+'</div><div class="sp-v">'+esc(kv[1])+'</div></div>';}).join('')}</div>`
       +`<div class="sp-cell" style="margin-top:12px"><div class="sp-k">Subjects (with you)</div><div style="margin-top:7px;display:flex;gap:6px;flex-wrap:wrap">${subs}</div></div>`;
+    if(body&&etFaculty.canStart()){
+      const direct=document.createElement('button');
+      direct.type='button'; direct.className='btn btn-primary';direct.style.marginBottom='12px';
+      direct.innerHTML=ic('chat')+' Message student';
+      direct.onclick=()=>window.etNewStudentChat(+sid);
+      body.prepend(direct);
+    }
     if(s.has_photo){ try{ loadImgInto('tsp-'+sid,'/api/teacher/student/'+sid+'/photo'); }catch(e){} }
   }catch(e){
     const body=document.getElementById('tsp-body-'+sid);
@@ -16899,36 +18247,60 @@ async function tAssignDoubt(id){
   }catch(e){ toast(e.message,true); }
 }
 function tAssignRow(d){
-  const tg=window._tDoubtTargets||{teachers:[],admin:true};
+  const tg=window._tDoubtTargets;
+  if(!tg) return `<div class="dbt-assign-row"><button class="btn btn-ghost btn-sm" onclick="_tAssignChoices(this,${d.id})">Reassign this doubt…</button></div>`;
   if(!tg.teachers.length&&!tg.admin) return '';
   const opts=tg.teachers.map(t=>`<option value="${t.id}">${esc(t.name)}${(t.subjects||[]).length?' — '+esc(t.subjects.join(', ')):''}</option>`).join('')
     +(tg.admin?`<option value="admin">MVS Foundation (Admin)</option>`:'');
   return `<div class="dbt-assign-row"><span style="font-size:.74rem;font-weight:800;color:#4f46e5;white-space:nowrap">Can't answer?</span><select class="form-control" id="dbt-as-${d.id}"><option value="" selected disabled>Reassign this doubt to…</option>${opts}</select><button class="btn btn-warning btn-sm" onclick="tAssignDoubt(${d.id})">Assign</button></div>`;
 }
 
+async function _tAssignChoices(button,id){
+  if(button.disabled) return;
+  const owner=_sessionEpoch;
+  button.disabled=true;
+  try{
+    const targets=window._tDoubtTargets || await api('/api/teacher/doubts-assign-targets');
+    if(owner!==_sessionEpoch || !button.isConnected) return;
+    window._tDoubtTargets=targets;
+    button.parentElement.outerHTML=tAssignRow({id});
+    document.getElementById('dbt-as-'+id)?.focus();
+  }catch(e){ if(owner===_sessionEpoch && button.isConnected){ button.disabled=false;toast(e.message,true); } }
+}
+function _tUpdateDoubtStats(sla){
+  const mine=(window._tDoubts||[]).filter(d=>!d.assigned_away);
+  const resolved=mine.filter(d=>d.status==='resolved'&&!d.needs_attention);
+  const timed=resolved.filter(d=>d.resolve_metrics);
+  const avg=timed.length ? Math.round(timed.reduce((sum,d)=>sum+(d.resolve_metrics.office_minutes||0),0)/timed.length) : null;
+  const pending=mine.length-resolved.length;
+  window._tDoubtStats={pending,resolved:resolved.length,avg_response_minutes:avg,sla_hours:sla};
+  const b=document.getElementById('t-doubt-badge');
+  if(b){ b.textContent=pending; b.style.display=pending?'':'none'; }
+}
 async function loadTDoubts(){
   window._dbtRole='teacher';
   const el=document.getElementById('t-doubts-content');
   const owner=_sessionEpoch, request=el._doubtsRequest=Symbol();
-  const current=()=>owner===_sessionEpoch && request===el._doubtsRequest;
+  const current=()=>owner===_sessionEpoch && request===el._doubtsRequest && el.isConnected;
   try{
- const [doubts,stats,targets]=await Promise.all([
-   api('/api/teacher/doubts'),
-   api('/api/teacher/doubt-stats').catch(()=>null),
-   api('/api/teacher/doubts-assign-targets').catch(()=>({teachers:[],admin:false}))
- ]);
- if(!current()) return;
- // The doubts request may just have claimed new rows, after stats were read.
- const mine=doubts.filter(d=>!d.assigned_away);
- const resolved=mine.filter(d=>d.status==='resolved'&&!d.needs_attention).length;
- const ds={...(stats||{}),pending:mine.length-resolved,resolved};
- window._tDoubtTargets=targets;
- window._tDoubts=doubts; window._tDoubtStats=ds;
- const b=document.getElementById('t-doubt-badge'); if(b){ b.textContent=ds.pending||0; b.style.display=(ds.pending||0)>0?'':'none'; }
- tRenderDoubts();
-  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
+    // The list already contains resolution metrics. Do not calculate them twice
+    // or hold the subject cards until a reassignment directory is available.
+    const key='GET /api/teacher/doubts?summary=1';
+    if(Date.now()-(_apiCache[key]?.t||0)>5000)delete _apiCache[key];
+    const result=await api('/api/teacher/doubts?summary=1');
+    if(!current()) return;
+    window._tDoubts=Array.isArray(result)?result:result.doubts;
+    window._tDoubtTargets=null;
+    _tUpdateDoubtStats(result.sla_hours);
+    tRenderDoubts();
+  }catch(e){
+    if(!current()) return;
+    if(el.querySelector('.dbt-card')) toast('Could not refresh doubts. Existing replies are still visible.',true);
+    else el.innerHTML=errHtml(e);
+  }
 }
 // ===== Doubt on-time / late (teacher + admin only; students ko NAHI) =====
+
 function _ensureDoubtSlaCss(){
   if(document.getElementById('dbt-sla-css')) return;
   var s=document.createElement('style'); s.id='dbt-sla-css';
@@ -17209,8 +18581,13 @@ async function loadTReschedule(){
 async function loadTNotif(){
   const el=document.getElementById('t-notif-content');
   softSpin(el);
-  let log=[]; try{ log=await api('/api/teacher/notify-log'); }catch(e){}
-  await loadNotif('/api/teacher/notifications','t-notif-content');
+  const ticket=el._read={}, epoch=_sessionEpoch;
+  const current=()=>el.isConnected && el._read===ticket && epoch===_sessionEpoch;
+  const incoming=loadNotif('/api/teacher/notifications','t-notif-content');
+  const outgoing=window._tCanSeeStudents ? api('/api/teacher/notify-log').catch(()=>null) : [];
+  const [,log]=await Promise.all([incoming,outgoing]);
+  if(!current()) return;
+  if(!log){ el.insertAdjacentHTML('beforeend','<p role="alert">Sent notifications unavailable. Use Refresh to retry.</p>'); return; }
   // "Sent by Me" views-tracking sirf un teachers ko jinke pass My Students section ON hai
   // (warna student counts/views leak na ho — baaki teachers notification bhej to sakte hain).
   if(log.length && window._tCanSeeStudents){
@@ -17219,6 +18596,7 @@ async function loadTNotif(){
     el.insertAdjacentHTML('afterbegin',sentHtml);
   }
 }
+
 async function openNtViews(batch){
   showModal(' Notification Views','<div class="spinner"></div>','');
   let d; try{ d=await api('/api/teacher/notify-log/'+batch); }catch(e){ showModal(' Notification Views',errHtml(e)); return; }
@@ -17777,42 +19155,272 @@ async function tvtSendNeeds(id){
     if(typeof loadTVTasks==='function') loadTVTasks();
   }catch(e){ toast((e&&e.message)||'Could not send',true); }
 }
-let _tvtTimer=null;
-async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; window._startPortalHeartbeat(); }catch(e){}
-  try{ _reviewEnsureCss(); }catch(e){}
+// Teacher My Tasks. Read endpoints share api()'s session cache and in-flight request.
+let _tvtTimer=null, _tvtSeq=0, _tvtData=null, _tvtReviewRows=null, _tvtPatchReviews=null;
+let _tvtPendingChapter=null, _tvtPendingReview=0, _tvtStamp=0, _tvtReviewError=false, _tvtSearch='', _tvtSearchTimer;
+let _tvtLimit={tasks:18,urgent:9,projects:18,chapters:18};
+const _tvtDrafts=new Map(), _tvtSaving=new Set(), _tvtProjectCount=new Map();
+const _tTaskListURL='/api/teacher/video-tasks/my?compact=1';
+const _tTaskReviewURL='/api/teacher/review-videos?compact=1';
+
+function _tvtActive(){
+  return ROLE==='teacher' && document.getElementById('teacher-app')?.classList.contains('active') &&
+         document.getElementById('t-page-vtasks')?.classList.contains('active');
+}
+function _tvtLeave(){
+  ++_tvtSeq;
+  // Keep the rendered snapshot for instant return. Next entry rebinds timers and
+  // consumes any background cache fills without waiting for a network round trip.
+  if(window._pgLoadedAt) delete window._pgLoadedAt['teacher|vtasks'];
+  _tvtPendingChapter=null; _tvtPendingReview=0; _tvtPatchReviews=null;
+  clearInterval(_tvtTimer); _tvtTimer=null;
+  clearTimeout(_tvtSearchTimer);
+  if(ROLE==='teacher' && window._focusTaskPoll){
+    clearInterval(window._focusTaskPoll);window._focusTaskPoll=null;window._focusTaskTid=null;
+  }
+}
+window._tvtReset=function(){
+  _tvtLeave();
+  clearTimeout(_tWarmTimer);clearTimeout(_tIntentTimer);
+  clearInterval(window._tvtBannerInt);window._tvtBannerInt=null;
+  _tvtDrafts.clear(); _tvtSaving.clear(); _tvtProjectCount.clear();
+  _tvtData=_tvtReviewRows=null; _tvtStamp=0; _tvtReviewError=false;
+  _tvtLimit={tasks:18,urgent:9,projects:18,chapters:18};
+  _tvtView=_tvtSearch=_tvtSpecSub=_tvtSpecKind=_tvtSpecCls='';
+  window._tvtStat=null; window._tvtMap={}; window._trevMap={};
+  window._vtRefThumbs=[]; window._tvtSlides=[];
+  window._vvMeta={}; if(window._vvList) delete window._vvList['t-vv-wrap'];
+  document.getElementById('t-vtasks-content')?.replaceChildren();
+};
+function _tvtReviews(rows){
+  _tvtReviewRows=rows;
+  // Chapter IDs can overlap task IDs. A chapter never owns a single-video review.
+  window._trevMap=Object.fromEntries((rows||[]).filter(v=>!v.is_chapter).map(v=>[v.id,v]));
+}
+function _tvtShowMore(key){
+  _tvtLimit[key]+=key==='urgent'?9:18;
+  _tvtRender();
+}
+function _tvtMore(key,total){
+  if(total<=_tvtLimit[key])return '';
+  return '<button class="btn btn-ghost btn-sm et-task-more" onclick="_tvtShowMore(\''+key+'\')">Show more ('+_tvtLimit[key]+' of '+total+')</button>';
+}
+function _tvtIsOpen(t){
+  return !t.cancelled && !t.no_resubmit && !['pending','rejected'].includes(t.proposal_ok) &&
+    ['assigned','reshoot','rejected'].includes(t.status);
+}
+function _tvtMatches(t){
+  const b=window._tvtStat;
+  if(!b) return true;
+  if(b==='review') return !!window._trevMap[t.id] && window._trevMap[t.id].teacher_review_status!=='approved';
+  if(['pending','rejected'].includes(t.proposal_ok)) return false;
+  const done=['approved','editing_soon','editing_done','uploaded','completed'].includes(t.status);
+  if(b==='completed')return done;
+  if(b==='underreview')return t.status==='submitted';
+  if(b==='pending')return _tvtIsOpen(t);
+  if(b==='ontime')return !!t.submitted_at && t.on_time===true;
+  if(b==='delayed')return t.on_time===false||(_tvtIsOpen(t)&&t.seconds_left!=null&&t.seconds_left<0);
+  return true;
+}
+function _tvtSearchMatch(t){
+  const q=_tvtSearch.trim().toLowerCase();
+  return !q || [t.title,t.project_title,t.channel,t.subject,t.video_type,t.id].some(s=>String(s??'').toLowerCase().includes(q));
+}
+function _tvtSearchInput(input){
+  _tvtPendingReview=0;
+  clearTimeout(_tvtSearchTimer);
+  if(!input.isConnected)return;
+  _tvtSearch=input.value;
+  _tvtSearchTimer=setTimeout(()=>{
+    if(input.isConnected && _tvtActive())_tvtFilterChanged();
+  },160);
+}
+function _tvtFilterChanged(){
+  _tvtPendingReview=0;
+  clearTimeout(_tvtSearchTimer);
+  _tvtLimit={tasks:18,urgent:9,projects:18,chapters:18};
+  _tvtRender();
+}
+function _tvtClearFilters(){
+  _tvtSpecSub=_tvtSpecKind=_tvtSpecCls=_tvtSearch='';
+  window._tvtStat=null;
+}
+function _tvtStatFilter(bucket){
+  const active=window._tvtStat===bucket;
+  _tvtClearFilters();
+  if(!active)window._tvtStat=bucket;
+  _tvtView='tasks'; _tvtFilterChanged();
+}
+function tvtView(v){
+  if(v!==_tvtView){ _tvtView=v; _tvtClearFilters(); _tvtFilterChanged(); }
+}
+function tvtSpecSubSet(s){ _tvtSpecSub=s||''; _tvtFilterChanged(); }
+function tvtSpecKindSet(k){ _tvtSpecKind=k||''; _tvtFilterChanged(); }
+function tvtSpecClsSet(c){ _tvtSpecCls=c||''; _tvtFilterChanged(); }
+function _applyTvtStatFilter(){_tvtRender();}
+
+// Preserve unsent links only in this session. Keep blank edits too (a pending link removal).
+document.addEventListener('input',e=>{
+  const n=e.target;
+  if(n?.matches?.('#t-vtasks-content input[id^="tvt-link-"],#t-vtasks-content input[id^="tvt-ch-"]')){
+    if(n.value===n.defaultValue)_tvtDrafts.delete(n.id);else _tvtDrafts.set(n.id,n.value);
+  }
+});
+function _tvtRestoreLinks(root){
+  root.querySelectorAll('input[id^="tvt-link-"],input[id^="tvt-ch-"]').forEach(i=>{
+    if(_tvtDrafts.has(i.id))i.value=_tvtDrafts.get(i.id);
+    if(_tvtSaving.has(i.id))i.disabled=true;
+  });
+}
+function _tvtSaveDone(input){
+  _tvtDrafts.delete(input.id);
+  const n=document.getElementById(input.id);
+  if(n)n.value=n.defaultValue='';
+}
+function _tvtSaveUnlock(input){
+  _tvtSaving.delete(input.id);
+  const n=document.getElementById(input.id); if(n)n.disabled=false;
+}
+function _tvtTick(){
+  if(document.hidden || !_tvtActive())return;
+  const elapsed=Math.max(0,Math.floor((Date.now()-_tvtStamp)/1000));
   const el=document.getElementById('t-vtasks-content');
-  if(!el) return;
-  if(!window._tvtSilent) softSpin(el);   // silent live-sync: keep the old cards visible (no skeleton flash)
-  if(_tvtTimer){ clearInterval(_tvtTimer); _tvtTimer=null; }
+  el?.querySelectorAll('.vt-open [data-tvt-cd],#tvt-hero-cd').forEach(sp=>{
+    const s=Number(sp.dataset.secs)-elapsed;if(!Number.isFinite(s))return;
+    const text=_vtCdText(s);
+    if(sp.textContent!==text)sp.textContent=text;
+    sp.dataset.due=s<0?'late':s<86400?'soon':'later';
+  });
+}
+function _tvtTimeStart(){
+  _tvtTick();
+  const active=!document.hidden && _tvtActive() &&
+    document.querySelector('#t-vtasks-content .vt-open [data-tvt-cd],#tvt-hero-cd');
+  if(active && !_tvtTimer)_tvtTimer=setInterval(_tvtTick,1000);
+  if(!active && _tvtTimer){clearInterval(_tvtTimer);_tvtTimer=null;}
+}
+document.addEventListener('visibilitychange',()=>{ if(_tvtTimer||_tvtActive())_tvtTimeStart(); });
+
+// Paint assignments as soon as they arrive. Review metadata has its own error and
+// retry path and updates only affected review controls, never an editor's input.
+async function loadTVTasks(){
+  const el=document.getElementById('t-vtasks-content');
+  if(!el || !_tvtActive())return;
+  try{ _reviewEnsureCss(); }catch(e){}
+  const seq=++_tvtSeq, epoch=_sessionEpoch, category=window._tActiveCat?.id;
+  const current=()=>seq===_tvtSeq && epoch===_sessionEpoch && el.isConnected &&
+    category===window._tActiveCat?.id && _tvtActive();
+  if(!_tvtData&&!el.querySelector('.et-task-shell')){
+    el.innerHTML='<div role="status" aria-label="Loading assignments" class="et-task-shell"><div></div><div></div><div></div></div>';
+  }
+  let ready=false, rows;
+  const review=api(_tTaskReviewURL,'GET',null,true).then(r=>Array.isArray(r?.videos)?r.videos:null,()=>null);
+  review.then(r=>{
+    if(!current())return;
+    rows=r;
+    if(!ready)return;
+    _tvtReviewError=r===null;
+    _tvtReviews(r||[]);
+    if(window._tvtStat==='review') _tvtRender();
+    else _tvtPatchReviews?.();
+  }).catch(()=>{if(current()){_tvtReviewError=true;delete window._pgLoadedAt['teacher|vtasks'];}});
   try{
-    const d=await api('/api/teacher/video-tasks/my');
-    const tasks=d.tasks||[];
-    window._tvtMap={}; tasks.forEach(t=>window._tvtMap[t.id]=t);
-    (d.special||[]).forEach(t=>window._tvtMap[t.id]=t);
-    // edited videos awaiting this teacher's review — merged ONTO the task cards (no separate card)
-    let _revs=[]; try{ const _rd=await api('/api/teacher/review-videos'); _revs=(_rd&&_rd.videos)||[]; }catch(e){}
-    window._trevMap={}; _revs.forEach(v=>{ window._trevMap[v.id]=v; });
-    const _revPending=_revs.filter(v=>(v.teacher_review_status||'')!=='approved').length;
-    const active=tasks.filter(t=>t.status==='assigned'||t.status==='reshoot'||t.status==='rejected');
+    const d=await api(_tTaskListURL,'GET',null,true);
+    if(!current())return;
+    if(!Array.isArray(d?.tasks))throw new Error('Could not read your assignments.');
+    if(_tvtData!==d){
+      const cached=_apiCache['GET '+_tTaskListURL];
+      _tvtStamp=cached?.d===d?cached.t:Date.now();
+    }
+    _tvtData=d;
+    window._tvtMap=Object.fromEntries([...d.tasks,...(d.special||[])].map(t=>[t.id,t]));
+    _tvtReviewError=rows===null;
+    _tvtReviews(rows===undefined?null:rows||[]);
+    if(!_tvtView)_tvtView=!d.tasks.length&&d.special?.length?'projects':'tasks';
+    _tvtRender(); ready=true;
+    if(_tvtPendingChapter){
+      const [tid,cid]=_tvtPendingChapter;_tvtPendingChapter=null;
+      if((window._tvtMap[tid]?.chapters||[]).some(c=>c.id===cid)) tvtReviewEdit(tid,cid);
+      else toast('This chapter is no longer available.',true);
+    }
+    await review;
+    if(current() && _tvtPendingReview && window._tvtStat==='review'){
+      const id=_tvtPendingReview; _tvtPendingReview=0;
+      if(window._trevMap[id]) tReviewOpen(id);
+      else if(!_tvtReviewError) toast('This video is no longer in your review queue.');
+    }
+  }catch(e){
+    if(!current())return;
+    _tvtPendingReview=0;
+    delete window._pgLoadedAt['teacher|vtasks'];
+    if(el.querySelector('.vtm-cards')) toast('Could not refresh My Tasks. Previous results retained.',true);
+    else el.innerHTML=errHtml(e)+'<button class="btn btn-primary" onclick="loadTVTasks()">Retry</button>';
+  }
+}
+function _tvtReveal(id,hint){
+  if(!_tvtActive() || !_tvtData)return null;
+  const title=(hint||'').trim().toLowerCase();
+  const tasks=_tvtData.tasks;
+  const i=tasks.findIndex(t=>id?String(t.id)===String(id):title&&
+      (String(t.title||'').toLowerCase()===title||(title.length>4&&String(t.title||'').toLowerCase().includes(title))));
+  if(i<0)return null;
+  const t=tasks[i];
+  const find=()=>document.getElementById('t-vtasks-content')?.querySelector('[data-tid-card="'+Number(t.id)+'"]');
+  if(!find()){
+    _tvtView='tasks'; _tvtClearFilters();
+    // Jump directly to a late assignment without inflating the card count.
+    _tvtPrioritize=t.id;
+    try{_tvtRender();}finally{_tvtPrioritize=null;}
+  }
+  return find();
+}
+let _tvtPrioritize=null;
+function tGotoReview(id){
+  _tvtView='tasks';_tvtClearFilters();window._tvtStat='review';
+  _tvtPendingChapter=null;
+  _tvtPendingReview=Number(id)||0;
+  // A new notification may refer to a video absent from the previously warmed queue.
+  if(_tvtPendingReview)delete _apiCache['GET '+_tTaskReviewURL];
+  if(_tvtActive())loadTVTasks();else navTo('teacher-app','vtasks');
+}
+function tGotoChapterReview(tid,cid){
+  _tvtView='projects'; _tvtClearFilters();
+  _tvtPendingReview=0; _tvtPendingChapter=[+tid,+cid];
+  if(_tvtActive())loadTVTasks();else navTo('teacher-app','vtasks');
+}
+
+
+function _tvtRender(){
+    const el=document.getElementById('t-vtasks-content'),d=_tvtData;
+    if(!d||!el||!_tvtActive())return;
+    const expanded=_collectOpenCards(el), saved=Array.from(el.querySelectorAll('.vv-card'));
+    const previousFocus=document.activeElement;
+    const editing=el.contains(previousFocus)&&previousFocus.id?previousFocus.id:'';
+    const caret=editing && previousFocus.tagName==='INPUT' ? [previousFocus.selectionStart,previousFocus.selectionEnd] : null;
+    const tasks=d.tasks||[],_revs=_tvtReviewRows||[];
+    const _revPending=_revs.filter(v=>v.teacher_review_status!=='approved').length;
+    const active=tasks.filter(_tvtIsOpen);
     const badge=document.getElementById('t-vt-badge');
+    etTeach.stat('vtasks',active.length);
     if(badge){ badge.style.display=active.length?'inline-block':'none'; badge.textContent=active.length; }
     const nxt=d.next_deadline;
     const hero=nxt?`
       <div class="vt-hero"><div><h3>${esc(nxt.title)}</h3><p>${nxt.video_type?esc(nxt.video_type)+' · ':''}${nxt.channel?esc(nxt.channel)+' · ':''}Deadline: ${esc(nxt.deadline_nice)}</p></div><div class="vt-sp"></div>
         <div class="vt-count" id="tvt-hero-cd" data-secs="${nxt.seconds_left||0}"></div></div>`:'';
     const st=d.stats||{};
-    const stat=(l,n,color,icn,bucket,blink)=>`<div class="vt-stat vt-stat-click${blink&&n?' vt-stat-blink':''}" data-tbucket="${bucket}" onclick="_tvtStatFilter('${bucket}')"><div class="vs-ic" style="background:${color}1f;color:${color}">${ic(icn)}</div><div><div class="vs-n" style="color:${color}">${n}</div><div class="vs-l">${l}</div></div></div>`;
+    const stat=(l,n,color,icn,bucket,blink)=>`<button type="button" class="vt-stat vt-stat-click${blink&&n?' vt-stat-blink':''}" data-tbucket="${bucket}" onclick="_tvtStatFilter('${bucket}')"><div class="vs-ic" style="background:${color}1f;color:${color}">${ic(icn)}</div><div><div class="vs-n" style="color:${color}">${n}</div><div class="vs-l">${l}</div></div></button>`;
     const statCards=`<div class="vt-cards">
       ${stat('Assigned',st.assigned||0,'#8a6d10','clipboard','assigned')}
-      ${stat('Editing Done',_revPending,'#dc2626','video','review',true)}
+      ${stat('Review edits',_tvtReviewError?'—':_tvtReviewRows?_revPending:'…','#dc2626','play','review',true)}
       ${stat('Completed',st.completed||0,'#059669','check','completed')}
-      ${stat('Under Review',st.under_review||0,'#c99a2e','clock','underreview')}
+      ${stat('In review',st.under_review||0,'#c99a2e','clock','underreview')}
       ${stat('Pending',st.pending||0,'#0891b2','clipboard','pending')}
       ${stat('On Time',st.on_time||0,'#047857','star','ontime')}
       ${stat('Delayed',st.delayed||0,'#dc2626','alert','delayed')}
     </div>`;
     const mt=Object.entries(st.month_types||{});
     const mtHtml=mt.length?`<div class="card" style="margin-bottom:16px"><div class="card-body" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;padding:12px 16px"><span style="font-size:.68rem;font-weight:800;color:var(--text-muted);text-transform:uppercase;letter-spacing:.06em">${ic('chart')} This month you shot</span>${mt.map(([k,v])=>`<span class="vt-type">${esc(k)} · ${v}</span>`).join('')}</div></div>`:'';
+    _tCardChipCss();
     const card=t=>{
       const isU=(t.kind==='urgent');
       const dlLbl=isU?'Upload Deadline':'Deadline';
@@ -17821,27 +19429,27 @@ async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; windo
         ?(t.on_time===true?`<span class="vt-up-ok">${ic('check')} Uploaded on time</span>`
          :t.on_time===false?`<span class="vt-up-late">${ic('alert')} Upload delayed vs the deadline</span>`:'')
         :`<span class="vt-up-wait">${ic('clock')} Awaiting upload — publish before the deadline</span>`):'';
-      const _open=(t.status==='assigned'||t.status==='reshoot'||t.status==='rejected')&&!t.no_resubmit;
+      const _open=_tvtIsOpen(t);
       const _refVid=(t.reference_video||'').trim()||((/^https?:\/\//i.test((t.reference||'').trim()))?(t.reference||'').trim():'');
       const _refBtn=_refVid?`<span class="vt-refvid-btn" onclick="window.open('${esc(_refVid).replace(/'/g,"")}','_blank','noopener')">${ic('play')} Reference Video</span>`:'';
       const _refText=(!_refVid&&(t.reference||'').trim())?`<span>Reference: ${esc(t.reference)}</span>`:'';
       const _needsBtn=((t.remarks||'').trim()||(t.reference_video||'').trim())?`<span class="vt-needs-btn" onclick="tvtOpenNeeds(${t.id})">${ic('alert')} Video Needs</span>`:'';
       const _hasUnread=(t.unread_count||0)>0;
       const _chatBtn=`<span class="vt-chat-btn${_hasUnread?' vt-chat-blink':''}" onclick="tvtChatMenu(${t.id})">${ic('chat')} Chat${_hasUnread?` <b class="vt-chat-badge">${t.unread_count}</b>`:''}</span>`;
-      const _finalRej=(t.status==='rejected'||t.status==='reshoot')&&t.no_resubmit;
+      const _finalRej=(t.status==='rejected'||t.status==='reshoot')&&(t.no_resubmit||t.proposal_ok==='rejected');
       const _sbHead=(t.status==='reshoot')?`<div class="vt-resh-head">${ic('refresh')} Reshoot needed${t.review_remarks?` — ${esc(t.review_remarks)}`:''}</div>`
         :(t.status==='rejected')?`<div class="vt-resh-head" style="background:rgba(220,38,38,.1);color:#b91c1c;border-color:rgba(220,38,38,.35)">${ic('alert')} Rejected${t.review_remarks?` — ${esc(t.review_remarks)}`:''}</div>`:'';
       const finalRejBox=_finalRej?`
         <div class="vt-subm" style="border-color:rgba(220,38,38,.35);background:rgba(220,38,38,.06)">
-          <div class="vs-h" style="color:#b91c1c">${ic('alert')} ${t.status==='reshoot'?'Reshoot closed':'Rejected'} — no re-submission needed</div>
+          <div class="vs-h" style="color:#b91c1c">${ic('alert')} ${t.proposal_ok==='rejected'?'Proposal not approved':t.status==='reshoot'?'Reshoot closed':'Rejected'} — no re-submission needed</div>
           ${t.review_remarks?`<div class="vt-subm-note" style="color:var(--text)">Remarks: ${esc(t.review_remarks)}</div>`:'<div class="vt-subm-note">This task was closed by the manager.</div>'}
         </div>`:'';
       const subBox=_open?`
         <div class="vt-subm">
           ${_sbHead}
-          <div class="vs-h">${ic('link')} ${t.status==='assigned'?'Submit your recorded video':'Submit your video again'}</div>
-          <div class="vt-subm-row"><input id="tvt-link-${t.id}" class="input" placeholder="https://drive.google.com/file/d/...">
-          <button class="btn btn-primary btn-sm" onclick="tvtSubmit(${t.id})">${ic('send')} ${t.status==='assigned'?'Submit Video':'Re-submit Video'}</button></div>
+          <div class="vs-h">${ic('link2')} ${t.status==='assigned'?'Submit your recorded video':'Submit your video again'}</div>
+          <div class="vt-subm-row"><input id="tvt-link-${t.id}" class="input" aria-label="Video link" autocomplete="off" inputmode="url" placeholder="https://drive.google.com/file/d/...">
+          <button class="btn btn-primary btn-sm" onclick="tvtSubmit(${t.id})">${ic('upload')} ${t.status==='assigned'?'Submit Video':'Re-submit Video'}</button></div>
           <div class="vt-subm-note">Upload the video to the MVS drive folder first, then paste its shareable link here. Submit before the deadline for on-time credit.</div>
           <div style="margin-top:8px"><span class="vt-refvid-btn" style="background:rgba(37,99,235,.1);color:#2563eb" onclick="tBriefEdit(${t.id},0)">${ic('clipboard')} Add Editing Brief <span style="opacity:.75;font-weight:600">(optional)</span></span></div>
         </div>`:'';
@@ -17873,14 +19481,13 @@ async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; windo
           reviewBox=`<button class="vt-rev-btn done" onclick="tReviewOpen(${t.id})"><span class="vt-rev-ttl">${ic('check')} Edited Video Approved</span><span class="vt-rev-sub">by ${_rn}${_ra?` · ${_ra}`:''}</span></button>`;
         } else {
           const _ru=(_rev.review_unread||0);
-          reviewBox=`<button class="vt-rev-btn blink" onclick="tReviewOpen(${t.id})">${ic('video')} Review Edited Video${_ru?` <b class="vt-chat-badge">${_ru}</b>`:''}</button>`;
+          reviewBox=`<button class="vt-rev-btn blink" onclick="tReviewOpen(${t.id})">${ic('play')} Review Edited Video${_ru?` <b class="vt-chat-badge">${_ru}</b>`:''}</button>`;
         }
       }
-      _tCardChipCss();
       // Editor's recording feedback — shown right on the card (not hidden behind the review modal)
       let _recFbChip='';
       const _rfs=(_rev&&_rev.recording_feedback_summary)||null;
-      if(_rfs && _rfs.has){ _recFbChip=`<button class="vt-ccx rf" onclick="tRecFbOpen(${t.id},0)">${ic('video')} Recording feedback<b>${_rfs.overall!=null?' '+_rfs.overall+'/5':''}</b>${_rfs.improvement_areas?` · ${_rfs.improvement_areas} to improve`:''}<span class="vt-ccx-cta">View ›</span></button>`; }
+      if(_rfs && _rfs.has){ _recFbChip=`<button class="vt-ccx rf" onclick="tRecFbOpen(${t.id},0)">${ic('play')} Recording feedback<b>${_rfs.overall!=null?' '+_rfs.overall+'/5':''}</b>${_rfs.improvement_areas?` · ${_rfs.improvement_areas} to improve`:''}<span class="vt-ccx-cta">View ›</span></button>`; }
       // Creative Editing Brief — teacher can ADD one only while it still helps (before editing is done).
       // Once editing is done: if a brief exists, offer a VIEW button; if none, show nothing.
       let _briefChip='';
@@ -17895,13 +19502,12 @@ async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; windo
         // editing done + no brief -> no button (too late to add, nothing to view)
       }
       const _tExtras=(_recFbChip||_briefChip)?`<div class="vt-ccx-row">${_recFbChip}${_briefChip}</div>`:'';
-      _tCardChipCss();
       // Attention: an edited video waiting for THIS teacher's review, a reshoot/rejection, or a delayed
       // task -> the whole card border + status chip blink in the attention colour, so it stands out.
       let _tAttnCol='';
       if(_rev && !_revApproved) _tAttnCol='#2563eb';
-      else if(t.status==='reshoot'||t.status==='rejected') _tAttnCol='#dc2626';
-      else if(t.overdue===true) _tAttnCol='#dc2626';
+      else if(_open&&(t.status==='reshoot'||t.status==='rejected')) _tAttnCol='#dc2626';
+      else if(_open&&t.overdue===true) _tAttnCol='#dc2626';
       const _tAttn=!!_tAttnCol;
       const _collapseInner=`<div class="vt-meta">
           ${t.deadline_nice?`<span class="${dlBlink}">${ic('clock')} ${dlLbl}: <b>${esc(t.deadline_nice)}</b></span>`:''}
@@ -17915,8 +19521,8 @@ async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; windo
           ${!_open&&t.review_remarks?`<span>Review remarks: ${esc(t.review_remarks)}</span>`:''}
           ${t.reject_count>0?`<span style="color:var(--text-muted);font-weight:700">Reshoot/Rejection count: ${t.reject_count}</span>`:''}
         </div>
-        ${reviewBox}${_tExtras}${thumbBox}${rejNote}${subBox}${finalRejBox}${doneBox}`;
-      return `<div class="vt-card st-${t.status} vt-col vt-collapsed${_tAttn?' vt-attn':''}" data-tid-card="${t.id}" data-vttitle="${esc(t.title||'')}" data-treview="${_rev?(_revApproved?'done':'pending'):''}" data-fstatus="${esc(t.status||'')}" data-fsub="${t.submitted_at?'1':'0'}" data-fontime="${t.on_time===true?'1':(t.on_time===false?'0':'')}" data-fdelayed="${((t.on_time===false)||(['assigned','reshoot','rejected'].includes(t.status)&&t.seconds_left!=null&&t.seconds_left<0))?'1':'0'}"${_tAttn?` style="--tatt:${_tAttnCol}"`:''}>${_vtThumb(t,'t')}<div class="vt-body">
+        <div data-tvt-review>${reviewBox}${_tExtras}</div>${thumbBox}${rejNote}${subBox}${finalRejBox}${doneBox}`;
+      return `<div class="vt-card st-${t.status} vt-col vt-collapsed${_tAttn?' vt-attn':''}" data-tid-card="${t.id}" data-vttitle="${esc(t.title||'')}" data-treview="${_rev?(_revApproved?'done':'pending'):''}" data-fstatus="${esc(t.status||'')}" data-fsub="${t.submitted_at?'1':'0'}" data-fontime="${t.on_time===true?'1':(t.on_time===false?'0':'')}" data-fdelayed="${((t.on_time===false)||(_tvtIsOpen(t)&&t.seconds_left!=null&&t.seconds_left<0))?'1':'0'}"${_tAttn?` style="--tatt:${_tAttnCol}"`:''}>${_vtThumb(t,'t')}<div class="vt-body">
         <div class="vt-chips">${propNote}${t.is_collab?_vtCollabChip(t,'t'):''}${t.kind==='urgent'?`<span class="vt-pill" style="background:rgba(220,38,38,.15);color:#dc2626;font-weight:800">${ic('alert')} URGENT</span>`:''}${reviewNote}${_vtTypeBadge(t)}${t.channel?`<span class="vt-pill editing_soon">${ic('play')} ${esc(t.channel)}</span>`:''}</div>
         <div class="vt-title">${esc(t.title)}</div>
         <button type="button" class="vt-viewdet" onclick="event.stopPropagation();tCardToggle(this)">${ic('chev-down')}<span>View Details</span></button>
@@ -17925,131 +19531,112 @@ async function loadTVTasks(){ try{ window._hbUrl='/api/teacher/heartbeat'; windo
     };
     // ---- v73: master Task/Project cards + subject & type filters ----
     const spec=d.special||[];
-    const specSubs=[...new Set(spec.map(t=>t.subject).filter(Boolean))].sort();
-    const specCls=[...new Set(spec.map(t=>t.cls).filter(Boolean))].sort();
+    const showTasks=_tvtView==='tasks', showProj=_tvtView==='projects';
+    const specSubs=[...new Set((showProj?spec:tasks).map(t=>t.subject).filter(Boolean))].sort();
+    if(!specSubs.includes(_tvtSpecSub)) _tvtSpecSub='';
+    const specCls=[...new Set(spec.map(t=>String(t.cls||"")).filter(Boolean))].sort();
     if(_tvtSpecCls&&!specCls.includes(_tvtSpecCls)) specCls.push(_tvtSpecCls);
     if(_tvtSpecKind&&!spec.some(t=>t.kind===_tvtSpecKind)) _tvtSpecKind='';
-    const fSpec=spec.filter(t=>(!_tvtSpecSub||t.subject===_tvtSpecSub)&&(!_tvtSpecKind||t.kind===_tvtSpecKind)&&(!_tvtSpecCls||t.cls===_tvtSpecCls));
-    const subjSpec=spec.filter(t=>(!_tvtSpecSub||t.subject===_tvtSpecSub)&&(!_tvtSpecCls||t.cls===_tvtSpecCls));
+    const fSpec=spec.filter(t=>_tvtSearchMatch(t)&&(!_tvtSpecSub||t.subject===_tvtSpecSub)&&(!_tvtSpecKind||t.kind===_tvtSpecKind)&&(!_tvtSpecCls||String(t.cls)===_tvtSpecCls));
+    const subjSpec=spec.filter(t=>(!_tvtSpecSub||t.subject===_tvtSpecSub)&&(!_tvtSpecCls||String(t.cls)===_tvtSpecCls));
     let spD=0,spT=0; subjSpec.forEach(t=>{spD+=t.done||0;spT+=t.total||0});
-    const urgentT=tasks.filter(t=>t.kind==='urgent');
-    const urgentEnabled=(d.urgent_enabled!==false);
-    const normalT=tasks.filter(t=>t.kind!=='urgent');
-    const fTasks=_tvtSpecSub?normalT.filter(t=>!t.subject||t.subject===_tvtSpecSub):normalT;
-    // v91: jab tak teacher ek card pe click na kare, neeche ka data hidden rahe —
-    // dono cards halki blink ke saath "click here" signal dete hain.
-    const showTasks=(_tvtView==='tasks'), showProj=(_tvtView==='projects');
-    const sug=_tvtView?'':' suggest';
+    const matching=tasks.filter(t=>_tvtMatches(t)&&_tvtSearchMatch(t)&&(!_tvtSpecSub||t.subject===_tvtSpecSub));
+    const first=matching.findIndex(t=>t.id===_tvtPrioritize);
+    if(first>0)matching.unshift(matching.splice(first,1)[0]);
+    const urgentT=matching.filter(t=>t.kind==='urgent');
+    const urgentEnabled=d.urgent_enabled!==false;
+    const fTasks=matching.filter(t=>t.kind!=='urgent');
+    const reviewChapters=window._tvtStat==='review'?_revs.filter(v=>v.is_chapter&&v.teacher_review_status!=='approved'&&_tvtSearchMatch(v)&&(!_tvtSpecSub||v.subject===_tvtSpecSub)):[];
+    const chapterLinks=reviewChapters.slice(0,_tvtLimit.chapters).map(v=>`<button class="btn btn-ghost" onclick="tvtReviewEdit(${v.task_id},${v.chapter_id})">${esc(v.project_title)} · ${esc(v.title)}</button>`).join('');
     const masterCards=`<div class="vtm-cards">
-      <div class="vtm-card${sug} ${_tvtView==='tasks'?'on':''}" onclick="tvtView('tasks')">
+      <button type="button" aria-pressed="${showTasks}" class="vtm-card ${_tvtView==='tasks'?'on':''}" onclick="tvtView('tasks')">
         <div class="vtm-ic">${ic('clipboard')}</div>
         <div class="vtm-main"><div class="vtm-n">${active.length}<span> active</span></div>
           <div class="vtm-l">Tasks</div>
           <div class="vtm-s">Single video assignments · ${st.completed||0} completed · ${st.pending||0} pending</div></div>
-        <div class="vtm-go">${ic('chev-down')}</div></div>
-      <div class="vtm-card${sug} ${_tvtView==='projects'?'on':''}" onclick="tvtView('projects')">
+        <div class="vtm-go">${ic('chev-down')}</div></button>
+      <button type="button" aria-pressed="${showProj}" class="vtm-card ${_tvtView==='projects'?'on':''}" onclick="tvtView('projects')">
         <div class="vtm-ic">${ic('folder')}</div>
         <div class="vtm-main"><div class="vtm-n">${spD}<span> / ${spT} videos done</span></div>
           <div class="vtm-l">Projects</div>
-          <div class="vtm-s">One Shot · Rapid Revision · Projects${_tvtSpecSub?' — '+esc(_tvtSpecSub):''} · ${subjSpec.length} cards</div></div>
-        <div class="vtm-go">${ic('chev-down')}</div></div></div>
-      ${!_tvtView?`<div class="vtm-hint">${ic('help')}<span><b>Tap Tasks or Projects above</b> — the matching details will open here.</span></div>`:''}`;
-    const filterBar=specSubs.length?`<div class="vtm-filter">
-      <span class="vtm-fl">Subject</span>
-      <select class="vtm-sel" id="tvt-spec-sub" onchange="tvtSpecSubSet(this.value)">
+          <div class="vtm-s">One Shot · Rapid Revision · Projects${_tvtSpecSub?' — '+esc(_tvtSpecSub):''} · ${subjSpec.length} ${subjSpec.length===1?'project':'projects'}</div></div>
+        <div class="vtm-go">${ic('chev-down')}</div></button></div>
+      `;
+    const filtersOn=!!(window._tvtStat||_tvtSpecSub||_tvtSpecCls||_tvtSpecKind||_tvtSearch);
+    const filterBar=`<div class="vtm-filter">
+      <label class="et-task-search">${ic('search')}<input type="search" id="tvt-find" aria-label="Search assignments" placeholder="Search ${showProj?'projects':'tasks'}" value="${esc(_tvtSearch)}" autocomplete="off" oninput="if(!event.isComposing)_tvtSearchInput(this)" oncompositionend="_tvtSearchInput(this)"></label>
+      ${specSubs.length?`      <select class="vtm-sel" id="tvt-spec-sub" aria-label="Subject" onchange="tvtSpecSubSet(this.value)">
         <option value="">All Subjects (${specSubs.length})</option>
         ${specSubs.map(s=>`<option value="${esc(s)}" ${_tvtSpecSub===s?'selected':''}>${esc(s)}</option>`).join('')}
-      </select>
-      ${specCls.length?`<span class="vtm-fl">Class</span>
-      <select class="vtm-sel" id="tvt-spec-cls" onchange="tvtSpecClsSet(this.value)">
-        <option value="">All Classes</option>
-        ${specCls.map(c=>`<option value="${c}" ${_tvtSpecCls===c?'selected':''}>Class ${c}</option>`).join('')}
       </select>`:''}
-      <span class="vtm-fl">Type</span>
-      <select class="vtm-sel" id="tvt-spec-kind" onchange="tvtSpecKindSet(this.value)">
+      ${showProj&&specCls.length?`
+      <select class="vtm-sel" id="tvt-spec-cls" aria-label="Class" onchange="tvtSpecClsSet(this.value)">
+        <option value="">All Classes</option>
+        ${specCls.map(c=>`<option value="${esc(c)}" ${_tvtSpecCls===c?'selected':''}>Class ${esc(c)}</option>`).join('')}
+      </select>`:''}
+      ${showProj?`
+      <select class="vtm-sel" id="tvt-spec-kind" aria-label="Project type" onchange="tvtSpecKindSet(this.value)">
       ${[['','All Types'],['one_shot','One Shot'],['rapid_revision','Rapid Revision'],['project','Projects']].filter(([k])=>!k||spec.some(t=>t.kind===k)).map(([k,l])=>`<option value="${k}" ${_tvtSpecKind===k?'selected':''}>${l}</option>`).join('')}
-      </select>
-    </div>`:'';
-    el.innerHTML=`${hero}${statCards}${mtHtml}${masterCards}
+      </select>`:''}
+      ${filtersOn?`<button class="btn btn-ghost btn-sm" onclick="_tvtClearFilters();_tvtFilterChanged()">Clear filters</button>`:''}
+    </div>`;
+    el.innerHTML=`${hero}${statCards}<div id="tvt-review-message"></div>${masterCards}
+      ${filterBar}
+      ${chapterLinks?'<div class="vtm-sec-cap">Chapter reviews</div>'+chapterLinks+_tvtMore('chapters',reviewChapters.length):''}
       <div class="vtm-actions" style="display:flex;gap:10px;margin:0 0 16px;flex-wrap:wrap;align-items:center">
-        <button class="btn btn-primary" onclick="openTVTPropose()">${ic('plus')} Propose a Video</button>
+        <button class="btn btn-primary" onclick="openTVTPropose()">${ic('edit')} Propose a Video</button>
         ${urgentEnabled?`<button class="btn vt-urgent-btn" onclick="openTVTUrgent()">${ic('alert')} Urgent Video</button>`:''}
         <span style="font-size:.74rem;color:var(--text-muted)">Have a video idea? Propose it.${urgentEnabled?' Something urgent? Submit it directly — no approval needed.':''}</span>
       </div>
-      ${(urgentEnabled&&urgentT.length)?`<div class="vtm-sec-cap" style="border-left-color:#dc2626">Urgent Videos · submitted directly to production</div>
-      <div class="vt-grid" style="margin-bottom:18px">${urgentT.map(card).join('')}</div>`:''}
+      ${(showTasks&&urgentT.length)?`<div class="vtm-sec-cap" style="border-left-color:#dc2626">Urgent Videos · submitted directly to production</div>
+      <div class="vt-grid" style="margin-bottom:18px">${urgentT.slice(0,_tvtLimit.urgent).map(card).join('')}</div>${_tvtMore('urgent',urgentT.length)}`:''}
+      ${showProj?`<div class="vtm-sec-cap">Projects · One Shot, Rapid Revision &amp; custom — tap a card to expand</div>
+        <div id="tvt-spec-wrap">${_vtSpecialT(fSpec.slice(0,_tvtLimit.projects))}</div>${_tvtMore('projects',fSpec.length)}`:''}
+      ${showTasks?`<div class="vtm-sec-cap">Tasks · Single video assignments</div>
+      ${fTasks.length?`<div class="vt-grid">${fTasks.slice(0,_tvtLimit.tasks).map(card).join('')}</div>${_tvtMore('tasks',fTasks.length)}`
+        :`<div class="ws-empty"><div class="big">${ic('clipboard')}</div><p><b>${window._tvtStat==='review'&&!_tvtReviewRows?'Checking edited videos…':filtersOn?'No matching single videos':'No video tasks yet'}</b></p></div>`}`:''}
+      ${mtHtml}
       <div class="card vv-card" style="margin-bottom:16px"><div class="card-header" style="cursor:pointer;user-select:none" onclick="_tvtVvToggle()"><h3>${ic('chart')} My Video Performance <span style="font-size:.7rem;font-weight:600;color:var(--text-muted)">— real-time YouTube views</span></h3><span class="vt-os-chev" id="t-vv-chev">${ic('chev-down')}</span></div><div class="card-body" id="t-vv-body" style="display:none"><div id="t-vv-wrap"></div></div></div>
       <div class="card vv-card" style="margin-bottom:16px"><div class="card-header" style="cursor:pointer;user-select:none" onclick="_tvtTgToggle()"><h3>${ic('clipboard')} My Monthly Targets <span style="font-size:.7rem;font-weight:600;color:var(--text-muted)">— my progress this month</span></h3><span class="vt-os-chev" id="t-tg-chev">${ic('chev-down')}</span></div><div class="card-body" id="t-tg-body" style="display:none"><div id="t-tg-wrap"></div></div></div>
-      ${filterBar}
-      ${showProj?`<div class="vtm-sec-cap">Projects · One Shot, Rapid Revision &amp; custom — tap a card to expand</div>
-        <div id="tvt-spec-wrap">${_vtSpecialT(fSpec)}</div>`:''}
-      ${showTasks?`<div class="vtm-sec-cap">Tasks · Single video assignments</div>
-      ${fTasks.length?`<div class="vt-grid">${fTasks.map(card).join('')}</div>`
-        :`<div class="ws-empty"><div class="big">${ic('clipboard')}</div><p><b>No video tasks yet</b></p><small>When the production manager assigns you a task, it will appear here with its deadline countdown.</small></div>`}`:''}`;
-    const tick=()=>{ document.querySelectorAll('[data-tvt-cd]').forEach(sp=>{
-      let s=+sp.dataset.secs; if(isNaN(s))return; s--; sp.dataset.secs=s;
-      const neg=s<0; sp.textContent=_vtCdText(s);
-      sp.style.color=neg?'#b91c1c':(s<86400?'#b45309':'#047857'); }); };
-    tick(); _tvtTimer=setInterval(tick,1000);
-    try{ if(window._tvtStat) _applyTvtStatFilter(); }catch(e){}
-  }catch(e){ el.innerHTML=errHtml(e); }
-}
-// Teacher stat-chip filter — click a stat to filter the task grid; click again to clear.
-function _tvtStatFilter(bucket){
-  window._tvtStat=(window._tvtStat===bucket)?null:bucket;
-  // ensure the Tasks view is open so the grid is visible, then apply the filter
-  if(window._tvtStat && _tvtView!=='tasks'){ _tvtView='tasks'; loadTVTasks(); return; }
-  _applyTvtStatFilter();
-}
-function _applyTvtStatFilter(){
-  const b=window._tvtStat;
-  document.querySelectorAll('.vt-stat[data-tbucket]').forEach(c=>c.classList.toggle('vt-stat-on', !!b && c.dataset.tbucket===b));
-  document.querySelectorAll('.vt-grid > .vt-card').forEach(c=>{
-    let show=true;
-    if(b){
-      // Har bucket ka filter ab backend stats ki EXACT definition se match karta hai — isliye tile
-      // ka number aur click ke baad dikhne wale cards ab barabar honge (pehle DELAYED 10 dikhta tha
-      // par click par sirf 3, kyunki overdue-but-not-submitted tasks filter se chhoot jaate the).
-      const COMP={approved:1,editing_soon:1,editing_done:1,uploaded:1,completed:1};
-      const st=(c.dataset.fstatus||''), ot=c.dataset.fontime, rev=(c.dataset.treview||'');
-      if(b==='review') show=!!rev;
-      else if(b==='assigned') show=true;                       // Total assigned = saare tasks
-      else if(b==='completed') show=!!COMP[st];                // approved/editing_soon/editing_done/uploaded
-      else if(b==='underreview') show=(st==='submitted');      // submitted, approval pending
-      else if(b==='pending') show=(!COMP[st] && st!=='submitted'); // assigned+reshoot+rejected+not_completed
-      else if(b==='ontime') show=(ot==='1');
-      else if(b==='delayed') show=(c.dataset.fdelayed==='1');  // late-submitted OR open+overdue
+    `;
+    saved.forEach((node,i)=>{el.querySelectorAll('.vv-card')[i]?.replaceWith(node);});
+    _applyOpenCards(el,expanded);
+    el.querySelectorAll('.vt-os.open').forEach(box=>_tvtProjectMore(+box.id.slice(6)));
+    _tvtRestoreLinks(el);
+    el.querySelectorAll('[data-tbucket]').forEach(c=>{
+      const on=c.dataset.tbucket===window._tvtStat;
+      c.classList.toggle('vt-stat-on',on); c.setAttribute('aria-pressed',String(on));
+    });
+    if(editing){
+      const focus=document.getElementById(editing);
+      if(focus&&el.contains(focus)){
+        focus.focus({preventScroll:true});
+        if(caret&&caret[0]!=null)focus.setSelectionRange(...caret);
+      }
     }
-    c.style.display=show?'':'none';
-  });
+    const warn=()=>{el.querySelector('#tvt-review-message').innerHTML=_tvtReviewError?
+      '<div class="alert alert-info">Could not load edited videos. <button class="btn btn-sm" onclick="loadTVTasks()">Retry</button></div>':'';};
+    warn();
+    _tvtPatchReviews=()=>{
+      warn();
+      const n=(_tvtReviewRows||[]).filter(v=>v.teacher_review_status!=='approved').length;
+      const chip=el.querySelector('[data-tbucket="review"]');
+      if(chip){chip.querySelector('.vs-n').textContent=_tvtReviewError?'—':n; chip.classList.toggle('vt-stat-blink',n>0);}
+      for(const node of el.querySelectorAll('[data-tid-card]')){
+        const id=node.dataset.tidCard;
+        const review=window._trevMap[id];
+        if(!review)continue;
+        const sample=document.createElement('template');sample.innerHTML=card(window._tvtMap[id]);
+        const fresh=sample.content.querySelector('[data-tvt-review]');
+        if(fresh)node.querySelector('[data-tvt-review]')?.replaceWith(fresh);
+        const pending=review.teacher_review_status!=='approved';
+        node.dataset.treview=pending?'pending':'done';
+        if(pending){node.classList.add('vt-attn');node.style.setProperty('--tatt','#2563eb');}
+      }
+    };
+    _tvtTimeStart();
 }
-// Jump straight to My Tasks, filter to Editing Done, and open the review for a task.
-// Used by the dashboard banner and the "video ready for review" notification.
-function tGotoReview(id){
-  // Just open My Tasks and filter to Editing Done — the teacher clicks the card's own
-  // "Review Edited Video" button, so it's always clear which video they're reviewing.
-  try{ _tvtView='tasks'; }catch(e){}
-  window._tvtStat='review';
-  window._tvtPendingReviewOpen=null;
-  try{ if(typeof navTo==='function') navTo('teacher-app','vtasks'); }catch(e){}
-  setTimeout(function(){ try{ if(document.getElementById('t-vtasks-content') && !document.querySelector('.vt-grid')) loadTVTasks(); }catch(e){} }, 120);
-}
-// Dashboard -> open the EXACT project chapter's review modal (parity with tGotoReview for tasks).
-// Navigates to My Tasks, waits for the project data to load, then opens that chapter's review.
-function tGotoChapterReview(tid,cid){
-  try{ _tvtView='tasks'; }catch(e){}
-  window._tvtStat='';
-  try{ if(typeof navTo==='function') navTo('teacher-app','vtasks'); }catch(e){}
-  var _tries=0;
-  (function _open(){
-    _tries++;
-    var t=(window._tvtMap||{})[tid];
-    var has=t&&(t.chapters||[]).some(function(x){return x.id===cid;});
-    if(has){ try{ tvtReviewEdit(tid,cid); }catch(e){} return; }
-    try{ if(document.getElementById('t-vtasks-content') && !document.querySelector('.vt-grid')) loadTVTasks(); }catch(e){}
-    if(_tries<=40) setTimeout(_open,180);
-  })();
-}
+
 // ===== VIDEO REVIEW — styles (one-time inject) =====
 function _reviewEnsureCss(){
   if(document.getElementById('mvs-review-css')) return;
@@ -18172,15 +19759,114 @@ function _reviewEnsureCss(){
 async function loadTReview(){ try{ if(typeof loadTVTasks==='function') return loadTVTasks(); }catch(e){} }
 // Teacher My Tasks silent live-sync — re-render with fresh data, preserving scroll + expanded cards,
 // with no skeleton flash. (The teacher's view/filter state lives in module globals, so it persists.)
-function _tSilentSync(){
-  var el=document.getElementById('t-vtasks-content'); if(!el || el.offsetParent===null) return;
-  var m=_collectOpenCards(el);
-  var sc=(el.closest&&el.closest('.appmain,main'))||null; var top=sc?sc.scrollTop:(window.scrollY||0);
-  window._tvtSilent=true;
-  var done=function(){ window._tvtSilent=false; try{ _applyOpenCards(el, m); if(sc){ sc.scrollTop=top; } else { window.scrollTo(0, top); } }catch(e){} };
-  try{ var p=loadTVTasks(); if(p && p.then){ p.then(done, done); } else { setTimeout(done, 350); } }
-  catch(e){ window._tvtSilent=false; }
+// Read-ahead is limited to passive GETs. Calls that mark items read, isolated
+// student records and payout data are deliberately absent.
+let _tWarmTimer, _tIntentTimer;
+const _tTeacherReads={
+  vtasks:[_tTaskListURL,_tTaskReviewURL],
+  tests:['/api/teacher/exams','/api/teacher/tt-batches?compact=1'],
+  dpp:['/api/teacher/dpp-packs','/api/teacher/tt-batches?compact=1'],
+  timetable:['/api/teacher/my-classes?overview=1','/api/teacher/tt-batches?compact=1'],
+  tmybatches:['/api/teacher/tt-batches?cards=1'],
+  lectures:['/api/teacher/lectures'],
+  material:['/api/teacher/materials-tree','/api/teacher/tt-batches?compact=1'],
+  students:['/api/teacher/student-counts'],
+  performance:['/api/teacher/performance?summary=1','/api/teacher/compliance']
+};
+function _tCanWarm(page){
+  return !!(TOKEN && ROLE==='teacher' && !document.hidden && navigator.onLine!==false &&
+    !navigator.connection?.saveData && !/(^|-)2g$/.test(navigator.connection?.effectiveType||'') &&
+    document.getElementById('teacher-app')?.classList.contains('active') &&
+    (page!=='students'||window._tCanSeeStudents===true) &&
+    (page!=='vtasks'||_tFeatureOn('my_tasks')) &&
+    (page!=='performance'||!_tIsCatWorkspace()));
 }
+function _tWarmPage(page){
+  if(!_tCanWarm(page)||!Object.prototype.hasOwnProperty.call(_tTeacherReads,page))return;
+  for(const path of _tTeacherReads[page]){
+    if(page==='material' && window._mtBatch && path.includes('materials-tree'))continue;
+    api(path,'GET',null,true).catch(()=>{});
+  }
+}
+window._tWarmAssignedTasks=function(count){
+  clearTimeout(_tWarmTimer);
+  const owner=_sessionEpoch,cat=window._tActiveCat?.id;
+  if(!count || count>160 || navigator.connection?.effectiveType==='3g')return;
+  _tWarmTimer=setTimeout(()=>{
+    if(owner===_sessionEpoch && cat===window._tActiveCat?.id &&
+       document.querySelector('#teacher-app.active #t-page-dashboard.active'))_tWarmPage('vtasks');
+  },650);
+};
+function _tWarmIntent(event){
+  if(ROLE!=='teacher')return;
+  const item=event.target.closest?.('#teacher-app [data-teach-go],#teacher-app .nav-item');
+  if(!item || (event.relatedTarget instanceof Node && item.contains(event.relatedTarget)))return;
+  clearTimeout(_tIntentTimer);
+  const page=item.dataset.teachGo || item.getAttribute('onclick')?.match(/tPage\(['"]([a-z]+)['"]/)?.[1];
+  if(!page||document.getElementById('t-page-'+page)?.classList.contains('active'))return;
+  if(event.type==='pointerdown')_tWarmPage(page);
+  else _tIntentTimer=setTimeout(()=>{
+    if(item.isConnected && item.matches(':hover,:focus-within') && !document.getElementById('t-page-'+page)?.classList.contains('active'))_tWarmPage(page);
+  },120);
+}
+for(const name of ['pointerover','focusin','pointerdown']){
+  document.addEventListener(name,_tWarmIntent,{passive:true,capture:true});
+}
+// Never re-mount an active form or force the scroll position back to an earlier
+// value. Refill expired task data only. Explicit section entry consumes the result.
+async function _tSilentSync(){
+  if(!_tvtData || !_tvtActive() || !_tCanWarm('vtasks'))return;
+  const owner=_sessionEpoch, seq=_tvtSeq;
+  const key='GET '+_tTaskListURL;
+  const cached=_apiCache[key];
+  if(_apiInflight[key] || Date.now()-(cached?.t||_tvtStamp)<_API_TTL)return;
+  const [data]=await Promise.all(_tTeacherReads.vtasks.map(path=>api(path,'GET',null,true).catch(()=>null)));
+  if(!data || owner!==_sessionEpoch || seq!==_tvtSeq || !_tvtActive() || _apiCache[key]?.d!==data)return;
+  const badge=document.getElementById('t-vt-badge');
+  if(badge && Array.isArray(data.tasks)){
+    const n=data.tasks.filter(_tvtIsOpen).length;
+    etTeach.stat('vtasks',n); if(badge.textContent!==String(n)){badge.textContent=n; badge.style.display=n?'inline-block':'none';etTeach.stat('vtasks',n);}
+  }
+}
+function _tResetPanels(){
+  window._tvtReset();
+  _tGateSeq++;_payoutUnlocked=false;_payGate=null;
+  window._tCanSeeStudents=false;
+  window._tDoubts=[];window._tDoubtTargets=window._tDoubtStats=window._ttTestPrefill=null;
+  if(window._CM?.portal==='teacher')window._CM=null;
+  _tAcalSel='';_vcData=null;
+  if(_extCid==='t-extmat-content'){_extCid='';_extMats=[];_extSubject=_extCtx=null;}
+  document.getElementById('t-mybatches-content')?._banners?.disconnect();
+  window._tClasses=[];window._ttBatchList=window._tExams=window._dppPacks=null;
+  window._mtBatchList=null;window._mtBatch='';_mtSub=_mtData=_mtLast=null;
+  const app=document.getElementById('teacher-app'); if(!app)return;
+  app.querySelectorAll('.page > [id$="-content"]').forEach(node=>{
+    node.replaceChildren();node.__h='';node._supportRead=node._read=null;
+    delete node.dataset.sig;delete node.dataset.kept;
+  });
+  app.querySelectorAll('.nav-item .badge,#t-notif-badge,#t-vt-badge').forEach(b=>{
+    b.textContent='';b.style.display='none';
+  });
+}
+let _tGateSeq=0;
+function _tGateCurrent(token){
+  return ROLE==='teacher'&&token===_tGateSeq&&document.getElementById('t-page-payout')?.classList.contains('active');
+}
+function _tSectionPrepare(page,panel){
+  if(page!=='vtasks')_tvtLeave();
+  if(page!=='payout'){
+    ++_tGateSeq;
+    const pay=document.getElementById('t-payout-content');
+    if(pay?.firstChild)pay.replaceChildren();
+  }
+  // Let the loader keep a previously painted snapshot on repeat visits.
+  const content=panel.querySelector(':scope > [id$="-content"]');
+  if(content && !content.firstElementChild && ['tests','timetable','dpp','homework','predicted','lectures','extmat'].includes(page)){
+    content.innerHTML='<div class="et-t-section-shell" role="status" aria-label="Loading section"></div>';
+  }
+}
+
+
 // Open the review for an edited video (Watch / Chat / Approve / Changes) as a premium modal.
 window.tReviewOpen=function(id){
   try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
@@ -18323,6 +20009,7 @@ window.tCardToggle=function(btn){
   var open=!card.classList.contains('vt-open');
   card.classList.toggle('vt-open', open); card.classList.toggle('vt-collapsed', !open);
   btn.classList.toggle('on', open);
+  btn.setAttribute('aria-expanded',String(open)); _tvtTimeStart();
   var lbl=btn.querySelector('span'); if(lbl) lbl.textContent=open?'Hide Details':'View Details';
 };
 // Teacher: add / edit / view their own Creative Editing Brief for a task or chapter
@@ -18718,15 +20405,23 @@ async function tvtUrgentSave(){
     closeModal(); toast('Urgent video submitted.'); loadTVTasks();
   }catch(e){ toast(e.message||'Could not submit'); }
 }
-async function tvtSubmit(id){  const link=document.getElementById('tvt-link-'+id).value.trim();
+async function tvtSubmit(id){
+  const input=document.getElementById('tvt-link-'+id);
+  if(!input||input.disabled||_tvtSaving.has(input.id))return;
+  const link=input.value.trim();
   if(!link){ toast('Please paste the video drive link'); return; }
+  const epoch=_sessionEpoch;
   try{
+    _tvtSaving.add(input.id); input.disabled=true;
     const r=await api(`/api/teacher/video-tasks/${id}/submit`,'POST',{link});
+    if(epoch!==_sessionEpoch)return;
+    _tvtSaveDone(input);
+    if(!_tvtActive())return;
     toast(r.on_time?'Submitted on time — great job!':'Submitted (after deadline).');
     loadTVTasks();
-    // premium optional prompt: add an editing brief now, or skip and move on
     try{ _briefPromptAfterSubmit(id); }catch(e){}
-  }catch(e){ toast(e.message||'Could not submit'); }
+  }catch(e){ if(epoch===_sessionEpoch)toast(e.message||'Could not submit'); }
+  finally{if(epoch===_sessionEpoch)_tvtSaveUnlock(input);}
 }
 // premium "add editing brief?" transition after a source-video submit (optional — can skip)
 window._briefPromptAfterSubmit=function(id){
@@ -18749,11 +20444,14 @@ window._briefPromptAfterSubmit=function(id){
 async function loadVTBanner(){
   const el=document.getElementById('t-vt-banner'); if(!el) return;
   try{
-    const d=await api('/api/teacher/video-tasks/my');
+    const stamp=etTeach.stamp();const d=await api('/api/teacher/video-tasks/my?banner=true','GET',null,true);
+    if(!stamp())return;
     // v115: My Tasks ka sidebar badge bhi dashboard pe hi refresh ho
-    const _actN=(d.tasks||[]).filter(t=>t.status==='assigned').length;
+    const _actN=d.active??(d.tasks||[]).filter(t=>t.status==='assigned').length;
+    etTeach.stat('vtasks',_actN);window._tWarmAssignedTasks?.(_actN);
     const _tb=document.getElementById('t-vt-badge'); if(_tb){ _tb.style.display=_actN?'inline-block':'none'; _tb.textContent=_actN; }
     const nxt=d.next_deadline;
+    clearInterval(window._tvtBannerInt);
     if(!nxt){ el.style.display='none'; el.innerHTML=''; return; }
     el.style.display='block';
     el.innerHTML=`<div class="vt-banner" onclick="tPage('vtasks',null)" style="cursor:pointer">
@@ -18762,14 +20460,14 @@ async function loadVTBanner(){
         <div style="font-size:.7rem;color:var(--text-muted)">${nxt.channel?esc(nxt.channel)+' · ':''}Due ${esc(nxt.deadline_nice)} — tap to open My Tasks</div></div>
       <div class="vt-count" id="tvt-banner-cd" data-secs="${nxt.seconds_left||0}"></div></div>`;
     const cd=document.getElementById('tvt-banner-cd');
-    const paint=()=>{ let s=+cd.dataset.secs; s=Math.max(0,s-1); cd.dataset.secs=s;
+    const due=(_apiCache['GET /api/teacher/video-tasks/my?banner=true']?.t||Date.now())+Number(cd.dataset.secs)*1000; const paint=()=>{ const s=Math.max(0,Math.ceil((due-Date.now())/1000));
       const m=Math.floor(s%3600/60),ss=s%60;
       const cls=s<=0?'over':(s<86400?'urgent':'');
       const cells=s>=86400?[[''+Math.floor(s/86400),'days'],[''+String(Math.floor(s%86400/3600)).padStart(2,'0'),'hrs'],[''+String(m).padStart(2,'0'),'min'],[''+String(ss).padStart(2,'0'),'sec']]
         :[[''+String(Math.floor(s/3600)).padStart(2,'0'),'hrs'],[''+String(m).padStart(2,'0'),'min'],[''+String(ss).padStart(2,'0'),'sec']];
       cd.innerHTML=cells.map(x=>`<div class="vt-cd ${cls}"><b>${x[0]}</b><small>${x[1]}</small></div>`).join(''); };
     paint(); if(window._tvtBannerInt) clearInterval(window._tvtBannerInt);
-    window._tvtBannerInt=setInterval(()=>{ if(!document.getElementById('tvt-banner-cd')){ clearInterval(window._tvtBannerInt); return; } paint(); },1000);
+    window._tvtBannerInt=setInterval(()=>{ if(!cd.isConnected){clearInterval(window._tvtBannerInt);return;} if(!document.hidden && el.closest('.page.active'))paint(); },1000);
   }catch(e){ el.style.display='none'; }
 }
 
@@ -18908,8 +20606,8 @@ function _vtThumb(t,who){
   const has=!!gth;
   const _is='width:100%;height:100%;object-fit:cover;display:block';
   const img=gth?`<img loading="lazy" src="${esc(gth)}" onerror="this.remove()" alt="" style="${_is}">`:'';
-  const blink=who==='t';
-  return `<div class="vt-thumb${has?' click':''}" style="aspect-ratio:16/9;height:auto;overflow:hidden;position:relative"${has?` onclick="vtThumbOpen(${t.id},'${who||'t'}')" title="Open full screen — download available"`:''}>${img||esc((t.title||'V').slice(0,1).toUpperCase())}<div class="vt-status">${_vtPill(t,blink,who)}</div>${has?`<span class="vt-dl">${ic('download')} View</span>`:''}</div>`;
+  const blink=who==='t' && !t.no_resubmit && t.proposal_ok!=='rejected';
+  return `<div class="vt-thumb${has?' click':''}" style="aspect-ratio:16/9;height:auto;overflow:hidden;position:relative"${has?` onclick="vtThumbOpen(${t.id},'${who||'t'}')" title="Open full screen — download available"`:''}>${img||(who==='t'?`<span class="eth-task-subject">${ic('play')}<span>${esc(t.subject||'Video task')}</span></span>`:esc((t.title||'V').slice(0,1).toUpperCase()))}<div class="vt-status">${_vtPill(t,blink,who)}</div>${has?`<span class="vt-dl">${ic('download')} View</span>`:''}</div>`;
 }
 function _vtTypeBadge(t){ return t.video_type?`<span class="vt-type">${ic('play')} ${esc(t.video_type)}</span>`:''; }
 function vtThumbOpen(id,who){
@@ -18941,10 +20639,6 @@ function vtStatusOpen(id,who,ev){
 }
 // ---- special tasks (One Shot / Rapid Revision / Projects) — teacher side ----
 let _tvtView='', _tvtSpecSub='', _tvtSpecKind='', _tvtSpecCls='';
-function tvtView(v){ _tvtView=(_tvtView===v?'':v); loadTVTasks(); }
-function tvtSpecSubSet(s){ _tvtSpecSub=s||''; loadTVTasks(); }
-function tvtSpecKindSet(k){ _tvtSpecKind=k||''; loadTVTasks(); }
-function tvtSpecClsSet(c){ _tvtSpecCls=c||''; loadTVTasks(); }
 function _vtOsUnit(t){ return t.kind==='project'?'videos':'chapters'; }
 function _vtOsWeek(t){
   const w=[];
@@ -19166,6 +20860,9 @@ function _pjTeachCard(t,c,idx){
   if(rv==='changes'){
     zone='<div style="color:#b91c1c;font-size:.74rem;margin:9px 0 6px">Changes requested: '+esc(c.review_note||'please re-shoot / re-upload the video')+'</div>'
       +'<div id="'+zid+'" style="margin-top:4px"><input class="input" id="'+iid+'" value="'+esc(c.link||'')+'" placeholder="https://drive.google.com/..."><button class="btn btn-primary btn-sm" style="padding:5px 12px" onclick="tvtChapterSave('+t.id+','+c.id+')">'+ic('send')+' Re-submit</button></div>';
+  } else if(c.link && _tvtDrafts.has(iid)){
+    // Recreate an existing link editor as well as its unsent value on re-entry.
+    zone='<div id="'+zid+'" style="margin-top:9px"><input class="input" id="'+iid+'" value="'+esc(c.link)+'" placeholder="https://drive.google.com/..."><button class="btn btn-primary btn-sm" onclick="tvtChapterSave('+t.id+','+c.id+')">'+ic('send')+' Save</button></div>';
   } else if(!c.link){
     zone='<div id="'+zid+'" style="margin-top:9px"><input class="input" id="'+iid+'" placeholder="https://drive.google.com/..."><button class="btn btn-primary btn-sm" style="padding:5px 12px" onclick="tvtChapterSave('+t.id+','+c.id+')">'+ic('send')+' Save link</button></div>';
   } else {
@@ -19228,6 +20925,7 @@ function tvtChEditCard(tid,cid){
   var z=document.getElementById('vt-che-'+tid+'-'+cid); if(!z) return;
   var t=(window._tvtMap||{})[tid]; var c=t&&(t.chapters||[]).find(function(x){return x.id===cid;}); var cur=(c&&c.link)||'';
   z.className=''; z.innerHTML='<input class="input" id="tvt-ch-'+tid+'-'+cid+'" value="'+esc(cur)+'" placeholder="https://drive.google.com/..."><button class="btn btn-primary btn-sm" style="padding:5px 12px" onclick="tvtChapterSave('+tid+','+cid+')">'+ic('send')+' Save</button>';
+  _tvtRestoreLinks(z);
 }
 function _pjAdminCard(t,c,idx){
   var rv=c.review_status||(c.link?'approved':'');
@@ -19287,18 +20985,35 @@ function _vtSpecialT(sp){
       :(t.kind==='rapid_revision'
         ?`Rapid revision video for every chapter — paste each chapter's link`
         :`One-shot video for every chapter — paste each chapter's link`);
-    const head=`<div class="vt-os-h" style="background:linear-gradient(135deg,${_vtPjCol(t.id)[0]},${_vtPjCol(t.id)[1]})" onclick="this.parentElement.classList.toggle('open')">
+    const head=`<div class="vt-os-h" style="background:linear-gradient(135deg,${_vtPjCol(t.id)[0]},${_vtPjCol(t.id)[1]})" onclick="_tvtProjectToggle(${t.id})">
       <div><h4><span class="vt-os-kind ${t.kind}">${_vtKindLbl(t)}</span>${esc(t.title||t.subject)}</h4>
       <div class="os-sub">${subTxt} · ${t.kind==='project'?'Final deadline':'Deadline'}: <b>${esc(t.deadline_nice||'—')}</b>${t.total?'': ' · items will auto-fill shortly'}</div>
       ${_vtOsWeek(t)}</div>
       <button class="vt-os-hbtn" onclick="vtStatusOpen(${t.id},'t',event)">${ic('history')} History</button>
       <button class="vt-os-hbtn" onclick="event.stopPropagation();tvtProjectChat(${t.id},'${esc(t.title||t.subject||'').replace(/['\"]/g,'')}')">${ic('send')} Chat</button>
       ${_vtOsProg(t)}</div>`;
-    const body=t.total?`<div class="pj-chcards">${t.chapters.map((c,ci)=>_pjTeachCard(t,c,ci)).join('')}</div>`
+    const body=t.total?`<div class="pj-chcards"></div>`
       :`<div style="font-size:.78rem;color:var(--text-muted);padding:8px 4px">This subject's chapters are not in the syllabus manager / timetable yet — the list will appear here automatically once they are uploaded.</div>`;
     return `<div class="vt-os" id="vt-os-${t.id}" style="border-color:${_vtPjCol(t.id)[1]}55">${head}<div class="vt-os-b">${body}</div></div>`;
   }).join('');
 }
+function _tvtProjectToggle(id){
+  const box=document.querySelector('#t-vtasks-content #vt-os-'+Number(id));
+  if(box?.classList.toggle('open')&&!box.querySelector('.pj-chcards')?.childElementCount)_tvtProjectMore(id);
+}
+function _tvtProjectMore(id){
+  const target=document.querySelector('#t-vtasks-content #vt-os-'+Number(id)+' .pj-chcards'),t=window._tvtMap[id];
+  if(!target||!t)return;
+  target.querySelector('[data-next]')?.remove();
+  const i=Number(target.dataset.loaded||0),rows=t.chapters||[];
+  const end=i?i+20:(_tvtProjectCount.get(id)||20);
+  _tvtProjectCount.set(id,end);
+  target.insertAdjacentHTML('beforeend',rows.slice(i,end).map((c,n)=>_pjTeachCard(t,c,i+n)).join(''));
+  target.dataset.loaded=end;
+  _tvtRestoreLinks(target);
+  if(end<rows.length)target.insertAdjacentHTML('beforeend','<button class="btn btn-sm" data-next onclick="_tvtProjectMore('+id+')">Show more ('+(end)+' / '+rows.length+')</button>');
+}
+
 function tvtChEdit(tid,cid){
   const t=(window._tvtMap||{})[tid]; if(!t) return;
   const c=(t.chapters||[]).find(x=>x.id===cid); if(!c) return;
@@ -19310,6 +21025,8 @@ function tvtChEdit(tid,cid){
 }
 async function tvtChapterSave(tid,cid){
   const inp=document.getElementById(`tvt-ch-${tid}-${cid}`);
+  if(!inp || inp.disabled || _tvtSaving.has(inp.id))return;
+  const epoch=_sessionEpoch;
   const link=(inp&&inp.value||'').trim();
   // v91: pehle se link hai aur input khaali kiya = link REMOVE (confirm ke saath)
   const t=(window._tvtMap||{})[tid]; const c=t&&(t.chapters||[]).find(x=>x.id===cid);
@@ -19317,10 +21034,15 @@ async function tvtChapterSave(tid,cid){
   if(!link&&!had){ toast('Paste the video link first'); return; }
   if(!link&&had&&!confirm('Remove this video link? The chapter will be marked as not submitted, and the admin will see this change.')) return;
   try{
+    _tvtSaving.add(inp.id); inp.disabled=true;
     const r=await api(`/api/teacher/video-tasks/${tid}/chapter-link`,'POST',{chapter_id:cid,link});
+    if(epoch!==_sessionEpoch)return;
+    _tvtSaveDone(inp);
+    if(!_tvtActive())return;
     toast(!link?'Link removed.':(r.review_status==='pending'?'Submitted for review \u2014 waiting for approval.':(r.completed?'All videos approved \u2014 great work!':`Saved \u2014 ${r.done}/${r.total} approved.`)));
     loadTVTasks();
-  }catch(e){ toast(e.message||'Could not save'); }
+  }catch(e){ if(epoch===_sessionEpoch)toast(e.message||'Could not save'); }
+  finally{if(epoch===_sessionEpoch)_tvtSaveUnlock(inp);}
 }
 // v115: Task Manager sidebar badge — page khole bina bhi naya proposal /
 // review-pending submission ka count dikhe. Halka endpoint; login/dashboard
@@ -21069,13 +22791,17 @@ function _svgPie(items, me){
 }
 async function renderVideoViews(wrapId, base, isAdmin, rangeKey, frm, to){
   const wrap=document.getElementById(wrapId); if(!wrap) return;
+  const teacher=base==='/api/teacher', epoch=_sessionEpoch, seq=wrap._viewsRequest=(wrap._viewsRequest||0)+1;
+  const current=()=>!teacher||(wrap.isConnected && seq===wrap._viewsRequest && epoch===_sessionEpoch);
   rangeKey=rangeKey||'all';
   wrap.innerHTML='<div class="spinner"></div>';
   try{
     let url=base+'/video-views'; const qs=['range='+encodeURIComponent(rangeKey)];
     if(rangeKey==='custom'){ if(frm) qs.push('frm='+encodeURIComponent(frm)); if(to) qs.push('to='+encodeURIComponent(to)); }
     url+='?'+qs.join('&');
-    const d=await api(url);
+    const d=await api(url+(teacher?'&compact=1':''));
+    if(!current())return;
+    if(teacher)for(const v of d.per_video||[])v.thumb=_absThumb(v.thumb||'');
     const RL={all:'All time',today:'Today','7d':'Last 7 days',month:'Last 30 days',custom:'Custom range'};
     const periodLbl=RL[rangeKey]||'All time';
     const keyWarn=(isAdmin&&!d.youtube_key_set)?`<div class="vv-keywarn">${ic('help')} Add your YouTube Data API key to pull live views. <button class="btn btn-ghost btn-sm" onclick="openVvKey()">Set API key</button></div>`:'';
@@ -21106,7 +22832,7 @@ async function renderVideoViews(wrapId, base, isAdmin, rangeKey, frm, to){
       <div class="vv-panel"><div class="vv-panel-h" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><span>Every video · tap for thumbnail &amp; views timeline</span>${catSel?`<span style="display:flex;align-items:center;gap:6px"><span class="vv-fl">Type</span>${catSel}</span>`:''}</div>
       <div id="${wrapId}-vlist" style="max-height:340px;overflow-y:auto">${_vvRenderVRows(wrapId,'all')}</div>
       <div id="${wrapId}-series" class="vv-series"></div></div>`;
-  }catch(e){ wrap.innerHTML=errHtml(e); }
+  }catch(e){ if(current())wrap.innerHTML=errHtml(e); }
 }
 function _vvRangeChange(wrapId,base,isAdmin){
   const rk=(document.getElementById(wrapId+'-range')||{}).value||'all';
@@ -21114,6 +22840,8 @@ function _vvRangeChange(wrapId,base,isAdmin){
 }
 async function _vvSeries(base, videoId, boxId){
   const box=document.getElementById(boxId); if(!box) return;
+  const teacher=base==='/api/teacher',epoch=_sessionEpoch,seq=box._seriesSeq=(box._seriesSeq||0)+1;
+  const current=()=>!teacher||(box.isConnected && seq===box._seriesSeq && epoch===_sessionEpoch);
   const m=(window._vvMeta||{})[videoId]||{};
   const thumb=m.thumb||'', title=m.title||'Video', vurl=m.url||'';
   const who=m.is_collab?('Collab: '+((m.collab_names||[]).join(' + '))):(m.primary||'');
@@ -21131,7 +22859,8 @@ async function _vvSeries(base, videoId, boxId){
   box.innerHTML=head+'<div class="spinner"></div>';
   try{ box.scrollIntoView({behavior:'smooth',block:'nearest'}); }catch(e){}
   try{
-    const d=await api(base+'/video-views?video_id='+videoId);
+    const d=await api(base+'/video-views?video_id='+videoId+(teacher?'&compact=1':''));
+    if(!current())return;
     const s=d.series||[];
     if(s.length<2){ box.innerHTML=head+'<div class="vv-empty">The views timeline builds here — run "Refresh live views" a few times (with short gaps), then the graph will appear.</div>'; return; }
     const max=Math.max(1,...s.map(p=>p.views)),min=Math.min(...s.map(p=>p.views));
@@ -21141,8 +22870,9 @@ async function _vvSeries(base, videoId, boxId){
     box.innerHTML=head+`<div class="vv-panel-h" style="margin-top:8px">Views over time (${_vvFmt(min)} → ${_vvFmt(max)})</div>
       <svg viewBox="0 0 ${W} ${H}" class="vv-line"><polyline points="${pts}" fill="none" stroke="#0891b2" stroke-width="2.5"/>
       ${s.map((p,i)=>`<circle cx="${xs(i).toFixed(1)}" cy="${ys(p.views).toFixed(1)}" r="2.5" fill="#0891b2"><title>${esc(p.at)} · ${p.views}</title></circle>`).join('')}</svg>`;
-  }catch(e){ box.innerHTML=head+errHtml(e); }
+  }catch(e){ if(current())box.innerHTML=head+errHtml(e); }
 }
+
 async function vvRefresh(base, wrapId){
   const ep=(base==='/api/admin')?'/api/admin/video-tasks/refresh-views':'/api/teacher/video-tasks/refresh-views';
   try{ const r=await api(ep,'POST',{}); toast('Updated '+(r.updated||0)+' videos from YouTube.'); }
@@ -21842,9 +23572,14 @@ function initTeacherMyBatches(){
 }
 async function loadTMyBatches(){
   var el=document.getElementById('t-mybatches-content'); if(!el) return;
+  const request=el._request=Symbol(), owner=_sessionEpoch;
+  const current=()=>el.isConnected && owner===_sessionEpoch && request===el._request;
+  el._banners?.disconnect();
   _mbInjectCSS(); softSpin(el);
   try{
-    var d=await api('/api/teacher/tt-batches'); var list=(d&&d.batches)||[];
+    var d=await api('/api/teacher/tt-batches?cards=1');
+    if(!current()) return;
+    var list=(d&&d.batches)||[];
     if(!list.length){ el.innerHTML='<div class="ws-empty"><p>No batches yet.</p></div>'; return; }
     var cards=list.map(function(b){
       var modeLbl=(b.mode==='live')?'<span class="mb-mode live">\u25cf LIVE</span>':(b.mode==='rec'?'<span class="mb-mode rec">\u25b6 RECORDED</span>':'<span class="mb-mode rec">\u25b6 ON-DEMAND</span>');
@@ -21852,13 +23587,47 @@ async function loadTMyBatches(){
       var ban=b.banner
         ? '<img class="mb-ban-img" src="'+esc(b.banner)+'" alt="" onerror="this.remove()">'
         : '<div class="mb-ban mb-grad" style="background:'+grad+'"><div class="mb-gt"><div class="mb-gn">'+esc(b.name)+'</div>'+(b.session?'<div class="mb-gs">'+esc(b.session)+'</div>':'')+'</div></div>';
-      return '<div class="mb-card">'+ban
+      return '<div class="mb-card"'+(b.has_banner?' data-t-banner="'+b.id+'"':'')+'>'+ban
         +'<div class="mb-body"><div class="mb-top">'+modeLbl+(b.is_new?'<span class="mb-new">NEW</span>':'')+(b.type?'<span class="mb-prim">'+esc(b.type)+'</span>':'')+'</div><div class="mb-name">'+esc(b.name)+'</div>'+(b.session?'<div class="mb-msg">Session: '+esc(b.session)+'</div>':'')+'</div></div>';
     }).join('');
     el.innerHTML='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">My Batches</h2></div><div class="mb-grid">'+cards+'</div>';
-  }catch(e){ el.innerHTML=errHtml(e); }
+    const nodes=Array.from(el.querySelectorAll('[data-t-banner]'));
+    const queue=[];
+    let loading=false;
+    async function fill(){
+      if(loading) return;
+      loading=true;
+      while(queue.length && current()){
+        const group=queue.splice(0,6);
+        try{
+          const r=await api('/api/teacher/tt-batch-banners?ids='+group.map(n=>n.dataset.tBanner).join(','));
+          if(!current()) return;
+          for(const node of group){
+            const banner=r.banners?.[node.dataset.tBanner];
+            if(!banner) continue;
+            const img=new Image();
+            img.className='mb-ban-img'; img.alt=''; img.decoding='async';
+            img.onload=()=>{ if(current() && node.isConnected) node.querySelector('.mb-ban')?.replaceWith(img); };
+            img.src=banner;
+          }
+        }catch(e){ /* Keep the named fallback card. */ }
+      }
+      loading=false;
+    }
+    if(!nodes.length) return;
+    if(!window.IntersectionObserver){ queue.push(...nodes); fill(); return; }
+    const observer=el._banners=new IntersectionObserver(rows=>{
+      for(const row of rows) if(row.isIntersecting){
+        observer.unobserve(row.target);
+        queue.push(row.target);
+      }
+      fill();
+    },{rootMargin:'180px'});
+    nodes.forEach(n=>observer.observe(n));
+  }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 // --- Teacher "Chat Manager" sidebar section (WhatsApp-style inbox) ---
+
 function initTeacherChat(){
   var app=document.getElementById('teacher-app'); if(!app) return;
   var nav=app.querySelector('.sidebar-nav');
@@ -21880,7 +23649,7 @@ function initTeacherChat(){
 function loadTeacherChat(){
   var el=document.getElementById('t-chatmgr-content'); if(!el) return;
   try{
-    window._cmMount(el, { portal:'teacher', inbox:'/api/teacher/chat/inbox', isMgr:false,
+    window._cmMount(el, { portal:'teacher', inbox:'/api/teacher/chat/inbox?compact=1', isMgr:false,
       open:function(c){ try{ window._cmOpenDispatch('teacher', c.task_id, c.audience); }catch(e){ toast('Could not open chat',true); } } });
   }catch(e){ el.innerHTML='<div class="cm-empty">Could not load Chat Manager.</div>'; }
 }
@@ -23568,6 +25337,7 @@ function _selBatchChange(bid,openingHome=false){
 // invalidate karo — kept flag hatao + content blank karo — taaki agli baar navigate karne pe
 // stale jhalak na dikhe, seedha naye batch ka data aaye.
 function _sResetBatchPages(){
+  document.getElementById('s-tline-wrap')?.__etSizer?.disconnect();
   _etReviews.reset();
   document.getElementById('bw-ov')?.remove();
   window._sTeachMap=null; window._sHomeMats=null; window._sHomeOK=false;
@@ -27496,7 +29266,78 @@ function _xmCatKey(c){ return (c||'').toLowerCase().replace(/[^a-z0-9]/g,''); }
 function _xmCatOrder(c){ const k=_xmCatKey(c); for(const [kw,o] of _XM_CAT_ORDER){ if(k.includes(kw)) return o; } return 50; }
 function _xmCatName(c){ const k=_xmCatKey(c); if(k.includes('studymaterial')) return 'Chapterwise Notes'; if(k.includes('unsolved')) return 'Unsolved PYQs'; if(k.includes('pyq')||k.includes('previousyear')) return 'Solved PYQs'; return c||'Other'; }
 function _xmSortCats(keys){ return keys.sort((a,b)=>{ const oa=_xmCatOrder(a),ob=_xmCatOrder(b); return oa!==ob?oa-ob:_xmCatName(a).localeCompare(_xmCatName(b)); }); }
+async function _tExtMaterials(cid,force=false){
+  const teacher=cid==='t-extmat-content' && ROLE==='teacher';
+  if(!teacher || !force || _extCid!==cid) _extSubject=null;
+  _extCid=cid;
+  const el=document.getElementById(cid);
+  if(!el) return;
+  const ticket=el._contentRequest=Symbol(), epoch=_sessionEpoch;
+  const current=()=>epoch===_sessionEpoch && el.isConnected && ticket===el._contentRequest && _extCid===cid;
+  const active=()=>current()&&!document.hidden&&!!el.closest('.page.active');
+  const status=message=>{
+    const old=el.querySelector('.t-ext-info');
+    if(old) old.remove();
+    const note=document.createElement('div');
+    note.className='t-ext-info card card-body';
+    note.setAttribute('role','status'); note.textContent=message;
+    el.prepend(note);
+  };
+  if(teacher){
+    _extRole=ROLE;
+    el.innerHTML=_extHeader();
+    status('Opening your study material…');
+  }else softSpin(el);
+  try{
+    let r;
+    if(teacher){
+      const path='/api/ext/materials?teacher_async=1';
+      delete _apiCache['GET '+path];delete _apiCache['GET '+path+'&refresh=1'];
+      r=await api(path+(force?'&refresh=1':''));
+      // Only check an outstanding initial sync, or a refresh the teacher requested.
+      // A populated stale snapshot never gets replaced in the background.
+      for(const delay of [500,1000,2000,3500,5000]){
+        if(!current()) return;
+        if(!r.pending || (r.cached && !force)) break;
+        status('Syncing study material. You can use another section while this finishes.');
+        await new Promise(done=>setTimeout(done,delay));
+        if(!active()){
+          if(current()){
+            status('Sync paused. Press Refresh to check the library.');
+            if(window._pgLoadedAt) delete window._pgLoadedAt['teacher|extmat'];
+          }
+          return;
+        }
+        delete _apiCache['GET '+path];delete _apiCache['GET '+path+'&refresh=1'];
+        r=await api(path,'GET',null,true);
+      }
+      if(!current()) return;
+      if(!r.cached && (r.pending || r.sync_failed)){
+        status(r.pending?'Still syncing. Press Refresh in a moment.':'Study material is unavailable. Please retry with Refresh.');
+        if(window._pgLoadedAt) delete window._pgLoadedAt['teacher|extmat'];
+        return;
+      }
+    }else r=await api('/api/ext/materials');
+    if(!current()) return;
+    if(!r.configured){
+      el.innerHTML=`<div class="sm-head"><h2>Study Material</h2></div><div class="card"><div class="card-body" style="text-align:center;padding:44px 20px"><h3 style="margin-bottom:8px">MVS Portal connection pending</h3><p style="color:var(--text-muted);max-width:540px;margin:0 auto">Once <b>STUDENT_PORTAL_URL</b> and <b>STUDENT_PORTAL_KEY</b> are configured on Railway, all study materials will appear here automatically.</p></div></div>`;
+      return;
+    }
+    _extMats=r.materials||[]; _extCtx=r.ctx||null; _extRole=r.role||ROLE||'';
+    if(_extRole!=='student'){
+      const sess=[...new Set(_extMats.map(m=>m.session).filter(Boolean))];
+      if(!_extSession||!sess.includes(_extSession)) _extSession=sess[0]||'';
+    }
+    if(teacher && _extSubject && !_extPool().some(item=>((item.subject||'').trim()||'General & Others')===_extSubject)) _extSubject=null;
+    _extRender();
+    if(teacher && (r.stale || r.pending || r.sync_failed)){
+      status(r.sync_failed?'Showing saved material. The last sync failed.':'Showing saved material. Press Refresh for the latest changes.');
+    }
+  }catch(e){ if(current()) el.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="_extRefresh()">Retry</button>'; }
+}
+
 async function loadExtMaterials(cid, refresh=false){
+  if(cid==='t-extmat-content' && ROLE==='teacher')return _tExtMaterials(cid,refresh);
   _extCid=cid;
   if(!refresh) _extSubject=null;
   const el=document.getElementById(cid);
@@ -30010,7 +31851,7 @@ async function loadSDashboard(){
   const tiles=list.filter(([p])=>_sAvailable(p));
   setIf(el.querySelector('#s-quick'),`<div class="et-heading"><h3>Quick access</h3><button onclick="_etFind()">All sections ${_etArrow}</button></div><div class="et-actions" style="--tiles:${tiles.length}">${tiles.map(t=>_etRow(...t)).join('')}</div>`);
   _renderTodayClassesStudent();
-  loadStudentLiveBanner();loadStudentEventBanner();_sDashboardExtras();
+  loadStudentLiveBanner();loadStudentEventBanner();_sDashboardExtras();etFaculty.studentBadge();
   get('/api/student/performance'+q+(q?'&':'?')+'summary=true').then(perf=>{
     if(valid())_etOverview(el.querySelector('#s-overview'),perf);
   });
@@ -30245,6 +32086,192 @@ async function _loadRecordedSubjects(teachers, valid){
     });
   }catch(e){ /* Keep previously loaded recorded subjects on a temporary failure. */ }
 }
+// Student timetable: the plan, directory and photo can arrive in any order.
+// The timetable stays mounted. Only a slot belonging to the current view is updated.
+function _etPlanLevel(subject,level){
+  const tagged=String(subject||'').match(/\bclass\s*(10|12)\b/i);
+  return tagged?.[1] || _clsOfEntry({class_name:level}) || '';
+}
+function _etPlanKey(subject){
+  return String(subject||'').trim().toLowerCase().replace(/\s*[\[(]\s*(?:class\s*)?\d+(?:th)?\s*[\])]\s*$/,'')
+    .replace(/\s*[-–—_/]\s*\d{2,}\s*$/,'').replace(/\bop\b/g,'operations').replace(/[\s._-]+/g,'');
+}
+function _etPlanID(id){
+  const n=Number(id);
+  return Number.isSafeInteger(n)&&n>0?n:0;
+}
+function _etPlanPeople(entries,level,valid){
+  const subjects=new Map(),byID=new Map(),loaded=new Map();
+  const idOf=t=>_etPlanID(t?.teacher_id);
+  function group(key){
+    if(!subjects.has(key)) subjects.set(key,[]);
+    return subjects.get(key);
+  }
+  for(const row of entries){
+    const id=idOf(row);
+    if(!id) continue;
+    const name=String(row.teacher_name||'').trim();
+    const info=byID.get(id)||{id,name:'',photo:false};
+    if(name) info.name=name;
+    info.photo=info.photo||!!row.has_teacher_photo;
+    byID.set(id,info);
+    const groupRows=group(_etPlanKey(row.subject));
+    const cls=_etPlanLevel(row.subject,row.class_name||level);
+    if(!groupRows.some(t=>t.id===id&&t.cls===cls)) groupRows.push({id,cls});
+  }
+  let directory=[];
+  function select(slot){
+    const {subject,row}=slot;
+    const key=_etPlanKey(subject);
+    const cls=_etPlanLevel(subject,row?.class_name||level);
+    const compatible=t=>!cls||!t.cls||cls===t.cls;
+    const matches=directory.filter(t=>t.key===key && compatible(t));
+    // An explicitly scheduled teacher takes priority. Never choose arbitrarily
+    // between two teachers who share a subject.
+    const planned=new Set((subjects.get(key)||[]).filter(compatible).map(t=>t.id));
+    const assigned=new Set(matches.map(t=>t.id));
+    const id=idOf(row) || (planned.size===1?[...planned][0]:0) ||
+      (assigned.size===1 && (!planned.size||planned.has(matches[0].id))?matches[0].id:0);
+    const teacher=matches.find(t=>t.id===id);
+    const fromPlan=byID.get(id);
+    return {id,name:teacher?.name || String(row?.teacher_name||'').trim() || fromPlan?.name || '',
+      photo:teacher?.photo ?? fromPlan?.photo ?? false};
+  }
+  function photo(id){
+    if(loaded.has(id)) return loaded.get(id);
+    const path='/api/student/teacher/'+id+'/photo';
+    const pending=_learningPhoto(path).then(url=>{
+      if(!url||!valid()) return null;
+      return new Promise(resolve=>{
+        const check=new Image();
+        check.onload=()=>resolve(url);
+        check.onerror=()=>{
+          if(_imgBlobCache[path]===url){delete _imgBlobCache[path];URL.revokeObjectURL(url);}
+          resolve(null);
+        };
+        check.src=url;
+      });
+    }).catch(()=>null);
+    loaded.set(id,pending);
+    return pending;
+  }
+  function paint(host){
+    if(!valid()||!host?.isConnected||host.__etPeople!==team) return;
+    const view=host.__etView;
+    if(!view) return;
+    for(const slot of view){
+      const info=select(slot), initialsText=initials(info.name||slot.subject||'S');
+      const avatar=slot.avatar, label=slot.label;
+      const name=info.name||'';
+      if(label && label.textContent!==name) label.textContent=name;
+      if(slot.rowHost) slot.rowHost.hidden=!name&&!info.photo;
+      const stamp={id:info.id};
+      for(const node of [avatar,slot.dot]){
+        if(!node) continue;
+        node.__etStamp=stamp;
+        if(node.dataset.teacherId!==String(info.id) || !info.photo){
+          node.style.backgroundImage='';
+          node.classList.remove('photo');
+          node.onclick=null;node.onkeydown=null;node.removeAttribute('role');node.removeAttribute('tabindex');
+        }
+        node.dataset.teacherId=String(info.id);
+        if(!node.classList.contains('photo')){
+          node.textContent=initialsText;
+          node.title=name||slot.subject;
+          node.setAttribute('aria-label',name||slot.subject);
+        }
+      }
+      if(!info.id || !info.photo) continue;
+      photo(info.id).then(url=>{
+        if(!url||!valid()||host.__etPeople!==team||host.__etView!==view) return;
+        for(const node of [avatar,slot.dot]){
+          if(!node?.isConnected||node.__etStamp!==stamp) continue;
+          node.style.backgroundImage='url("'+url+'")';
+          node.textContent='';node.classList.add('photo');
+          node.title='View photo · '+(name||slot.subject);
+          node.setAttribute('aria-label',node.title);
+          node.tabIndex=0;node.setAttribute('role','button');
+          node.onclick=e=>{
+            e.stopPropagation();
+            photoZoom(url,name||slot.subject);
+            const zoom=document.getElementById('pz-ov');
+            if(!zoom) return;
+            zoom.setAttribute('role','dialog');
+            zoom.setAttribute('aria-modal','true');
+            zoom.setAttribute('aria-label',node.title);
+            const close=zoom.querySelector('button');
+            const leave=()=>{zoom.remove();if(node.isConnected) node.focus({preventScroll:true});};
+            zoom.onclick=close.onclick=leave;
+            zoom.onkeydown=ev=>{
+              if(ev.key==='Escape'){ev.preventDefault();leave();}
+              if(ev.key==='Tab'){ev.preventDefault();close.focus();}
+            };
+            close.focus({preventScroll:true});
+          };
+          node.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();node.click();}};
+        }
+      });
+    }
+  }
+  const team={paint,select,update(rows,host){
+    if(!valid()||!Array.isArray(rows)) return;
+    directory=rows.filter(t=>idOf(t)&&t.subject).map(t=>({
+      id:idOf(t),name:String(t.name||'').trim(),key:_etPlanKey(t.subject),
+      cls:_etPlanLevel(t.subject,t.class_name||t.class_level||level),
+      photo:t.has_photo==null?undefined:!!t.has_photo
+    }));
+    paint(host);
+  }};
+  return team;
+}
+function _etMountPlanSlots(host,active,focus,tl,opts){
+  const slots=host.__etView=[];
+  const hero=host.querySelector('.ov2-id .ov2-av');
+  if(hero && tl[active]){
+    const item=focus?.it, last=tl[active][tl[active].length-1];
+    const row=item?.data || item?.parts?.find(p=>!p.completed&&p.date>=opts.etToday) ||
+      item?.parts?.[0] || last?.parts?.[last.parts.length-1] || last?.data;
+    slots.push({subject:active,row,avatar:hero,label:host.querySelector('.ett-teacher'),
+      dot:host.querySelector('.stl-node.ongoing .stl-dot.tav')});
+  }
+  for(const box of host.querySelectorAll('[data-et-week]')){
+    const row=opts.etWeek[Number(box.dataset.etWeek)];
+    if(row) slots.push({subject:row.subject,row,avatar:box.querySelector('.wkc-tav'),rowHost:box,label:box.querySelector('.ett-teacher')});
+  }
+  host.__etPeople?.paint(host);
+}
+// Derive the marker, jump target, badge and initial expansion from one choice.
+// A future chapter can be "Up next", but it must never pulse as ongoing.
+function _etPlanFocus(list,today){
+  const status=new Map();
+  let current=null,next=null,first=Infinity;
+  for(const it of list){
+    const rows=it.parts||[it.data];
+    const remain=rows.filter(e=>!e.completed);
+    const day=remain.some(p=>p.date===today);
+    const started=rows.some(p=>p.completed||p.date===today);
+    const state=!remain.length?'done':started?'current':'upcoming';
+    status.set(it,state);
+    if(state==='done') continue;
+    const candidate={it,name:it.chapter||it.data?.chapter||'',mode:day?'today':started?'live':'next'};
+    if(started){
+      const priority=(it.kind==='chapter'?2:0)+(day?1:0);
+      if(!current||priority>current.priority) current={...candidate,priority};
+    }else{
+      const when=remain[0]?.date?Number(remain[0].date.replace(/-/g,'')):Infinity;
+      if(!next||when<first){first=when;next=candidate;}
+    }
+  }
+  return {status,focus:current||next};
+}
+function _etPartStatus(p,opts){
+  if(p.completed||p.date<opts.etToday) return 'done';
+  if(p.date!==opts.etToday||!p.time) return 'upcoming';
+  const dt=parseClassDT(p.date+'T00:00:00',p.time);
+  if(!dt||opts.etClock<dt) return 'upcoming';
+  return opts.etClock-dt<90*60000?'current':'done';
+}
+
 async function loadSTimetable(){
   const el=document.getElementById('s-timetable-content');
   const valid=_sRenderGuard(el);
@@ -30254,7 +32281,8 @@ async function loadSTimetable(){
  if(!window._sBatch && !window._sBatchMode) try{ const p0=await api('/api/student/profile'); if(!valid()) return; window._sBatch=p0.batch_name||p0.batch||window._sBatch||''; window._sClass=p0.class_level||window._sClass||'12'; window._sSubjects=p0.subjects||window._sSubjects||[]; _restoreSelBatch(); applyBatchMode(); }catch(e){}
  if(!valid()) return;
  if(sMode()!=='live'){ renderRecordedTimetable(el); return; }
- const teachers=api('/api/student/my-teachers').catch(()=>[]);
+ let directory;
+ const teachers=api('/api/student/my-teachers').then(rows=>directory=rows).catch(()=>null);
  const entries=await api('/api/student/timetable-plan'+_bq()+_gq());
  if(!valid()) return;
  const planKey=[_sessionEpoch,_sBatchEpoch,_bq(),_gq(),istDateKey(),Math.floor(Date.now()/60000)].join('|');
@@ -30264,32 +32292,25 @@ async function loadSTimetable(){
  if(!document.getElementById('s-tline-wrap')) el.innerHTML=`<div id="s-oldnew-wrap"></div><div id="s-rec-wrap"></div><div id="s-verify-wrap"></div><div id="s-tline-wrap"></div>`;
  _sMountOldNew('s-oldnew-wrap', loadSTimetable);
  _loadRecordedSubjects(teachers,valid);
- // Paint the plan before a slow teacher directory or image can block the class list.
- const map=window._sttTeacherMap=(same&&window._sttTeacherMap)||Object.create(null);
- for(const e of entries) if(e.teacher_id && !map[e.subject]){
-   map[e.subject]={name:e.teacher_name||'',tid:e.teacher_id,studentAvatar:true};
+ // A directory or photo request must never hold up the first timetable paint.
+ const host=el.querySelector('#s-tline-wrap');
+ const people=host.__etPeople=_etPlanPeople(entries,window._sClass,valid);
+ const bind=ts=>{
+   if(!valid() || host.__etPeople!==people) return;
+   if(Array.isArray(ts)) host.__etDirectory=ts;
+   people.update(host.__etDirectory||[],host);
+ };
+ if(!same){
+   host.__etView=null;
+   host.__etDirectory=null;
+   window._sttTeacherMap=Object.create(null);
  }
+ if(directory || same) bind(directory);
  if(!same){
    renderStudentTimetable(_sttEntries,'s-tline-wrap',{emptyMsg:'No timetable for your subjects yet.',onTab:'sSetSubj',subjectDrop:true,activeSubject:_sttActiveSub||'',tipTeacherMap:window._sttTeacherMap,batch:window._sBatch,classLevel:window._sClass});
    el._planKey=planKey;
  }
- teachers.then(ts=>{
-   if(!valid()) return;
-   for(const t of ts||[]){
-     const info=map[t.subject]||(map[t.subject]={});
-     Object.assign(info,{name:t.name,tid:t.teacher_id,studentAvatar:true});
-     if(!t.has_photo) continue;
-     _learningPhoto('/api/student/teacher/'+t.teacher_id+'/photo').then(url=>{
-       if(!valid()||!url) return;
-       info.url=url;
-       for(const node of el.querySelectorAll('[data-student-photo="'+Number(t.teacher_id)+'"]')){
-         node.textContent=''; node.style.backgroundImage='url('+url+')';
-         if(node.classList.contains('ov2-av')) node.classList.add('photo');
-         node.onclick=()=>photoZoom(url,t.name);
-       }
-     });
-   }
- }).catch(()=>{});
+ if(!directory) teachers.then(bind);
   }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
 function sSetSubj(s){ _sttActiveSub=decodeURIComponent(s||''); renderStudentTimetable(_sttEntries,'s-tline-wrap',{emptyMsg:'No timetable for your subjects yet.',onTab:'sSetSubj',subjectDrop:true,activeSubject:_sttActiveSub,tipTeacherMap:window._sttTeacherMap,batch:window._sBatch,classLevel:window._sClass}); }
@@ -34204,6 +36225,17 @@ function ttJump(cid, subjEnc, tabFn, cls, clsFn){
   // Ongoing chip pe click: (zaroorat ho to) class + subject select karke seedha
   // ongoing node tak smooth-scroll — user ko khud scroll nahi karna padta.
   const scroll=()=>{
+    if(cid==='s-tline-wrap'||cid==='t-tline-wrap'){
+      const wrap=document.getElementById(cid);
+      const target=wrap?.querySelector('.stl-node.ongoing')||wrap?.querySelector('.stl-node.upcoming');
+      if(!target) return;
+      const card=target.querySelector('.stl-card.chapter');
+      if(card&&!card.classList.contains('open')) card.querySelector('.stl-chead')?.click();
+      const reduce=matchMedia('(prefers-reduced-motion:reduce)').matches;
+      target.scrollIntoView({behavior:reduce?'instant':'smooth',block:'start'});
+      if(!reduce){target.classList.add('ett-jump');setTimeout(()=>target.classList.remove('ett-jump'),1750);}
+      return;
+    }
     const n=document.querySelector('#'+cid+' .stl-node.ongoing')||document.querySelector('#'+cid+' .stl-node.current');
     if(n){ n.scrollIntoView({behavior:'smooth',block:'center'}); n.classList.add('flash'); setTimeout(()=>n.classList.remove('flash'),1800); }
   };
@@ -34292,10 +36324,17 @@ function renderStudentTimetable(entries, containerId, opts={}){
     el.innerHTML='<div class="card"><div class="card-body">'+_emClsBar+'<div class="empty-state"><div class="empty-icon"></div><p>'+(opts.emptyMsg||'No timetable for your subjects yet.')+'</p></div></div></div>';
     return;
   }
+  const _studentPlan=containerId==='s-tline-wrap'&&opts.subjectDrop;
+  if(_studentPlan){
+    opts.etClock=istNow();opts.etToday=istDateKey(opts.etClock);
+    opts.etWeek=[];
+    // The API response is shared with Home and Classes. Normalize a local copy only.
+    entries=entries.map(e=>({...e,completed:!!(e.completed||e.class_done||
+      (e.date&&e.date<opts.etToday))}));
+  }
   const tl=buildTimeline(entries);
   const subjects=Object.keys(tl);
   const _casc=!!opts.onClassFilter;   // admin/teacher: class -> subject cascade dropdowns
-  const _studentPlan=containerId==='s-tline-wrap'&&opts.subjectDrop;
   if(_studentPlan){
     const remembered=el.dataset.lastSubject;
     if(_ttView==='weekly' && !subjects.includes(opts.activeSubject)) opts.activeSubject='__all';
@@ -34313,7 +36352,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
   } else {
     active=opts.activeSubject&&tl[opts.activeSubject]?opts.activeSubject:subjects[0];
   }
-  const _count=list=>{ let t=0,d=0; list.forEach(it=>{ if(it.kind==='chapter') it.parts.forEach(p=>{t++; if(_partDone(p))d++;}); else {t++; if(_partDone(it.data))d++;} }); return [t,d]; };
+  const _count=list=>{ let t=0,d=0; list.forEach(it=>{ if(it.kind==='chapter') it.parts.forEach(p=>{t++; if(_studentPlan?p.completed:_partDone(p))d++;}); else if(!_studentPlan) {t++; if(_partDone(it.data))d++;} }); return [t,d]; };
   let totalParts=0, doneParts=0;
   const statsSubjects=_studentPlan?(_ttView==='weekly'?[]:[active]):subjects;
   statsSubjects.forEach(s=>{ const [t,d]=_count(tl[s]); totalParts+=t; doneParts+=d; });
@@ -34326,7 +36365,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
   const _tab=opts.onTab||'sSetSubj';
   const _clsVal=opts.activeClass||'';
   // ---- ONGOING shortcut chip: kya chal raha hai + click to jump ----
-  const _tdN=istNow(); const _tdK=_tdN.getFullYear()+'-'+String(_tdN.getMonth()+1).padStart(2,'0')+'-'+String(_tdN.getDate()).padStart(2,'0');
+  const _tdN=_studentPlan?opts.etClock:istNow(); const _tdK=_tdN.getFullYear()+'-'+String(_tdN.getMonth()+1).padStart(2,'0')+'-'+String(_tdN.getDate()).padStart(2,'0');
   const _liveOf=list=>{
     const _isToday=it=> it.kind==='event'?(it.data.date===_tdK):it.parts.some(p=>p.date===_tdK);
     for(const it of list){ const ds=it.kind==='event'?[it.data.date]:it.parts.map(p=>p.date); if(_statusOf(ds)==='current'&&_isToday(it)) return {name:(it.kind==='event'?it.data.chapter:it.chapter),today:true}; }
@@ -34345,22 +36384,31 @@ function renderStudentTimetable(entries, containerId, opts={}){
     return null;
   };
   let liveChip='', _curLive=null;
-  if(active&&(!_studentPlan||_ttView!=='weekly')){ _curLive=_liveFull(tl[active]); }
+  if(_studentPlan){
+    opts.etSequence=active&&_ttView!=='weekly'?_etPlanFocus(tl[active],opts.etToday):null;
+    _curLive=opts.etSequence?.focus||null;
+  }else if(containerId==='t-tline-wrap'&&active&&_ttView!=='weekly'){
+    const classes=tl[active];
+    const adapted=classes.map(it=>it.kind==='chapter'?{...it,parts:it.parts.map(p=>({...p,completed:!!_partDone(p)}))}:{...it,data:{...it.data,completed:!!(it.data.completed||it.data.linked_test_id||_partDone(it.data))}});
+    const match=_etPlanFocus(adapted,_tdK);
+    _curLive=match.focus?{...match.focus,it:classes[adapted.indexOf(match.focus.it)]}:null;
+    opts.etTeacherSeq={status:new Map(classes.map((it,i)=>[it,match.status.get(adapted[i])])),focus:_curLive};
+  }else if(active){_curLive=_liveFull(tl[active]);}
   if(_ttView!=='weekly' && _curLive){
-    if(_studentPlan) liveChip=`<button type="button" class="ov-live" onclick="ttJump('s-tline-wrap')">${_curLive.mode==='next'?'Up next':_curLive.mode==='today'?'Today':'In progress'} · ${esc(_curLive.name)} ↓</button>`;
-    else liveChip=`<div class="ov-live" onclick="ttJump('${containerId}')" title="Click to jump to this position"><span class="d"></span><span class="t">ONGOING: ${esc(_curLive.name)}</span></div>`;
+    if(_studentPlan) liveChip=`<button type="button" class="ov-live" onclick="ttJump('s-tline-wrap')"><span class="ett-live-label">${_curLive.mode==='next'?'Up next':_curLive.mode==='today'?'Today':'In progress'}</span><span>${esc(_curLive.name)}</span><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16m-6-6 6 6 6-6"/></svg></button>`;
+    else liveChip=`<div class="ov-live" onclick="ttJump('${containerId}')" title="Click to jump to this position"><span class="d"></span><span class="t">${opts.etTeacherSeq?(_curLive.mode==="next"?"UP NEXT":_curLive.mode==="today"?"TODAY":"ONGOING"):"ONGOING"}: ${esc(_curLive.name)}</span></div>`;
   }
   // ---- Chapter data (premium hero + chapter progress modal, teeno portals) ----
   const _chapAll=[];
   statsSubjects.forEach(s=>{ tl[s].forEach(it=>{ if(it.kind!=='chapter') return;
     if(_isNonBookChapter(it.chapter)) return;   // grammar/writing-skills = NIOS book chapter nahi
-    const total=it.parts.length, dnc=it.parts.filter(_partDone).length;
+    const total=it.parts.length, dnc=it.parts.filter(p=>_studentPlan?p.completed:_partDone(p)).length;
     const dn=total>0&&dnc===total;
     const dts=it.parts.map(p=>p.date).filter(Boolean).sort();
-    const nxt=it.parts.find(p=>p.date&&p.date>=_tdK&&!_partDone(p))||it.parts.find(p=>!_partDone(p));
+    const nxt=_studentPlan?it.parts.find(p=>!p.completed):it.parts.find(p=>p.date&&p.date>=_tdK&&!_partDone(p))||it.parts.find(p=>!_partDone(p));
     // Merged chapter names differ from the live tile; all parts on today’s
     // schedule share the same ongoing day, even if another class appears first.
-    const _chapterStarted=dnc>0 || !!(_studentPlan && dts.includes(_tdK));
+    const _chapterStarted=dnc>0 || !!((_studentPlan||opts.etTeacherSeq) && dts.includes(_tdK));
     (_expandMergedChapter(it.chapter)||[it.chapter]).forEach(_cnm=>{   // merged -> individual count
     const num=(String(_cnm).match(/(?:chapter|lesson|ch|l)\s*[-.:\s]*(\d+)/i)||[])[1]||'';
     _chapAll.push({subject:s,name:_cnm,done:!!dn,started:_chapterStarted,total:total,dnc:dnc,
@@ -34371,7 +36419,7 @@ function renderStudentTimetable(entries, containerId, opts={}){
   const _chapScope=active&&!_studentPlan?_chapAll.filter(c=>c.subject===active):_chapAll;
   window._ttChap=window._ttChap||{};
   // A future 'Up next' chapter is still upcoming until it starts.
-  const _chapterCurrent=_curLive && (!_studentPlan || _curLive.mode!=='next')?_curLive.name:null;
+  const _chapterCurrent=_curLive && (!(_studentPlan||opts.etTeacherSeq) || _curLive.mode!=='next')?_curLive.name:null;
   window._ttChap[containerId]={list:_chapScope,label:active||'All Subjects',multi:!active,cur:_chapterCurrent};
   const _chT=_chapScope.length, _chD=_chapScope.filter(c=>c.done).length;
   const _chOn=_chapScope.filter(c=>_chStatus(c,_chapterCurrent)==='ongoing').length;
@@ -34417,18 +36465,21 @@ function renderStudentTimetable(entries, containerId, opts={}){
     const _clsTxt=(_clsVal==='10'||_clsVal==='12')?('Class '+_clsVal):((entries.find(e=>e.subject===active)||{}).class_name||'');
     const _init=active.replace(/\(.*?\)/g,'').trim().split(/\s+/).map(w=>w[0]).join('').slice(0,3).toUpperCase();
     const _tnm=esc((_tinfo.name||'').replace(/'/g,''));
-    const _av=_tinfo.url?`<div class="ov2-av photo" style="background-image:url('${_tinfo.url}')" onclick="photoZoom('${_tinfo.url}','${_tnm}')" title="Click to view photo"></div>`:`<div class="ov2-av"${_attAvatar(_tinfo)}>${esc(_studentPlan&&_tinfo.name?initials(_tinfo.name):_init||'S')}</div>`;
+    const _av=_studentPlan?'<div class="ov2-av"></div>':_tinfo.url?`<div class="ov2-av photo" style="background-image:url('${_tinfo.url}')" onclick="photoZoom('${_tinfo.url}','${_tnm}')" title="Click to view photo"></div>`:`<div class="ov2-av"${_attAvatar(_tinfo)}>${esc(_studentPlan&&_tinfo.name?initials(_tinfo.name):_init||'S')}</div>`;
     const _R=26,_C=2*Math.PI*_R,_dash=(subPct/100*_C).toFixed(1);
     let _nowTxt='All classes are up to date';
     if(_curLive){
       const cc=_chapScope.find(c=>c.name===_curLive.name);
-      _nowTxt=`${_studentPlan&&_curLive.mode==='next'?'Up next':'Now running'}: <b>${esc(_curLive.name)}</b>`+((cc&&cc.next&&cc.total>1)?` (Part ${cc.next.pos} of ${cc.total})`:'');
+      _nowTxt=`${(_studentPlan||opts.etTeacherSeq)&&_curLive.mode==='next'?'Up next':opts.etTeacherSeq&&_curLive.mode==='today'?'Today':'Now running'}: <b>${esc(_curLive.name)}</b>`+((cc&&cc.next&&cc.total>1)?` (Part ${cc.next.pos} of ${cc.total})`:'');
     }
     let _nextTest='';
-    (tl[active]||[]).forEach(it=>{ if(it.kind==='event'&&_isTest(it.data.chapter||'')&&it.data.date&&it.data.date>=_tdK){ if(!_nextTest||it.data.date<_nextTest) _nextTest=it.data.date; } });
+    (tl[active]||[]).forEach(it=>{ if(it.kind==='event'&&(_isTest(it.data.chapter||'')||(_studentPlan&&it.data.is_test))&&it.data.date&&it.data.date>=_tdK&&(!opts.etTeacherSeq||!it.data.linked_test_id&&!it.data.completed)&&(!_studentPlan||!it.data.completed)){ if(!_nextTest||it.data.date<_nextTest) _nextTest=it.data.date; } });
     overall=`<div class="ov-card ov2">
       <div class="ov2-top">
-        <div class="ov2-id">
+        ${_studentPlan?`<div class="ov2-id">
+          ${_av}<div class="ett-identity"><div class="ov2-name">${esc(active)}</div>
+          <div class="ov2-sub"><span class="ett-teacher"></span><span class="ett-cohort">${[(_etPlanLevel(active,_clsTxt||opts.classLevel)?'Class '+_etPlanLevel(active,_clsTxt||opts.classLevel):_clsTxt),opts.batch].filter(Boolean).map(esc).join(' · ')}</span></div></div>
+        </div>`:`        <div class="ov2-id">
           ${_av}
           <div style="min-width:0">
             <div class="ov2-name">${esc(active)}</div>
@@ -34436,8 +36487,10 @@ function renderStudentTimetable(entries, containerId, opts={}){
             ${liveChip}
           </div>
         </div>
+`}
         <div class="ov2-ring"><svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="${_R}" fill="none" stroke="rgba(255,255,255,.14)" stroke-width="6"/><circle cx="32" cy="32" r="${_R}" fill="none" stroke="url(#ovg-${containerId})" stroke-width="6" stroke-linecap="round" stroke-dasharray="${_dash} ${_C.toFixed(1)}" transform="rotate(-90 32 32)"/><defs><linearGradient id="ovg-${containerId}" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c9a227"/><stop offset="1" stop-color="hsl(45 95% 58%)"/></linearGradient></defs></svg><div class="ov2-ringtxt"><div class="n">${subPct}%</div><div class="l">${_studentPlan?'LECTURES':'COMPLETE'}</div></div></div>
       </div>
+      ${_studentPlan?liveChip:''}
       <div class="ov2-tiles">
         <div class="ov2-tile" onclick="ttChapters('${containerId}','all')" title="View all chapters"><div class="n">${_chD}<span>/${_chT}</span></div><div class="l">Chapters done</div></div>
         <div class="ov2-tile static"><div class="n">${subD}<span>/${subT}</span></div><div class="l">Lectures</div></div>
@@ -34491,11 +36544,12 @@ function renderStudentTimetable(entries, containerId, opts={}){
         : `<div class="card"><div class="card-body"><div class="empty-state"><p>${_noCls?'Select a class to begin, then choose a subject to view its progress and timetable.':'Now select a subject from the dropdown above to view its progress and timetable.'}</p></div></div></div>`);
   if(_studentPlan){
     const choices=isWeek?['__all',...subjects]:subjects;
-    const nav=choices.map(s=>`<button type="button" data-plan-sub="${esc(s)}" aria-pressed="${s===opts.activeSubject}">${s==='__all'?'All subjects':_slIcon(s)+esc(s)}</button>`).join('');
+    const nav=choices.map(s=>`<button type="button" data-plan-sub="${esc(s)}" aria-pressed="${s===opts.activeSubject}">${s==='__all'?'All subjects':_slIcon(s)+'<span class="ett-subject-label">'+esc(s)+'</span>'}</button>`).join('');
     const hadFocus=el.querySelector('.etlib-subjects')?.contains(document.activeElement);
-    el.innerHTML=`<div class="stt-head"><h2>My timetable</h2>${toggle}</div><div class="etlib-subjects" role="group" aria-label="Choose a subject">${nav}</div>${overall}${body}`;
+    el.innerHTML=`<div class="stt-head"><h2>My timetable</h2>${toggle}</div><div class="ett-subjects"><button type="button" class="ett-prev" aria-label="Earlier subjects">‹</button><div class="etlib-subjects" role="group" aria-label="Choose a subject">${nav}</div><button type="button" class="ett-next" aria-label="More subjects">›</button></div>${overall}${body}`;
+    _etMountPlanSlots(el,active,_curLive,tl,opts);
     const strip=el.querySelector('.etlib-subjects'), chosen=strip.querySelector('[aria-pressed="true"]');
-    for(const node of el.querySelectorAll('.ov2-tile:not(.static),.stl-card.chapter > .stl-chead,.ov-chip[onclick]')){
+    for(const node of el.querySelectorAll('.ov2-tile:not(.static),.stl-card.chapter > .stl-chead,.ov-chip[onclick],.wk-day-head')){
       node.tabIndex=0; node.setAttribute('role','button');
       if(node.classList.contains('stl-chead')){
         const describe=()=>node.setAttribute('aria-expanded',String(node.parentElement.classList.contains('open')));
@@ -34503,8 +36557,40 @@ function renderStudentTimetable(entries, containerId, opts={}){
       }
       node.onkeydown=e=>{ if(e.target===node&&(e.key==='Enter'||e.key===' ')){e.preventDefault();node.click();} };
     }
-    strip.onclick=ev=>{ const b=ev.target.closest('button'); if(b) sSetSubj(encodeURIComponent(b.dataset.planSub)); };
-    if(chosen){ strip.scrollLeft=chosen.offsetLeft-(strip.clientWidth-chosen.offsetWidth)/2; if(hadFocus) chosen.focus({preventScroll:true}); }
+    strip.onclick=ev=>{const b=ev.target.closest('button'); if(b && b.getAttribute('aria-pressed')!=='true') sSetSubj(encodeURIComponent(b.dataset.planSub));};
+    const more=el.querySelector('.ett-subjects');
+    if(more){
+      const buttons=Array.from(strip.children);
+      more.classList.toggle('has-pages',buttons.length>2);
+      const scrollToChoice=dir=>{
+        const rect=strip.getBoundingClientRect();
+        const b=dir>0?buttons.find(n=>n.getBoundingClientRect().right>rect.right+1):buttons.slice().reverse().find(n=>n.getBoundingClientRect().left<rect.left-1);
+        if(!b) return;
+        const x=matchMedia('(max-width:680px)').matches?
+          (dir>0?b.offsetLeft:Math.max(0,b.offsetLeft+b.offsetWidth-strip.clientWidth)):
+          b.offsetLeft-((strip.clientWidth-b.offsetWidth)/2);
+        strip.scrollTo({left:x,behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});
+      };
+      more.querySelector('.ett-prev').onclick=()=>scrollToChoice(-1);
+      more.querySelector('.ett-next').onclick=()=>scrollToChoice(1);
+      let raf=0;
+      const edges=()=>{
+        raf=0;
+        const max=strip.scrollWidth-strip.clientWidth;
+        more.querySelector('.ett-prev').disabled=strip.scrollLeft<=1;
+        more.querySelector('.ett-next').disabled=max-strip.scrollLeft<=1;
+        more.classList.toggle('can-prev',strip.scrollLeft>1);
+        more.classList.toggle('can-next',max-strip.scrollLeft>1);
+      };
+      strip.onscroll=()=>{if(!raf) raf=requestAnimationFrame(edges);};
+      el.__etSizer?.disconnect();
+      if(window.ResizeObserver){
+        const observer=el.__etSizer=new ResizeObserver(edges);
+        observer.observe(strip);buttons.forEach(b=>observer.observe(b));
+      }
+      requestAnimationFrame(edges);
+    }
+    if(chosen){ strip.scrollLeft=chosen.offsetLeft-(matchMedia('(max-width:680px)').matches?0:(strip.clientWidth-chosen.offsetWidth)/2); if(hadFocus) chosen.focus({preventScroll:true}); }
     return;
   }
   const _hd=opts.heading===undefined?'My Timetable':opts.heading;
@@ -34536,7 +36622,8 @@ function renderStudentChapters(list, subject, opts){
   // Event (test/DPP) ka status DATE se nahi — completion se. Connected/uploaded test (completed ya
   // linked_test_id) ko hamesha DONE dikhao, chahe uski date aaj/aage ho. (Admin + teacher dono —
   // pehle date-based 'current' ki wajah se done test "IN PROGRESS"/"LIVE" dikh raha tha.)
-  const sts=list.map(it=> it.kind==='event'
+  const order=opts.etTeacherSeq||opts.etSequence;
+  const sts=order?list.map(it=>order.status.get(it)):list.map(it=> it.kind==='event'
     ? ((it.data && (it.data.completed || it.data.linked_test_id)) ? 'done' : _statusOf([it.data.date]))
     : _statusOf(it.parts.map(p=>p.date)));
   // ONGOING = sirf EK chapter (jahan teacher abhi hai). Baaki overlapping chapters
@@ -34550,16 +36637,18 @@ function renderStudentChapters(list, subject, opts){
   if(cur<0) for(let i=0;i<sts.length;i++){ if(sts[i]==='current' && list[i].kind==='chapter'){ cur=i; break; } }
   if(cur<0) for(let i=0;i<sts.length;i++){ if(sts[i]==='current'){ cur=i; break; } }
   if(cur<0) for(let i=0;i<sts.length;i++){ if(sts[i]==='upcoming'){ cur=i; break; } }
+  if(order) cur=list.indexOf(order.focus?.it);
   const items=list.map((it,i)=>{
     let st=sts[i];
     if(st==='current' && i!==cur) st='progress';   // overlapping but not the ongoing one
-    return renderStudentNode(it,st,(i===cur)?tmap:null,opts,i===cur);
+    const ongoing=i===cur && (!order || st==='current');
+    return renderStudentNode(it,st,ongoing?tmap:null,opts,ongoing);
   }).join('');
   return summary+`<div class="stl">${items}</div>`;
 }
 function renderStudentNode(item, st, tmap, opts, ongoing){
   opts=opts||{};
-  const dot = st==='done'?`<div class="stl-dot done">${ic('check')}</div>` : (tmap&&tmap.name?`<div class="stl-dot tav${ongoing?' pulse':''}"${_attAvatar(tmap)} ${tmap.url?`style="background-image:url(${tmap.url});cursor:zoom-in" onclick="photoZoom('${tmap.url}','${esc((tmap.name||'').replace(/'/g,''))}')"`:''} title="${tmap.url?'Click to view photo':'Teacher is here right now'}">${tmap.url?'':esc(initials(tmap.name))}</div>`:`<div class="stl-dot ${st}"></div>`);
+  const dot = opts.etSequence&&ongoing?'<div class="stl-dot tav"></div>':st==='done'?`<div class="stl-dot done">${ic('check')}</div>` : (tmap&&tmap.name?`<div class="stl-dot tav${ongoing?' pulse':''}"${_attAvatar(tmap)} ${tmap.url?`style="background-image:url(${tmap.url});cursor:zoom-in" onclick="photoZoom('${tmap.url}','${esc((tmap.name||'').replace(/'/g,''))}')"`:''} title="${tmap.url?'Click to view photo':'Teacher is here right now'}">${tmap.url?'':esc(initials(tmap.name))}</div>`:`<div class="stl-dot ${st}"></div>`);
   if(item.kind==='event'){
     const e=item.data; const isT=_isTest(e.chapter);
     const lbl=st==='current'?'Live':st==='done'?'Done':st==='progress'?'In Progress':'Upcoming';
@@ -34571,7 +36660,7 @@ function renderStudentNode(item, st, tmap, opts, ongoing){
   const parts=item.parts, open=(st==='current'||ongoing), id='stl-'+Math.random().toString(36).slice(2,8);
   const _crash=!!item.crash;
   const _hasAct=opts.onEdit||opts.onEditAny||opts.onDelete||opts.onComplete||opts.onLecture;
-  const partsHtml=parts.map(p=>{ const pst=_partStatus(p); const plbl=pst==='done'?'Done':pst==='current'?'Live':'Soon';
+  const partsHtml=parts.map(p=>{ const pst=opts.etToday?_etPartStatus(p,opts):_partStatus(p); const plbl=pst==='done'?'Done':pst==='current'?'Live':'Soon';
     // student verification button: only when a teacher has linked a lecture (with a
     // verification question) to this timetable entry. Replaces the old plain Mark Done.
     let verifyBtn='';
@@ -34582,7 +36671,7 @@ function renderStudentNode(item, st, tmap, opts, ongoing){
     }
     const acts=_hasAct?`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${p.id})">${ic('edit')}</button>`:''}${opts.onEdit?`<button class="btn btn-ghost btn-sm stl-act" onclick="openEditTopic(${p.id},'${encodeURIComponent(p.part||'')}')">${ic('edit')}</button>`:''}${opts.onComplete&&!p.completed&&_classOver(p)?`<button class="btn btn-success btn-sm stl-act" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:''}${opts.onDelete?`<button class="btn btn-danger btn-sm stl-act" onclick="${opts.onDelete}(${p.id})">${ic('trash')}</button>`:''}${opts.onReport?_crChipHTML(p):''}`:'';
     const _pnm=_crash ? (p.chapter?esc(p.chapter):'<span style="opacity:.55;font-style:italic">Chapters not marked yet</span>') : esc(p.part||'Full chapter');
-    return `<div class="stl-part"><span class="stl-pdot ${pst}">${pst==='done'?'✓':''}</span><div class="stl-pname">${_pnm}</div><div class="stl-pright"><div class="stl-ptime">${p.date?fmtNice(p.date)+(p.day?' · '+esc(p.day):''):''}${p.time?'<br>'+esc(p.time):''}</div><span class="stl-pbadge ${pst}">${plbl}</span>${acts}</div></div>`; }).join('');
+    return `<div class="stl-part"><span class="stl-pdot ${pst}">${pst==='done'?'✓':''}</span><div class="stl-pname">${_pnm}</div><div class="stl-pright"><div class="stl-ptime">${p.date?fmtNice(p.date)+(p.day?' · '+esc(p.day):''):''}${p.time?(opts.etToday?(p.date?'<span class="ett-time-gap"> · </span>':''):'<br>')+esc(p.time):''}</div><span class="stl-pbadge ${pst}">${plbl}</span>${acts}</div></div>`; }).join('');
   const stlbl=_crash
     ? (st==='done'?'DONE':(ongoing?'ONGOING':(st==='progress'?'IN PROGRESS':(st==='current'?'ONGOING':'UPCOMING'))))
     : (st==='done'?'DONE':(ongoing?'ONGOING CHAPTER':(st==='progress'?'IN PROGRESS':(st==='current'?'ONGOING CHAPTER':'UPCOMING'))));
@@ -34628,12 +36717,14 @@ function renderStudentWeekly(tl, subjects, opts){
   const _tzW0=_wkBaseDate();
   const _dowW0=(_tzW0.getDay()+6)%7; const _monW0=new Date(_tzW0); _monW0.setDate(_tzW0.getDate()-_dowW0);
   const _sunW0=new Date(_monW0); _sunW0.setDate(_monW0.getDate()+6);
-  const _wsKW=_monW0.toLocaleDateString('en-CA'), _weKW=_sunW0.toLocaleDateString('en-CA');
+  const _wsKW=opts.etToday?istDateKey(_monW0):_monW0.toLocaleDateString('en-CA'), _weKW=opts.etToday?istDateKey(_sunW0):_sunW0.toLocaleDateString('en-CA');
   subjects.forEach(s=>tl[s].forEach(it=>{ const arr=it.kind==='chapter'?it.parts:[it.data]; arr.forEach(p=>{
-    if(!p.day||!p.date) return;
+    if(!p.date) return;
+    const day=opts.etToday?days[(new Date(p.date+'T00:00:00').getDay()+6)%7]||p.day:p.day;
+    if(!day) return;
     if(p.date<_wsKW||p.date>_weKW) return;  // is week ke bahar
     const _k=s+'|'+(p.date||'')+'|'+(p.time||''); if(_seenSlot.has(_k))return; _seenSlot.add(_k);
-    (byDay[p.day]=byDay[p.day]||[]).push({subject:s,time:p.time,st:_statusOf([p.date]),date:p.date,id:p.id,chapter:(it.kind==='event'?(p.chapter||''):(it.chapter||'')),part:(it.kind==='event'?'':(p.part||'')),start_time:p.start_time,end_time:p.end_time,completed:p.completed});
+    (byDay[day]=byDay[day]||[]).push({...(opts.etToday?{person:p}:{}),subject:s,time:p.time,st:opts.etToday?_etPartStatus(p,opts):_statusOf([p.date]),date:p.date,id:p.id,chapter:(it.kind==='event'?(p.chapter||''):(it.chapter||'')),part:(it.kind==='event'?'':(p.part||'')),start_time:p.start_time,end_time:p.end_time,completed:p.completed});
   }); }));
   window._wkByDay=byDay; window._wkOpts=opts||{};
   // Har subject/day ka CURRENT slot dikhta hai: sabse pehli aane wali (upcoming)
@@ -34642,7 +36733,7 @@ function renderStudentWeekly(tl, subjects, opts){
   const _tz=istNow(); _tz.setHours(0,0,0,0);
   const _dayDate={}; days.forEach((d,i)=>{ const dd=new Date(_monW0); dd.setDate(_monW0.getDate()+i); _dayDate[d]=dd; });
   const _fdD=x=>x.toLocaleDateString('en-GB',{day:'numeric',month:'short'});
-  const _todayKW=_tz.toLocaleDateString('en-CA');
+  const _todayKW=opts.etToday?istDateKey(_tz):_tz.toLocaleDateString('en-CA');
   // DAY ORDER: aaj ka din sabse upar, phir aane wale din, phir beete (done) din sabse neeche —
   // taaki admin ko scroll na karna pade. (Rotation: today=0, tomorrow=1 ... yesterday=6.)
   const _todayIdx=days.indexOf(days[(_tz.getDay()+6)%7]);
@@ -34660,7 +36751,7 @@ function renderStudentWeekly(tl, subjects, opts){
       const _rpct=_tot?Math.round(_pos/_tot*100):0;
       const tav=tmap.name?(tmap.url?`<span class="wkc-tav" style="background-image:url(${tmap.url});cursor:zoom-in" onclick="photoZoom('${tmap.url}','${esc((tmap.name||'').replace(/'/g,''))}')" title="Click to view photo"></span>`:`<span class="wkc-tav"${_attAvatar(tmap)}>${esc(initials(tmap.name))}</span>`):'';
       const stb=x.st==='current'?`<span class="wkc-status live">Live</span>`:x.st==='done'?`<span class="wkc-status done">Completed</span>`:`<span class="wkc-status up">Upcoming</span>`;
-      return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'—')}${_wkDurSpan(x)}${x.date?`<span class="wkc-date">${esc(fmtNice(x.date))}</span>`:''}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)} <span class="wkc-cls">${esc(opts.classLevel?('Class '+opts.classLevel+'th'):'Class 12th')}</span></div>${tmap.name?`<div class="wkc-teacher">${tav}${esc(tmap.name)}</div>`:''}<div class="wkc-bar"><div class="wkc-fill" style="width:${_rpct}%"></div></div><div class="wkc-cnt">${_pos}/${_tot} classes</div></div><div class="wkc-right">${stb}<div class="wkc-pct">${_rpct}%</div>${opts.onReport&&x.id&&!_isTestEntry(x)?_crChipHTML(x):''}</div></div>`;
+      return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'—')}${_wkDurSpan(x)}${x.date?`<span class="wkc-date">${esc(fmtNice(x.date))}</span>`:''}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)} <span class="wkc-cls">${esc(opts.etToday?(_etPlanLevel(x.subject,x.person?.class_name||opts.classLevel)?'Class '+_etPlanLevel(x.subject,x.person?.class_name||opts.classLevel):''):(opts.classLevel?('Class '+opts.classLevel+'th'):'Class 12th'))}</span></div>${opts.etToday?`<div class="wkc-teacher" data-et-week="${opts.etWeek.push(x.person)-1}"><span class="wkc-tav"></span><span class="ett-teacher"></span></div>`:tmap.name?`<div class="wkc-teacher">${tav}${esc(tmap.name)}</div>`:''}<div class="wkc-bar"><div class="wkc-fill" style="width:${_rpct}%"></div></div><div class="wkc-cnt">${_pos}/${_tot} classes</div></div><div class="wkc-right">${stb}<div class="wkc-pct">${_rpct}%</div>${opts.onReport&&x.id&&!_isTestEntry(x)?_crChipHTML(x):''}</div></div>`;
     }).join('');
     const n=list.length;
     const _isTodayW=byDay[d].some(x=>x.date===_todayKW);
@@ -34676,12 +36767,13 @@ function wkDayDetail(day){
   list.sort((a,b)=>{ const ad=(a.st==='done')?1:0, bd=(b.st==='done')?1:0; if(ad!==bd) return ad-bd; return _tmin(a.time)-_tmin(b.time); });
   const opts=window._wkOpts||{};
   const rows=list.map(x=>{
-    const tmap=_ttTeacherFor(opts.tipTeacherMap, x.subject, (opts.classLevel||String(x.class_name||'').replace(/\D/g,'').slice(-2)))||{};
+    const tmap=opts.etToday?(document.getElementById('s-tline-wrap')?.__etPeople?.select({subject:x.subject,row:x.person})||{}):
+      _ttTeacherFor(opts.tipTeacherMap, x.subject, (opts.classLevel||String(x.class_name||'').replace(/\D/g,'').slice(-2)))||{};
     const stb=x.st==='current'?'<span class="wkc-status live">Live</span>':x.st==='done'?'<span class="wkc-status done">Completed</span>':'<span class="wkc-status up">Upcoming</span>';
     return `<div class="wkc-row"><div class="wkc-time">${esc(x.time||'\u2014')}${_wkDurSpan(x)}</div><div class="wkc-main"><div class="wkc-sub">${esc(x.subject)}</div>${x.chapter?`<div class="wkc-teacher">${esc(x.chapter)}${x.part?' \u2014 '+esc(x.part):''}</div>`:''}${tmap.name?`<div class="wkc-teacher">${esc(tmap.name)}</div>`:''}</div><div class="wkc-right">${stb}${opts.onReport&&x.id&&!_isTestEntry(x)?_crChipHTML(x):''}</div></div>`;
   }).join('');
   showModal(`${day} \u2014 ${list.length} class${list.length>1?'es':''}`,
-    (opts.onReport?`<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:10px"><b>Done</b> = report submitted &nbsp;\u00b7&nbsp; <b>Pending</b> (blinking) = class ho chuki, report abhi baaki (click karke upload karo).</div>`:'')+(rows||'<div class="empty-state"><p>No classes this day.</p></div>'),'');
+    (opts.onReport?`<div style="font-size:.72rem;color:var(--text-muted);margin-bottom:10px"><b>Done</b> = report submitted &nbsp;\u00b7&nbsp; <b>Pending</b> (blinking) = class ho chuki, report abhi baaki (click karke upload karo).</div>`:'')+(opts.etToday?`<div class="ett-week-report">${rows}</div>`:(rows||'<div class="empty-state"><p>No classes this day.</p></div>')),opts.etToday?'<button type="button" class="btn btn-primary" onclick="closeModal()">Close</button>':'');
 }
 // ===== v97: STUDIO REPORTS (admin — per timetable class) =====
 function _srChipHTML(id){
@@ -35665,6 +37757,7 @@ function initNavAccordion(){
   });
 }
 function _accGroupClose(nav, forceAll){
+  if(nav.closest('#teacher-app'))return;
   var secs=[].slice.call(nav.querySelectorAll('.nav-section'));
   secs.forEach(function(sec){
     var items=[], n=sec.nextElementSibling;
@@ -36149,9 +38242,10 @@ function _pwTick(){
   // v102: dashboard + attendance dono punch cards DOM me saath rehte hain (duplicate
   // id="pw-clock") — getElementById sirf pehla update karta tha, doosra card ka clock
   // khaali reh jaata tha. Ab class se SAB clocks tick hote hain.
+  if(document.hidden)return;
   const els=document.querySelectorAll('.pw-clock');
   if(!els.length){ clearInterval(_pwInt); _pwInt=null; return; }
-  try{ const t=_fmtClock(new Date()); els.forEach(el=>{ el.textContent=t; }); }catch(e){}
+  try{ const t=_fmtClock(new Date()); els.forEach(el=>{ if(el.closest('.page.active')&&el.textContent!==t)el.textContent=t; }); }catch(e){}
 }
 async function _fillPunchRank(wrapId){
   const box=document.getElementById('pw-rank-'+wrapId); if(!box) return;
@@ -36165,8 +38259,9 @@ async function _fillPunchRank(wrapId){
 }
 async function renderPunchCard(wrapId){
   const wrap=document.getElementById(wrapId); if(!wrap) return;
+  const fresh=etTeach.stamp(), request=wrap.__attendance=(wrap.__attendance||0)+1;
   let d;
-  try{ d=await api('/api/teacher/attendance/today'); }
+  try{ d=await api('/api/teacher/attendance/today'); if(!fresh()||!wrap.isConnected||request!==wrap.__attendance)return; }
   catch(e){ wrap.innerHTML=''; return; }
   if(d.policy&&d.policy.disabled){
     wrap.innerHTML=`<div class="myt-card" style="margin-bottom:18px">
@@ -36203,7 +38298,7 @@ async function renderPunchCard(wrapId){
     btnHtml=`<button class="pw-punchbtn out" id="pw-btn" disabled>${ic('check')} Punched Out at ${esc(d.punch_out)}</button>`;
   }
   wrap.innerHTML=`<div class="pw-shell" style="margin-bottom:18px">
-    <div class="pw-banner">${ic('finger')}<div class="pw-bigdate">${esc(dateLbl)}</div><div class="pw-clock" id="pw-clock"></div></div>
+    <div class="pw-banner">${ic('finger')}<div class="pw-bigdate">${wrapId==='t-punch-wrap'?'Attendance':esc(dateLbl)}</div><div class="pw-clock" id="pw-clock"></div></div>
     <div class="pw-body">
       <div class="pw-status">${statusHtml}</div>
       ${btnHtml}
@@ -36220,15 +38315,15 @@ async function renderPunchCard(wrapId){
       <div class="pw-cap">Time is captured automatically in IST. The admin sees your attendance in real time.</div>
     </div></div>`;
   _pwTick();
-  _fillPunchRank(wrapId);
+  if(etTeach.allowed('performance'))_fillPunchRank(wrapId);
   if(!_pwInt) _pwInt=setInterval(_pwTick,1000);
   if(!window._geoState.checked) _loadGeofence(); else _geoNote();
 }
 // geofence status cache
 window._geoState=window._geoState||{checked:false,active:false,offices:[]};
 async function _loadGeofence(){
-  try{ const g=await api('/api/teacher/geofence'); window._geoState={checked:true,active:!!g.active,offices:g.offices||[],radius:g.radius||null}; }
-  catch(e){ window._geoState={checked:true,active:false,offices:[]}; }
+  const fresh=etTeach.stamp(); try{ const g=await api('/api/teacher/geofence'); if(!fresh())return; window._geoState={checked:true,active:!!g.active,offices:g.offices||[],radius:g.radius||null}; }
+  catch(e){ if(!fresh())return;window._geoState={checked:true,active:false,offices:[]}; }
   _geoNote();
 }
 function _geoNote(txt,cls){
@@ -36584,6 +38679,7 @@ function _cmdCollect(){
   return out;
 }
 function openCmdPalette(){
+  if(ROLE==='teacher'&&TOKEN){etTeach.finder();return;}
   if(!TOKEN) return;
   if(ROLE==='student' && _sCurrentPage()){
     if(window._examPlayerOpen || document.querySelector('dialog[open]'))return;
@@ -36673,6 +38769,7 @@ function _cmdKey(e){
   else if(e.key==='Escape'){ e.preventDefault(); closeCmdPalette(); }
 }
 function _cmdMountFab(){
+  if(ROLE==='teacher')return;
   if(ROLE==='student') return; // Dedicated student search in the header.
   var ex=document.getElementById('cmd-fab'); if(ex) ex.remove();   // purana corner button hata do
   if(!TOKEN) return;
@@ -36784,7 +38881,7 @@ async function _mountWhatsNew(role){
       +'<div class="wn-list">'+rows+more+'</div>'
       +'<div class="wn-foot"><button class="wn-btn" onclick="openNotifPanel(\''+role+'\')">View all</button><button class="wn-btn wn-btn-2" onclick="_wnMarkAll(\''+role+'\')">Mark all read</button></div>'
       +'</div>';
-    var anchor=app.querySelector('.na-card');
+    var anchor=app.querySelector('.na-card, .eth-update-anchor');
     if(anchor){ anchor.insertAdjacentHTML('afterend', html); }
     else { var dc=app.querySelector('[id$="-dashboard-content"], [id$="-content"]'); if(dc) dc.insertAdjacentHTML('afterbegin', html); }
   }catch(e){}
@@ -37383,9 +39480,12 @@ let _payoutUnlocked=false, _payGate=null;
 async function payoutGate(){
   const el=document.getElementById('t-payout-content');
   if(_payoutUnlocked){ loadTPayout(); return; }
+  const ticket=++_tGateSeq;
+  el.innerHTML='<div class="spinner"></div>';
   let st;
-  try{ st=await api('/api/teacher/payout/status'); _payGate=st; }
-  catch(e){ if(window._tAttOff){ renderTEstPayout(el); return; } toast(e.message,true); return; }
+  try{ st=await api('/api/teacher/payout/status'); if(!_tGateCurrent(ticket))return;_payGate=st; }
+  catch(e){ if(!_tGateCurrent(ticket))return; if(window._tAttOff){ renderTEstPayout(el); return; }
+    el.innerHTML=errHtml(e)+'<button class="btn btn-primary" onclick="payoutGate()">Retry</button>'; return; }
   const _isContract=(st&&st.payout_mode==='contract');
   if(window._tAttOff && !_isContract){ renderTEstPayout(el); return; }
   el.innerHTML=`<div class="sm-head"><h2>Payout</h2><p>${_isContract?'Contract salary — sign your contract, then unlock to view.':'Work-based earnings — appointment-letter rule, auto-calculated.'}</p></div>
@@ -37476,7 +39576,9 @@ async function payoutSetPasscode(){
   if(!/^\d{4,6}$/.test(p1)){ toast('Passcode must be 4–6 digits.',true); return; }
   if(p1!==p2){ toast('The two passcodes do not match.',true); return; }
   try{
+    const ticket=_tGateSeq;
     await api('/api/teacher/payout/set-passcode','POST',{passcode:p1});
+    if(!_tGateCurrent(ticket))return;
     _payoutUnlocked=true; closeModal(); toast('Passcode set — payout unlocked.'); loadTPayout();
   }catch(e){ toast(e.message,true); }
 }
@@ -37494,7 +39596,9 @@ async function payoutVerify(){
   const pc=(document.getElementById('pg-pc').value||'').trim();
   if(!pc){ toast('Please enter your passcode.',true); return; }
   try{
+    const ticket=_tGateSeq;
     await api('/api/teacher/payout/verify-passcode','POST',{passcode:pc});
+    if(!_tGateCurrent(ticket))return;
     _payoutUnlocked=true; closeModal(); loadTPayout();
   }catch(e){ toast(e.message,true); }
 }
@@ -55718,30 +57822,20 @@ var T_NAV_FEATURE={dashboard:'dashboard',vtasks:'my_tasks',timetable:'timetable'
   payout:'payout',notifications:'notifications',lectures:'classes_material',
   predicted:'tests',mysubjects:'my_subjects',subjectmaterials:'subject_materials',matchecker:'material_checker'};
 
-async function initTeacherCategories(){
-  try{
-    var r=await api('/api/teacher/categories');
-    var cats=(r&&r.categories)||[];
-    window._tCats=cats;
-    if(!cats.length){ return; }               // no category -> leave portal as-is
-    try{ _tInjectCategoryNav(); }catch(e){}
-    try{ var p=await api('/api/teacher/profile'); window._tCanSeeStudents=!!p.can_see_students; }catch(e){}
-    // keep previously active if still valid, else first
-    var cur=window._tActiveCat&&cats.filter(function(c){return c.id===window._tActiveCat.id;})[0];
-    _tSetActiveCat(cur||cats[0], false);
-    _tRenderSwitcher();
-    // the dashboard was rendered before the active workspace was known — re-render it
-    // so a non-NIOS teacher lands on their workspace dashboard, not the NIOS one.
-    try{
-      var dpg=document.getElementById('t-page-dashboard');
-      if(dpg && dpg.classList.contains('active')){
-        if(_tIsCatWorkspace()) loadTCatDashboard(); else loadTDashboard();
-      }
-    }catch(e){}
-  }catch(e){}
+function initTeacherCategories(menu){
+  const cats=window._tCats=menu?.categories||[];
+  if(cats.length){
+    _tInjectCategoryNav();
+    const chosen=_restoringPortal==='teacher'&&history.state?.app==='teacher-app'?history.state.workspace:null;
+    _tSetActiveCat(cats.find(c=>c.id===chosen)||cats[0],false);
+  }else{
+    window._tActiveCat=null;
+    _applyTNavFeatures();
+  }
+  _tRenderSwitcher();
 }
-
 function _tSetActiveCat(cat, reload){
+  if(window._tActiveCat && window._tActiveCat.id!==cat.id) etTeach.changeWorkspace();
   if((window._tActiveCat||{}).id!==cat.id){
     for(const k of Object.keys(window._pgLoadedAt)) if(k.startsWith('teacher|')) delete window._pgLoadedAt[k];
   }
@@ -55749,6 +57843,7 @@ function _tSetActiveCat(cat, reload){
     display_name:cat.display_name, features:(cat.features||[])};
   _applyTNavFeatures();
   if(reload){
+    etTeach.mount();
     document.querySelectorAll('#teacher-app .nav-item').forEach(function(n){n.classList.remove('active');});
     var first=document.querySelector('#teacher-app .nav-item'); if(first) first.classList.add('active');
     try{ tPage('dashboard',null); }catch(e){}
@@ -55774,7 +57869,7 @@ function _applyTNavFeatures(){
   app.classList.toggle('ws-bosse', !!(window._tActiveCat && window._tActiveCat.internal_key==='bosse'));
   app.querySelectorAll('.sidebar-nav .nav-item').forEach(function(n){
     var oc=n.getAttribute('onclick')||'';
-    var m=oc.match(/tPage\('([^']+)'/);
+    var m=oc.match(/(?:tPage\(|navTo\('teacher-app',\s*)'([^']+)'/);
     var show=true;
     if(m){
       var page=m[1]; var feat=T_NAV_FEATURE[page];
@@ -55850,13 +57945,13 @@ function _tRenderSwitcher(){
     host.className=''; host.innerHTML=''; return;
   }
   var items=cats.map(function(c){
-    return '<div class="tws-item'+(c.id===a.id?' on':'')+'" onclick="tSwitchCat('+c.id+')"><span class="tws-dot"></span><span>'+esc(c.display_name)+'</span>'+(c.id===a.id?'<span class="tws-check">\u2713</span>':'')+'</div>';
+    return '<div class="tws-item'+(c.id===a.id?' on':'')+'" role="button" tabindex="0" onclick="tSwitchCat('+c.id+')"><span class="tws-dot"></span><span>'+esc(c.display_name)+'</span>'+(c.id===a.id?'<span class="tws-check">\u2713</span>':'')+'</div>';
   }).join('');
-  host.innerHTML='<span class="tws-pill btn" onclick="twsToggle(event)"><span class="tws-dot"></span>'+esc(a.display_name||'Workspace')+' <span style="opacity:.6">\u25BE</span></span><div class="tws-menu">'+items+'</div>';
+  host.innerHTML='<span class="tws-pill btn" role="button" tabindex="0" aria-label="Change workspace" aria-expanded="false" onclick="twsToggle(event)"><span class="tws-dot"></span>'+esc(a.display_name||'Workspace')+' <span style="opacity:.6">\u25BE</span></span><div class="tws-menu">'+items+'</div>';
 }
 
-function twsToggle(e){ if(e){e.stopPropagation();} var h=document.getElementById('t-wsswitch'); if(h) h.classList.toggle('open'); }
-document.addEventListener('click',function(){ var h=document.getElementById('t-wsswitch'); if(h&&h.classList.contains('open')) h.classList.remove('open'); });
+function twsToggle(e){ if(e){e.stopPropagation();} var h=document.getElementById('t-wsswitch'); if(h)h.querySelector('.tws-pill')?.setAttribute('aria-expanded',String(h.classList.toggle('open'))); }
+document.addEventListener('click',function(){ var h=document.getElementById('t-wsswitch'); if(h&&h.classList.contains('open')){ h.classList.remove('open'); h.querySelector('.tws-pill')?.setAttribute('aria-expanded','false'); } });
 
 function tSwitchCat(id){
   var cats=window._tCats||[]; var c=cats.filter(function(x){return x.id===id;})[0]; if(!c) return;
@@ -56043,6 +58138,7 @@ function _tGreet(){
 }
 
 function loadTCatDashboard(){
+  const fresh=etTeach.stamp();
   var el=document.getElementById('t-dashboard-content'); if(!el) return;
   var a=window._tActiveCat; if(!a){ if(typeof loadTDashboard==='function') loadTDashboard(); return; }
   try{ softSpin(el); }catch(e){ el.innerHTML='<div class="spinner"></div>'; }
@@ -56074,6 +58170,7 @@ function loadTCatDashboard(){
     document.head.appendChild(s);
   }
   api('/api/teacher/category-dashboard?category_id='+a.id).then(function(d){
+    if(!fresh())return;
     var hero='<div class="tcd-hero"><h2>'+_tGreet()+', '+esc((NAME||'')+(typeof _tSuffix!=='undefined'?_tSuffix:''))+'</h2>'
       +'<p>'+esc(d.category&&d.category.display_name||a.display_name)+' Workspace</p></div>';
     var feats=(a.features||[]);
@@ -56095,9 +58192,10 @@ function loadTCatDashboard(){
           return '<div style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--border,#e5ddcb);border-radius:10px"><span style="color:#059669;font-weight:800">\u2713</span><div style="flex:1"><div style="font-weight:600;font-size:.86rem">'+esc(r.detail||r.action)+'</div><div style="font-size:.72rem;color:#8a7d5c">'+esc(r.at)+'</div></div></div>';
         }).join('')+'</div>'
       : '<div class="tcd-empty">You\u2019re all clear \u2014 no recent activity yet.</div>');
-    el.innerHTML=hero+taskSec+recHtml;
+    el.innerHTML=etTeach.hero(a.display_name)+taskSec+recHtml;
     if(feats.indexOf('my_tasks')>=0) _catTaskLoad();
   }).catch(function(e){
+    if(!fresh())return;
     el.innerHTML='<div style="padding:22px;color:#c1443a">Could not load workspace. '+esc((e&&e.message)||'')+'</div>';
   });
 }
@@ -59159,26 +61257,34 @@ function initTeacherCalendar(){
 var _tAcalSel='';
 function loadTCalendar(){
   var el=document.getElementById('t-acalendar-content'); if(!el) return;
+  const epoch=_sessionEpoch, id=el._calendarRequest=Symbol();
+  const current=()=>epoch===_sessionEpoch && el.isConnected && el._calendarRequest===id;
   _acalCss(); el.innerHTML='<div class="spinner" style="margin:40px auto"></div>';
-  api('/api/teacher/academic-calendars').then(function(r){
+  return api('/api/teacher/academic-calendars?preview=1&selected='+encodeURIComponent(_tAcalSel)).then(function(r){
+    if(!current()) return;
     var ss=(r&&r.sessions)||[];
     if(!ss.length){ el.innerHTML='<div class="ac-wrap"><div class="ac-empty"><div class="ei">'+(ic('calendar')||'')+'</div><p>No academic calendars have been published yet.</p></div></div>'; return; }
     if(!_tAcalSel || !ss.some(function(s){return s.session===_tAcalSel;})) _tAcalSel=ss[0].session;
-    var btns=ss.map(function(s){ return '<button class="ac-ses-b'+(s.session===_tAcalSel?' on':'')+'" onclick="tAcalOpen(\''+esc(s.session)+'\')">'+esc(s.session)+'</button>'; }).join('');
+    var btns=ss.map(function(s){ return '<button class="ac-ses-b'+(s.session===_tAcalSel?' on':'')+'" onclick="tAcalOpen(this.textContent)">'+esc(s.session)+'</button>'; }).join('');
     el.innerHTML='<div class="ac-wrap"><div class="ac-head">'+(ic('calendar')||'')+'<div><h2>Academic Calendar</h2><div class="sub">View the schedule for any exam session</div></div></div><div class="ac-ses">'+btns+'</div><div id="t-acal-detail"><div class="spinner" style="margin:30px auto"></div></div></div>';
-    tAcalOpen(_tAcalSel,true);
-  }).catch(function(){ el.innerHTML='<div class="ac-wrap"><div class="ac-empty"><p>Could not load calendars.</p></div></div>'; });
+    return tAcalOpen(_tAcalSel,true,r.preview);
+  }).catch(function(){ if(current()) el.innerHTML='<div class="ac-wrap"><div class="ac-empty"><p>Could not load calendars.</p></div></div>'; });
 }
-function tAcalOpen(session,skipBtns){
+function tAcalOpen(session,skipBtns,preview){
   _tAcalSel=session;
   if(!skipBtns){ document.querySelectorAll('#t-acalendar-content .ac-ses-b').forEach(function(b){ b.classList.toggle('on', b.textContent===session); }); }
   var box=document.getElementById('t-acal-detail'); if(box) box.innerHTML='<div class="spinner" style="margin:30px auto"></div>';
-  api('/api/teacher/academic-calendar/'+encodeURIComponent(session)).then(function(d){
-    if(box) box.innerHTML=_acalNoteHtml(d)+_acalHeroHtml(d,'teacher')+_acalTimelineHtml(d);
-  }).catch(function(){ if(box) box.innerHTML='<div class="ac-empty"><p>Could not load this session.</p></div>'; });
+  if(!box) return;
+  const epoch=_sessionEpoch, id=box._calendarRequest=Symbol();
+  const current=()=>epoch===_sessionEpoch && box.isConnected && box._calendarRequest===id && session===_tAcalSel;
+  const read=preview?.session===session?Promise.resolve(preview):api('/api/teacher/academic-calendar/'+encodeURIComponent(session));
+  return read.then(function(d){
+    if(current()) box.innerHTML=_acalNoteHtml(d)+_acalHeroHtml(d,'teacher')+_acalTimelineHtml(d);
+  }).catch(function(){ if(current()) box.innerHTML='<div class="ac-empty"><p>Could not load this session.</p></div>'; });
 }
 
 /* ---------------------------- ADMIN (full control) ---------------------------- */
+
 function initAdminCalendar(){
   var app=document.getElementById('admin-app'); if(!app) return;
   var nav=app.querySelector('.sidebar-nav');
@@ -59809,8 +61915,8 @@ function _installMetaInit(){
     // iOS status bar: BLACK (white text) -> upar ka white strip/fade khatam, har portal pe clean.
     // ASLI jagah static HTML meta hai (iOS launch par wahi padhta hai); ye JS sirf consistency ke liye.
     _metaTag('apple-mobile-web-app-status-bar-style','black');
-    _metaTag('apple-mobile-web-app-title', (path==='/teacher')?'MVS Teacher':(path==='/admin')?'MVS Admin':(path==='/'||path==='/student')?'Exam Tutor':'MVS');
-    _metaTag('theme-color','#14213d');
+    _metaTag('apple-mobile-web-app-title', (path==='/teacher')?'Exam Tutor Teacher':(path==='/admin')?'MVS Admin':(path==='/'||path==='/student')?'Exam Tutor':'MVS');
+    _metaTag('theme-color',path==='/teacher'?'#0c263d':'#14213d');
     // apple-touch-icon = har portal ka apna PREMIUM app-icon -> iPhone "Add to Home Screen" par
     // sahi icon lage (pehle logo dikh raha tha). Har call par force set karo (stale icon override).
     var _apKey=(path==='/teacher')?'teacher':(path==='/admin')?'admin':(path==='/production')?'production':(path==='/editor')?'editor':(path==='/youtuber')?'youtuber':(path==='/graphics')?'graphics':'student';
@@ -60833,7 +62939,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       html+='<div class="s-tile'+(badge?' has-new':'')+'" onclick="_sGo(\''+id+'\')"><div class="ti '+col+'">'+svg(id)+'</div>'+(badge?('<span class="tbg">'+esc(badge)+'</span>'):'')+'<div class="tl">'+esc(it.label)+'</div></div>';
     });
     setIf(host,html);
-    host.querySelectorAll('.s-tile').forEach(_etActivate);
+    host.querySelectorAll('.s-tile').forEach(_etActivate);etFaculty.studentBadge();
     // more-bar subtitle (non-main items)
     _etActivate(el.querySelector('.s-morebar'));
     var sub=el.querySelector('#s-moresub');
@@ -61197,7 +63303,9 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         window._sPrefetchedAt=0;
         return;
       }
-      api(p,'GET',null,true).catch(function(){});
+      api(p,'GET',null,true).then(function(data){
+        if(session===_sessionEpoch&&epoch===_sBatchEpoch&&p==='/api/student/my-teachers')etFaculty.studentBadge(data);
+      }).catch(function(){});
     }, 1200+i*750); }); };
     try{ if(window.requestIdleCallback){ window.requestIdleCallback(function(){ run(); }, {timeout:4000}); } else { setTimeout(run, 1800); } }
     catch(e){ setTimeout(run, 1800); }

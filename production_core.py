@@ -871,10 +871,12 @@ def recording_feedback_enrich_editor(db, fb_dict):
     return fb_dict
 
 
-def recording_feedback_out(db, row):
+def recording_feedback_out(db, row, *, staff_names=None):
     if row is None:
         return None
     def _staffn(sid):
+        if staff_names is not None:
+            return staff_names.get(sid, "")
         try:
             sp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == sid).first()
             if sp:

@@ -1,9 +1,13 @@
-"""Student-initiated, one-to-one academic conversations.
+"""One-to-one academic conversations initiated by a student or assigned teacher.
+
+Opening a new teacher thread needs My Students access and the active NIOS
+assignment. A student message in the same thread permits ordinary replies.
 
 Only IDs from the authenticated principal and the live subject directory can
 identify a thread. No contact details, arbitrary recipient, or attachments.
 Both new tables register with the application's existing metadata.create_all.
 """
+import json
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -13,7 +17,7 @@ from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Index, Integer,
                         String, Text, UniqueConstraint, case, func, or_, select)
 from sqlalchemy.exc import IntegrityError
 
-from category_models import Category, TeacherCategory
+from category_models import Category, CategoryFeature, TeacherCategory
 from database import Base, get_db
 from models import (Batch, StudentBatch, StudentProfile as Student, TeacherProfile as Teacher,
                     User, UserRole, ist_iso, ist_today)
@@ -67,18 +71,26 @@ def set_qualification(db, teacher_id, value):
         db.delete(row)
 
 
-def _active_students(db):
-    """Both primary and additional enrolments count. A display name alone does not."""
+def _active_batch_filters():
     today = ist_today()
-    memberships = select(StudentBatch.batch_id).where(StudentBatch.student_id == Student.id).correlate(Student)
-    active = select(Batch.id).where(
-        or_(Batch.id == Student.batch_id, Batch.id.in_(memberships)),
+    return (
         Batch.active.is_(True), Batch.archived_at.is_(None),
         or_(Batch.status.is_(None), Batch.status.notin_(["archived", "completed", "draft", "upcoming"])),
         or_(Batch.start_date.is_(None), Batch.start_date <= today),
         or_(Batch.end_date.is_(None), Batch.end_date >= today),
         or_(Batch.class_level.is_(None), Batch.class_level == "", Batch.class_level == Student.class_level)
-    ).correlate(Student).exists()
+    )
+
+
+def _active_students(db):
+    """Both primary and additional enrolments count. A display name alone does not."""
+    criteria = _active_batch_filters()
+    primary = (select(Batch.id).where(Batch.id == Student.batch_id, *criteria)
+               .correlate(Student).exists())
+    additional = (select(StudentBatch.id).join(Batch, Batch.id == StudentBatch.batch_id)
+                  .where(StudentBatch.student_id == Student.id, *criteria)
+                  .correlate(Student).exists())
+    active = or_(primary, additional)
     return (db.query(Student.id, Student.subjects, Student.class_level, Student.class_name,
                      Student.batch_name, User.name.label("student_name"))
             .join(User, User.id == Student.user_id)
@@ -214,6 +226,97 @@ def _teacher_id(db, user):
     return tid
 
 
+def _may_initiate(db, tid):
+    """Check the admin roster grant and the effective NIOS Students feature.
+
+    This is intentionally a live check, never the flag supplied by the browser.
+    Existing teacher profiles with no workspace retain the legacy grant model.
+    Private threads still require a unique active subject assignment in _directory.
+    """
+    from teacher_routes import _students_allowed_ids
+
+    if tid not in _students_allowed_ids(db):
+        return False
+    rows = (db.query(Teacher.feature_overrides, TeacherCategory.id.label("membership_id"),
+                     TeacherCategory.status.label("membership_status"), Category.internal_key,
+                     Category.status.label("workspace_status"), CategoryFeature.enabled)
+            .outerjoin(TeacherCategory, TeacherCategory.teacher_id == Teacher.id)
+            .outerjoin(Category, Category.id == TeacherCategory.category_id)
+            .outerjoin(CategoryFeature, (CategoryFeature.category_id == Category.id)
+                       & (CategoryFeature.feature_key == "students"))
+            .filter(Teacher.id == tid).all())
+    for row in rows:
+        legacy = row.membership_id is None
+        if not legacy and (row.internal_key != "nios" or row.workspace_status != "active"
+                           or row.membership_status != "active"):
+            continue
+        try:
+            overrides = json.loads(row.feature_overrides or "{}")
+        except (TypeError, ValueError):
+            return False
+        if not isinstance(overrides, dict):
+            return False
+        return overrides.get("students", legacy or bool(row.enabled)) is True
+    return False
+
+
+@router.get("/teacher/student-chat-roster")
+def chat_roster(q: str = Query("", max_length=80), offset: int = Query(0, ge=0, le=2147483647),
+                limit: int = Query(25, ge=1, le=100),
+                student_id: Optional[int] = Query(None, gt=0, le=2147483647),
+                db=Depends(get_db), user=Depends(get_teacher)):
+    """One result per permitted student/subject, without contact or photo data."""
+    tid = _teacher_id(db, user)
+    if not _may_initiate(db, tid):
+        raise HTTPException(403, "My Students access is required to start a conversation.")
+    allowed = {key for key, owners in _directory(db).items() if set(owners) == {tid}}
+    if not allowed:
+        return {"students": [], "has_more": False, "next_offset": offset}
+    rows = _active_students(db)
+    if student_id is not None:
+        rows = rows.filter(Student.id == student_id)
+    # Search current enrolments too. The denormalized profile label may be
+    # stale after renaming a batch and never includes secondary enrolments.
+    # Correlate by indexed membership so duplicate matches don't shift pages.
+    tokens = list(dict.fromkeys(q.split()))
+    if tokens:
+        criteria = _active_batch_filters()
+        keyword = [or_(User.name.icontains(t, autoescape=True),
+                       Batch.name.icontains(t, autoescape=True)) for t in tokens]
+        primary = (select(func.coalesce(Batch.name, "")).where(Batch.id == Student.batch_id, *criteria, *keyword)
+                   .correlate(Student, User).scalar_subquery())
+        extra = (select(func.coalesce(Batch.name, "")).select_from(StudentBatch)
+                 .join(Batch, Batch.id == StudentBatch.batch_id)
+                 .where(StudentBatch.student_id == Student.id, *criteria, *keyword)
+                 .order_by(StudentBatch.id).limit(1)
+                 .correlate(Student, User).scalar_subquery())
+        # Preserve existing label aliases only for an active primary batch.
+        alias = (select(Student.batch_name).select_from(Batch)
+                 .where(Batch.id == Student.batch_id, *criteria,
+                        *(or_(User.name.icontains(t, autoescape=True),
+                              Student.batch_name.icontains(t, autoescape=True)) for t in tokens))
+                 .correlate(Student, User).scalar_subquery())
+        matched = func.coalesce(primary, extra, alias)
+        rows = rows.add_columns(matched.label("matched_batch")).filter(matched.isnot(None))
+    # Subject data is legacy JSON with aliases and codes. Paginate only after
+    # matching the same canonical keys that authorize the conversation.
+    result = []
+    skip = offset
+    for sp in rows.order_by(User.name, Student.id).yield_per(128):
+        for key, subject in _subjects(sp).items():
+            if key not in allowed:
+                continue
+            if skip:
+                skip -= 1
+                continue
+            if len(result) == limit:
+                return {"students": result, "has_more": True, "next_offset": offset + limit}
+            result.append(dict(student_id=sp.id, student_name=sp.student_name,
+                               class_level=_student_cls(sp), batch_name=(sp.matched_batch if tokens else sp.batch_name) or "",
+                               subject=subject))
+    return {"students": result, "has_more": False, "next_offset": offset + len(result)}
+
+
 def _student_pair(other_id: int, db=Depends(get_db), user=Depends(get_student)):
     return get_student_profile(user, db).id, other_id, "student"
 
@@ -234,8 +337,12 @@ def _thread(db, pair, name):
     if set(_directory(db).get(key, {})) != {tid}:
         raise denied
     query = db.query(Message).filter_by(student_id=sid, teacher_id=tid, subject_key=key)
-    if role == "teacher" and not query.with_entities(Message.id).filter(Message.sender == "student").first():
-        raise denied
+    if role == "teacher":
+        # Reply rights are per subject. A student contacting a teacher for one
+        # subject never opens another subject when roster access is disabled.
+        incoming = query.with_entities(Message.id).filter(Message.sender == "student").first()
+        if not incoming and not _may_initiate(db, tid):
+            raise denied
     return query, key
 
 
@@ -334,6 +441,31 @@ _conversation("/student/teacher-chat", _student_pair)
 _conversation("/teacher/student-chat", _teacher_pair)
 
 
+@router.get("/student/teacher-chat-badge")
+def student_chat_badge(db=Depends(get_db), user=Depends(get_student)):
+    """Lightweight unread counts. Do not download messages, contact info or images."""
+    counts = (db.query(Message.teacher_id, Message.subject_key, func.count(Message.id))
+              .join(Student, Student.id == Message.student_id)
+              .filter(Student.user_id == user.id, Message.sender == "teacher", Message.seen.is_(False))
+              .group_by(Message.teacher_id, Message.subject_key).all())
+    result = {"unread_total": 0, "unread_by_teacher": {}, "threads": []}
+    if not counts:
+        return result
+    sp = _active_students(db).filter(Student.user_id == user.id).first()
+    if not sp:
+        return result
+    mine = _subjects(sp)
+    directory = _directory(db)
+    totals = result["unread_by_teacher"]
+    for tid, key, unread in counts:
+        if key not in mine or set(directory.get(key, {})) != {tid}:
+            continue
+        result["unread_total"] += unread
+        totals[str(tid)] = totals.get(str(tid), 0) + unread
+        result["threads"].append(dict(teacher_id=tid, subject=mine[key], unread=unread))
+    return result
+
+
 def _total_unread(db, tid, directory=None):
     """Count every eligible unread thread without fetching any message bodies."""
     counts = (db.query(Message.student_id, Message.subject_key, func.count(Message.id).label("total"))
@@ -358,8 +490,11 @@ def inbox(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=100),
     unread = case(((Message.sender == "student") & Message.seen.is_(False), 1), else_=0)
     groups = (db.query(func.max(Message.id).label("latest"), func.sum(unread).label("unread"))
               .filter(Message.teacher_id == tid)
-              .group_by(Message.student_id, Message.subject_key)
-              .order_by(func.max(Message.id).desc()).offset(offset).limit(limit + 1).subquery())
+              .group_by(Message.student_id, Message.subject_key))
+    if not _may_initiate(db, tid):
+        # A revoked grant also removes outbound-only previews from the inbox.
+        groups = groups.having(func.max(case((Message.sender == "student", 1), else_=0)) == 1)
+    groups = groups.order_by(func.max(Message.id).desc()).offset(offset).limit(limit + 1).subquery()
     page = (db.query(Message, groups.c.unread).join(groups, groups.c.latest == Message.id)
             .order_by(Message.id.desc()).all())
     visible = page[:limit]

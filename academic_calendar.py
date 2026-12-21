@@ -11,12 +11,12 @@ Academic Calendar — session-wise NIOS exam schedule.
 All dates are plain ISO date strings ("YYYY-MM-DD") inside the JSON `data` column, so there
 is zero timezone ambiguity. "Today" for progress/reminders uses IST (ist_today()).
 """
-from fastapi import APIRouter, Depends, HTTPException, Body, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, Body
 from sqlalchemy.orm import Session
 from datetime import date, datetime, timedelta
 import re
 
-from database import get_db, SessionLocal
+from database import get_db
 from security import get_student, get_teacher, get_admin
 from models import (
     AcademicCalendar, AcademicCalReminderLog, StudentProfile, User, Batch,
@@ -389,20 +389,9 @@ def _maybe_run_reminders(db):
 # ===========================================================================
 # STUDENT
 # ===========================================================================
-def _background_calendar_reminders():
-    # Never pass the request's database handle to work running after the response.
-    with SessionLocal() as db:
-        _maybe_run_reminders(db)
-
-
 @router.get("/student/academic-calendar")
-def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_student),
-                     background_tasks: BackgroundTasks = None):
-    # Return the old presence flag without sending photo bytes through the DB driver.
-    sp = db.query(
-        StudentProfile.exam_session, StudentProfile.batch_id, StudentProfile.active_batch_id,
-        ((StudentProfile.photo_b64.isnot(None)) & (StudentProfile.photo_b64 != "")).label("has_photo"),
-    ).filter(StudentProfile.user_id == current_user.id).first()
+def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_student)):
+    sp = db.query(StudentProfile).filter(StudentProfile.user_id == current_user.id).first()
     if not sp:
         raise HTTPException(404, "Student profile not found")
     raw = sp.exam_session or ""
@@ -412,7 +401,7 @@ def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_stu
         try:
             bid = sp.batch_id or sp.active_batch_id
             if bid:
-                b = db.query(Batch.session).filter(Batch.id == bid).first()
+                b = db.query(Batch).filter(Batch.id == bid).first()
                 if b:
                     canon = canon_session(getattr(b, "session", ""))
         except Exception:
@@ -424,16 +413,10 @@ def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_stu
     if not cal:
         return {"has_session": False,
                 "message": "Your exam session (%s) could not be matched to a calendar yet. Please contact the office." % canon}
-    # This scan can insert reminders for a whole session. Keep it off the response path.
-    if background_tasks is not None:
-        import time
-        if not _last_run["at"] or time.time() - _last_run["at"] >= _RUN_EVERY_SEC:
-            background_tasks.add_task(_background_calendar_reminders)
-    else:
-        _maybe_run_reminders(db)
+    _maybe_run_reminders(db)
     out = _cal_public(cal)
     out["has_session"] = True
-    out["has_photo"] = bool(sp.has_photo)
+    out["has_photo"] = bool(getattr(sp, "photo_b64", None))
     out["student_name"] = (current_user.name if getattr(current_user, "name", None) else "")
     return out
 
@@ -442,11 +425,19 @@ def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_stu
 # TEACHER (read-only, all sessions)
 # ===========================================================================
 @router.get("/teacher/academic-calendars")
-def teacher_calendars(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    cals = db.query(AcademicCalendar).order_by(AcademicCalendar.year.desc()).all()
-    cals = _sorted_cals(cals)
-    return {"sessions": [{"session": c.session, "session_type": c.session_type, "year": c.year}
-                         for c in cals]}
+def teacher_calendars(db: Session = Depends(get_db), current_user=Depends(get_teacher),
+                      preview: bool = False, selected: str = ""):
+    # The selector does not need each calendar's timeline or notes.
+    a = AcademicCalendar
+    cals = _sorted_cals(db.query(a.session, a.session_type, a.year).order_by(a.year.desc()).all())
+    result = {"sessions": [{"session": c.session, "session_type": c.session_type, "year": c.year}
+                           for c in cals]}
+    if preview and cals:
+        label = selected if any(c.session == selected for c in cals) else cals[0].session
+        current = db.query(a).filter(a.session == label).first()
+        if current:
+            result["preview"] = _cal_public(current)
+    return result
 
 
 @router.get("/teacher/academic-calendar/{session}")

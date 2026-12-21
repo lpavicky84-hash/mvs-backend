@@ -295,7 +295,8 @@ def _compute_projects(db, tp, dt0, dt1, corrected=False):
     from sqlalchemy import or_ as _orP
     projects = []
     try:
-        _pc = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(
+        v = VideoTask
+        _pc = db.query(v.id, v.title, v.teacher_id, v.collab_teacher_ids, v.deadline, v.is_old, v.submitted_at).filter(
             _orP(VideoTask.teacher_id == tp.id,
                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
             VideoTask.kind.in_(["one_shot", "rapid_revision", "project"]),
@@ -427,7 +428,9 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
             # gaya, isliye SABHI teachers ko teaching "N/A" (no scheduled classes) aa raha tha — jabki
             # unke 40+ class reports maujood the. Ab reports aur teaching ka candidate-source EK jaisa hai.
             _condL.append(TimetableEntry.subject.in_(_subsL))
-        _qL = db.query(TimetableEntry).filter(
+        tt = TimetableEntry
+        _qL = db.query(tt.teacher_id, tt.part, tt.class_name, tt.subject, tt.chapter,
+                        tt.completed, tt.completed_at, tt.entry_date).filter(
             TimetableEntry.entry_date >= dt0.date(),
             TimetableEntry.entry_date <= _cut,
             _orS(*_condL))
@@ -487,14 +490,14 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
         # TP02: corrected mode me DPP chapter-scope bhi sirf is teacher ki apni timetable se.
         if _subs and not corrected:
             _cond.append(TimetableEntry.subject.in_(_subs))
-        _ttes = db.query(TimetableEntry).filter(_orD(*_cond)).all()
+        _ttes = db.query(TimetableEntry.entry_date, TimetableEntry.subject, TimetableEntry.chapter).filter(_orD(*_cond)).all()
         _chmap = {}
         for e in _ttes:
             if e.entry_date:
                 k = ((e.subject or "").strip().lower(), (e.chapter or "").strip().lower())
                 _chmap.setdefault(k, []).append(e.entry_date)
         dpp_done = 0
-        for d in db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.teacher_id == tp.id).all():
+        for d in db.query(DppPack.subject, DppPack.chapter, DppPack.created_at).filter(DppPack.teacher_id == tp.id).all():
             k = ((d.subject or "").strip().lower(), (d.chapter or "").strip().lower())
             dates = _chmap.get(k)
             if dates:
@@ -594,7 +597,7 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
             _d0, _d1 = dt0 - _ISTd, dt1 - _ISTd
         else:
             _d0, _d1 = dt0, dt1
-        dqs = db.query(Doubt).filter(Doubt.teacher_id == tp.id,
+        dqs = db.query(Doubt.status, Doubt.created_at, Doubt.resolved_at).filter(Doubt.teacher_id == tp.id,
                                      Doubt.assigned_to_admin == False,
                                      Doubt.created_at >= _d0, Doubt.created_at < _d1).all()
         rec = len(dqs)
@@ -621,7 +624,10 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
     rw = cfg.get("video_rewards", {})
     try:
         from sqlalchemy import or_ as _orT
-        _cand = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(
+        v = VideoTask
+        _cand = db.query(v.teacher_id, v.collab_teacher_ids, v.is_old, v.cancelled, v.kind, v.status,
+                         v.submitted_at, v.youtube_url, v.deadline, v.proposal_ok, v.collab_not_completed,
+                         v.on_time, v.proposed_by).filter(
             _orT(VideoTask.teacher_id == tp.id,
                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
             VideoTask.created_at >= dt0, VideoTask.created_at < dt1).all()
@@ -720,7 +726,7 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
 
     # ---- Attendance (consistency) ----
     try:
-        att = db.query(TeacherAttendance).filter(TeacherAttendance.teacher_id == tp.id,
+        att = db.query(TeacherAttendance.att_date, TeacherAttendance.punch_in).filter(TeacherAttendance.teacher_id == tp.id,
                                                  TeacherAttendance.att_date >= dt0.date(),
                                                  TeacherAttendance.att_date < dt1.date()).all()
         m["present_days"] = len({a.att_date for a in att if a.punch_in})
@@ -1380,7 +1386,48 @@ def _proposal_stage(t):
     return "proposed"
 
 
-def video_contribution(db, tp, month=""):
+def _duplicate_titles(tasks):
+    """Flag later proposals using the same 75% Jaccard and token-less fallback.
+
+    Any candidate reaching 75% shares at least ceil(.75 * token_count)
+    words with this proposal. Check postings for the least common prefix
+    instead of tokenising every earlier title for every new task.
+    """
+    from collections import defaultdict
+    postings = defaultdict(list)
+    previous, seen_empty, duplicates = [], set(), set()
+    for item in tasks:
+        words = _tokens(item.title)
+        if not words:
+            key = _norm_title(item.title)
+            if key in seen_empty:
+                duplicates.add(item.id)
+            seen_empty.add(key)
+            continue
+        n = len(words)
+        prefix = sorted(words, key=lambda word: len(postings[word]))[:n - ((3*n+3)//4) + 1]
+        checked = set()
+        for word in prefix:
+            for idx in postings[word]:
+                if idx in checked:
+                    continue
+                checked.add(idx)
+                old = previous[idx]
+                if 4 * min(n, len(old)) < 3 * max(n, len(old)):
+                    continue
+                hits = len(old & words)
+                if 4 * hits >= 3 * (n + len(old) - hits):
+                    duplicates.add(item.id)
+                    break
+            if item.id in duplicates:
+                break
+        for word in words:
+            postings[word].append(len(previous))
+        previous.append(words)
+    return duplicates
+
+
+def video_contribution(db, tp, month="", *, summary=False):
     """Teacher ki video-initiative dashboard (Part 12) + reward history (Part 30) +
     proposals list with lifecycle + duplicate flags. All-time (proposals span months)."""
     from models import VideoTask
@@ -1391,19 +1438,18 @@ def video_contribution(db, tp, month=""):
     r_pub = float(rw.get("published", 2))
 
     # teacher ke apne proposals (proposed_by teacher)
-    q = db.query(VideoTask).filter(VideoTask.teacher_id == tp.id)
+    v = VideoTask
+    cols = [v.id, v.title, v.status, v.proposal_ok, v.proposed_by, v.is_old, v.created_at, v.youtube_url]
+    if not summary:
+        cols += [v.subject, v.video_type, v.status_history, v.updated_at, v.submitted_at,
+                 v.reference, v.review_remarks]
+    q = db.query(*cols).filter(v.teacher_id == tp.id)
     tasks = [t for t in q.all()
              if str(getattr(t, "proposed_by", "") or "").lower() not in ("admin", "system", "")
              and not bool(getattr(t, "is_old", False))]
     tasks.sort(key=lambda t: (getattr(t, "created_at", None) or datetime.min))
 
-    # duplicate detection (apne proposals me similar titles)
-    dup_ids = set()
-    for i in range(len(tasks)):
-        for j in range(i):
-            if _similar(tasks[i].title, tasks[j].title) >= 0.75:
-                dup_ids.add(tasks[i].id)
-                break
+    dup_ids = _duplicate_titles(tasks)
 
     counts = {"proposed": 0, "rejected": 0, "approved": 0, "in_production": 0, "published": 0}
     reward_total = 0.0
@@ -1417,29 +1463,33 @@ def video_contribution(db, tp, month=""):
         pts = 0.0
         if stage in ("approved", "in_production", "published"):
             pts += r_appr
-            reward_history.append({"date": _hist_when(t, "assigned") or _ist(t.created_at),
+            if not summary:
+                reward_history.append({"date": _hist_when(t, "assigned") or _ist(t.created_at),
                                    "reason": "Video Idea Approved", "proposal": t.title,
                                    "points": r_appr, "approved_by": "Production Manager"})
         if stage in ("in_production", "published"):
             pts += r_prod
-            reward_history.append({"date": _hist_when(t, "editing_soon", "editing_done") or _ist(t.updated_at),
+            if not summary:
+                reward_history.append({"date": _hist_when(t, "editing_soon", "editing_done") or _ist(t.updated_at),
                                    "reason": "Moved to Production", "proposal": t.title,
                                    "points": r_prod, "approved_by": "Production Manager"})
         if stage == "published":
             pts += r_pub
-            reward_history.append({"date": _hist_when(t, "uploaded") or _ist(t.submitted_at) or _ist(t.updated_at),
+            if not summary:
+                reward_history.append({"date": _hist_when(t, "uploaded") or _ist(t.submitted_at) or _ist(t.updated_at),
                                    "reason": "Published", "proposal": t.title,
                                    "points": r_pub, "approved_by": "Production Manager"})
         reward_total += pts
         if pts > 0 and (top_idea is None or pts > top_idea["points"]):
             top_idea = {"title": t.title, "points": pts, "stage": stage}
-        plist.append({
-            "id": t.id, "title": t.title, "subject": t.subject or "",
-            "video_type": t.video_type or "", "stage": stage,
-            "reward": round(pts, 1), "duplicate": t.id in dup_ids,
-            "date": _ist(t.created_at), "reference": (t.reference or "")[:200],
-            "rejected_reason": (t.review_remarks or "") if stage == "rejected" else "",
-        })
+        if not summary:
+            plist.append({
+                "id": t.id, "title": t.title, "subject": t.subject or "",
+                "video_type": t.video_type or "", "stage": stage,
+                "reward": round(pts, 1), "duplicate": t.id in dup_ids,
+                "date": _ist(t.created_at), "reference": (t.reference or "")[:200],
+                "rejected_reason": (t.review_remarks or "") if stage == "rejected" else "",
+            })
 
     proposed_total = len(tasks)
     approved_ct = counts["approved"] + counts["in_production"] + counts["published"]
@@ -1448,7 +1498,7 @@ def video_contribution(db, tp, month=""):
     reward_history.sort(key=lambda r: (r.get("date") or ""), reverse=True)
     plist.sort(key=lambda p: (p.get("date") or ""), reverse=True)
     _target_pts = float(cfg.get("video_initiative_target_points", 100)) or 100.0
-    return {
+    result = {
         "teacher_id": tp.id,
         "counts": {"proposed": proposed_total, "approved": approved_ct,
                    "in_production": counts["in_production"], "published": counts["published"],
@@ -1458,8 +1508,10 @@ def video_contribution(db, tp, month=""):
         "reward_target": _target_pts,
         "reward_pct": round(min(100.0, reward_total / _target_pts * 100.0), 1),
         "top_idea": top_idea, "duplicates": len(dup_ids),
-        "reward_history": reward_history, "proposals": plist,
     }
+    if not summary:
+        result.update(reward_history=reward_history, proposals=plist)
+    return result
 
 
 def _ist(dt):

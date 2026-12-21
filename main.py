@@ -1447,7 +1447,7 @@ def _serve_manifest(start: str = "/"):
     allowed = {"/", "/student", "/teacher", "/admin", "/production",
                "/editor", "/youtuber", "/graphics"}
     s = start if start in allowed else "/"
-    names = {"/teacher": "MVS Teacher", "/admin": "MVS Admin", "/production": "MVS Production",
+    names = {"/teacher": "Exam Tutor Teacher", "/admin": "MVS Admin", "/production": "MVS Production",
              "/editor": "MVS Editor", "/youtuber": "MVS Studio", "/graphics": "MVS Graphics"}
     nm = names.get(s, "Exam Tutor")
     # Har portal ka apna premium app-icon (name likha hua) — icons/<key>.png
@@ -1484,6 +1484,19 @@ def _serve_manifest(start: str = "/"):
             {"src": icon_mask, "sizes": "512x512", "type": "image/png", "purpose": "maskable"},
         ],
     }
+    if s == "/teacher":
+        # Stable application ID and start URL retain existing standalone installations.
+        man.update({
+            "short_name": "MVS Teacher",
+            "description": "Exam Tutor for MVS teachers. Classes, assignments and student conversations.",
+            "theme_color": "#0c263d",
+            "background_color": "#0c263d",
+            "shortcuts": [
+                {"name": "My tasks", "url": "/teacher?tool=vtasks"},
+                {"name": "Timetable", "url": "/teacher?tool=timetable"},
+                {"name": "DPP practice", "url": "/teacher?tool=dpp"},
+            ],
+        })
     return _R(content=_json.dumps(man), media_type="application/manifest+json",
               headers={"Cache-Control": "public, max-age=600"})
 
@@ -1683,7 +1696,7 @@ _PORTAL_HTML_CACHE = {"ver": None, "base": None, "pages": {}}
 # manifest start_url + apple title -> har portal ka APK apne hi portal par khulta hai.
 _PORTAL_PATHS = {"/", "/student", "/teacher", "/admin", "/production",
                  "/editor", "/youtuber", "/graphics"}
-_PORTAL_APPLE_TITLES = {"/teacher": "MVS Teacher", "/admin": "MVS Admin",
+_PORTAL_APPLE_TITLES = {"/teacher": "Exam Tutor Teacher", "/admin": "MVS Admin",
                         "/production": "MVS Production", "/editor": "MVS Editor",
                         "/youtuber": "MVS Studio", "/graphics": "MVS Graphics"}
 
@@ -1761,6 +1774,8 @@ def _portal_html_versioned(start="/"):
                 '<meta name="apple-mobile-web-app-status-bar-style" content="default">'
                 '<meta name="apple-mobile-web-app-title" content="' + apple_title + '">'
                 '<link rel="apple-touch-icon" href="' + apple_icon + '">')
+        if s == "/teacher":
+            _inj = _inj.replace('content="#14213d"', 'content="#0c263d"')
         html = html.replace("</head>", _inj + "</head>", 1)
     c["pages"][s] = html
     return html, ver

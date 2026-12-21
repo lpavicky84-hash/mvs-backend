@@ -329,6 +329,26 @@ def admin_edit_cat_subject(sid: int, payload: dict = Body(...),
 # ===========================================================================
 # TEACHER — my subjects in the active category (Phase 8)
 # ===========================================================================
+def _teacher_submission_counts(db, tid, category_id):
+    from collections import Counter, defaultdict
+    from sqlalchemy import func
+    from category_models import MaterialSubmission as M
+    totals = Counter()
+    subjects = defaultdict(Counter)
+    rows = (db.query(M.category_subject_id, M.status, func.count(M.id))
+            .filter(M.teacher_id == tid, M.category_id == category_id)
+            .group_by(M.category_subject_id, M.status))
+    for sid, status, count in rows:
+        totals[status] += count
+        subjects[sid][status] += count
+    return totals, subjects
+
+
+def _pending_materials(counts, *, include_changes=True):
+    n = counts["submitted"] + counts["under_review"] + counts["resubmitted"]
+    return n + counts["changes_required"] if include_changes else n
+
+
 @router.get("/api/teacher/subjects")
 def teacher_my_subjects(category_id: int, db: Session = Depends(get_db),
                         me=Depends(get_teacher)):
@@ -347,15 +367,11 @@ def teacher_my_subjects(category_id: int, db: Session = Depends(get_db),
         CategorySubject.id.in_(sub_ids),
         CategorySubject.status == "active"
     ).order_by(CategorySubject.display_order, CategorySubject.name).all()
+    _, counts = _teacher_submission_counts(db, tid, category_id)
     out = []
     for s in subs:
-        base = db.query(MaterialSubmission).filter(
-            MaterialSubmission.teacher_id == tid,
-            MaterialSubmission.category_subject_id == s.id)
-        total = base.count()
-        approved = base.filter(MaterialSubmission.status == "approved").count()
-        pending = base.filter(MaterialSubmission.status.in_(
-            ["submitted", "under_review", "changes_required", "resubmitted"])).count()
+        row = counts[s.id]
+        total, approved, pending = sum(row.values()), row["approved"], _pending_materials(row)
         out.append({"id": s.id, "name": s.name, "code": s.code or "",
                     "description": s.description or "",
                     "materials": total, "approved": approved, "pending": pending})
@@ -475,25 +491,43 @@ def teacher_category_earnings(category_id: int, month: str = "",
     # P20: saare approved materials ek baar — phir har work-type sirf APNE material_type ke
     # ginte hain (B26 double-count fix). Eligibility aur rate IMMUTABLE approved_at se
     # (B28 month-shift + B27 future-rate fix); legacy rows jinme approved_at nahi -> updated_at fallback.
-    _approved = db.query(MaterialSubmission).filter(
-        MaterialSubmission.teacher_id == tid,
-        MaterialSubmission.category_id == category_id,
-        MaterialSubmission.status == "approved").all()
+    from bisect import bisect_right
+    from collections import defaultdict
+    from datetime import timedelta
+    from sqlalchemy import func
+    from category_models import CategoryPayRate as R
+    M = MaterialSubmission
+    # A material counts in the approval month, even when edited later.
+    when = func.coalesce(M.approved_at, M.updated_at)
+    approved_dates = defaultdict(list)
+    for label, stamp in db.query(M.material_type, when).filter(
+            M.teacher_id == tid, M.category_id == category_id, M.status == "approved",
+            when >= first, when < last + timedelta(days=1)):
+        approved_dates[(label or "").strip().lower()].append(stamp.date())
+
+    dates = defaultdict(list)
+    amounts = defaultdict(list)
+    for wid, start, amount in db.query(R.work_type_id, R.effective_from, R.amount).filter(
+            R.work_type_id.in_([w.id for w in wts]), R.effective_from <= last
+            ).order_by(R.work_type_id, R.effective_from, R.id):
+        dates[wid].append(start)
+        amounts[wid].append(float(amount or 0))
+
+    def rate(wid, day):
+        pos = bisect_right(dates[wid], day)
+        return amounts[wid][pos - 1] if pos else 0.0
+
     lines = []
     total = 0.0
     for w in wts:
-        rate_disp = CS.effective_rate(db, w.id, last)   # display current rate
+        rate_disp = rate(w.id, last)   # display current rate
         units = 0
         amount = 0.0
         if w.source == "auto_material":
             _wlabel = (w.label or "").strip().lower()
-            for m in _approved:
-                if (m.material_type or "").strip().lower() != _wlabel:
-                    continue   # sirf is work-type ka material
-                ad = getattr(m, "approved_at", None) or m.updated_at
-                if ad and first <= ad.date() <= last:
-                    units += 1
-                    amount += CS.effective_rate(db, w.id, ad.date())   # work-date ka rate
+            for day in approved_dates[_wlabel]:
+                units += 1
+                amount += rate(w.id, day)
             amount = round(amount, 2)
         else:
             amount = round(units * rate_disp, 2)
@@ -522,18 +556,11 @@ def teacher_category_performance(category_id: int, db: Session = Depends(get_db)
         raise HTTPException(status_code=404, detail="Teacher profile not found.")
     cat = CS.assert_teacher_category(db, tid, category_id)
 
-    base = db.query(MaterialSubmission).filter(
-        MaterialSubmission.teacher_id == tid,
-        MaterialSubmission.category_id == category_id)
-
-    def _c(*st):
-        return base.filter(MaterialSubmission.status.in_(list(st))).count()
-
-    total = base.count()
-    approved = _c("approved")
-    rejected = _c("rejected")
-    changes = _c("changes_required")
-    pending = _c("submitted", "under_review", "resubmitted")
+    totals, by_subject = _teacher_submission_counts(db, tid, category_id)
+    total = sum(totals.values())
+    approved, rejected = totals["approved"], totals["rejected"]
+    changes = totals["changes_required"]
+    pending = _pending_materials(totals, include_changes=False)
     decided = approved + rejected
     approval_rate = round(approved * 100.0 / decided, 1) if decided else 0.0
 
@@ -546,13 +573,10 @@ def teacher_category_performance(category_id: int, db: Session = Depends(get_db)
         for s in db.query(CategorySubject).filter(
                 CategorySubject.id.in_(sub_ids)).order_by(
                 CategorySubject.display_order, CategorySubject.name).all():
-            sb = base.filter(MaterialSubmission.category_subject_id == s.id)
-            s_pending = sb.filter(MaterialSubmission.status.in_(
-                ["submitted", "under_review", "resubmitted", "changes_required"])).count()
+            counts = by_subject[s.id]
             subjects.append({"name": s.name, "code": s.code or "",
-                             "total": sb.count(),
-                             "approved": sb.filter(MaterialSubmission.status == "approved").count(),
-                             "pending": s_pending})
+                             "total": sum(counts.values()), "approved": counts["approved"],
+                             "pending": _pending_materials(counts)})
 
     return {
         "category": {"id": cat.id, "internal_key": cat.internal_key,
@@ -573,17 +597,20 @@ def _att_dict(a):
             "mime": a.mime or "", "is_image": (a.mime or "").startswith("image/")}
 
 
-def _msg_dict(db, msg):
+def _msg_dict(db, msg, attachments=None):
     from category_models import MaterialAttachment
-    atts = db.query(MaterialAttachment).filter(
-        MaterialAttachment.message_id == msg.id).all()
+    if attachments is None:
+        atts = [_att_dict(a) for a in db.query(MaterialAttachment).filter(
+            MaterialAttachment.message_id == msg.id).all()]
+    else:
+        atts = attachments.get(msg.id, [])
     return {"id": msg.id, "sender_role": msg.sender_role or "",
             "sender_user_id": msg.sender_user_id,
             "message": msg.message or "",
             "at": str(msg.created_at or "")[:19],
             "read_by_teacher": bool(msg.read_by_teacher),
             "read_by_admin": bool(msg.read_by_admin),
-            "attachments": [_att_dict(a) for a in atts]}
+            "attachments": atts}
 
 
 def _get_submission_for(db, sid, is_admin, user):
@@ -698,9 +725,18 @@ def teacher_list_messages(sid: int, db: Session = Depends(get_db), me=Depends(ge
         if x.sender_role == "admin" and not x.read_by_teacher:
             x.read_by_teacher = True
             changed = True
+    from collections import defaultdict
+    from category_models import MaterialAttachment as A
+    attachments = defaultdict(list)
+    if msgs:
+        for item in db.query(A.message_id, A.id, A.kind, A.filename, A.mime).filter(
+                A.submission_id == sid, A.message_id.isnot(None)).order_by(A.id):
+            attachments[item.message_id].append(_att_dict(item))
+    out = [_msg_dict(db, x, attachments) for x in msgs]
+    status = _mc_chat_status(db, m, "teacher")
     if changed:
         db.commit()
-    return {"messages": [_msg_dict(db, x) for x in msgs], "status": _mc_chat_status(db, m, "teacher")}
+    return {"messages": out, "status": status}
 
 
 @router.post("/api/teacher/material-submissions/{sid}/typing")
@@ -1007,7 +1043,10 @@ def teacher_list_submissions(category_id: int, db: Session = Depends(get_db),
         MaterialSubmission.teacher_id == tid,
         MaterialSubmission.category_id == category_id
     ).order_by(MaterialSubmission.updated_at.desc()).all()
-    return {"submissions": [_sub_dict(db, m) for m in subs]}
+    from category_models import CategorySubject
+    names = dict(db.query(CategorySubject.id, CategorySubject.name).filter(
+        CategorySubject.category_id == category_id).all()) if subs else {}
+    return {"submissions": [_sub_dict(db, m, subject_names=names) for m in subs]}
 
 
 @router.get("/api/teacher/material-submissions/{sid}")
@@ -1320,26 +1359,25 @@ def admin_download_material(mid: int, db: Session = Depends(get_db), _=Depends(a
 @router.get("/api/teacher/materials")
 def teacher_list_materials(category_id: int, subject_id: int = 0,
                            db: Session = Depends(get_db), me=Depends(get_teacher)):
-    from category_models import CategoryMaterial, CategorySubject
+    from category_models import CategoryMaterial as M, CategorySubject as S
+    from sqlalchemy.orm import defer
+    from sqlalchemy import or_, and_
     tid = CS.teacher_id_for_user(db, me)
     if not tid:
         return {"materials": []}
     CS.assert_teacher_category(db, tid, category_id)
     my_subs = set(CS.teacher_subject_ids(db, tid, category_id))
-    q = db.query(CategoryMaterial).filter(
-        CategoryMaterial.category_id == category_id,
-        CategoryMaterial.is_active == True)  # noqa: E712
+    q = (db.query(M, S.name).options(defer(M.file_ref))
+         .outerjoin(S, and_(S.id == M.category_subject_id, S.category_id == category_id))
+         .filter(M.category_id == category_id, M.is_active == True))
     if subject_id:
         if subject_id not in my_subs:
             raise HTTPException(status_code=403, detail="Not your subject.")
-        q = q.filter(CategoryMaterial.category_subject_id == subject_id)
-    mats = q.order_by(CategoryMaterial.created_at.desc()).all()
-    # a teacher sees category-wide materials (no subject) + materials for THEIR subjects
-    visible = [m for m in mats if (m.category_subject_id is None
-                                   or m.category_subject_id in my_subs)]
-    subj_name = {s.id: s.name for s in db.query(CategorySubject).filter(
-        CategorySubject.category_id == category_id).all()}
-    return {"materials": [_mat_dict(m, subj_name.get(m.category_subject_id)) for m in visible]}
+        q = q.filter(M.category_subject_id == subject_id)
+    else:
+        q = q.filter(or_(M.category_subject_id == None, M.category_subject_id.in_(my_subs)))
+    rows = q.order_by(M.created_at.desc()).all()
+    return {"materials": [_mat_dict(m, name) for m, name in rows]}
 
 
 @router.get("/api/teacher/category-materials/{mid}/download")
@@ -1385,23 +1423,15 @@ def teacher_category_dashboard(category_id: int, db: Session = Depends(get_db),
             CategorySubject.id.in_(sub_ids), CategorySubject.status == "active"
         ).order_by(CategorySubject.display_order, CategorySubject.name).all()
 
-    base = db.query(MaterialSubmission).filter(
-        MaterialSubmission.teacher_id == tid,
-        MaterialSubmission.category_id == category_id)
-    materials = base.count()
-    approved = base.filter(MaterialSubmission.status == "approved").count()
-    pending = base.filter(MaterialSubmission.status.in_(
-        ["submitted", "under_review", "resubmitted"])).count()
-    changes = base.filter(MaterialSubmission.status == "changes_required").count()
-
+    totals, by_subject = _teacher_submission_counts(db, tid, category_id)
+    materials, approved = sum(totals.values()), totals["approved"]
+    pending, changes = _pending_materials(totals, include_changes=False), totals["changes_required"]
     subj_out = []
     for s in subs:
-        sb = base.filter(MaterialSubmission.category_subject_id == s.id)
+        row = by_subject[s.id]
         subj_out.append({"id": s.id, "name": s.name, "code": s.code or "",
-                         "materials": sb.count(),
-                         "approved": sb.filter(MaterialSubmission.status == "approved").count(),
-                         "pending": sb.filter(MaterialSubmission.status.in_(
-                             ["submitted", "under_review", "changes_required", "resubmitted"])).count()})
+                         "materials": sum(row.values()), "approved": row["approved"],
+                         "pending": _pending_materials(row)})
 
     recent = []
     for ev in db.query(CategoryEvent).filter(
@@ -1426,22 +1456,28 @@ def teacher_category_dashboard(category_id: int, db: Session = Depends(get_db),
 # ===========================================================================
 @router.get("/api/teacher/categories")
 def teacher_my_categories(db: Session = Depends(get_db), me=Depends(get_teacher)):
-    tid = CS.teacher_id_for_user(db, me)
-    if not tid:
+    from models import TeacherProfile
+    tp = db.query(TeacherProfile.id, TeacherProfile.feature_overrides).filter(
+        TeacherProfile.user_id == me.id).first()
+    return _teacher_workspace_menu(db, tp)
+
+
+def _teacher_workspace_menu(db, tp):
+    from category_models import CategoryFeature
+    import json
+    if not tp:
         return {"categories": [], "multi": False}
-    cats = CS.teacher_categories(db, tid)
-    # per-teacher section overrides (admin ne create/edit pe set kiye) — category default
-    # features ke upar apply hote hain.
-    _ov = None
+    cats = CS.teacher_categories(db, tp.id)
+    features = {}
+    if cats:
+        for cid, key in db.query(CategoryFeature.category_id, CategoryFeature.feature_key).filter(
+                CategoryFeature.category_id.in_([c.id for c in cats]), CategoryFeature.enabled == True):
+            features.setdefault(cid, set()).add(key)
     try:
-        from models import TeacherProfile as _TP
-        _tp = db.query(_TP).filter(_TP.id == tid).first()
-        if _tp and getattr(_tp, "feature_overrides", None):
-            import json as _jo
-            _ov = _jo.loads(_tp.feature_overrides)
-            if not isinstance(_ov, dict):
-                _ov = None
-    except Exception:
+        _ov = json.loads(tp.feature_overrides or "{}")
+        if not isinstance(_ov, dict):
+            _ov = None
+    except (TypeError, ValueError):
         _ov = None
     # BOSSE = curated video-tasks workspace — features ko force karo (chahe purani
     # category DU-SOL defaults se bani ho). Single "Performance" (video) dikhta hai.
@@ -1453,7 +1489,7 @@ def teacher_my_categories(db: Session = Depends(get_db), me=Depends(get_teacher)
         if (c.internal_key or "") == "bosse":
             feats = set(_BOSSE_FEATS)
         else:
-            feats = set(CS.enabled_features(db, c.id))
+            feats = features.get(c.id, set())
         if _ov:
             for k, v in _ov.items():
                 if v:

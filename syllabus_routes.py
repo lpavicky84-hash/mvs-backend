@@ -24,7 +24,7 @@ from datetime import datetime, date, timedelta
 from typing import List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Body, Request
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session
 from sqlalchemy import text as _text
 
 from database import get_db
@@ -167,18 +167,12 @@ def _set_setting(db, key, value):
 
 
 def _cfg(db):
-    keys = ("syl_high_target", "syl_top_target", "syl_safety_buffer",
-            "syl_bonus_chapters", "syl_bonus_min_marks")
-    values = {k: v for k, v in db.query(AppSetting.key, AppSetting.value)
-              .filter(AppSetting.key.in_(keys)).all()}
-
-    def number(key):
-        return float(values.get(key) or DEFAULTS[key])
-
     return {
-        "high_target": number(keys[0]), "top_target": number(keys[1]),
-        "buffer_pct": number(keys[2]), "bonus_chapters": int(number(keys[3])),
-        "bonus_min_marks": number(keys[4]),
+        "high_target": float(_setting(db, "syl_high_target", "75") or 75),
+        "top_target": float(_setting(db, "syl_top_target", "90") or 90),
+        "buffer_pct": float(_setting(db, "syl_safety_buffer", "0") or 0),
+        "bonus_chapters": int(float(_setting(db, "syl_bonus_chapters", "2") or 2)),
+        "bonus_min_marks": float(_setting(db, "syl_bonus_min_marks", "6") or 6),
     }
 
 
@@ -623,33 +617,31 @@ def _plan_rows_all(db, student_id):
     return out
 
 
-def _stream_for(db, sp, sessions=None):
+def _stream_for(db, sp):
     """
     The stream is never asked from the learner. It follows the examination they
     picked: October and April carry a TMA, Stream 2 and On Demand do not.
     """
     sid = getattr(sp, "exam_session", "") or ""
-    for x in (sessions if sessions is not None else _sessions(db, assigned=sid)):
+    for x in _sessions(db):
         if x.get("id") == sid:
             return "1" if x.get("tma", True) else "2"
     return "1"
 
 
 def _student_profile(db, user):
-    sp = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(StudentProfile.user_id == user.id).first()
+    sp = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
     if not sp:
         raise HTTPException(status_code=404, detail="Student profile not found.")
     return sp
 
 
-def _name_code_map(db, class_level, subjects=None):
+def _name_code_map(db, class_level):
     """subject NAME (lowercased) -> code for a class.
     Master list (static SUBJECTS + admin overrides) pehle, phir AvailableSubject
     (admin ka explicit name->code) upar overlay — taaki AvailableSubject jeete."""
     m = {}
-    if subjects is None:
-        subjects = subject_list(db, str(class_level), include_hidden=True)
-    for s in subjects:
+    for s in subject_list(db, str(class_level), include_hidden=True):
         nm = (s.get("name") or "").strip().lower()
         if nm and nm not in m:
             m[nm] = s["code"]
@@ -664,7 +656,7 @@ def _name_code_map(db, class_level, subjects=None):
     return m
 
 
-def _student_codes(db, sp, catalog=None, class_cache=None):
+def _student_codes(db, sp):
     """
     Subject codes for this student, mapped from their subject names.
     Returns (class_level, codes, unmapped_names).
@@ -690,23 +682,22 @@ def _student_codes(db, sp, catalog=None, class_cache=None):
             cands.append(c)
     if not cands:
         cands = ["12", "10"]
-    # Keep the validated catalog within this request. If every name matched
-    # the preferred class, no other class can improve the score.
-    cache = {} if class_cache is None else class_cache
+    maps = {c: _name_code_map(db, c) for c in cands}
     norm = [str(n or "").strip().lower() for n in names]
-    best = -1
-    for candidate in cands:
-        if candidate not in cache:
-            subjects = subject_list(db, candidate, include_hidden=True)
-            cache[candidate] = (subjects, _name_code_map(db, candidate, subjects))
-        subjects, mapping = cache[candidate]
-        count = sum(1 for n in norm if n and n in mapping)
-        if count > best:
-            best, cl, subs, nmap = count, candidate, subjects, mapping
-        if count == len(norm):
-            break
-    if catalog is not None:
-        catalog.update((str(s["code"]), s) for s in subs)
+
+    def _hits(c):
+        mm = maps[c]
+        return sum(1 for n in norm if n and n in mm)
+
+    cl = cands[0]
+    best = _hits(cl)
+    for c in cands[1:]:
+        h = _hits(c)
+        if h > best:   # strict '>' keeps the stored/earlier class on a tie
+            best, cl = h, c
+
+    nmap = maps[cl]
+    subs = subject_list(db, cl, include_hidden=True)
     known = {s["code"] for s in subs}
     hidden = {s["code"] for s in subs if s.get("hidden")}
     codes, unmapped = [], []
@@ -724,7 +715,7 @@ def _student_codes(db, sp, catalog=None, class_cache=None):
     return cl, codes, unmapped
 
 
-def _sessions(db, assigned=None):
+def _sessions(db):
     """Dropdown ki session list. (1) Rolling base — har saal apne-aap aage shift (oct2027,
     apr2028…). (2) Admin ne koi session customize kiya ho (saved syl_sessions) to uske edits
     jeetenge. (3) Jis-jis session ka STUDENT hai wo session hamesha list me ho (window ke bahar
@@ -754,9 +745,7 @@ def _sessions(db, assigned=None):
         pass
     # (3) har student ki assigned session dropdown me ho
     try:
-        # Student calculations need only this learner's current session.
-        # Only dropdown and full roster calls need the complete list.
-        rows = [(assigned,)] if assigned is not None else db.execute(_text(
+        rows = db.execute(_text(
             "SELECT DISTINCT exam_session FROM student_profiles "
             "WHERE exam_session IS NOT NULL AND exam_session <> ''")).fetchall()
         for r in rows:
@@ -785,7 +774,7 @@ def _dleft(iso):
         return None
 
 
-def _exam_dates(db, session_id, custom_date="", sessions=None):
+def _exam_dates(db, session_id, custom_date=""):
     """
     Return (info, session) where info carries both countdowns.
 
@@ -794,7 +783,7 @@ def _exam_dates(db, session_id, custom_date="", sessions=None):
     assumed a few weeks before it unless the admin says otherwise.
     """
     sess = None
-    for x in (sessions if sessions is not None else _sessions(db, assigned=session_id)):
+    for x in _sessions(db):
         if x.get("id") == session_id:
             sess = x
             break
@@ -889,23 +878,22 @@ def syl_me(db: Session = Depends(get_db), user=Depends(get_student)):
     cfg = _cfg(db)
     had_session = bool(getattr(sp, "exam_session", "") or "")
     session_id = _auto_session(db, sp)
-    sessions = _sessions(db)
-    stream = _stream_for(db, sp, sessions)
-    info, sess = _exam_dates(db, session_id, getattr(sp, "exam_date", "") or "", sessions)
+    info, sess = _exam_dates(db, session_id, getattr(sp, "exam_date", "") or "")
     return {
         "name": user.name, "class_level": cl, "subject_codes": codes,
         "unmapped_subjects": unmapped,
         "exam_session": session_id,
         "session_auto": bool(session_id) and not had_session,
         "exam_date": getattr(sp, "exam_date", "") or "",
-        "stream": stream, "has_tma": stream == "1",
+        "stream": _stream_for(db, sp),
+        "has_tma": _stream_for(db, sp) == "1",
         "target": getattr(sp, "study_target", "") or "",
         "goal": getattr(sp, "goal", "") or "",
         "goal_custom": getattr(sp, "goal_custom", "") or "",
         "nios_ref": getattr(sp, "nios_ref", "") or "",
         "source": getattr(sp, "source", "") or "mvs_app",
         "days_left": info["theory_days"], "exam": info,
-        "session": sess, "sessions": sessions,
+        "session": sess, "sessions": _sessions(db),
         "high_target": cfg["high_target"], "top_target": cfg["top_target"],
         "buffer_pct": cfg["buffer_pct"],
         "bonus_chapters": cfg["bonus_chapters"], "bonus_min_marks": cfg["bonus_min_marks"],
@@ -985,15 +973,14 @@ def syl_profile(payload: dict = Body(...), db: Session = Depends(get_db), user=D
 def syl_overview(db: Session = Depends(get_db), user=Depends(get_student)):
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    subj_map = {}
-    cl, codes, unmapped = _student_codes(db, sp, subj_map)
+    cl, codes, unmapped = _student_codes(db, sp)
     cfg = _cfg(db)
     # BATCH (no N+1): subject list ONCE (get_subject per-code loaded the whole list + validated
     # every subject each time), all chapter_plans in ONE query, and the stream once. This was
     # the ~4N-queries + N-heavy-validation hot path that made /overview slow.
+    subj_map = {s["code"]: s for s in subject_list(db, cl, include_hidden=True)}
     plan_map = _plan_rows_all(db, sp.id)
-    sessions = _sessions(db, assigned=getattr(sp, "exam_session", "") or "")
-    stream = _stream_for(db, sp, sessions)
+    stream = _stream_for(db, sp)
     out = []
     for code in codes:
         subj = subj_map.get(str(code))
@@ -1001,7 +988,7 @@ def syl_overview(db: Session = Depends(get_db), user=Depends(get_student)):
             continue
         sel, done, tma, pr, choice = plan_map.get(str(code), ([], [], -1.0, -1.0, {}))
         ready = subj.get("status") == "ready"
-        calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], stream, cfg["top_target"], choice=choice) if ready else None
+        calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], stream, choice=choice) if ready else None
         out.append({"code": subj["code"], "name": subj["name"],
                     "status": subj.get("status", "pending"),
                     "selected": len(sel) if ready else 0,
@@ -1010,7 +997,7 @@ def syl_overview(db: Session = Depends(get_db), user=Depends(get_student)):
         out.append({"code": "", "name": n, "status": "pending",
                     "selected": 0, "done": 0, "calc": None})
     info, sess = _exam_dates(db, getattr(sp, "exam_session", "") or "",
-                             getattr(sp, "exam_date", "") or "", sessions)
+                             getattr(sp, "exam_date", "") or "")
     ms = _milestone_map(db, sp.id)
     for r in out:
         r["milestones"] = ms.get(r["code"], {})
@@ -1023,11 +1010,10 @@ def syl_overview(db: Session = Depends(get_db), user=Depends(get_student)):
 def syl_subject(code: str, db: Session = Depends(get_db), user=Depends(get_student)):
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    subj_map = {}
-    cl, codes, unmapped = _student_codes(db, sp, subj_map)
+    cl, codes, unmapped = _student_codes(db, sp)
     if str(code) not in codes:
         raise HTTPException(status_code=403, detail="This subject is not in your enrolment.")
-    subj = subj_map.get(str(code))
+    subj = get_subject(db, cl, code)
     if not subj:
         raise HTTPException(status_code=404, detail="Subject not found.")
     if subj.get("status") != "ready":
@@ -1045,7 +1031,7 @@ def syl_subject(code: str, db: Session = Depends(get_db), user=Depends(get_stude
         "selected": sel, "done": done,
         "option_choice": choice,
         "milestones": _milestone_map(db, sp.id).get(str(code), {}),
-        "calc": compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), cfg["top_target"], choice=choice),
+        "calc": compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice),
     }
 
 
@@ -1057,11 +1043,10 @@ def syl_important_pdf(code: str, target: str = "pass",
     list download kar sakta hai (selection nahi, sirf list)."""
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    subj_map = {}
-    cl, codes, unmapped = _student_codes(db, sp, subj_map)
+    cl, codes, unmapped = _student_codes(db, sp)
     if str(code) not in codes:
         raise HTTPException(status_code=403, detail="This subject is not in your enrolment.")
-    subj = subj_map.get(str(code))
+    subj = get_subject(db, cl, code)
     if not subj:
         raise HTTPException(status_code=404, detail="Subject not found.")
     if subj.get("status") != "ready":
@@ -1071,7 +1056,7 @@ def syl_important_pdf(code: str, target: str = "pass",
     sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
     cfg = _cfg(db)
     calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
-                   cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), cfg["top_target"], choice=choice)
+                   cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
     mods = calc[{"pass": "pass_plan_modules", "high": "high_plan_modules",
                  "top": "top_plan_modules", "full": "full_plan_modules"}[target]] or []
     def num(v):
@@ -1296,18 +1281,17 @@ def syl_important_pdf(code: str, target: str = "pass",
 def syl_plan(payload: dict = Body(...), db: Session = Depends(get_db), user=Depends(get_student)):
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    subj_map = {}
-    cl, codes, unmapped = _student_codes(db, sp, subj_map)
+    cl, codes, unmapped = _student_codes(db, sp)
     code = str(payload.get("subject_code") or "")
     if code not in codes:
         raise HTTPException(status_code=403, detail="This subject is not in your enrolment.")
-    subj = subj_map.get(str(code))
+    subj = get_subject(db, cl, code)
     if not subj or subj.get("status") != "ready":
         raise HTTPException(status_code=409, detail="Syllabus for this subject is not verified yet.")
 
     valid = {r["no"] for r in SD.flatten(subj) if r["kind"] == "PE"}
-    sel = list(dict.fromkeys(x for x in (payload.get("selected") or []) if x in valid))
-    done = list(dict.fromkeys(x for x in (payload.get("done") or []) if x in sel))
+    sel = [x for x in (payload.get("selected") or []) if x in valid]
+    done = [x for x in (payload.get("done") or []) if x in sel]
     # NB: `or -1` nahi — student ka 0 bhi ek valid bhara hua mark hai, use unset na banao
     _t = payload.get("tma_assumed", -1)
     tma = float(_t) if _t is not None else -1.0
@@ -1352,15 +1336,15 @@ def syl_plan(payload: dict = Body(...), db: Session = Depends(get_db), user=Depe
         db.execute(_text("INSERT INTO chapter_plans (student_id, subject_code, selected, done, "
                          "tma_assumed, practical_assumed, option_choice, updated_at) "
                          "VALUES (:s, :c, :sel, :dn, :t, :p, :oc, :u)"), args)
-    student_id = sp.id
+    db.commit()
     cfg = _cfg(db)
     calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
-                   cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), cfg["top_target"], choice=choice)
+                   cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
     _sync_milestones(db, sp, code, calc)
     db.commit()
     return {"ok": True, "calc": calc, "option_choice": choice,
             "selected": sel, "done": done,
-            "milestones": _milestone_map(db, student_id).get(code, {})}
+            "milestones": _milestone_map(db, sp.id).get(code, {})}
 
 
 @router.post("/option-choice")
@@ -1369,12 +1353,11 @@ def syl_option_choice(payload: dict = Body(...), db: Session = Depends(get_db), 
     choice?"). The student studies only one - plans and marks follow it."""
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    subj_map = {}
-    cl, codes, _un = _student_codes(db, sp, subj_map)
+    cl, codes, _un = _student_codes(db, sp)
     code = str(payload.get("subject_code") or "")
     if code not in codes:
         raise HTTPException(status_code=403, detail="This subject is not in your enrolment.")
-    subj = subj_map.get(str(code))
+    subj = get_subject(db, cl, code)
     if not subj or subj.get("status") != "ready":
         raise HTTPException(status_code=409, detail="Syllabus for this subject is not verified yet.")
     group = str(payload.get("group") or "").strip()
@@ -1407,14 +1390,14 @@ def syl_option_choice(payload: dict = Body(...), db: Session = Depends(get_db), 
                          "tma_assumed, practical_assumed, option_choice, updated_at) "
                          "VALUES (:s, :c, '[]', '[]', -1, -1, :oc, :u)"),
                    {"s": sp.id, "c": code, "oc": json.dumps(choice), "u": datetime.utcnow()})
-    student_id = sp.id
+    db.commit()
     cfg = _cfg(db)
     calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
-                   cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), cfg["top_target"], choice=choice)
+                   cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
     _sync_milestones(db, sp, code, calc)
     db.commit()
     return {"ok": True, "option_choice": choice, "selected": sel, "done": done, "calc": calc,
-            "milestones": _milestone_map(db, student_id).get(code, {})}
+            "milestones": _milestone_map(db, sp.id).get(code, {})}
 
 
 def _tier_hit(calc, tier):
@@ -1442,26 +1425,25 @@ def _sync_milestones(db, sp, code, calc):
     longer qualifies for are erased the same way.
     """
     now = datetime.utcnow()
-    existing = dict(db.execute(_text(
-        "SELECT target, id FROM milestone_dates WHERE student_id=:s AND subject_code=:c"),
-        {"s": sp.id, "c": code}).fetchall())
     for tier in ("pass", "high", "top", "full"):
+        ex = db.execute(_text(
+            "SELECT id FROM milestone_dates WHERE student_id=:s AND subject_code=:c AND target=:t"),
+            {"s": sp.id, "c": code, "t": tier}).fetchone()
         if _tier_hit(calc, tier):
-            if tier not in existing:
+            if not ex:
                 db.execute(_text(
                     "INSERT INTO milestone_dates (student_id, subject_code, target, reached_at) "
                     "VALUES (:s,:c,:t,:u)"), {"s": sp.id, "c": code, "t": tier, "u": now})
-        elif tier in existing:
-            db.execute(_text("DELETE FROM milestone_dates WHERE id=:i"), {"i": existing[tier]})
-    # Don't recalculate the whole class schedule on every tick if this
-    # student doesn't have any saved score cards to revalidate.
-    cards = db.execute(_text(
-        "SELECT id, target FROM predicted_results WHERE student_id=:s"), {"s": sp.id}).fetchall()
-    if cards:
-        rows = _progress_rows(db, sp)
-        for card_id, tier in cards:
-            if not rows or not all(_tier_hit(r["calc"], tier) for r in rows):
-                db.execute(_text("DELETE FROM predicted_results WHERE id=:i"), {"i": card_id})
+        elif ex:
+            db.execute(_text("DELETE FROM milestone_dates WHERE id=:i"), {"i": ex[0]})
+    # a result card stays only while every subject still reaches its tier
+    rows = _progress_rows(db, sp)
+    for tier in ("pass", "high", "top", "full"):
+        card = db.execute(_text(
+            "SELECT id FROM predicted_results WHERE student_id=:s AND target=:t"),
+            {"s": sp.id, "t": tier}).fetchone()
+        if card and not (rows and all(_tier_hit(r["calc"], tier) for r in rows)):
+            db.execute(_text("DELETE FROM predicted_results WHERE id=:i"), {"i": card[0]})
 
 
 # ---------------------------------------------------------------------------
@@ -1484,28 +1466,24 @@ def _tier_needed(calc, tier):
 
 def _progress_rows(db, sp):
     """Per-subject fresh calc for one student (ready subjects only)."""
-    subj_map = {}
-    cl, codes, _un = _student_codes(db, sp, subj_map)
+    cl, codes, _un = _student_codes(db, sp)
     cfg = _cfg(db)
     out = []
-    plan_map = _plan_rows_all(db, sp.id)
-    stream = _stream_for(db, sp)
     for code in codes:
-        subj = subj_map.get(str(code))
+        subj = get_subject(db, cl, code)
         if not subj or subj.get("status") != "ready":
             continue
-        sel, done, tma, pr, choice = plan_map.get(str(code), ([], [], -1.0, -1.0, {}))
+        sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
         calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
-                       cfg["bonus_chapters"], cfg["bonus_min_marks"], stream, cfg["top_target"], choice=choice)
+                       cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
         out.append({"code": subj["code"], "name": subj["name"],
                     "selected": len(sel), "calc": calc})
     return out
 
 
-def _prediction_card(db, sp, tier, rows=None):
+def _prediction_card(db, sp, tier):
     """(complete, card). complete = every ready subject reached the tier."""
-    if rows is None:
-        rows = _progress_rows(db, sp)
+    rows = _progress_rows(db, sp)
     if not rows:
         return False, None
     subs, total = [], 0.0
@@ -1544,20 +1522,11 @@ def _refresh_stored_cards(db, sp):
     reached under the new session are removed — exactly the rule
     _sync_milestones already applies."""
     rows = db.execute(_text(
-        "SELECT target, subjects, total, max_marks, percentage FROM predicted_results "
-        "WHERE student_id=:s"), {"s": sp.id}).fetchall()
-    if not rows:
-        return
-    progress = _progress_rows(db, sp)
-    changed = False
+        "SELECT target FROM predicted_results WHERE student_id=:s"), {"s": sp.id}).fetchall()
     for r in rows:
         tier = r[0]
-        complete, card = _prediction_card(db, sp, tier, progress)
+        complete, card = _prediction_card(db, sp, tier)
         if complete and card:
-            # A read must not change achievement order or write unchanged records.
-            if (r[1] == json.dumps(card["subjects"]) and r[2] == card["total"]
-                    and r[3] == card["max_marks"] and r[4] == card["percentage"]):
-                continue
             db.execute(_text(
                 "UPDATE predicted_results SET subjects=:sub, total=:tot, max_marks=:mx, "
                 "percentage=:pc, updated_at=:u WHERE student_id=:s AND target=:t"),
@@ -1568,9 +1537,7 @@ def _refresh_stored_cards(db, sp):
             db.execute(_text(
                 "DELETE FROM predicted_results WHERE student_id=:s AND target=:t"),
                 {"s": sp.id, "t": tier})
-        changed = True
-    if changed:
-        db.commit()
+    db.commit()
 
 
 @router.post("/predicted")
@@ -1664,13 +1631,16 @@ def syl_admin_predicted(target: str = "", db: Session = Depends(get_db), _=Depen
 
 @router.get("/teacher/predicted")
 def syl_teacher_predicted(target: str = "", db: Session = Depends(get_db),
-                          user=Depends(get_teacher)):
+                          user=Depends(get_teacher), offset: int = 0, limit: int = 0):
     """Same rank list as the admin sees, scoped to the teacher's own students
     (subject overlap, exactly like the teacher student search)."""
     _ensure_syllabus(db)
     from models import TeacherProfile
-    tp = db.query(TeacherProfile).filter(TeacherProfile.user_id == user.id).first()
+    tp = db.query(TeacherProfile.subjects).filter(TeacherProfile.user_id == user.id).first()
     tsubs = {str(x).strip().lower() for x in (tp.subjects or []) if str(x).strip()} if tp else set()
+    if not tsubs:
+        # Without an assigned subject there is no teacher-student overlap.
+        return {"results": [], "total": 0} if limit > 0 else {"results": []}
     q = ("SELECT pr.student_id, pr.target, pr.subjects, pr.total, pr.max_marks, pr.percentage, "
          "pr.updated_at, sp.class_level, sp.batch_name, sp.subjects, u.name, u.user_id, "
          "sp.goal, sp.goal_custom, sp.nios_ref "
@@ -1682,22 +1652,31 @@ def syl_teacher_predicted(target: str = "", db: Session = Depends(get_db),
         q += " WHERE pr.target=:t"
         args["t"] = target
     out = []
-    for r in db.execute(_text(q), args).fetchall():
+    for r in db.execute(_text(q), args):
         try:
             ssubs = {str(x).strip().lower() for x in json.loads(r[9] or "[]")}
         except Exception:
             ssubs = set()
-        if tsubs and not (tsubs & ssubs):
+        if not (tsubs & ssubs):
             continue
-        out.append({"student_id": r[0], "target": r[1], "subjects": json.loads(r[2] or "[]"),
+        out.append({"student_id": r[0], "target": r[1], "subjects": r[2],
                     "total": r[3], "max_marks": r[4], "percentage": r[5], "updated_at": str(r[6] or ""),
                     "class_level": r[7], "batch": r[8],
                     "name": r[10], "user_id": r[11],
                     "goal": r[12] or "", "goal_custom": r[13] or "", "nios_ref": r[14] or ""})
     out.sort(key=lambda x: (-(x["percentage"] or 0), (x["name"] or "").lower()))
-    for i, r in enumerate(out, 1):
+    total = len(out)
+    start = max(0, offset) if limit > 0 else 0
+    if limit > 0:
+        out = out[start:start + min(limit, 100)]
+    for i, r in enumerate(out, 1 + start):
         r["rank"] = i
-    return {"results": out}
+        try:
+            subjects = json.loads(r["subjects"] or "[]")
+        except (TypeError, ValueError):
+            subjects = []
+        r["subjects"] = [s for s in subjects if isinstance(s, dict)] if isinstance(subjects, list) else []
+    return {"results": out, "total": total} if limit > 0 else {"results": out}
 
 
 # ---------------------------------------------------------------------------
@@ -1716,20 +1695,16 @@ def _rank_rows(db):
     from sqlalchemy.orm import defer as _defer
     profiles = db.query(StudentProfile).options(_defer(StudentProfile.photo_b64)).all()
     users = {u.id: u for u in db.query(User).all()}
-    class_cache, sessions = {}, _sessions(db)
     for sp in profiles:
-        subj_map = {}
-        cl, codes, _un = _student_codes(db, sp, subj_map, class_cache)
-        plan_map = _plan_rows_all(db, sp.id)
-        stream = _stream_for(db, sp, sessions)
+        cl, codes, _un = _student_codes(db, sp)
         tot, n, covered_sum, paper_sum = 0.0, 0, 0.0, 0.0
         for code in codes:
-            subj = subj_map.get(str(code))
+            subj = get_subject(db, cl, code)
             if not subj or subj.get("status") != "ready":
                 continue
-            sel, done, tma, pr, choice = plan_map.get(str(code), ([], [], -1.0, -1.0, {}))
+            sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
             c = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
-                        cfg["bonus_chapters"], cfg["bonus_min_marks"], stream, cfg["top_target"], choice=choice)
+                        cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
             paper = float(c.get("paper_marks") or 0)
             covered = float(c.get("covered_paper") or 0)
             if paper > 0:
@@ -1817,8 +1792,7 @@ def syl_strategy(db: Session = Depends(get_db), user=Depends(get_student)):
     """
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    subj_map = {}
-    cl, codes, unmapped = _student_codes(db, sp, subj_map)
+    cl, codes, unmapped = _student_codes(db, sp)
     cfg = _cfg(db)
     target = getattr(sp, "study_target", "") or ""
     if target not in ("pass", "high", "top", "full"):
@@ -1838,14 +1812,12 @@ def syl_strategy(db: Session = Depends(get_db), user=Depends(get_student)):
     months = max(math.ceil(theory_days / 30), 1)
 
     queue, per_subject = [], []
-    plan_map = _plan_rows_all(db, sp.id)
-    stream = _stream_for(db, sp)
     for code in codes:
-        subj = subj_map.get(str(code))
+        subj = get_subject(db, cl, code)
         if not subj or subj.get("status") != "ready":
             continue
-        sel, done, tma, pr, choice = plan_map.get(str(code), ([], [], -1.0, -1.0, {}))
-        calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], stream, cfg["top_target"], choice=choice)
+        sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
+        calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), cfg["top_target"], choice=choice)
         if target == "full":
             need = calc["full_paper_needed"]
             plan_mods = calc["full_plan_modules"]
@@ -1860,9 +1832,8 @@ def syl_strategy(db: Session = Depends(get_db), user=Depends(get_student)):
             plan_mods = calc["pass_plan_modules"]
 
         # chapters already chosen but not finished, plus the modules the plan says
-        outstanding = set(sel) - set(done)
         pending = [r for r in SD.flatten(subj)
-                   if r["kind"] == "PE" and r["no"] in outstanding]
+                   if r["kind"] == "PE" and r["no"] in set(sel) and r["no"] not in set(done)]
         merged = {r["no"]: r for r in pending}
         plan_out = []
         for mo in plan_mods:

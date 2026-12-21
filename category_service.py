@@ -123,8 +123,7 @@ def ensure_feature_rows(db, category_id):
 # ---------------------------------------------------------------------------
 def teacher_id_for_user(db, user):
     from models import TeacherProfile
-    tp = db.query(TeacherProfile).filter(TeacherProfile.user_id == user.id).first()
-    return tp.id if tp else None
+    return db.query(TeacherProfile.id).filter(TeacherProfile.user_id == user.id).scalar()
 
 
 def teacher_category_ids(db, teacher_id):
