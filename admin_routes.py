@@ -5500,6 +5500,19 @@ def admin_student_reset_password(sid: int, db: Session = Depends(get_db), _=Depe
 
 
 _SPAGED_SUBJ_CACHE = {}   # canonical-subject match ke liye matched-id list ka short cache (paging fast)
+def _admin_subject_lookup():
+    # Scope memoisation to this request. Registry changes take effect without a restart.
+    from functools import lru_cache
+    @lru_cache(maxsize=512)
+    def known(subjects, level):
+        return _SR.canon_list(list(subjects), level)
+    def canonical(subjects, level):
+        if isinstance(subjects, list) and all(isinstance(x, str) for x in subjects):
+            return known(tuple(subjects), level)
+        return _SR.canon_list(subjects, level)
+    return canonical
+
+
 @router.get("/students-paged")
 def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session: str = "",
                          medium: str = "", source: str = "", batch: str = "", blocked: str = "",
@@ -5515,6 +5528,7 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
     from models import Batch
     # Keep scans and counts narrow. Resolve the user and batch in the page
     # query only, without loading passwords, session data, photos or banners.
+    canonical = _admin_subject_lookup()
     qy = db.query(StudentProfile.id)
     def page_rows(query):
         if not q:
@@ -5532,7 +5546,11 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
             Batch.name.label("name"), Batch.session.label("session"))
     if (blocked or "").strip() in ("1", "true", "yes", "only"):
         qy = qy.filter(StudentProfile.blocked == True)  # noqa: E712
-    if source: qy = qy.filter(StudentProfile.source == source)
+    # Same definition as the portal-overview totals, including migrated rows.
+    if source == "mvs_app":
+        qy = qy.filter((StudentProfile.source != "mvs_portal") | StudentProfile.source.is_(None))
+    elif source:
+        qy = qy.filter(StudentProfile.source == source)
     if cls: qy = qy.filter(StudentProfile.class_level == str(cls))
     if session:
         if session == "__none__":
@@ -5579,7 +5597,7 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
             matched = []
             for _rid, _ssubs, _clv in light:
                 try:
-                    if sub in _SR.canon_list(_ssubs or [], _clv):
+                    if sub in canonical(_ssubs or [], _clv):
                         matched.append(_rid)
                 except Exception:
                     pass
@@ -5607,7 +5625,7 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
     for sp in rows:
         try:
             ssubs = sp.subjects or []
-            disp = _SR.canon_list(ssubs, sp.class_level) if _SR else ssubs
+            disp = canonical(ssubs, sp.class_level) if _SR else ssubs
             _bnm, _bses, _blbl = _student_batch_fields(db, sp, _bmap)
             # SESSION hamesha exam_session (single source of truth) se dikhao — list ka session
             # filter bhi exam_session par chalta hai, isliye display aur filter HAMESHA match karein.
@@ -5658,7 +5676,11 @@ def student_filter_counts(source: str = "", session: str = "", medium: str = "",
     base = db.query(StudentProfile)
     if (blocked or "").strip() in ("1", "true", "yes", "only"):
         base = base.filter(StudentProfile.blocked.is_(True))
-    if source: base = base.filter(StudentProfile.source == source)
+    # Same definition as the portal-overview totals, including migrated rows.
+    if source == "mvs_app":
+        base = base.filter((StudentProfile.source != "mvs_portal") | StudentProfile.source.is_(None))
+    elif source:
+        base = base.filter(StudentProfile.source == source)
     if medium: base = base.filter(StudentProfile.medium == medium)
     # CLASS facet ko class-filter se ALAG rakho (jaise session facet alag hai): warna ek class
     # chunne par baaki classes dropdown se gayab ho jaate the aur user ko dusri class par jaane ke
@@ -5720,10 +5742,11 @@ def student_filter_counts(source: str = "", session: str = "", medium: str = "",
     # bhaari loop skip -> default Students view bahut fast khulta hai.
     subjects = []
     if cls:
+        canonical = _admin_subject_lookup()
         subj = {}
         for ssubs, clv in base.with_entities(StudentProfile.subjects, StudentProfile.class_level).yield_per(1000):
             clv = str(clv or "")
-            disp = _SR.canon_list(ssubs or [], clv) if _SR else (ssubs or [])
+            disp = canonical(ssubs or [], clv) if _SR else (ssubs or [])
             seen = set()
             for x in disp:
                 k = str(x) + "|" + clv
@@ -6639,28 +6662,40 @@ def admin_notif_read(notif_id: int, db: Session = Depends(get_db), current_user=
 
 # ===== ADMIN: DOUBTS OVERSIGHT (full thread of every doubt) =====
 @router.get("/doubts")
-def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depends(get_admin), badge: int = 0):
+def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depends(get_admin), badge: int = 0, index_only: bool = False, detail_ids: str = ""):
     from models import Doubt, StudentProfile, TeacherProfile, User as _U, DoubtResponse as _DR
     if badge:
         q = db.query(func.count(Doubt.id))
         if status in ("pending", "resolved"):
             q = q.filter(Doubt.status == status)
         return {"count": q.scalar() or 0}
-    # Read each attachment flag in the same query as its question, avoiding
-    # a large unbounded IN clause and four extra secondary scans.
-    q = db.query(Doubt, func.length(Doubt.image_b64), func.length(Doubt.audio_b64),
-                 func.length(Doubt.answer_audio_b64), func.length(Doubt.answer_attach_b64)).options(
-        defer(Doubt.image_b64), defer(Doubt.audio_b64),
-        defer(Doubt.answer_audio_b64), defer(Doubt.answer_attach_b64)
-    ).order_by(Doubt.created_at.desc())
+    # Admin tracker first paint. Never hydrate long question, answer, media
+    # or follow-up columns for the index. Full historic API stays available.
+    if index_only:
+        q = db.query(Doubt.id, Doubt.student_id, Doubt.teacher_id, Doubt.subject,
+                     Doubt.topic, Doubt.assigned_to_admin, Doubt.created_at, Doubt.resolved_at,
+                     Doubt.sla_snapshot, Doubt.status).order_by(Doubt.created_at.desc(), Doubt.id.desc())
+    else:
+        q = db.query(Doubt, func.length(Doubt.image_b64), func.length(Doubt.audio_b64),
+                     func.length(Doubt.answer_audio_b64), func.length(Doubt.answer_attach_b64)).options(
+            defer(Doubt.image_b64), defer(Doubt.audio_b64),
+            defer(Doubt.answer_audio_b64), defer(Doubt.answer_attach_b64)
+        ).order_by(Doubt.created_at.desc())
+    if detail_ids:
+        if not re.fullmatch(r"[0-9]{1,18}(,[0-9]{1,18}){0,11}", detail_ids):
+            raise HTTPException(status_code=400, detail="Select up to 12 doubts.")
+        q = q.filter(Doubt.id.in_([int(i) for i in detail_ids.split(",")]))
     if status in ("pending", "resolved"):
         q = q.filter(Doubt.status == status)
     _rows = []
     _flags = {}
-    for question, image, audio, reply_audio, reply_file in q:
-        _rows.append(question)
-        _flags[question.id] = (bool(image), bool(audio), bool(reply_audio), bool(reply_file))
-    _rids = [d.id for d in _rows]
+    if index_only:
+        _rows = q.all()
+    else:
+        for question, image, audio, reply_audio, reply_file in q:
+            _rows.append(question)
+            _flags[question.id] = (bool(image), bool(audio), bool(reply_audio), bool(reply_file))
+    _rids = [] if index_only else [d.id for d in _rows]
     # batch-load student/teacher names + responses (pehle 3 query PER doubt -> ab ~3 total).
     _sids = list({d.student_id for d in _rows if d.student_id})
     _tids = list({d.teacher_id for d in _rows if d.teacher_id})
@@ -6699,6 +6734,19 @@ def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depend
         _rm = None
         if (d.status.value if hasattr(d.status, "value") else d.status) == "resolved" and d.resolved_at:
             _rm = _dm.metrics_for(d.created_at, d.resolved_at, getattr(d, "sla_snapshot", None), _sla_now, _oh)
+        if index_only:
+            out.append({
+                "id": d.id, "student_id": d.student_id,
+                "student_name": sname or "Unknown student", "student_phone": sphone,
+                "class_name": scls or "", "teacher_name": tname or "Unassigned",
+                "assigned_to_admin": bool(d.assigned_to_admin),
+                "subject": (_SR.canon_display(d.subject) if _SR else d.subject) or "General",
+                "topic": d.topic, "created_at": ist_iso(d.created_at),
+                "status": getattr(d.status, "value", d.status),
+                "resolve_metrics": ({k: _rm.get(k) for k in
+                    ("late", "office_minutes", "late_minutes", "label", "late_label")} if _rm else None)
+            })
+            continue
         out.append({
             "id": d.id,
             "teacher_id": d.teacher_id,
@@ -6727,6 +6775,19 @@ def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depend
             "needs_attention": False,
             "responses": rmap.get(d.id, []),
         })
+    if index_only:
+        teachers = {}
+        for tp in _admin_teacher_subjects(db):
+            for s in tp.subjects or []:
+                label = (s or "").strip() or "General"
+                if _SR:
+                    try:
+                        label = _SR.canon_display(label) or label
+                    except Exception:
+                        pass
+                teachers.setdefault(label, tp.name if tp.linked_user is not None else "")
+        return {"rows": out, "teachers": teachers, "sla_hours": _sla_now,
+                "office_hours": {k: _oh[k] for k in ("enabled", "start", "end")}}
     return out
 
 def _admin_doubt_resps(db, did):
@@ -8173,24 +8234,45 @@ def add_student_request(db, rec):
 def admin_student_requests(status: str = "pending", db: Session = Depends(get_db), _=Depends(get_admin)):
     """Student change requests for the admin queue. Refreshes each student's CURRENT
     subjects/batch live so the admin sees the real before/after."""
-    from models import StudentProfile
+    from models import StudentProfile, User, Batch
     lst = _student_requests_list(db)
     pending = sum(1 for r in lst if (r.get("status") or "pending") == "pending")
     if status:
         lst = [r for r in lst if (r.get("status") or "pending") == status]
     out = []
-    for r in sorted(lst, key=lambda x: x.get("at", ""), reverse=True)[:300]:
-        sp = db.query(StudentProfile).filter(StudentProfile.id == r.get("student_id")).first()
+    recent = sorted(lst, key=lambda x: x.get("at", ""), reverse=True)[:300]
+    # One projection for the visible queue. Do not load user accounts, photos
+    # or batch banners for each request. Preserve requests with missing profiles.
+    def profile_id(req):
+        value = str(req.get("student_id") or "").strip()
+        return int(value) if value.isascii() and value.isdigit() and len(value) <= 18 else None
+    ids = {profile_id(r) for r in recent} - {None}
+    profiles = {}
+    if ids:
+        query = db.query(StudentProfile.id, StudentProfile.exam_session, StudentProfile.subjects,
+                         StudentProfile.batch_id, StudentProfile.batch_name, StudentProfile.phone,
+                         StudentProfile.class_level, User.name.label("student_name"),
+                         User.id.label("account_id"), Batch.name.label("name"),
+                         Batch.session.label("session")).select_from(StudentProfile).outerjoin(
+                             User, StudentProfile.user_id == User.id).outerjoin(
+                             Batch, StudentProfile.batch_id == Batch.id).filter(StudentProfile.id.in_(ids))
+        profiles = {sp.id: sp for sp in query}
+    batches = {sp.batch_id: sp for sp in profiles.values() if sp.batch_id}
+    labels, lookup = {}, {}
+    for r in recent:
+        sp = profiles.get(profile_id(r))
         # session label: request me jo aaya wahi, warna student ke current exam_session se
         _slbl = r.get("session_label") or ""
         if not _slbl and sp:
-            _slbl = _norm_session_label(db, sp.exam_session or "") or _session_friendly(sp.exam_session or "")
+            if sp.exam_session not in labels:
+                labels[sp.exam_session] = _norm_session_label(db, sp.exam_session or "", lookup) or _session_friendly(sp.exam_session or "")
+            _slbl = labels[sp.exam_session]
         out.append({**r,
                     "current_subjects": ((sp.subjects or []) if sp else []),
                     "current_batch": ((sp.batch_name if sp else "") or ""),
-                    "current_batch_label": (_student_batch_fields(db, sp)[2] if sp else ""),
+                    "current_batch_label": (_student_batch_fields(db, sp, batches)[2] if sp else ""),
                     "session_label": _slbl,
-                    "student_name": (sp.user.name if sp and sp.user else r.get("name") or "Student"),
+                    "student_name": (sp.student_name if sp and sp.account_id is not None else r.get("name") or "Student"),
                     "phone": ((sp.phone if sp else "") or r.get("phone") or ""),
                     "class_level": ((sp.class_level if sp else "") or r.get("class_level") or ""),
                     "exists": bool(sp)})
@@ -13252,10 +13334,25 @@ def _svc_out(s):
 def admin_services_list(db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import MVSService
     rows = db.query(MVSService).order_by(MVSService.sort.asc(), MVSService.id.desc()).all()
+    # The service catalogue needs summaries, not an ORM row for every click.
+    from models import MVSServiceInteraction as MI
+    from sqlalchemy import case
+    counts = {}
+    if rows:
+        yes = MI.response == "yes"
+        query = db.query(
+            MI.service_id, func.count(MI.clicked_at),
+            func.count(case((yes, 1))), func.count(case((MI.response == "no", 1))),
+            func.sum(case((yes, MI.amount), else_=0)),
+            func.count(func.distinct(func.nullif(MI.student_id, 0)))
+        ).filter(MI.service_id.in_([s.id for s in rows])).group_by(MI.service_id)
+        for sid, clicks, paid, declined, amount, students in query:
+            counts[sid] = {"clicks": clicks, "yes": paid, "no": declined,
+                           "revenue": round(amount or 0, 2), "total_students": students}
     out = []
     for s in rows:
         d = _svc_out(s)
-        d["stats"] = _svc_stats(db, s.id)
+        d["stats"] = counts.get(s.id, {"clicks": 0, "yes": 0, "no": 0, "revenue": 0, "total_students": 0})
         out.append(d)
     return {"services": out, "live_batches": _pub_live_batches(db), "sessions": _svc_sessions(db)}
 
