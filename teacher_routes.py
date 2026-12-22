@@ -5538,6 +5538,8 @@ def _teacher_review_cards(db, uid, banner):
         editors.update(x.editor_id for x in feedback.values() if x.editor_id)
     names = {pid:n or "" for pid,n in db.query(Staff.id,User.name).join(User,User.id==Staff.user_id)
              .filter(Staff.id.in_(editors))} if editors else {}
+    from video_tasks import _vtc_unread_bulk
+    unread = _vtc_unread_bulk(db, uid, [t.id for t in videos])
     result = []
     for t in videos:
         row = dict(id=t.id,title=t.title,editor_name=names.get(t.editor_id,""),
@@ -5557,6 +5559,7 @@ def _teacher_review_cards(db, uid, banner):
                 row.update(creative_brief=pc.creative_brief_out(db,br),creative_brief_summary=pc.creative_brief_summary(db,br))
             except (ValueError,TypeError):
                 row.update(creative_brief=None,creative_brief_summary=None)
+        row["review_unread"] = unread.get(t.id, {}).get("review", 0)
         result.append(row)
     for c in chapters:
         row = dict(is_chapter=True,id=c.task_id,task_id=c.task_id,chapter_id=c.id,title=c.title or "Chapter",
@@ -5603,6 +5606,10 @@ def teacher_review_videos(db: Session = Depends(get_db), current_user=Depends(ge
         # and the creative brief (both are otherwise only attached in the detailed serializer).
         d = _pc.task_out(db, t, timeline=True)
         out.append(d)
+    from video_tasks import _vtc_unread_bulk
+    unread = _vtc_unread_bulk(db, current_user.id, [item["id"] for item in out])
+    for item in out:
+        item["review_unread"] = unread.get(item["id"], {}).get("review", 0)
     # ---- PROJECT / One-Shot / Rapid CHAPTERS whose EDITED video is awaiting THIS teacher's
     # review — surfaced on the SAME dashboard banner as normal tasks, so the teacher no longer
     # has to dig into the project section. Each click opens that exact chapter's review modal.
@@ -5661,57 +5668,22 @@ def teacher_review_videos(db: Session = Depends(get_db), current_user=Depends(ge
 
 @router.get("/tasks/{tid}/review-chat")
 def teacher_review_chat_get(tid: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    from video_tasks import _vtc_list_v, _vtc_mark_read, _chat_touch, _chat_other_presence
-    tp = get_teacher_profile(current_user, db)
-    _teacher_review_task(db, tp, tid)
-    _vtc_mark_read(db, current_user, tid, "review")
-    _chat_touch(db, current_user, tid, "review")
-    return {"comments": _vtc_list_v(db, tid, "review", getattr(current_user, "id", None)),
-            "presence": _chat_other_presence(db, getattr(current_user, "id", None), tid, "review")}
+    from video_tasks import _task_chat
+    return _task_chat(db, current_user, "teacher", tid, "review", "read")
 
 
 @router.post("/tasks/{tid}/review-chat")
 def teacher_review_chat_add(tid: int, payload: dict = Body(...),
                             db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    import production_core as _pc
-    from video_tasks import _review_chat_add, _chat_touch
-    tp = get_teacher_profile(current_user, db)
-    t = _teacher_review_task(db, tp, tid)
-    msg = (payload.get("message") or "").strip()
-    imgs = payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else [])
-    att = (payload.get("attachment_url") or "").strip()
-    comments = _review_chat_add(db, current_user, tid, msg, imgs, "teacher", attachment_url=att)
-    if not comments:
-        raise HTTPException(400, "Message cannot be empty")
-    try: _chat_touch(db, current_user, tid, "review", typing=False)
-    except Exception: pass
-    # notify the editor + PMs (teacher chat must be visible to PM/admin)
-    try:
-        from models import ProductionStaffProfile as _PSP
-        _snip = (msg or "📷 screenshot")[:110]
-        if t.editor_id:
-            sp = db.query(_PSP).filter(_PSP.id == t.editor_id).first()
-            if sp and sp.user_id:
-                _pc.notify(db, sp.user_id, "Teacher message on video review",
-                           f'{getattr(current_user, "name", "Teacher")} on "{t.title}": {_snip}',
-                           "video_review", link=str(tid))
-        _pc.notify_pms(db, "Teacher message on video review",
-                       f'{getattr(current_user, "name", "Teacher")} on "{t.title}": {_snip}',
-                       "video_review", link=str(tid))
-    except Exception:
-        pass
-    db.commit()
-    return {"ok": True, "comments": comments}
+    from video_tasks import _task_chat
+    return _task_chat(db, current_user, "teacher", tid, "review", "send", payload)
 
 
 @router.post("/tasks/{tid}/review-chat-ping")
 def teacher_review_chat_ping(tid: int, payload: dict = Body(default={}), db: Session = Depends(get_db),
                              current_user=Depends(get_teacher)):
-    from video_tasks import _chat_touch, _chat_other_presence
-    tp = get_teacher_profile(current_user, db)
-    _teacher_review_task(db, tp, tid)
-    _chat_touch(db, current_user, tid, "review", typing=bool((payload or {}).get("typing")))
-    return {"presence": _chat_other_presence(db, getattr(current_user, "id", None), tid, "review")}
+    from video_tasks import _task_chat
+    return _task_chat(db, current_user, "teacher", tid, "review", "ping", payload)
 
 
 @router.post("/tasks/{tid}/review-changes")

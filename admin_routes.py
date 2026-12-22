@@ -175,6 +175,12 @@ def check_admin_request(request, user):
     root = request.scope.get("root_path", "")
     if root and path.startswith(root + "/"):
         path = path[len(root):]
+    if path == "/api/production/chat/inbox" and request.method == "GET":
+        # A task card can request one task's channel list. The global manager
+        # inbox still requires its own grant, also checked after parameter parsing.
+        task_id = request.query_params.get("task_id", "")
+        if task_id.isdecimal() and 0 < len(task_id) <= 10 and int(task_id) > 0:
+            return _require_any(allowed, "vtasks", "urgent", "chatmgr")
     if path.startswith("/api/production/"):
         return _require_any(allowed, *_production_grants(path[16:], request.method))
     if path.startswith("/api/syllabus/admin/"):
@@ -6870,7 +6876,14 @@ def _visible_alerts(db, user):
     base = db.query(Notification).filter(Notification.user_id == user.id)
     allowed = admin_allowed_sections(user)
     if allowed is not None:
-        base = base.filter(Notification.notif_type.in_([k for k, page in ADMIN_ALERTS.items() if page in allowed]))
+        from sqlalchemy import and_, or_
+        visible = Notification.notif_type.in_([k for k, page in ADMIN_ALERTS.items() if page in allowed])
+        # Video approval alerts keep their original permission. A deep link to
+        # an actual chat belongs to Task Chats, including the review conversation.
+        chat = and_(Notification.notif_type.in_(("creator_chat", "pair_chat", "video_review",
+                                                "editor_chat", "gfx_chat")),
+                    func.coalesce(Notification.link, "").like("mvsnav:%:%"))
+        base = base.filter(or_(visible, chat) if "chatmgr" in allowed else and_(visible, ~chat))
     return base
 
 

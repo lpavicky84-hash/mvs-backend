@@ -647,7 +647,8 @@ def save_images(db, t, images, kind, review_id, uploader, return_urls=False):
 
 
 def attachments_out(db, t):
-    rows = (db.query(TaskAttachment).filter(TaskAttachment.task_id == t.id)
+    # Private conversation uploads are returned only through the authorised channel.
+    rows = (db.query(TaskAttachment).filter(TaskAttachment.task_id == t.id, TaskAttachment.kind != "chat")
             .order_by(TaskAttachment.id.desc()).all())
     out = []
     for a in rows:
@@ -1872,38 +1873,15 @@ def pm_card_rows(pairs):
 
 
 def pm_comment_counts(db, ids, uid):
-    """Group comments and unread markers in SQL instead of copying every message ID."""
-    from sqlalchemy import and_, or_, case, func
-    from models import VideoTaskComment as C, VideoTaskChatRead as R
-    counts, unread = {}, {}
-    if not ids:
-        return counts, unread
-    if not uid:
-        return comment_count_map(db, ids), unread
-    def audience(col):
-        return func.coalesce(func.nullif(col, ""), "creator")
-    read_audience = audience(R.audience)
-    reads = (db.query(R.task_id, read_audience.label("aud"),
-                      func.max(R.last_read_id).label("last_id"))
-             .filter(R.user_id == uid, R.task_id.in_(ids))
-             .group_by(R.task_id, read_audience).subquery())
-    aud = audience(C.audience)
-    is_new = and_(C.id > func.coalesce(reads.c.last_id, 0),
-                  or_(C.user_id.is_(None), C.user_id != uid))
-    rows = (db.query(C.task_id, aud, func.count(C.id), func.count(case((is_new, 1))))
-            .outerjoin(reads, and_(C.task_id == reads.c.task_id, aud == reads.c.aud))
-            .filter(C.task_id.in_(ids)).group_by(C.task_id, aud))
-    categories = {"creator": "teacher", "internal": "graphics", "editor": "editor",
-                  "review": "review", "te_ed": "te_ed", "te_gf": "te_gf", "ed_gf": "ed_gf"}
-    for tid, key, total, n in rows:
-        counts[tid] = counts.get(tid, 0) + total
-        if n and key in categories:
-            unread.setdefault(tid, {})[categories[key]] = n
-    return counts, unread
+    if uid is None:
+        return comment_count_map(db, ids), {}
+    from video_tasks import _task_chat_counts
+    return _task_chat_counts(db, uid, ids)
 
 
 def pm_list_cards(db, rows, urls, *, viewer_id=None):
     """Reuse one batch of metadata per 400 rows, also for uncapped queues."""
+    from video_tasks import _chat_badge
     out = []
     for offset in range(0, len(rows), 400):
         batch = rows[offset:offset+400]
@@ -1913,8 +1891,7 @@ def pm_list_cards(db, rows, urls, *, viewer_id=None):
             item = task_out(db, t, light=True, comment_count=counts.get(t.id, 0),
                             thumb_map=urls, prefetch=cards)
             if viewer_id is not None:
-                item["unread"] = unread.get(t.id, {})
-                item["unread_total"] = sum(item["unread"].values())
+                _chat_badge(item, unread)
             out.append(item)
     return out
 
@@ -2518,9 +2495,14 @@ def notifications_out(db, user, limit=40):
     for n in rows:
         tid = None
         cid = None
+        audience = None
         try:
             lk = str(n.link or "")
-            if lk.isdigit():
+            chat = _re.fullmatch(r"(?:mvsnav:)?([0-9]+):(creator|editor|internal|graphics|review|te_ed|ed_gf|te_gf)", lk)
+            if chat and n.notif_type in ("pair_chat", "creator_chat", "video_review"):
+                tid = int(chat.group(1))
+                audience = chat.group(2)
+            elif lk.isdigit():
                 tid = int(lk)
             else:
                 # chapter deep-link "taskId:chapterId" (creative_brief / recording_feedback on a chapter)
@@ -2546,7 +2528,7 @@ def notifications_out(db, user, limit=40):
                     "created_at": stamp.isoformat() if stamp else None,
                     "link": _notification_web_url(n.link) if tid is None and cid is None else None,
                     "image_url": image,
-                    "task_id": tid, "chapter_id": cid, "at": _dt(n.created_at)})
+                    "task_id": tid, "chapter_id": cid, "audience": audience, "at": _dt(n.created_at)})
     return out
 
 

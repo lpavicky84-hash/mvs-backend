@@ -1570,7 +1570,7 @@ def _vtc_ref_snapshot(db, ref_ids):
     if not ids:
         return out
     try:
-        for t in db.query(VideoTask).filter(VideoTask.id.in_(ids)).all():
+        for t in db.query(VideoTask.id, VideoTask.title, VideoTask.status, VideoTask.channel_name).filter(VideoTask.id.in_(ids)):
             out[t.id] = {"id": t.id, "title": (t.title or ""),
                          "status": (t.status or ""),
                          "channel": (t.channel_name or "")}
@@ -1628,33 +1628,30 @@ def _vtc_list(db, task_id, audience=None):
     return [_vtc_out(db, c, ref_cache) for c in rows]
 
 
-def _vtc_list_v(db, task_id, audience=None, viewer_id=None):
-    """Like _vtc_list but adds read-receipt info from the viewer's perspective:
-    mine=True for the viewer's own messages, seen=True if the OTHER side has read them."""
+def _vtc_list_v(db, task_id, audience=None, viewer_id=None, receipt_uids=None):
+    """Receipts from participants on the opposite side, not unrelated observers."""
+    from models import VideoTaskChatRead as R
     items = _vtc_list(db, task_id, audience)
-    if not viewer_id:
+    if not viewer_id or not items:
         return items
-    try:
-        from models import VideoTaskChatRead
-        aud = audience or "creator"
-        others_max = 0
-        for r in (db.query(VideoTaskChatRead)
-                  .filter(VideoTaskChatRead.task_id == task_id,
-                          VideoTaskChatRead.audience == aud).all()):
-            if r.user_id and r.user_id != viewer_id:
-                others_max = max(others_max, r.last_read_id or 0)
-        for o in items:
-            o["mine"] = (o.get("user_id") == viewer_id)
-            o["seen"] = bool(o.get("user_id") == viewer_id and o.get("id", 0) <= others_max)
-    except Exception:
-        pass
+    q = db.query(func.max(R.last_read_id)).filter(R.task_id == task_id, R.user_id != viewer_id)
+    if audience == "creator" or not audience:
+        q = q.filter(or_(R.audience == "creator", R.audience == "", R.audience.is_(None)))
+    else:
+        q = q.filter(R.audience == audience)
+    if receipt_uids is not None:
+        q = q.filter(R.user_id.in_(list(receipt_uids)))
+    seen = q.scalar() or 0
+    for item in items:
+        item["mine"] = item["user_id"] == viewer_id
+        item["seen"] = item["mine"] and item["id"] <= seen
     return items
 
 
 def _vtc_add(db, task_id, user, message, role, attachment_url="", audience="creator", ref_task_id=None):
     msg = (message or "").strip()
     att = (attachment_url or "").strip()
-    if not msg and not att:
+    if not msg and not att and not ref_task_id:
         return None
     c = VideoTaskComment(task_id=task_id, user_id=getattr(user, "id", None),
                          author_name=getattr(user, "name", "") or "",
@@ -1709,69 +1706,6 @@ def _review_chat_add(db, user, task_id, message, images, role, attachment_url=""
     return out
 
 
-def _chat_party_tasks(db, task_id, audience=None):
-    """Is chat ke counterpart (jis worker se baat ho rahi hai) ki active tasks —
-    composer ke 'attach task' dropdown ke liye. audience se worker decide hota hai:
-      creator/te_ed/te_gf -> teacher (task.teacher_id)
-      editor/ed_gf        -> editor  (task.editor_id)
-      internal            -> graphics designer (GraphicsTask.graphics_id)
-    Har entry: {id,title,status,channel}. Current task hamesha list me."""
-    out = []
-    try:
-        t = db.query(VideoTask).filter(VideoTask.id == task_id).first()
-        if not t:
-            return out
-        aud = (audience or "creator").strip().lower()
-        DONE = ("uploaded", "completed")
-        # Video done/finalized (QC approved / ready for youtube / uploaded / completed) -> ab
-        # active nahi, attach-list me na dikhe. Lifecycle production ka sahi source hai.
-        DONE_LC = ("ready_for_youtube", "qc_approved", "uploaded", "completed")
-        rows = []
-        if aud in ("editor", "ed_gf"):
-            eid = getattr(t, "editor_id", None)
-            if eid:
-                rows = (db.query(VideoTask)
-                        .filter(VideoTask.editor_id == eid)
-                        .order_by(VideoTask.id.desc()).limit(60).all())
-        elif aud == "internal":
-            try:
-                from models import GraphicsTask
-                g = db.query(GraphicsTask).filter(GraphicsTask.task_id == task_id).first()
-                gid = getattr(g, "graphics_id", None) if g else None
-                if gid:
-                    rows = (db.query(VideoTask)
-                            .join(GraphicsTask, GraphicsTask.task_id == VideoTask.id)
-                            .filter(GraphicsTask.graphics_id == gid)
-                            .order_by(VideoTask.id.desc()).limit(60).all())
-            except Exception:
-                rows = []
-        else:
-            tid_owner = getattr(t, "teacher_id", None)
-            if tid_owner:
-                rows = (db.query(VideoTask)
-                        .filter(VideoTask.teacher_id == tid_owner)
-                        .order_by(VideoTask.id.desc()).limit(60).all())
-        seen = set()
-        # current task pehle
-        for tk in ([t] + list(rows)):
-            if not tk or tk.id in seen:
-                continue
-            seen.add(tk.id)
-            st = (tk.status or "")
-            lc = (getattr(tk, "lifecycle", "") or "")
-            # done/finalized tasks skip (current task chhod ke) — status YA lifecycle se
-            if tk.id != t.id and (st in DONE or lc in DONE_LC):
-                continue
-            out.append({"id": tk.id, "title": (tk.title or ""),
-                        "status": st, "lifecycle": lc, "channel": (tk.channel_name or ""),
-                        "current": (tk.id == t.id)})
-            if len(out) >= 40:
-                break
-    except Exception:
-        pass
-    return out
-
-
 def _vtc_aud_filter(q, audience):
     aud = audience or "creator"
     if aud == "creator":
@@ -1781,59 +1715,69 @@ def _vtc_aud_filter(q, audience):
     return q.filter(VideoTaskComment.audience == aud)
 
 
-def _vtc_mark_read(db, user, task_id, audience):
-    """Mark the given thread as read up to the latest message for this user."""
+def _vtc_mark_read(db, user, task_id, audience, through=None):
+    """Advance only through rows actually included in this response."""
+    from models import VideoTaskChatRead as R
+    uid = user.id
+    aud = audience or "creator"
+    if through is None:
+        through = _vtc_aud_filter(db.query(func.max(VideoTaskComment.id))
+                                  .filter(VideoTaskComment.task_id == task_id), aud).scalar()
+    if not through:
+        return
+    q = db.query(R).filter_by(user_id=uid, task_id=task_id, audience=aud)
+    old = q.with_entities(func.max(R.last_read_id)).scalar()
+    if old is not None and old >= through:
+        return
+    if old is None:
+        db.add(R(user_id=uid, task_id=task_id, audience=aud, last_read_id=through))
+    else:
+        q.filter(R.last_read_id < through).update({R.last_read_id: through}, synchronize_session=False)
+    db.commit()
+
+
+def _task_chat_counts(db, uid, task_ids):
+    """Task badge counts use the very same visible threads and read points as Task Chats."""
+    from models import User, VideoTaskComment as C
+    counts, unread = {}, {}
+    if not uid or not task_ids:
+        return counts, unread
+    viewer = (db.query(User.id, User.role, User.allowed_sections)
+              .filter(User.id == uid, User.is_active.is_(True)).first())
+    if not viewer:
+        return counts, unread
+    role = "manager" if _chat_manager_allowed(viewer) else getattr(viewer.role, "value", viewer.role)
+    if role not in _CHAT_CHANNELS:
+        return counts, unread
     try:
-        from models import VideoTaskChatRead
-        uid = getattr(user, "id", None)
-        if not uid:
-            return
-        aud = audience or "creator"
-        maxid = _vtc_aud_filter(
-            db.query(func.max(VideoTaskComment.id)).filter(VideoTaskComment.task_id == task_id),
-            aud).scalar() or 0
-        r = db.query(VideoTaskChatRead).filter_by(user_id=uid, task_id=task_id, audience=aud).first()
-        if r:
-            if (r.last_read_id or 0) < maxid:
-                r.last_read_id = maxid
-        else:
-            db.add(VideoTaskChatRead(user_id=uid, task_id=task_id, audience=aud, last_read_id=maxid))
-        db.commit()
-    except Exception:
-        db.rollback()
+        tasks = _chat_tasks(db, viewer, role, task_ids)
+    except HTTPException as exc:
+        if exc.status_code != 403:
+            raise
+        return counts, unread
+    # Keep the original teacher and graphics keys. The creator/designer group is
+    # separate from the production team's internal artwork conversation.
+    aliases = {"creator": "teacher", "internal": "graphics", "graphics": "yt_graphics"}
+    for group in _chat_batches(tasks):
+        for tid, aud, total, last_id, n in _chat_groups(db, uid, _CHAT_CHANNELS[role], group):
+            if aud == "graphics" and tasks[tid].creator_type != "youtuber":
+                continue
+            counts[tid] = counts.get(tid, 0) + total
+            if n:
+                unread.setdefault(tid, {})[aliases.get(aud, aud)] = int(n)
+    return counts, unread
 
 
 def _vtc_unread_bulk(db, uid, task_ids):
-    """{task_id: {teacher:N, graphics:N, editor:N}} unread counts for viewer uid (bulk, 2 queries)."""
-    out = {}
-    if not task_ids or not uid:
-        return out
-    try:
-        from models import VideoTaskChatRead
-        reads = {}
-        for r in (db.query(VideoTaskChatRead)
-                  .filter(VideoTaskChatRead.user_id == uid,
-                          VideoTaskChatRead.task_id.in_(task_ids)).all()):
-            reads[(r.task_id, r.audience or "creator")] = r.last_read_id or 0
-        # Har audience apni ALAG category me — warna review / direct-pair / per-chapter messages
-        # galti se "teacher" me gin ke "Chat with Teacher" pe unread dikha dete the.
-        _catmap = {"creator": "teacher", "": "teacher", None: "teacher",
-                   "internal": "graphics", "editor": "editor",
-                   "review": "review", "te_ed": "te_ed", "te_gf": "te_gf", "ed_gf": "ed_gf"}
-        for c in (db.query(VideoTaskComment.id, VideoTaskComment.task_id,
-                           VideoTaskComment.audience, VideoTaskComment.user_id)
-                  .filter(VideoTaskComment.task_id.in_(task_ids)).all()):
-            aud = c.audience or "creator"
-            lr = reads.get((c.task_id, aud), 0)
-            if c.id > lr and c.user_id != uid:
-                cat = _catmap.get(aud)
-                if not cat:
-                    continue   # unknown/other (e.g. per-chapter "chap<cid>...") — task unread me nahi
-                d = out.setdefault(c.task_id, {})
-                d[cat] = d.get(cat, 0) + 1
-    except Exception:
-        pass
-    return out
+    return _task_chat_counts(db, uid, task_ids)[1]
+
+
+def _chat_badge(item, unread):
+    channels = unread.get(item["id"], {})
+    total = sum(channels.values())
+    item.update(unread=channels, unread_count=total, unread_total=total,
+                review_unread=channels.get("review", 0))
+    return item
 
 
 def _chat_touch(db, user, task_id, audience, typing=None):
@@ -1999,32 +1943,6 @@ def _pair_check(role, audience):
     return audience in _PAIR_ROLE_AUDS.get(role, set())
 
 
-def _resolve_chat_att(db, t, payload, user):
-    """Resolve a chat attachment: pre-hosted attachment_url, else save base64 image(s) to R2."""
-    _att = (payload.get("attachment_url") or "").strip()
-    if not _att:
-        _imgs = payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else [])
-        if _imgs:
-            try:
-                import production_core as pc
-                urls = pc.save_images(db, t, _imgs[:1], "chat", None, user, return_urls=True) or []
-                if urls:
-                    _att = urls[0]
-            except Exception:
-                _att = ""
-    return _att
-
-
-def _pair_notify(db, task_id, audience, sender, message):
-    try:
-        nm = getattr(sender, "name", "") or "Someone"
-        for oid in _pair_members(db, task_id, audience, getattr(sender, "id", None)):
-            _vt_notify(db, oid, "New message from " + nm,
-                       (message or "\U0001F4F7 Photo")[:90], "pair_chat", str(task_id))
-    except Exception:
-        pass
-
-
 def _chat_other_presence(db, viewer_id, task_id, audience):
     """Presence of the OTHER participant(s) on this thread: {online, last_seen, typing, name}."""
     out = {"online": False, "last_seen": "", "typing": False, "name": ""}
@@ -2081,400 +1999,488 @@ def _chat_last_preview(c):
     return ""
 
 
-def _pm_inbox_data(db, uid, audiences, task_ids=None):
-    """Grouped previews and presence. PM sees all threads. Teachers pass an exact task scope."""
-    from datetime import datetime, timedelta, timezone
-    from sqlalchemy import and_, case, func, or_
-    from models import (VideoTask as T, VideoTaskChatRead as R, VideoTaskComment as C,
-                        User, UserRole, GraphicsTask as G, TeacherProfile, ProductionStaffProfile,
-                        ChatPresence as P)
-
-    def norm(field):
-        return func.coalesce(func.nullif(field, ""), "creator")
-
-    # Legacy read markers can use "" or NULL for creator. Keep one per thread.
-    recent = (db.query(func.max(R.id).label("rid")).filter(R.user_id == uid)
-              .group_by(R.task_id, norm(R.audience)).subquery())
-    reads = (db.query(R.task_id, norm(R.audience).label("aud"), R.last_read_id)
-             .join(recent, R.id == recent.c.rid).subquery())
-    aud = norm(C.audience)
-    unseen = and_(C.id > func.coalesce(reads.c.last_read_id, 0),
-                  or_(C.user_id != uid, C.user_id.is_(None)))
-    def batches(ids):
-        values = sorted(set(i for i in ids if i))
-        for start in range(0, len(values), 800):
-            yield values[start:start+800]
-
-    summarized = (db.query(func.min(C.id).label("first_id"), func.max(C.id).label("last_id"),
-                         func.sum(case((unseen, 1), else_=0)).label("n"))
-                  .outerjoin(reads, and_(C.task_id == reads.c.task_id, aud == reads.c.aud))
-                  .filter(aud.in_(sorted(audiences))).group_by(C.task_id, aud))
-    last_by, unread = {}, {}
-    for group in ([None] if task_ids is None else batches(task_ids)):
-        threads = (summarized if group is None else summarized.filter(C.task_id.in_(group))).subquery()
-        for c, n in (db.query(C, threads.c.n).join(threads, C.id == threads.c.last_id)
-                     .order_by(threads.c.first_id)):
-            key = (c.task_id, c.audience or "creator")
-            last_by[key], unread[key] = c, int(n or 0)
-
-    def names(model, ids):
-        result = {}
-        for group in batches(ids):
-            for pid, user_id, name in (db.query(model.id, model.user_id, User.name)
-                    .outerjoin(User, User.id == model.user_id).filter(model.id.in_(group))):
-                result[pid] = (name if name is not None else "#" + str(pid), user_id)
-        return result
-
-    tasks, graphics, first_gfx, latest = {}, {}, {}, {}
-    for group in batches((tid for tid, _ in last_by) if task_ids is None else task_ids):
-        for t in db.query(T.id, T.title, T.channel_name, T.teacher_id, T.editor_id,
-                          T.collab_teacher_ids).filter(T.id.in_(group)):
-            tasks[t.id] = t
-        for g in (() if task_ids is not None else db.query(G.task_id, G.graphics_id).filter(G.task_id.in_(group)).order_by(G.id)):
-            graphics[g.task_id] = g
-            first_gfx.setdefault(g.task_id, g.graphics_id)
-        for p in (db.query(P.task_id, P.audience, P.last_seen, P.user_id)
-                  .filter(P.task_id.in_(group), P.last_seen.isnot(None))):
-            if p.user_id != uid:
-                key = (p.task_id, p.audience)
-                latest[key] = max(p.last_seen, latest.get(key, p.last_seen))
-    staff = names(ProductionStaffProfile, [t.editor_id for t in tasks.values()] +
-                  list(first_gfx.values()) + [g.graphics_id for g in graphics.values()])
-    teachers = names(TeacherProfile, (pid for t in tasks.values() for pid in _collab_all_ids(t)))
-    now = datetime.utcnow()
-    active = {u for u, in db.query(P.user_id).filter(P.task_id == 0, P.audience == "__g__",
-                                                     P.last_seen >= now - timedelta(seconds=60))}
-    active.discard(uid)
-    managers = {u for u, in db.query(User.id).filter(User.role.in_([UserRole.admin, UserRole.production_manager]),
-                                                     User.is_active == True)}
-    def presence(tid, audience):
-        task = tasks[tid]
-        seen = latest.get((tid, audience))
-        online = bool(seen and now - seen <= timedelta(seconds=40))
-        if not online:
-            parties = set()
-            if audience not in _PAIR_AUDS and not active.isdisjoint(managers):
-                online = True
-            if audience in ("creator", "te_ed", "te_gf"):
-                parties.update(teachers[pid][1] for pid in _collab_all_ids(task) if pid in teachers)
-            if audience in ("editor", "te_ed", "ed_gf") and task.editor_id in staff:
-                parties.add(staff[task.editor_id][1])
-            if audience in ("internal", "te_gf", "ed_gf") and first_gfx.get(tid) in staff:
-                parties.add(staff[first_gfx[tid]][1])
-            online = online or not active.isdisjoint(parties)
-        label = ""
-        if not online and seen:
-            label = seen.replace(tzinfo=timezone.utc).astimezone(timezone(
-                timedelta(hours=5, minutes=30))).strftime("%d %b, %I:%M %p")
-        return {"online": online, "last_seen": label}
-
-    return tasks, last_by, unread, graphics, staff, teachers, presence
+# A conversation is always one (task, audience). Never collapse by the person's ID.
+# Graphics with YouTuber ("graphics") is separate from private PM artwork ("internal").
+_CHAT_CHANNELS = {
+    "teacher": ("creator", "te_ed", "review"),
+    "editor": ("editor", "te_ed", "ed_gf", "review"),
+    "graphics": ("internal", "ed_gf", "graphics"),
+    "youtuber": ("creator", "editor", "graphics"),
+    "manager": ("creator", "editor", "internal", "te_ed", "ed_gf", "te_gf", "graphics", "review"),
+}
+_CHAT_LABELS = {"teacher": "Teacher", "editor": "Editor", "graphics": "Graphics",
+                "youtuber": "YouTuber", "manager": "Production Team"}
 
 
-def _chat_inbox(db, user, role, *, pm_summary=False, teacher_summary=False):
-    """WhatsApp-style conversation list for the Chat Manager.
-    role in: manager (PM/admin oversight of ALL threads), editor, graphics, teacher, youtuber.
-    Returns [{task_id, audience, title, channel, party_name, party_role, party_uid,
-              unread, last, last_at, last_at_ts, last_mine, online, last_seen}]."""
-    from datetime import datetime as _dt, timedelta as _td, timezone as _tz
-    from models import (VideoTask, GraphicsTask, TeacherProfile,
-                        ProductionStaffProfile, VideoTaskChatRead, User as _U)
-    uid = getattr(user, "id", None)
-    out = []
-    if not uid:
-        return out
-    try:
-        # 1) candidate (task_ids, audiences) for this viewer
-        task_ids = set()
-        auds = set()
-        if role == "manager":
-            auds = {"creator", "internal", "editor", "te_ed", "te_gf", "ed_gf"}
-            for (tid,) in (() if pm_summary else db.query(VideoTaskComment.task_id).distinct().all()):
-                if tid:
-                    task_ids.add(tid)
-        elif role == "editor":
-            auds = {"editor", "te_ed", "ed_gf"}   # PM + Teacher + Graphics
-            sp = db.query(ProductionStaffProfile).filter(
-                ProductionStaffProfile.user_id == uid,
-                ProductionStaffProfile.staff_role == "editor").first()
-            if sp:
-                for t in db.query(VideoTask.id).filter(
-                        VideoTask.cancelled.isnot(True),
-                        or_(VideoTask.editor_id == sp.id,
-                            VideoTask.collab_editor_ids.like("%" + str(sp.id) + "%"))).all():
-                    task_ids.add(t.id)
-        elif role == "graphics":
-            auds = {"internal", "ed_gf"}   # PM + Editor (teacher se nahi)
-            sp = db.query(ProductionStaffProfile).filter(
-                ProductionStaffProfile.user_id == uid,
-                ProductionStaffProfile.staff_role == "graphics").first()
-            if sp:
-                for g in db.query(GraphicsTask.task_id).filter(GraphicsTask.graphics_id == sp.id).all():
-                    if g.task_id:
-                        task_ids.add(g.task_id)
-        elif role == "teacher":
-            auds = {"creator", "te_ed"}   # PM + Editor (graphics se direct chat band)
-            tp = db.query(TeacherProfile.id).filter(TeacherProfile.user_id == uid).first()
-            if tp:
-                for t in db.query(VideoTask.id,VideoTask.teacher_id,VideoTask.collab_teacher_ids).filter(
-                        VideoTask.cancelled.isnot(True),
-                        or_(VideoTask.teacher_id == tp.id,
-                            VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%"))):
-                    # A LIKE match is only a candidate. Teacher 7 is not collaborator 17.
-                    if tp.id in _collab_all_ids(t):
-                        task_ids.add(t.id)
-        elif role == "youtuber":
-            auds = {"creator", "editor"}
-            from models import YouTuberProfile as _YP   # class name is YouTuberProfile (capital T/P) —
-            # the old 'YoutuberProfile' raised ImportError, caught below, so the inbox was ALWAYS empty.
-            yp = db.query(_YP).filter(_YP.user_id == uid).first()
-            if yp:
-                for t in db.query(VideoTask.id).filter(
-                        VideoTask.cancelled.isnot(True),
-                        VideoTask.creator_type == "youtuber",
-                        VideoTask.youtuber_id == yp.id).all():
-                    task_ids.add(t.id)
-        fast = (pm_summary and role == "manager") or (teacher_summary and role == "teacher")
-        if fast:
-            if role == "teacher" and not task_ids:
-                return out
-            tasks, last_by, unread, gtasks, sp_map, tp_map, presence = _pm_inbox_data(
-                db, uid, auds, task_ids if role == "teacher" else None)
-        else:
-            if not task_ids:
-                return out
-            task_ids = list(task_ids)
+def _chat_manager_allowed(user):
+    sections = getattr(user, "allowed_sections", None)
+    return (user.role == "production_manager" or
+            (user.role == "admin" and (sections is None or
+                (isinstance(sections, (tuple, list, set)) and any(
+                    key in sections for key in ("vtasks", "urgent", "chatmgr"))))))
 
-            # 2) task meta — base64 thumbnail load MAT karo (inbox ko sirf title/channel chahiye);
-            # warna comment wale saare tasks ka MBs ka base64 RAM me aata tha -> inbox slow.
-            from sqlalchemy.orm import defer as _defer
-            tasks = {}
-            for t in db.query(VideoTask).options(_defer(VideoTask.thumbnail_b64)).filter(VideoTask.id.in_(task_ids)).all():
-                tasks[t.id] = t
-            # 3) all comments in scope, grouped per (task, aud): last comment
-            def _norm(a):
-                a = a or "creator"
-                return "creator" if a in ("", "creator", None) else a
-            last_by = {}
-            for c in (db.query(VideoTaskComment)
-                      .filter(VideoTaskComment.task_id.in_(task_ids))
-                      .order_by(VideoTaskComment.id.asc()).all()):
-                a = _norm(c.audience)
-                if a not in auds:
-                    continue
-                last_by[(c.task_id, a)] = c  # ascending -> ends on latest
-            # NOTE: yahan early-return MAT karo agar last_by khaali ho — teacher/editor/graphics ke
-            # liye neeche "seed" (assigned counterpart ka naam bina message ke) add hota hai.
-            if not last_by and role in ("manager", "youtuber"):
-                return out
-            # 4) reads for unread
-            reads = {}
-            for r in (db.query(VideoTaskChatRead)
-                      .filter(VideoTaskChatRead.user_id == uid,
-                              VideoTaskChatRead.task_id.in_(task_ids)).all()):
-                reads[(r.task_id, _norm(r.audience))] = r.last_read_id or 0
-            # unread counts per (task, aud)
-            unread = {}
-            for c in (db.query(VideoTaskComment.id, VideoTaskComment.task_id,
-                               VideoTaskComment.audience, VideoTaskComment.user_id)
-                      .filter(VideoTaskComment.task_id.in_(task_ids)).all()):
-                a = _norm(c.audience)
-                if a not in auds:
-                    continue
-                if c.id > reads.get((c.task_id, a), 0) and c.user_id != uid:
-                    unread[(c.task_id, a)] = unread.get((c.task_id, a), 0) + 1
-            # 5) specialist name lookups (for manager view: who is on the other side)
-            editor_name = {}
-            teacher_name = {}
-            gfx_name = {}
-            # editors + graphics via ProductionStaffProfile
-            sp_ids = set()
-            for t in tasks.values():
-                if t.editor_id:
-                    sp_ids.add(t.editor_id)
-            gtasks = {}
-            for g in db.query(GraphicsTask).filter(GraphicsTask.task_id.in_(task_ids)).all():
-                gtasks[g.task_id] = g
-                if g.graphics_id:
-                    sp_ids.add(g.graphics_id)
-            sp_map = {}
-            if sp_ids:
-                for sp in db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id.in_(list(sp_ids))).all():
-                    u = db.query(_U).filter(_U.id == sp.user_id).first() if sp.user_id else None
-                    sp_map[sp.id] = (u.name if u else ("#" + str(sp.id)), sp.user_id)
-            # teachers
-            tp_ids = set()
-            for t in tasks.values():
-                if getattr(t, "teacher_id", None):
-                    tp_ids.add(t.teacher_id)
-            tp_map = {}
-            if tp_ids:
-                for tp in db.query(TeacherProfile).filter(TeacherProfile.id.in_(list(tp_ids))).all():
-                    u = db.query(_U).filter(_U.id == tp.user_id).first() if tp.user_id else None
-                    tp_map[tp.id] = (u.name if u else ("#" + str(tp.id)), tp.user_id)
-        def _tname(t):
-            return tp_map.get(getattr(t, "teacher_id", None), (None, None))
-        def _ename(t):
-            return sp_map.get(getattr(t, "editor_id", None), (None, None))
-        def _gname(tid):
-            g = gtasks.get(tid)
-            return sp_map.get(g.graphics_id, (None, None)) if g else (None, None)
-        now = _dt.utcnow()
-        # SEED empty conversations: viewer ko apne assigned counterparts ka naam Chat Manager me
-        # message se PEHLE hi dikhe (jaise hi editor/graphics assign ho), taaki wahin se chat
-        # shuru kar sake. Sirf allowed pairs + jab doosri party actually assigned ho.
-        seed = {}
+
+def _chat_inbox_access(user):
+    sections = getattr(user, "allowed_sections", None)
+    return _chat_manager_allowed(user) and (
+        user.role == "production_manager" or sections is None or "chatmgr" in sections)
+
+
+def _chat_batches(ids):
+    ids = sorted(set(ids))
+    for i in range(0, len(ids), 800):
+        yield ids[i:i + 800]
+
+
+def _chat_tasks(db, user, role, ids=None, *, matching=None):
+    """Skinny assignment rows, including collaborators. LIKE is only a candidate filter."""
+    from models import (VideoTask as T, GraphicsTask as G, TeacherProfile as TP,
+                        YouTuberProfile as YP, ProductionStaffProfile as SP)
+    from sqlalchemy import case
+    import production_core as pc
+    if role == "manager":
+        if not _chat_manager_allowed(user):
+            raise HTTPException(403, "Task Manager access required")
+    elif role not in _CHAT_CHANNELS or user.role != role:
+        raise HTTPException(403, "This conversation is unavailable")
+    # Prefer the actual artwork assignment. A task without a GraphicsTask yet uses its
+    # assigned designer, matching the graphics portal's self-healing assignment rule.
+    gfx = case((G.id.is_(None), T.graphics_id), else_=G.graphics_id)
+    q = db.query(T.id, T.title, T.channel_name, T.status, T.lifecycle, T.cancelled,
+                 T.teacher_id, T.collab_teacher_ids, T.editor_id, T.collab_editor_ids,
+                 T.creator_type, T.youtuber_id, gfx.label("graphics_id")).outerjoin(G, G.task_id == T.id)
+    if role != "manager":
+        model = {"teacher": TP, "youtuber": YP}.get(role, SP)
+        profile = db.query(model.id).filter(model.user_id == user.id)
+        if model == SP:
+            profile = profile.filter(SP.staff_role == role)
+        if model == YP:
+            profile = profile.filter(YP.is_active.isnot(False))
+        pid = profile.scalar()
+        if not pid:
+            raise HTTPException(403, "No active staff profile")
         if role == "teacher":
-            for _tid in task_ids:
-                _t = tasks.get(_tid)
-                if _t and getattr(_t, "editor_id", None) and "te_ed" in auds:
-                    seed[(_tid, "te_ed")] = None
+            q = q.filter(or_(T.teacher_id == pid, T.collab_teacher_ids.like(f"%{pid}%")))
         elif role == "editor":
-            for _tid in task_ids:
-                _t = tasks.get(_tid)
-                if not _t:
-                    continue
-                if getattr(_t, "teacher_id", None) and "te_ed" in auds:
-                    seed[(_tid, "te_ed")] = None
-                _g = gtasks.get(_tid)
-                if _g and getattr(_g, "graphics_id", None) and "ed_gf" in auds:
-                    seed[(_tid, "ed_gf")] = None
+            q = q.filter(or_(T.editor_id == pid, T.collab_editor_ids.like(f"%{pid}%")))
         elif role == "graphics":
-            for _tid in task_ids:
-                _t = tasks.get(_tid)
-                if _t and getattr(_t, "editor_id", None) and "ed_gf" in auds:
-                    seed[(_tid, "ed_gf")] = None
-        # merge: jahan message hai wo win kare, seeds sirf gaps bharein
-        conv_all = dict(seed)
-        conv_all.update(last_by)
-        for (tid, a), c in conv_all.items():
-            t = tasks.get(tid)
-            if not t:
+            q = q.filter(gfx == pid)
+        else:
+            q = q.filter(T.creator_type == "youtuber", T.youtuber_id == pid)
+    if matching:
+        # Even for a manager's attachment menu, only fetch candidate assignments.
+        source, aud = matching
+        assignments = _chat_assignments(source)
+        for side in _chat_sides(source, aud):
+            if side == "manager" or not assignments[side]:
                 continue
-            # party (the label + name of the OTHER side)
-            party_role = "Team"
-            party_name = "Production Team"
-            party_uid = None
-            if a in ("te_ed", "te_gf", "ed_gf"):
-                tn = _tname(t); en = _ename(t); gn = _gname(tid)
-                if role == "manager":
-                    _pm = {"te_ed": (tn, en), "te_gf": (tn, gn), "ed_gf": (en, gn)}
-                    A, B = _pm[a]
-                    party_name = (A[0] or "?") + "  ↔  " + (B[0] or "?")
-                    party_role = "Direct"
-                elif role == "teacher":
-                    if a == "te_ed":
-                        party_name, party_uid = (en[0] or "Editor", en[1]); party_role = "Editor"
-                    elif a == "te_gf":
-                        party_name, party_uid = (gn[0] or "Graphics", gn[1]); party_role = "Graphics"
-                elif role == "editor":
-                    if a == "te_ed":
-                        party_name, party_uid = (tn[0] or "Teacher", tn[1]); party_role = "Teacher"
-                    elif a == "ed_gf":
-                        party_name, party_uid = (gn[0] or "Graphics", gn[1]); party_role = "Graphics"
-                elif role == "graphics":
-                    if a == "te_gf":
-                        party_name, party_uid = (tn[0] or "Teacher", tn[1]); party_role = "Teacher"
-                    elif a == "ed_gf":
-                        party_name, party_uid = (en[0] or "Editor", en[1]); party_role = "Editor"
-            elif role == "manager":
-                if a == "editor" and t.editor_id in sp_map:
-                    party_name, party_uid = sp_map[t.editor_id]
-                    party_role = "Editor"
-                elif a == "internal":
-                    g = gtasks.get(tid)
-                    if g and g.graphics_id in sp_map:
-                        party_name, party_uid = sp_map[g.graphics_id]
-                    party_role = "Graphics"
-                elif a == "creator" and getattr(t, "teacher_id", None) in tp_map:
-                    party_name, party_uid = tp_map[t.teacher_id]
-                    party_role = "Teacher"
-            pres = presence(tid, a) if fast else _chat_other_presence(db, uid, tid, a)
-            _ts = 0
-            _atl = ""
-            if c is not None and c.created_at:
-                try:
-                    _ts = int(c.created_at.replace(tzinfo=_tz.utc).timestamp())
-                except Exception:
-                    _ts = 0
-                try:
-                    _y = c.created_at.replace(tzinfo=_tz.utc).astimezone(_tz(_td(hours=5, minutes=30)))
-                    _atl = _y.strftime("%d %b, %I:%M %p")
-                except Exception:
-                    _atl = ""
-            out.append({
-                "task_id": tid, "audience": a,
-                "title": (t.title or "Untitled"),
-                "channel": (getattr(t, "channel_name", "") or ""),
-                "party_name": party_name, "party_role": party_role, "party_uid": party_uid,
-                "unread": unread.get((tid, a), 0),
-                "last": (_chat_last_preview(c) if c is not None else "Tap to start the chat"),
-                "last_at": _atl, "last_at_ts": _ts,
-                "last_mine": (c.user_id == uid if c is not None else False),
-                "online": bool(pres.get("online")),
-                "last_seen": pres.get("last_seen", ""),
-            })
-        # WhatsApp-style: ek counterpart PERSON = ek hi row (chahe uske paas kitne bhi task ho).
-        # Sabse recent task representative banta hai, unread add hote hain, task_count set hota hai.
-        # Manager/Admin oversight per-task hi rehta hai (collapse nahi).
-        if role != "manager":
-            grouped = {}
-            singles = []
-            order = []
-            for row in out:
-                puid = row.get("party_uid")
-                if not puid:
-                    singles.append(row)
+            first = assignments[side][0]
+            if side == "teacher":
+                q = q.filter(or_(T.teacher_id == first, T.collab_teacher_ids.like(f"%{first}%")))
+            elif side == "editor":
+                q = q.filter(or_(T.editor_id == first, T.collab_editor_ids.like(f"%{first}%")))
+            elif side == "graphics":
+                q = q.filter(gfx == first)
+            else:
+                q = q.filter(T.youtuber_id == first)
+    tasks = {}
+    for group in ([None] if ids is None else _chat_batches(ids)):
+        for t in q if group is None else q.filter(T.id.in_(group)):
+            if role == "teacher" and (t.creator_type == "youtuber" or pid not in _collab_all_ids(t)):
+                continue
+            if role == "editor" and not pc.editor_can_access(t, pid):
+                continue
+            tasks[t.id] = t
+    return tasks
+
+
+def _chat_sides(t, aud):
+    owner = "youtuber" if t.creator_type == "youtuber" else "teacher"
+    return {"creator": (owner, "manager"),
+            "editor": (("editor", "youtuber", "manager") if owner == "youtuber" else ("editor", "manager")),
+            "graphics": ("graphics", "youtuber", "manager"),
+            "internal": ("graphics", "manager"),
+            "te_ed": ("teacher", "editor"), "te_gf": ("teacher", "graphics"),
+            "ed_gf": ("editor", "graphics"), "review": ("teacher", "editor", "manager")}[aud]
+
+
+def _chat_assignments(t):
+    import production_core as pc
+    yt = t.creator_type == "youtuber"
+    return {"teacher": [] if yt else _collab_all_ids(t),
+            "youtuber": [t.youtuber_id] if yt and t.youtuber_id else [],
+            "editor": pc.all_editor_ids(t),
+            "graphics": [t.graphics_id] if t.graphics_id else []}
+
+
+def _chat_members(db, tasks, actor_id=None):
+    """Load names and IDs only. No avatars, thumbnails or per-row profile/presence lookups."""
+    from models import TeacherProfile, YouTuberProfile, ProductionStaffProfile, User
+    assignments = {tid: _chat_assignments(t) for tid, t in tasks.items()}
+    people = {}
+    for role, profile in (("teacher", TeacherProfile), ("youtuber", YouTuberProfile),
+                          ("editor", ProductionStaffProfile), ("graphics", ProductionStaffProfile)):
+        for group in _chat_batches(pid for rec in assignments.values() for pid in rec[role]):
+            q = (db.query(profile.id, User.id, User.name).join(User, User.id == profile.user_id)
+                 .filter(profile.id.in_(group), User.is_active.is_(True), User.role == role))
+            if profile == ProductionStaffProfile:
+                q = q.filter(profile.staff_role == role)
+            if profile == YouTuberProfile:
+                q = q.filter(profile.is_active.isnot(False))
+            for pid, uid, name in q:
+                people[(role, pid)] = (uid, name or _CHAT_LABELS[role])
+    managers = {u.id: u.name for u in db.query(User.id, User.name, User.role, User.allowed_sections)
+                .filter(User.is_active.is_(True), User.role.in_(["admin", "production_manager"]))
+                if _chat_inbox_access(u) or (u.id == actor_id and _chat_manager_allowed(u))}
+    out = {}
+    for tid, roles in assignments.items():
+        out[tid] = {r: dict(people[r, p] for p in ids if (r, p) in people) for r, ids in roles.items()}
+        out[tid]["manager"] = managers
+    return out
+
+
+def _chat_peers(t, aud, role, roster, uid):
+    """People on the *other* side, used for presence, read receipts and notifications."""
+    sides = _chat_sides(t, aud)
+    return {i: name for side in sides if side != role
+            for i, name in roster[side].items() if i != uid}
+
+
+def _chat_sendable(t, aud, role, roster):
+    if t.cancelled or aud == "te_gf":
+        return False
+    sides = _chat_sides(t, aud)
+    if role != "manager" and role not in sides:
+        return False
+    return all(roster[s] for s in sides if s != role and
+               (s != "manager" or len(sides) == 2))
+
+
+def _chat_party(t, aud, role, roster):
+    other = [s for s in _chat_sides(t, aud) if s != role and s != "manager"]
+    if not other:
+        return "Production Team", "Team", None
+    names = [", ".join(roster[s].values()) or _CHAT_LABELS[s] for s in other]
+    label = _CHAT_LABELS[other[0]] if len(other) == 1 else "Direct"
+    if aud == "review":
+        label = "Review"
+    elif aud in ("editor", "graphics") and t.creator_type == "youtuber":
+        label = "Shared"
+    person = next(iter(roster[other[0]]), None) if len(other) == 1 else None
+    return " ↔ ".join(names), label, person
+
+
+def _chat_groups(db, uid, audiences, ids):
+    """Counts and the latest message ID per task and channel without loading message bodies."""
+    from sqlalchemy import and_, case, func, or_
+    from models import VideoTaskChatRead as R, VideoTaskComment as C
+    def norm(col):
+        return func.coalesce(func.nullif(col, ""), "creator")
+    # Parallel tabs can have left duplicate markers. Only the furthest read point counts.
+    reads = (db.query(R.task_id, norm(R.audience).label("aud"), func.max(R.last_read_id).label("seen"))
+             .filter(R.user_id == uid))
+    if ids is not None:
+        reads = reads.filter(R.task_id.in_(ids))
+    reads = reads.group_by(R.task_id, norm(R.audience)).subquery()
+    aud = norm(C.audience)
+    unseen = and_(C.id > func.coalesce(reads.c.seen, 0), or_(C.user_id != uid, C.user_id.is_(None)))
+    grouped = (db.query(C.task_id, aud.label("aud"), func.count(C.id).label("total"),
+                        func.max(C.id).label("last_id"), func.sum(case((unseen, 1), else_=0)).label("n"))
+               .outerjoin(reads, and_(C.task_id == reads.c.task_id, aud == reads.c.aud))
+               .filter(aud.in_(audiences)).group_by(C.task_id, aud))
+    return grouped if ids is None else grouped.filter(C.task_id.in_(ids))
+
+
+def _chat_summaries(db, uid, audiences, ids=None):
+    """One latest preview and exact unread total per conversation, including legacy rows."""
+    from models import VideoTaskComment as C
+    from sqlalchemy import func
+    result = {}
+    for group in ([None] if ids is None else _chat_batches(ids)):
+        threads = _chat_groups(db, uid, audiences, group).subquery()
+        rows = (db.query(C.id, C.task_id, C.user_id, C.created_at, C.audience, C.ref_task_id,
+                         func.substr(C.message, 1, 180).label("message"),
+                         func.length(C.attachment_url).label("attachment_url"), threads.c.n)
+                .join(threads, C.id == threads.c.last_id))
+        for row in rows:
+            result[(row.task_id, row.audience or "creator")] = row
+    return result
+
+
+def _chat_activity(db, ids, uid):
+    from datetime import datetime, timedelta, timezone
+    from models import ChatPresence as P
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    global_ids = {i for i, in db.query(P.user_id).filter(P.task_id == 0, P.audience == "__g__",
+                                                         P.last_seen >= now - timedelta(seconds=60))}
+    by_key = {}
+    for group in _chat_batches(ids):
+        for p in db.query(P.task_id, P.audience, P.last_seen, P.typing_until, P.user_id, P.author_name).filter(
+                P.task_id.in_(group), P.last_seen.isnot(None), P.user_id != uid):
+            by_key.setdefault((p.task_id, p.audience), []).append(p)
+    def lookup(key, peers):
+        rows = [p for p in by_key.get(key, ()) if p.user_id in peers]
+        typing = [p for p in rows if p.typing_until and p.typing_until > now]
+        best = max(typing or rows, key=lambda p: p.last_seen, default=None)
+        online = (not global_ids.isdisjoint(peers)) or bool(best and now - best.last_seen <= timedelta(seconds=40))
+        last = ""
+        if best and not online:
+            last = best.last_seen.replace(tzinfo=timezone.utc).astimezone(
+                timezone(timedelta(hours=5, minutes=30))).strftime("%d %b, %I:%M %p")
+        return {"online": online, "last_seen": last, "typing": bool(typing),
+                "name": peers.get(best.user_id, "") if best else ""}
+    return lookup
+
+
+def _chat_active(t):
+    return (not t.cancelled and t.status not in ("completed", "uploaded") and
+            t.lifecycle not in ("ready_for_youtube", "qc_approved", "uploaded", "completed"))
+
+
+def _chat_inbox(db, user, role, *, pm_summary=False, teacher_summary=False, task_id=None):
+    """Compact and full clients have identical thread identity and visibility."""
+    from datetime import timezone, timedelta
+    if role not in _CHAT_CHANNELS or (role == "manager" and not _chat_manager_allowed(user)):
+        raise HTTPException(403, "No task chat access")
+    if role == "manager" and task_id is None and not _chat_inbox_access(user):
+        raise HTTPException(403, "Task Chats access required")
+    auds = _CHAT_CHANNELS[role]
+    uid = user.id
+    if task_id is not None:
+        # A task-card picker can start a new conversation, including on completed
+        # work. Resolve the caller's exact assignment before loading any messages.
+        tasks = _chat_tasks(db, user, role, [task_id])
+        if not tasks:
+            raise HTTPException(403, "You do not have access to this task")
+    else:
+        tasks = None if role == "manager" else _chat_tasks(db, user, role)
+    previews = _chat_summaries(db, uid, auds, tasks)
+    if tasks is None:
+        tasks = _chat_tasks(db, user, role, (tid for tid, _ in previews))
+    if not tasks:
+        return []
+    people = _chat_members(db, tasks, uid)
+    activity = _chat_activity(db, tasks, uid)
+    out = []
+    for tid, t in tasks.items():
+        roster = people[tid]
+        if role != "manager" and uid not in roster[role]:
+            continue
+        for aud in auds:
+            key = (tid, aud)
+            c = previews.get(key)
+            if aud == "graphics" and t.creator_type != "youtuber":
+                continue
+            can_send = _chat_sendable(t, aud, role, roster)
+            if not c:
+                if not can_send:
                     continue
-                key = (puid, row.get("audience"))
-                g = grouped.get(key)
-                if g is None:
-                    row = dict(row)
-                    row["task_count"] = 1
-                    grouped[key] = row
-                    order.append(key)
-                else:
-                    g["task_count"] = g.get("task_count", 1) + 1
-                    g["unread"] = g.get("unread", 0) + row.get("unread", 0)
-                    # representative = jiski activity sabse recent
-                    if row.get("last_at_ts", 0) > g.get("last_at_ts", 0):
-                        for _k in ("task_id", "title", "channel", "last", "last_at",
-                                   "last_at_ts", "last_mine", "online", "last_seen"):
-                            g[_k] = row.get(_k)
-            out = singles + [grouped[k] for k in order]
-        out.sort(key=lambda x: x.get("last_at_ts", 0), reverse=True)
-    except Exception:
-        if pm_summary or teacher_summary:
-            raise
-        pass
+                if task_id is None and (role == "manager" or aud == "review" or not _chat_active(t)):
+                    continue
+            name, label, peer = _chat_party(t, aud, role, roster)
+            pres = activity(key, _chat_peers(t, aud, role, roster, uid))
+            at = c.created_at.replace(tzinfo=timezone.utc) if c and c.created_at else None
+            out.append({"task_id": tid, "audience": aud, "title": t.title or "", "channel": t.channel_name or "",
+                        "party_name": name, "party_role": label, "party_uid": peer, "unread": int(c.n or 0) if c else 0,
+                        "last_id": c.id if c else 0, "has_messages": c is not None, "can_send": can_send,
+                        "last": (_chat_last_preview(c) or ("Shared a task" if c.ref_task_id else "")) if c else "",
+                        "last_mine": bool(c and c.user_id == uid),
+                        "last_at_ts": int(at.timestamp()) if at else 0,
+                        "last_at": at.astimezone(timezone(timedelta(hours=5, minutes=30))).strftime("%d %b, %I:%M %p") if at else "",
+                        "online": pres["online"], "last_seen": pres["last_seen"]})
+            if task_id is not None:
+                out[-1]["participant_roles"] = [side for side in _chat_sides(t, aud) if roster[side]]
+    out.sort(key=lambda row: (row["last_at_ts"], row["last_id"], row["task_id"]), reverse=True)
+    return out
+
+
+def _chat_ref_allowed(source, other, aud):
+    """A referenced task must be visible to every non-manager in this thread."""
+    if source.id == other.id:
+        return True
+    if not _chat_active(other):
+        return False
+    src, dst = _chat_assignments(source), _chat_assignments(other)
+    roles = [s for s in _chat_sides(source, aud) if s != "manager"]
+    return all(src[r] and set(src[r]).issubset(dst[r]) for r in roles)
+
+
+def _chat_choices(db, user, role, t, aud):
+    candidates = _chat_tasks(db, user, role, matching=(t, aud))
+    ordered = sorted(candidates.values(), key=lambda row: (row.id == t.id, row.id), reverse=True)
+    choices = []
+    for other in ordered:
+        if _chat_ref_allowed(t, other, aud):
+            choices.append({"id": other.id, "title": other.title or "", "status": other.status or "",
+                            "lifecycle": other.lifecycle or "", "channel": other.channel_name or "",
+                            "current": other.id == t.id})
+            if len(choices) == 40:
+                break
+    return {"tasks": choices}
+
+
+def _chat_urls(db, t, user, payload):
+    """Validate the whole set before uploading. Never quietly save text without its pictures."""
+    import base64
+    import production_core as pc
+    from urllib.parse import urlsplit
+    direct = payload.get("attachment_url") or ""
+    imgs = payload.get("images") or payload.get("attachment") or []
+    if not isinstance(direct, str) or (direct and imgs):
+        raise HTTPException(422, "Attach either an existing image or uploaded images")
+    if direct:
+        direct = direct.strip()
+        if not direct.startswith("data:"):
+            try:
+                url = urlsplit(direct)
+                valid = (url.scheme in ("https", "http") and url.hostname and not url.username and
+                         not url.password and url.port != 0 and len(direct) <= 600 and
+                         not re.search(r"[\x00-\x20\\<>]", direct))
+            except ValueError:
+                valid = False
+            if not valid:
+                raise HTTPException(422, "Use a valid image URL")
+            return [direct]
+        imgs = [direct]
+    if not imgs:
+        return []
+    if isinstance(imgs, str):
+        imgs = [imgs]
+    if not isinstance(imgs, list) or len(imgs) > 8:
+        raise HTTPException(422, "Attach up to 8 images")
+    checked = []
+    total = 0
+    for img in imgs:
+        if not isinstance(img, str) or not img or len(img) > 14 * 1024 * 1024:
+            raise HTTPException(422, "Invalid or oversized image")
+        data = img.split(",", 1)[-1] if img.startswith("data:image/") else img
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            raise HTTPException(422, "Invalid image data")
+        total += len(raw)
+        if total > 10 * 1024 * 1024:
+            raise HTTPException(413, "Attach at most 10 MB of images")
+        mime = ("jpeg" if raw.startswith(b"\xff\xd8\xff") else
+                "png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else
+                "gif" if raw.startswith((b"GIF87a", b"GIF89a")) else
+                "webp" if raw.startswith(b"RIFF") and raw[8:12] == b"WEBP" else "")
+        if not mime:
+            raise HTTPException(422, "Use a JPG, PNG, GIF or WebP image")
+        checked.append(f"data:image/{mime};base64,{data}")
+    urls = pc.save_images(db, t, checked, "chat", None, user, return_urls=True) or []
+    # VideoTaskComment.attachment_url is VARCHAR(600). A large inline fallback must
+    # never be silently truncated, and a partial upload must never create a chat.
+    if len(urls) != len(checked) or any(not u or len(u) > 600 for u in urls):
+        db.rollback()
+        raise HTTPException(503, "Image storage unavailable. Your message was not sent.")
+    return urls
+
+
+def _chat_publish(db, user, role, t, aud, peers, payload):
+    message = payload.get("message") or ""
+    if not isinstance(message, str) or len(message.encode("utf-8")) > 65535:
+        raise HTTPException(422, "Invalid or oversized message")
+    message = message.strip()
+    ref = payload.get("ref_task_id")
+    if ref not in (None, "", 0, "0"):
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", str(ref)):
+            raise HTTPException(422, "Invalid task reference")
+        ref = int(ref)
+        other = t if ref == t.id else _chat_tasks(db, user, role, [ref]).get(ref)
+        if other is None or not _chat_ref_allowed(t, other, aud):
+            raise HTTPException(403, "Choose a task shared by this conversation")
+    else:
+        ref = None
+    urls = _chat_urls(db, t, user, payload)
+    if not message and not ref and not urls:
+        raise HTTPException(400, "Message cannot be empty")
+    author = getattr(user.role, "value", user.role)
+    made = []
+    for i, url in enumerate(urls or [""]):
+        c = _vtc_add(db, t.id, user, message if not i else "", author, attachment_url=url,
+                     audience=aud, ref_task_id=ref if not i else None)
+        made.append(dict(_vtc_out(db, c), mine=True, seen=False))
+    # Add in the same transaction. The normal Notification after_commit hook dispatches
+    # push once. A failed presence write or push must never undo a successful post.
+    ntype = "video_review" if aud == "review" else ("pair_chat" if aud in _PAIR_AUDS else "creator_chat")
+    snippet = message[:110] or ("Shared a photo" if urls else "Shared a task")
+    for uid in peers:
+        db.add(Notification(user_id=uid, title=f"{user.name} · Task chat"[:200],
+                            message=f"{t.title or 'Video'} · {snippet}", notif_type=ntype,
+                            link=f"mvsnav:{t.id}:{aud}"))
+    db.commit()
+    _chat_touch(db, user, t.id, aud, typing=False)
+    return {"ok": True, "comment": made[0], "comments": made, "audience": aud}
+
+
+def _task_chat(db, user, role, tid, audience, action, payload=None):
+    """One guard for list, references, send, receipt and typing across all staff portals."""
+    if not isinstance(audience, str) or audience.strip().lower() not in _CHAT_CHANNELS.get(role, ()):
+        raise HTTPException(400, "Invalid task conversation")
+    aud = audience.strip().lower()
+    if payload and payload.get("audience") and payload["audience"] != aud:
+        raise HTTPException(400, "Conflicting conversation")
+    t = _chat_tasks(db, user, role, [tid]).get(tid)
+    if not t or (aud == "graphics" and t.creator_type != "youtuber"):
+        raise HTTPException(403, "You do not have access to this conversation")
+    roster = _chat_members(db, {tid: t}, user.id)[tid]
+    uid = user.id
+    if uid not in roster[role]:
+        raise HTTPException(403, "You are not assigned to this conversation")
+    peers = _chat_peers(t, aud, role, roster, uid)
+    can_send = _chat_sendable(t, aud, role, roster)
+    if action == "choices":
+        return _chat_choices(db, user, role, t, aud) if can_send else {"tasks": []}
+    if action == "send":
+        if not can_send:
+            raise HTTPException(409, "The task or recipient is no longer available")
+        return _chat_publish(db, user, role, t, aud, peers, payload or {})
+    out = {"can_send": can_send}
+    typing = None
+    if action == "read":
+        messages = _vtc_list_v(db, tid, aud, uid, receipt_uids=peers)
+        # Do not expose details of a previously linked task if access has changed.
+        refs = {m["ref_task_id"] for m in messages if m.get("ref_task_id")}
+        allowed = _chat_tasks(db, user, role, refs) if refs and role != "manager" else refs
+        for item in messages:
+            if item.get("ref_task_id") and item["ref_task_id"] not in allowed:
+                item.pop("ref_task", None)
+                item.pop("ref_task_id", None)
+        if messages:
+            _vtc_mark_read(db, user, tid, aud, through=messages[-1]["id"])
+        out["comments"] = messages
+    elif action == "ping":
+        typing = can_send and bool((payload or {}).get("typing"))
+    else:
+        raise HTTPException(400, "Unknown chat operation")
+    _chat_touch(db, user, tid, aud, typing=typing)
+    out["presence"] = _chat_activity(db, [tid], uid)((tid, aud), peers)
     return out
 
 
 @router.get("/teacher/chat/inbox")
-def teacher_chat_inbox(db: Session = Depends(get_db), current_user=Depends(get_teacher), compact: bool = False):
+def teacher_chat_inbox(db: Session = Depends(get_db), current_user=Depends(get_teacher), compact: bool = False, task_id: int = None):
     _chat_touch_global(db, current_user)
-    return {"conversations": _chat_inbox(db, current_user, "teacher", teacher_summary=compact)}
+    return {"conversations": _chat_inbox(db, current_user, "teacher", teacher_summary=compact, task_id=task_id)}
 
 
 @router.get("/admin/chat/inbox", dependencies=[Depends(_admin_section_guard)])
-def admin_chat_inbox(db: Session = Depends(get_db), current_user=Depends(get_admin)):
+def admin_chat_inbox(db: Session = Depends(get_db), current_user=Depends(get_admin), task_id: int = None):
     """Admin oversight inbox — every task chat thread across the org."""
     _chat_touch_global(db, current_user)
-    return {"conversations": _chat_inbox(db, current_user, "manager")}
+    return {"conversations": _chat_inbox(db, current_user, "manager", task_id=task_id)}
 
 
 @router.get("/teacher/video-tasks/{task_id}/comments")
 def vt_teacher_comments(task_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     # Teacher ko sirf creator-facing baat dikhe — PM<->graphics/editor ki internal chat nahi.
-    _vtc_mark_read(db, current_user, task_id, "creator")
-    _chat_touch(db, current_user, task_id, "creator")
-    return {"comments": _vtc_list_v(db, task_id, "creator", getattr(current_user, "id", None)),
-            "presence": _chat_other_presence(db, getattr(current_user, "id", None), task_id, "creator")}
+    return _task_chat(db, current_user, "teacher", task_id, "creator", "read")
 
 
 @router.get("/teacher/video-tasks/{task_id}/party-tasks")
 def vt_teacher_party_tasks(task_id: int, audience: str = "creator", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    return {"tasks": _chat_party_tasks(db, task_id, (audience or "creator"))}
+    return _task_chat(db, current_user, "teacher", task_id, audience, "choices")
 
 
 @router.post("/teacher/heartbeat")
@@ -2485,90 +2491,41 @@ def teacher_heartbeat(db: Session = Depends(get_db), current_user=Depends(get_te
 
 @router.post("/teacher/video-tasks/{task_id}/chat-ping")
 def vt_teacher_chat_ping(task_id: int, payload: dict = Body(default={}), db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    _chat_touch(db, current_user, task_id, "creator", typing=bool((payload or {}).get("typing")))
-    return {"presence": _chat_other_presence(db, getattr(current_user, "id", None), task_id, "creator")}
+    return _task_chat(db, current_user, "teacher", task_id, "creator", "ping", payload)
 
 
 @router.post("/teacher/video-tasks/{task_id}/comments")
 def vt_teacher_comment_add(task_id: int, payload: dict = Body(...),
                            db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    t = db.query(VideoTask).filter(VideoTask.id == task_id).first()
-    if not t:
-        raise HTTPException(404, "Task not found")
-    _att = (payload.get("attachment_url") or "").strip()
-    if not _att:
-        _imgs = payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else [])
-        if _imgs:
-            try:
-                import production_core as pc
-                urls = pc.save_images(db, t, _imgs[:1], "chat", None, current_user, return_urls=True) or []
-                if urls:
-                    _att = urls[0]
-            except Exception:
-                _att = ""
-    c = _vtc_add(db, task_id, current_user, payload.get("message"), "teacher",
-                 attachment_url=_att, audience="creator", ref_task_id=payload.get("ref_task_id"))
-    try: _chat_touch(db, current_user, task_id, "creator", typing=False)
-    except Exception: pass
-    if not c:
-        raise HTTPException(400, "Message cannot be empty")
-    # notify managers + admins so the reply shows on their side
-    try:
-        import production_core as pc
-        pc.notify_pms(db, "Teacher replied on a video",
-                      f'{current_user.name} on "{t.title}": {(c.message or "")[:110]}',
-                      "creator_chat", link=str(task_id))
-    except Exception:
-        pass
-    for adm in db.query(User).filter(User.role == "admin", User.is_active == True).all():
-        _vt_notify(db, adm.id, "Teacher replied on a video task",
-                   f'{current_user.name} replied on "{t.title}": {c.message[:120]}',
-                   "video_task", link=str(task_id))
-    db.commit()
-    return {"ok": True, "comment": _vtc_out(db, c)}
+    return _task_chat(db, current_user, "teacher", task_id, "creator", "send", payload)
 
 
 # ---- Teacher DIRECT-PAIR chats: teacher<->editor (te_ed), teacher<->graphics (te_gf) ----
 @router.get("/teacher/video-tasks/{task_id}/pair-comments")
 def vt_teacher_pair_get(task_id: int, audience: str = "", db: Session = Depends(get_db),
                         current_user=Depends(get_teacher)):
-    aud = (audience or "").strip().lower()
-    if not _pair_check("teacher", aud):
+    aud = audience
+    if aud not in ('te_ed',):
         raise HTTPException(400, "Invalid conversation")
-    _vtc_mark_read(db, current_user, task_id, aud)
-    _chat_touch(db, current_user, task_id, aud)
-    return {"comments": _vtc_list_v(db, task_id, aud, getattr(current_user, "id", None)),
-            "presence": _chat_other_presence(db, getattr(current_user, "id", None), task_id, aud)}
+    return _task_chat(db, current_user, "teacher", task_id, aud, "read")
 
 
 @router.post("/teacher/video-tasks/{task_id}/pair-comments")
 def vt_teacher_pair_add(task_id: int, payload: dict = Body(...), db: Session = Depends(get_db),
                         current_user=Depends(get_teacher)):
-    aud = (payload.get("audience") or "").strip().lower()
-    if not _pair_check("teacher", aud):
+    aud = payload.get("audience")
+    if aud not in ('te_ed',):
         raise HTTPException(400, "Invalid conversation")
-    t = db.query(VideoTask).filter(VideoTask.id == task_id).first()
-    if not t:
-        raise HTTPException(404, "Task not found")
-    _att = _resolve_chat_att(db, t, payload, current_user)
-    c = _vtc_add(db, task_id, current_user, payload.get("message"), "teacher",
-                 attachment_url=_att, audience=aud, ref_task_id=payload.get("ref_task_id"))
-    if not c:
-        raise HTTPException(400, "Message cannot be empty")
-    try: _chat_touch(db, current_user, task_id, aud, typing=False)
-    except Exception: pass
-    _pair_notify(db, task_id, aud, current_user, c.message)
-    db.commit()
-    return {"ok": True, "comment": _vtc_out(db, c)}
+    return _task_chat(db, current_user, "teacher", task_id, aud, "send", payload)
 
 
 @router.post("/teacher/video-tasks/{task_id}/pair-ping")
 def vt_teacher_pair_ping(task_id: int, audience: str = "", payload: dict = Body(default={}),
                          db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    aud = (audience or (payload or {}).get("audience") or "").strip().lower()
-    if _pair_check("teacher", aud):
-        _chat_touch(db, current_user, task_id, aud, typing=bool((payload or {}).get("typing")))
-    return {"presence": _chat_other_presence(db, getattr(current_user, "id", None), task_id, aud)}
+    aud = audience or payload.get("audience")
+    if aud not in ('te_ed',):
+        raise HTTPException(400, "Invalid conversation")
+    return _task_chat(db, current_user, "teacher", task_id, aud, "ping", payload)
 
 
 # ============================================================ PROJECT CHAT (Phase 5)
@@ -2732,20 +2689,7 @@ def _notify_chapter_chat(db, project, chapter, author_id, author_name, message, 
 
 
 def _chat_resolve_urls(db, t, payload, user):
-    """Chat message ke attachments resolve karo. Pehle se resolved attachment_url, ya up to 8
-    inline images (base64/url) — SAARI preserve hoti hain (pehle sirf [:1] rakhi jaati thi)."""
-    direct = (payload.get("attachment_url") or "").strip()
-    if direct:
-        return [direct]
-    imgs = payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else [])
-    imgs = [i for i in (imgs or []) if i]
-    if not imgs:
-        return []
-    try:
-        import production_core as pc
-        return pc.save_images(db, t, imgs[:8], "chat", None, user, return_urls=True) or []
-    except Exception:
-        return []
+    return _chat_urls(db, t, user, payload)
 
 
 def _chat_access_ok(db, user, c=None, pid=None):
@@ -2837,10 +2781,6 @@ def project_chat_add(db, user, pid, payload, role):
             c = _vtc_add(db, pid, user, (msg if i == 0 else ""), role, attachment_url=u, audience="project")
             if c:
                 made.append(c)
-    try:
-        _chat_touch(db, user, pid, "project", typing=False)
-    except Exception:
-        pass
     if not made:
         raise HTTPException(400, "Message cannot be empty")
     try:
@@ -2849,7 +2789,9 @@ def project_chat_add(db, user, pid, payload, role):
     except Exception:
         pass
     db.commit()
-    return {"ok": True, "comment": _vtc_out(db, made[0])}
+    _chat_touch(db, user, pid, "project", typing=False)
+    return {"ok": True, "comment": _vtc_out(db, made[0]),
+            "comments": [_vtc_out(db, row) for row in made]}
 
 
 def project_chat_ping(db, user, pid, typing=False):
@@ -2952,10 +2894,6 @@ def chapter_chat_add(db, user, cid, payload, role, pair=""):
             cc = _vtc_add(db, pid, user, (msg if i == 0 else ""), role, attachment_url=u, audience=aud)
             if cc:
                 made.append(cc)
-    try:
-        _chat_touch(db, user, pid, aud, typing=False)
-    except Exception:
-        pass
     if not made:
         raise HTTPException(400, "Message cannot be empty")
     try:
@@ -2964,7 +2902,9 @@ def chapter_chat_add(db, user, cid, payload, role, pair=""):
     except Exception:
         pass
     db.commit()
-    return {"ok": True, "comment": _vtc_out(db, made[0])}
+    _chat_touch(db, user, pid, aud, typing=False)
+    return {"ok": True, "comment": _vtc_out(db, made[0]),
+            "comments": [_vtc_out(db, row) for row in made]}
 
 
 def chapter_chat_ping(db, user, cid, typing=False, pair=""):
@@ -3167,56 +3107,18 @@ def vt_teacher_chapter_review_changes(cid: int, payload: dict = Body(...),
 
 
 @router.get("/admin/video-tasks/{task_id}/comments", dependencies=[Depends(_admin_section_guard)])
-def vt_admin_comments(task_id: int, db: Session = Depends(get_db), _=Depends(get_admin)):
-    """All chat messages on a task — admin sees every thread (creator, editor, internal, project)."""
+def vt_admin_comments(task_id: int, db: Session = Depends(get_db), _=Depends(get_admin), audience: str = ""):
+    if audience:
+        return _task_chat(db, _, "manager", task_id, audience, "read")
+    if not _chat_manager_allowed(_):
+        raise HTTPException(403, "Task Manager access required")
     return {"comments": _vtc_list(db, task_id)}
 
 
 @router.post("/admin/video-tasks/{task_id}/comments", dependencies=[Depends(_admin_section_guard)])
 def vt_admin_comment_add(task_id: int, payload: dict = Body(...),
                          db: Session = Depends(get_db), me=Depends(get_admin)):
-    t = db.query(VideoTask).filter(VideoTask.id == task_id).first()
-    if not t:
-        raise HTTPException(404, "Task not found")
-    # admin can message anyone on the task: teacher (creator), editor, graphics (internal),
-    # or step into a direct-pair thread (te_ed / te_gf / ed_gf) for oversight.
-    _aud = (payload.get("audience") or "creator").strip().lower()
-    if _aud not in ("creator", "editor", "internal", "te_ed", "te_gf", "ed_gf"):
-        _aud = "creator"
-    c = _vtc_add(db, task_id, me, payload.get("message"), "admin", audience=_aud, ref_task_id=payload.get("ref_task_id"))
-    if not c:
-        raise HTTPException(400, "Message cannot be empty")
-    if _aud in _PAIR_AUDS:
-        try:
-            for oid in _pair_members(db, task_id, _aud, getattr(me, "id", None)):
-                _vt_notify(db, oid, "Admin messaged on a video",
-                           f'Message on "{t.title}": {c.message[:120]}', "pair_chat", link=str(task_id))
-        except Exception:
-            pass
-        db.commit()
-        return {"ok": True, "comment": _vtc_out(db, c), "audience": _aud}
-    try:
-        if _aud == "creator":
-            # notify the creator (and collaborators) that the manager replied
-            for tid in _collab_all_ids(t):
-                tp = _teacher_profile(db, tid)
-                if tp and tp.user_id:
-                    _vt_notify(db, tp.user_id, "Manager replied on your video task",
-                               f'Message on "{t.title}": {c.message[:120]}',
-                               "video_task", link=str(task_id))
-        else:
-            from models import ProductionStaffProfile as _SP
-            _sid = t.editor_id if _aud == "editor" else t.graphics_id
-            if _sid:
-                s = db.query(_SP).filter(_SP.id == _sid).first()
-                if s and s.user_id:
-                    _vt_notify(db, s.user_id, "Admin messaged you on a task",
-                               f'Message on "{t.title}": {c.message[:120]}',
-                               "video_task", link=str(task_id))
-    except Exception:
-        pass
-    db.commit()
-    return {"ok": True, "comment": _vtc_out(db, c), "audience": _aud}
+    return _task_chat(db, me, "manager", task_id, payload.get("audience") or "creator", "send", payload)
 
 
 def _vt_notify_UNUSED(db, user_id, title, message, ntype="video_task", link=None):
@@ -4441,8 +4343,11 @@ def vt_admin_list(teacher_id: int = 0, status: str = "", channel_id: int = 0,
     # N+1 KILLER: comment-count, editor/graphics naam, graphics-task, aur status-history —
     # sab ek-ek batched query me (pehle har task ke liye alag -> 30-45s; ab turant).
     _cc, _sm, _gm, _em = _vt_batch_maps(db, _allids)
-    _mk = lambda t: _task_out(db, t, tname_map=_tnm, thumb_set=_ts,
-                              cc_map=_cc, staff_map=_sm, gt_map=_gm, ev_map=_em)
+    unread = _vtc_unread_bulk(db, getattr(_, "id", None), _allids)
+    def _mk(t):
+        item = _task_out(db, t, tname_map=_tnm, thumb_set=_ts,
+                         cc_map=_cc, staff_map=_sm, gt_map=_gm, ev_map=_em)
+        return _chat_badge(item, unread)
     return {"tasks": [_mk(t) for t, _ in tasks],
             "proposals": [_mk(t) for t, _ in props],
             "urgent": [_mk(t) for t, _ in urgent]}
@@ -5469,7 +5374,8 @@ def vt_my_tasks(db: Session = Depends(get_db), current_user=Depends(get_teacher)
     comments,staff,graphics,events = _vt_batch_maps(db,_mtids+_sp_ids,prefer_delivered=True)
     maps = dict(tname_map=_all_teacher_names(db),cc_map=comments,staff_map=staff,gt_map=graphics,
                 ev_map=events,thumb_set={t.id for t,has in groups+projects if has},omit_media=compact)
-    out = [_task_out(db,t,**maps) for t in active+rest]
+    unread = _vtc_unread_bulk(db, current_user.id, _mtids)
+    out = [_chat_badge(_task_out(db,t,**maps), unread) for t in active+rest]
     deadline = dict(out[0]) if active else None
     if compact and deadline and not active[0].deadline:
         deadline = None

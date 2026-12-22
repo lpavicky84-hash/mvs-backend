@@ -463,7 +463,8 @@ def gfx_tasks(status: str = "", filter: str = "", db: Session = Depends(get_db),
     if _tids:
         for t in db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(VideoTask.id.in_(_tids)):
             _vmap[t.id] = t
-    _ccm = pc.comment_count_map(db, _tids)       # batch comment counts (was 1 COUNT per task)
+    from video_tasks import _task_chat_counts, _chat_badge
+    _ccm, unread = _task_chat_counts(db, me.id, _tids)
     _tm = pc.thumb_map_for(db, _tids)            # thumbnail URLs — base64 load kiye bina
     prefetch = pc.prefetch_task_cards(db, list(_vmap.values()))
     for g in gts:
@@ -472,13 +473,8 @@ def gfx_tasks(status: str = "", filter: str = "", db: Session = Depends(get_db),
             continue
         row = pc.task_out(db, t, g=g, light=True, comment_count=_ccm.get(t.id, 0), thumb_map=_tm, prefetch=prefetch)
         out.append(row)
-    try:
-        from video_tasks import _vtc_unread_bulk
-        _un = _vtc_unread_bulk(db, getattr(me, "id", None), [_o.get("id") for _o in out if _o.get("id")])
-        for _o in out:
-            _o["unread_total"] = (_un.get(_o.get("id"), {}) or {}).get("graphics", 0)
-    except Exception:
-        pass
+    for item in out:
+        _chat_badge(item, unread)
     return {"tasks": out}
 
 
@@ -520,20 +516,17 @@ def gfx_task_collab(tid: int, db: Session = Depends(get_db), me=Depends(get_grap
 
 
 @router.get("/tasks/{tid}/comments")
-def gfx_comments(tid: int, db: Session = Depends(get_db), me=Depends(get_graphics)):
-    sp = _me_staff(db, me)
-    _my_gtask(db, sp, tid)  # ensures this designer owns the thumbnail task
-    from video_tasks import _vtc_list_v, _vtc_mark_read, _chat_touch, _chat_other_presence
-    _vtc_mark_read(db, me, tid, "internal")
-    _chat_touch(db, me, tid, "internal")
-    return {"comments": _vtc_list_v(db, tid, "internal", getattr(me, "id", None)),
-            "presence": _chat_other_presence(db, getattr(me, "id", None), tid, "internal")}
+def gfx_comments(tid: int, db: Session = Depends(get_db), me=Depends(get_graphics), audience: str = ""):
+    from video_tasks import _task_chat
+    aud = audience or "internal"
+    if aud not in ("internal", "graphics"):
+        raise HTTPException(400, "Invalid graphics conversation")
+    return _task_chat(db, me, "graphics", tid, aud, "read")
 
 @router.get("/tasks/{tid}/party-tasks")
 def gfx_party_tasks(tid: int, audience: str = "internal", db: Session = Depends(get_db), me=Depends(get_graphics)):
-    from video_tasks import _chat_party_tasks
-    sp = _me_staff(db, me); _my_gtask(db, sp, tid)
-    return {"tasks": _chat_party_tasks(db, tid, (audience or "internal"))}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "graphics", tid, audience, "choices")
 
 
 @router.post("/heartbeat")
@@ -546,91 +539,58 @@ def gfx_heartbeat(payload: dict = Body(default={}), db: Session = Depends(get_db
 
 
 @router.get("/chat/inbox")
-def gfx_chat_inbox(db: Session = Depends(get_db), me=Depends(get_graphics)):
+def gfx_chat_inbox(db: Session = Depends(get_db), me=Depends(get_graphics), task_id: int = None):
     from video_tasks import _chat_inbox, _chat_touch_global
     _chat_touch_global(db, me)
-    return {"conversations": _chat_inbox(db, me, "graphics")}
+    return {"conversations": _chat_inbox(db, me, "graphics", task_id=task_id)}
 
 
 # ---- Graphics DIRECT-PAIR chats: graphics<->teacher (te_gf), graphics<->editor (ed_gf) ----
 @router.get("/tasks/{tid}/pair-comments")
 def gfx_pair_get(tid: int, audience: str = "", db: Session = Depends(get_db), me=Depends(get_graphics)):
-    import video_tasks as _VT
-    aud = (audience or "").strip().lower()
-    if not _VT._pair_check("graphics", aud):
+    from video_tasks import _task_chat
+    aud = audience
+    if aud not in ('ed_gf',):
         raise HTTPException(400, "Invalid conversation")
-    sp = _me_staff(db, me); _my_gtask(db, sp, tid)
-    _VT._vtc_mark_read(db, me, tid, aud); _VT._chat_touch(db, me, tid, aud)
-    return {"comments": _VT._vtc_list_v(db, tid, aud, getattr(me, "id", None)),
-            "presence": _VT._chat_other_presence(db, getattr(me, "id", None), tid, aud)}
+    return _task_chat(db, me, "graphics", tid, aud, "read")
 
 
 @router.post("/tasks/{tid}/pair-comments")
 def gfx_pair_add(tid: int, payload: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_graphics)):
-    import video_tasks as _VT
-    from models import VideoTask
-    aud = (payload.get("audience") or "").strip().lower()
-    if not _VT._pair_check("graphics", aud):
+    from video_tasks import _task_chat
+    aud = payload.get("audience")
+    if aud not in ('ed_gf',):
         raise HTTPException(400, "Invalid conversation")
-    sp = _me_staff(db, me); _my_gtask(db, sp, tid)
-    t = db.query(VideoTask).filter(VideoTask.id == tid).first()
-    if not t:
-        raise HTTPException(404, "Task not found")
-    _att = _VT._resolve_chat_att(db, t, payload, me)
-    c = _VT._vtc_add(db, tid, me, payload.get("message"), "graphics", attachment_url=_att, audience=aud, ref_task_id=payload.get("ref_task_id"))
-    if not c:
-        raise HTTPException(400, "Message cannot be empty")
-    try: _VT._chat_touch(db, me, tid, aud, typing=False)
-    except Exception: pass
-    _VT._pair_notify(db, tid, aud, me, c.message)
-    db.commit()
-    return {"ok": True, "comment": _VT._vtc_out(db, c)}
+    return _task_chat(db, me, "graphics", tid, aud, "send", payload)
 
 
 @router.post("/tasks/{tid}/pair-ping")
 def gfx_pair_ping(tid: int, audience: str = "", payload: dict = Body(default={}),
                   db: Session = Depends(get_db), me=Depends(get_graphics)):
-    import video_tasks as _VT
-    aud = (audience or (payload or {}).get("audience") or "").strip().lower()
-    if _VT._pair_check("graphics", aud):
-        _VT._chat_touch(db, me, tid, aud, typing=bool((payload or {}).get("typing")))
-    return {"presence": _VT._chat_other_presence(db, getattr(me, "id", None), tid, aud)}
+    from video_tasks import _task_chat
+    aud = audience or payload.get("audience")
+    if aud not in ('ed_gf',):
+        raise HTTPException(400, "Invalid conversation")
+    return _task_chat(db, me, "graphics", tid, aud, "ping", payload)
 
 
 @router.post("/tasks/{tid}/chat-ping")
-def gfx_chat_ping(tid: int, payload: dict = Body(default={}), db: Session = Depends(get_db), me=Depends(get_graphics)):
-    from video_tasks import _chat_touch, _chat_other_presence
-    _chat_touch(db, me, tid, "internal", typing=bool((payload or {}).get("typing")))
-    return {"presence": _chat_other_presence(db, getattr(me, "id", None), tid, "internal")}
+def gfx_chat_ping(tid: int, payload: dict = Body(default={}), db: Session = Depends(get_db), me=Depends(get_graphics), audience: str = ""):
+    from video_tasks import _task_chat
+    aud = audience or payload.get("audience") or "internal"
+    if aud not in ("internal", "graphics"):
+        raise HTTPException(400, "Invalid graphics conversation")
+    return _task_chat(db, me, "graphics", tid, aud, "ping", payload)
 
 
 @router.post("/tasks/{tid}/comments")
 def gfx_comment_add(tid: int, payload: dict = Body(...),
-                    db: Session = Depends(get_db), me=Depends(get_graphics)):
-    sp = _me_staff(db, me)
-    _my_gtask(db, sp, tid)
-    t = db.query(VideoTask).filter(VideoTask.id == tid).first()
-    from video_tasks import _vtc_add, _vtc_out
-    _att = ""
-    _imgs = payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else [])
-    if _imgs:
-        try:
-            urls = pc.save_images(db, t, _imgs[:1], "chat", None, me, return_urls=True) or []
-            if urls:
-                _att = urls[0]
-        except Exception:
-            _att = ""
-    c = _vtc_add(db, tid, me, payload.get("message"), "graphics", _att, "internal", ref_task_id=payload.get("ref_task_id"))
-    from video_tasks import _chat_touch as _ctg
-    try: _ctg(db, me, tid, "internal", typing=False)
-    except Exception: pass
-    if not c:
-        raise HTTPException(400, "Message or image required")
-    pc.notify_pms(db, "Graphics replied on thumbnail",
-                  f'{getattr(me, "name", "Designer")} on "{t.title if t else ""}": {c.message[:110]}',
-                  "gfx_chat", link=str(tid))
-    db.commit()
-    return {"ok": True, "comment": _vtc_out(db, c)}
+                    db: Session = Depends(get_db), me=Depends(get_graphics), audience: str = ""):
+    from video_tasks import _task_chat
+    aud = audience or payload.get("audience") or "internal"
+    if aud not in ("internal", "graphics"):
+        raise HTTPException(400, "Invalid graphics conversation")
+    return _task_chat(db, me, "graphics", tid, aud, "send", payload)
 
 
 @router.post("/tasks/{tid}/start")

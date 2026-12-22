@@ -1813,7 +1813,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -2057,19 +2057,30 @@ function _a9ResetPanels() {
   window._amcExpanded={}; _a9SeenMemo=null;
   window._dlLast=null;
 }
+function _task15NoticeParams(qs){
+  const p=new URLSearchParams(qs||''), inner=p.get('n')||'';
+  if(!p.has('nt')&&inner.startsWith('/?nt=')){
+    const nested=new URLSearchParams(inner.slice(2));
+    if(/^(?:video_review|pair_chat|creator_chat|task_chat|video_chat|gfx_chat|editor_chat)$/.test(nested.get('nt')||'')&&/^\d+:[a-z_]+$/.test(nested.get('nr')||''))return nested;
+  }
+  return p;
+}
 function _a9PushTarget(qs) {
-  const params=new URLSearchParams(qs), type=params.get('nt');
+  const params=_task15NoticeParams(qs), type=params.get('nt');
   if(!type || !TOKEN || ROLE!=='admin' || !window._adminMe)return '';
-  const page=_notifResolvePage('admin',type,'','');
+  const targeted=window._cm15Notice?.('admin',type,params.get('nr'),true);
+  const page=targeted?'chatmgr':_notifResolvePage('admin',type,'','');
   if(!Object.prototype.hasOwnProperty.call(ADMIN_PAGE_TITLES,page)||!adminAllowed(page)) return '';
   const key='admin|'+type+'|'+(params.get('nr')||'');
   const url=new URL(location.href);
-  if(url.searchParams.has('nt')){
+  if(url.searchParams.has('nt')||targeted&&url.searchParams.has('n')){
+    if(targeted)url.searchParams.delete('n');
     url.searchParams.delete('nt');url.searchParams.delete('nr');
     history.replaceState(history.state,'',url.pathname+url.search+url.hash);
   }
   if(window._dlLast?.sig===key && Date.now()-window._dlLast.ts<4000) return '';
   window._dlLast={sig:key,ts:Date.now()};
+  if(targeted)window._cm15Notice('admin',type,params.get('nr'),'defer');
   if(page==='teamchat')mvsTeam.target(params.get('nr'));
   return page;
 }
@@ -2113,7 +2124,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   // Use one budget for the entire GET, including redirects, retries, fallback
   // hosts and the response body. Writes are never replayed automatically.
   const _bigBody=(opts.body&&opts.body.length>524288);
-  var _prog=!/\/api\/student\/(?:service-chat\/|doubt-rate-status\b|community\/groups$)|notifications|heartbeat|\/badge|\/dot|auth\/ping|refresh-views|nav-badge|\/live\b|prodNotif/i.test(path);
+  var _prog=!/\/(?:chat\/inbox|pair-comments|comments|chat-ping|pair-ping|review-chat|party-tasks)\b|\/api\/student\/(?:service-chat\/|doubt-rate-status\b|community\/groups$)|notifications|heartbeat|\/badge|\/dot|auth\/ping|refresh-views|nav-badge|\/live\b|prodNotif/i.test(path);
   if(ROLE==='admin' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|[?&]since=/.test(path)
      || path===window._adminWarmPath)) _prog=false;
   if(ROLE==='production_manager' && method==='GET' && (/[?&]badge=1(?:&|$)|\/comments\b|\/messages\b|\/chat-ping\b/.test(path))) _prog=false;
@@ -2453,6 +2464,7 @@ function _teardownOverlays(){
   }catch(e){}
 }
 function _authReset(){
+  window._cm15Stop?.(true);
   a9Gate.clear();a9Portal.exit();
   window.etTeach?.leave();
   _etLeaveTheme();
@@ -3269,7 +3281,7 @@ function _notifVisible(role, n){
   const me=window._adminMe;
   if(!me)return false;
   if(me.full_access===true)return true;
-  const pg=n.section||NOTIF_GO.admin[n.notif_type];
+  const pg=window._cm15Notice?.('admin',n.notif_type,n.link,true)?'chatmgr':n.section||NOTIF_GO.admin[n.notif_type];
   return !!pg&&pg!=='dashboard'&&adminAllowed(pg);
 }
 async function fetchNotifs(role,quiet=false){ try{
@@ -3374,13 +3386,13 @@ const NOTIF_GO={
     result:'resultcard',predicted:'resultcard',warning:'dashboard',
     mvs_service:'services',mvs_services:'services',service:'services',
     community_group:'community',community_broadcast:'community',community_popup:'community'},
-  teacher:{class_request:'timetable',class_approved:'timetable',class_rejected:'timetable',new_class:'timetable',timetable:'timetable',
+  teacher:{pair_chat:'tchatmgr',creator_chat:'tchatmgr',editor_chat:'tchatmgr',video_chat:'tchatmgr',task_chat:'tchatmgr',class_request:'timetable',class_approved:'timetable',class_rejected:'timetable',new_class:'timetable',timetable:'timetable',
     reschedule_approved:'timetable',reschedule_rejected:'timetable',reschedule_request:'timetable',leave:'attendance',
     doubt:'doubts',new_doubt:'doubts',admin_message:'notifications',admin_broadcast:'notifications',broadcast:'notifications',
     video_task:'vtasks',video_proposal:'vtasks',new_video_proposal:'vtasks',video_submitted:'vtasks',video_review:'vtasks',
     payout:'payout',attendance:'attendance',dpp:'dpp',new_dpp:'dpp',dpp_checked:'dpp',submission:'dpp',dpp_submission:'dpp',new_submission:'dpp',
     homework:'homework',homework_reply:'homework',homework_check:'homework',hw:'homework',test:'tests',warning:'dashboard'},
-  admin:{creative_brief:'vtasks',team_message:'teamchat',service_chat:'services',services_chat:'services',passcode_reset_request:'approvals',
+  admin:{pair_chat:'chatmgr',creator_chat:'chatmgr',editor_chat:'chatmgr',gfx_chat:'chatmgr',creative_brief:'vtasks',team_message:'teamchat',service_chat:'services',services_chat:'services',passcode_reset_request:'approvals',
     extra_class_request:'approvals',forgot_password:'approvals',doubt_assigned:'doubts',doubt_assigned_admin:'doubts',
     material_message:'matcheck',incentive:'payouts',leave_request:'attendance',video_chat:'chatmgr',task_chat:'chatmgr',video_review:'vtasks',class_request:'approvals',teacher_to_admin:'reports',app_review:'approvals',new_class:'timetable',timetable:'timetable',
     reschedule_request:'approvals',class_rescheduled:'timetable',leave:'attendance',
@@ -3452,7 +3464,7 @@ function _dlRouteFromQS(role, qs){
       aPage(target,null);
       return true;
     }
-    var sp=new URLSearchParams(qs||'');
+    var sp=role==='student'?new URLSearchParams(qs||''):_task15NoticeParams(qs);
     var nt=sp.get('nt'); if(!nt) return false;
     var nr=sp.get('nr')||'';
     // dedupe: 4s me same deep-link dobara apply na ho (boot + message race se double na chale)
@@ -3461,6 +3473,11 @@ function _dlRouteFromQS(role, qs){
     if(window._dlLast && window._dlLast.sig===_sig && (_now-window._dlLast.ts)<4000) return true;
     window._dlLast={sig:_sig, ts:_now};
     try{ history.replaceState({}, document.title, location.pathname); }catch(e){}
+    if(window._cm15Notice?.(role,nt,nr,true)){
+      const owner=_sessionEpoch;
+      setTimeout(()=>{if(owner===_sessionEpoch&&document.getElementById(role+'-app')?.classList.contains('active'))window._cm15Notice(role,nt,nr);},350);
+      return true;
+    }
     // PRODUCTION FAMILY (PM / editor / youtuber / graphics): prodNav se section pe jaao.
     if(['production','editor','youtuber','graphics'].indexOf(role)>=0){
       var PROD_GO={ production:{warning:'dashboard',announce:'announce',_def:'tasks'},
@@ -3497,7 +3514,7 @@ function _applyPushDeepLink(role){
 }
 // Peek (consume nahi) — restore flow decide karta hai ki _wantSt restore skip karein.
 function _hasPendingDeepLink(){
-  try{ var q=(window._MVS_BOOT_QS!==undefined?window._MVS_BOOT_QS:'')||location.search||''; return /[?&]nt=/.test(q); }catch(e){ return false; }
+  try{ var q=(window._MVS_BOOT_QS!==undefined?window._MVS_BOOT_QS:'')||location.search||''; return /[?&]nt=/.test(q)||(ROLE!=='student'&&_task15NoticeParams(q).has('nt')); }catch(e){ return false; }
 }
 // SERVICE-WORKER MESSAGE path: iOS PWA me app PEHLE SE khula ho to navigate() kaam nahi karta —
 // SW focused window ko postMessage se deep-link bhejta hai; yaha bina reload section khul jaata hai.
@@ -3542,6 +3559,11 @@ function _quotedFromMsg(msg){
 // notifGo jaisa section-redirect, PLUS us exact card ko kholna + blink. ref backend ke "mvsnav:<ref>"
 // se (doubt=doubt id, DPP=pack id); ref na ho to notification ke title/message se item dhundo.
 async function notifDeepGo(role,nid,type,fbPage,hint,ref,msg){
+  if(window._cm15Notice?.(role,type,ref,true)){
+    closeModal();window._cm15Notice(role,type,ref);
+    if(nid)api(notifEp(role,'/notifications/'+nid+'/read'),'PATCH').then(()=>refreshNotifBadge(role)).catch(()=>{});
+    return;
+  }
   var page=''; try{ page=_notifResolvePage(role,type,fbPage,hint); }catch(e){}
   closeModal();
   if(page){
@@ -3930,6 +3952,11 @@ async function a12Read(id){
 function a12Open(n,readHandled=false){
   if(ROLE!=='admin'||!_notifVisible('admin',n))return;
   const kind=n.notif_type||'',link=String(n.link||'');
+  if(window._cm15Notice?.('admin',kind,link,true)){
+    closeModal();window._cm15Notice('admin',kind,link);
+    if(!readHandled&&!n.is_read&&n.id)a12Read(n.id);
+    return;
+  }
   const page=n.section||_notifResolvePage('admin',kind,'dashboard',n.title);
   if(!adminAllowed(page))return;
   const ref=link.startsWith('mvsnav:')?link.slice(7):'';
@@ -3976,6 +4003,9 @@ async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint,readHandled=false
   }
   if(!readHandled)try{ await api(notifEp(role,'/notifications/'+id+'/read'),'PATCH'); }catch(e){}
   if(!readHandled)try{ refreshNotifBadge(role); }catch(e){}
+  if(window._cm15Notice?.(role,ntype,link,true)){
+    closeModal();window._cm15Notice(role,ntype,link);return;
+  }
   // Real URL -> open in a new tab
   if(/^https?:\/\//i.test(link)){ if(link) window.open(link,'_blank','noopener'); return; }
   // Recording feedback (Editor -> Teacher) -> open the feedback panel directly (link = "taskId" or "taskId:chapterId")
@@ -7779,6 +7809,7 @@ function tPage(page,el){
   if(!etTeach.allowed(page)){page='dashboard';el=null;}
   const panel=document.getElementById('t-page-'+page);
   if(!panel) return;
+  if(page!=='tchatmgr'&&window._CM?.portal==='teacher')window._cm15Stop?.();
   if(!el) el=Array.from(document.querySelectorAll('#teacher-app .nav-item')).find(n=>(n.getAttribute('onclick')||'').includes("'"+page+"'"));
   navPush('teacher-app',page);
   if(page!=='payout') _payoutUnlocked=false;  // v89: payout se bahar nikalte hi re-lock
@@ -23832,6 +23863,7 @@ function aPage(page,el){
     if(document.querySelector('#admin-app .sidebar.open')) window.closeSidebar?.();
     return;
   }
+  if(page!=='chatmgr'&&window._CM?.portal==='admin')window._cm15Stop?.();
   if(page!=='teamchat')mvsTeam.leave();
   else if(!document.getElementById('a-page-teamchat')?.classList.contains('active')){document.querySelector('#admin-app .main').scrollTop=0;window.scrollTo(0,0);}
   if(page!=='complaints')_ac9StopVoice(document.getElementById('a-complaints-content'));
@@ -23964,106 +23996,13 @@ function _tvtRenderNeeds(id,t,remarks,refVid){
     `${refBlock}${remBlock}<div style="margin-top:12px;font-size:.82rem;color:var(--text-muted)">Have a question? Use "Chat with PM" to message the manager.</div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Close</button><button class="btn btn-primary" onclick="closeModal();tvtChatPM(${id})">${ic('send')} Chat with PM</button>`);
 }
-window.vtAdminChat=function(id){
-  if(typeof window._ytcOpen!=='function'){ toast('Chat is unavailable',true); return; }
-  try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-  api('/api/production/tasks/'+id).then(function(t){
-    t=t||{}; var g=t.graphics||{};
-    window._vtAdminCS={ id:id, map:{
-      creator:{label:'Teacher', role:'teacher', pid:0, name:(t.creator_name||'Teacher')},
-      editor:{label:'Editor', role:'editor', pid:(t.editor_id||0), name:(t.editor_name||'Editor')},
-      internal:{label:'Graphics / Team', role:'graphics', pid:(g.graphics_id||0), name:(g.graphics_name||'Graphics')}
-    }};
-    _vtAdminOpen('creator');
-  }).catch(function(){
-    window._vtAdminCS={ id:id, map:{creator:{label:'Teacher',role:'teacher',pid:0,name:'Teacher'},editor:{label:'Editor',role:'editor',pid:0,name:'Editor'},internal:{label:'Graphics / Team',role:'graphics',pid:0,name:'Graphics'}} };
-    _vtAdminOpen('creator');
-  });
-};
-function _vtAdminOpen(aud){
-  var cs=window._vtAdminCS; if(!cs) return;
-  var base='/api/production/tasks/'+cs.id;
-  window._ytcOpen({ getUrl:base+'/comments?audience='+aud, postUrl:base+'/comments', pingUrl:base+'/chat-ping?audience='+aud,
-    audience:aud, mineRole:'admin', title:'Chat', taskId:0, barPortal:'', _adminPills:true, _adminAud:aud });
-}
-window.vtAdminChatSwitch=function(aud){ _vtAdminOpen(aud); };
-window._vtAdminPills=function(cur){
-  var cs=window._vtAdminCS; if(!cs) return '';
-  var order=['creator','editor','internal']; var col={creator:'#2e9e6b',editor:'#7c4fc0',internal:'#c99a2e'};
-  return '<div style="font-size:.62rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin-bottom:8px">Chatting with</div><div style="display:flex;gap:8px;margin-bottom:14px;flex-wrap:wrap">'+order.map(function(a){ var m=cs.map[a]||{}; var on=(cur===a); return '<button type="button" onclick="vtAdminChatSwitch(\''+a+'\')" style="border:1.5px solid '+(on?col[a]:'var(--border)')+';background:'+(on?col[a]:'transparent')+';color:'+(on?'#fff':'var(--muted)')+';border-radius:999px;padding:6px 15px;font-size:.8rem;font-weight:700;cursor:pointer">'+esc(m.label||a)+'</button>'; }).join('')+'</div>';
-};
-window._vtAdminHead=function(aud){
-  var cs=window._vtAdminCS; var m=(cs&&cs.map[aud])||{};
-  var ini=(String(m.name||'?').trim().split(/\s+/).slice(0,2).map(function(p){return p[0]||'';}).join('')||'?').toUpperCase();
-  return '<div style="display:flex;align-items:center;gap:11px"><div id="chat-hav" style="width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#c99a2e,#a5791f);color:#fff;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:.9rem;flex:0 0 40px;background-size:cover;background-position:center">'+esc(ini)+'</div><div class="h-title" style="margin:0">'+esc(m.name||m.label||'Chat')+'</div></div>';
-};
-window._vtAdminHeadAvatar=function(aud){
-  var cs=window._vtAdminCS; var m=(cs&&cs.map[aud])||{};
-  if(!m.pid || (m.role!=='editor'&&m.role!=='graphics')) return;
-  api('/api/production/member-photo?role='+encodeURIComponent(m.role)+'&profile_id='+m.pid).then(function(r){ var p=(r&&r.photo)||''; var el=document.getElementById('chat-hav'); if(el&&p){ el.style.backgroundImage='url('+p+')'; el.textContent=''; } }).catch(function(){});
-};
-function _vtAdminRenderChat(id,comments){
-  const roleLbl=function(r){ return ({admin:'Admin',teacher:'Teacher',youtuber:'YouTuber',editor:'Editor',graphics:'Graphics',pm:'Manager',production_manager:'Manager'})[r]||(r||''); };
-  const audLbl=function(a){ return ({creator:'Teacher',editor:'Editor',internal:'Graphics / Team',project:'Project'})[a||'creator']||'Teacher'; };
-  const audCol=function(a){ return ({creator:'#2e9e6b',editor:'#7c4fc0',internal:'#c99a2e',project:'#2a7fb8'})[a||'creator']||'#8a7d5c'; };
-  if(!window._vtacAud) window._vtacAud='creator';
-  const thread=(comments&&comments.length)?comments.map(function(c){
-    const mine=(c.role==='admin');
-    const tc=audCol(c.audience);
-    const img=c.attachment_url?`<img loading="lazy" src="${esc(c.attachment_url)}" onclick="window.open('${esc(c.attachment_url)}','_blank')" style="max-width:190px;max-height:150px;border-radius:10px;margin-top:6px;cursor:pointer;display:block">`:'';
-    return `<div class="vtac-msg ${mine?'mine':'them'}">
-      <div class="vtac-meta"><b>${esc(c.author||'')}</b>${roleLbl(c.role)?` \u00b7 ${esc(roleLbl(c.role))}`:''}<span class="vtac-tag" style="background:${tc};color:#fff">${audLbl(c.audience)}</span></div>
-      ${c.message?`<div class="vtac-body">${esc(c.message)}</div>`:''}${img}
-      <div class="vtac-time">${esc(c.at||'')}</div></div>`;
-  }).join(''):'<div class="vtac-empty">No messages yet \u2014 start the conversation below.</div>';
-  const audOpts=[['creator','Teacher','#2e9e6b'],['editor','Editor','#7c4fc0'],['internal','Graphics / Team','#c99a2e']];
-  const pills=audOpts.map(function(o){ const on=(window._vtacAud===o[0]); return `<button type="button" class="vtac-pill${on?' on':''}" data-aud="${o[0]}" style="--pc:${o[2]}" onclick="vtacPick(this)">${o[1]}</button>`; }).join('');
-  showModal('Chat \u2014 all messages',
-    `<style>
-      .vtac-thread{max-height:44vh;min-height:120px;overflow-y:auto;padding:4px 2px 6px;display:flex;flex-direction:column;gap:9px;margin-bottom:16px}
-      .vtac-empty{color:var(--text-muted);font-size:.85rem;text-align:center;padding:30px 0}
-      .vtac-msg{max-width:80%;padding:9px 13px;border-radius:15px;box-shadow:0 1px 2px rgba(0,0,0,.05)}
-      .vtac-msg.mine{align-self:flex-end;background:linear-gradient(135deg,#b8941f,#907016);color:#fff;border-bottom-right-radius:5px}
-      .vtac-msg.them{align-self:flex-start;background:var(--card-soft,#f4efe2);color:var(--text);border:1px solid var(--border);border-bottom-left-radius:5px}
-      .vtac-meta{font-size:.66rem;opacity:.9;margin-bottom:3px;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
-      .vtac-tag{font-size:.56rem;font-weight:800;padding:1px 8px;border-radius:999px;letter-spacing:.02em}
-      .vtac-body{font-size:.88rem;line-height:1.45;white-space:pre-wrap;word-break:break-word}
-      .vtac-time{font-size:.6rem;opacity:.72;margin-top:5px}
-      .vtac-sendto{font-size:.72rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--text-muted);margin-bottom:8px}
-      .vtac-pills{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:14px}
-      .vtac-pill{border:1.5px solid var(--border);background:var(--card,#fff);color:var(--text-muted);border-radius:999px;padding:7px 17px;font-size:.82rem;font-weight:700;cursor:pointer;transition:all .15s}
-      .vtac-pill:hover{border-color:var(--pc)}
-      .vtac-pill.on{border-color:var(--pc);background:var(--pc);color:#fff;box-shadow:0 2px 8px -2px var(--pc)}
-      .vtac-ta{width:100%;border:1.5px solid var(--border);border-radius:13px;padding:12px 14px;font-size:.9rem;font-family:inherit;resize:vertical;min-height:70px;box-sizing:border-box}
-      .vtac-ta:focus{outline:none;border-color:#b8941f;box-shadow:0 0 0 3px rgba(184,148,31,.12)}
-     </style>
-     <div class="vtac-thread" id="tvn-thread">${thread}</div>
-     <div class="vtac-sendto">Send to</div>
-     <div class="vtac-pills">${pills}</div>
-     <textarea id="vtac-reply" class="vtac-ta" placeholder="Type your message as admin\u2026"></textarea>`,
-    `<button class="btn btn-ghost" onclick="closeModal()">Close</button><button class="btn btn-primary" onclick="vtAdminChatSend(${id})">${ic('send')} Send</button>`);
-  try{ var _th=document.getElementById('tvn-thread'); if(_th) _th.scrollTop=_th.scrollHeight; }catch(e){}
-}
-window.vtacPick=function(el){
-  document.querySelectorAll('.vtac-pill').forEach(function(p){ p.classList.remove('on'); });
-  el.classList.add('on'); window._vtacAud=el.getAttribute('data-aud')||'creator';
-};
-window.vtAdminChatSend=async function(id){
-  const el=document.getElementById('vtac-reply'); const msg=(el?el.value:'').trim();
-  if(!msg){ toast('Type a message first',true); return; }
-  const aud=window._vtacAud||'creator';
-  try{
-    await api('/api/admin/video-tasks/'+id+'/comments','POST',{message:msg, audience:aud});
-    let comments=[]; try{ const d=await api('/api/admin/video-tasks/'+id+'/comments'); comments=d.comments||[]; }catch(e){}
-    _vtAdminRenderChat(id,comments);
-  }catch(e){ toast((e&&e.message)||'Could not send',true); }
-};
+window.vtAdminChat=id=>window._cm15Choose('admin',id);
 function tvtChatPM(id){
   const t=(window._tvtMap||{})[id]||{};
   // Use the premium chat (ticks, online/last-seen, typing, image paste, live updates).
   if(typeof window._ytcOpen==='function'){
     try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-    try{ window._prodTaskInfo=window._prodTaskInfo||{}; window._prodTaskInfo[id]={title:t.title||'',ref:t.ref_code||'',creator:'Manager',ctype:''}; }catch(e){}
+    try{ window._prodTaskInfo=window._prodTaskInfo||{}; window._prodTaskInfo[id]={title:t.title||window._prodTaskInfo[id]?.title||'',ref:t.ref_code||'',creator:'Manager',ctype:''}; }catch(e){}
     window._ytcOpen({
       getUrl:'/api/teacher/video-tasks/'+id+'/comments',
       postUrl:'/api/teacher/video-tasks/'+id+'/comments',
@@ -24087,13 +24026,7 @@ function _tvtPairOpen(id, aud, title){
 function tvtChatEditor(id){ _tvtPairOpen(id,'te_ed','Chat with Editor'); }
 function tvtChatGraphics(id){ _tvtPairOpen(id,'te_gf','Chat with Graphics'); }
 window.tvtChatEditor=tvtChatEditor; window.tvtChatGraphics=tvtChatGraphics; window.tvtChatPM=tvtChatPM;
-function tvtChatMenu(id){
-  var old=document.getElementById('modal'); // teacher uses showModal system
-  // Teacher sirf PM aur Editor se baat karega (Graphics se direct chat band — graphics only PM).
-  var opts=[['users','Chat with PM','tvtChatPM'],['play','Chat with Editor','tReviewChat']];
-  var rows=opts.map(function(o){ return '<button class="pcm-opt" onclick="closeModal();'+o[2]+'('+id+')" style="display:flex;align-items:center;gap:12px;width:100%;padding:14px 16px;border:1px solid var(--border,#e5ddcb);border-radius:12px;background:#fff;cursor:pointer;font-weight:700;margin-bottom:8px">'+ic(o[0])+'<span style="flex:1;text-align:left">'+o[1]+'</span><span style="color:#b0a483">›</span></button>'; }).join('');
-  showModal('Chat about this video', rows, '<button class="btn btn-secondary btn-sm" onclick="closeModal()">Close</button>');
-}
+function tvtChatMenu(id){return window._cm15Choose('teacher',id);}
 window.tvtChatMenu=tvtChatMenu;
 async function tvtChatPMBasic(id){
   const t=(window._tvtMap||{})[id]||{};
@@ -24431,7 +24364,7 @@ function _tvtRender(){
       const _refText=(!_refVid&&(t.reference||'').trim())?`<span>Reference: ${esc(t.reference)}</span>`:'';
       const _needsBtn=((t.remarks||'').trim()||(t.reference_video||'').trim())?`<span class="vt-needs-btn" onclick="tvtOpenNeeds(${t.id})">${ic('alert')} Video Needs</span>`:'';
       const _hasUnread=(t.unread_count||0)>0;
-      const _chatBtn=`<span class="vt-chat-btn${_hasUnread?' vt-chat-blink':''}" onclick="tvtChatMenu(${t.id})">${ic('chat')} Chat${_hasUnread?` <b class="vt-chat-badge">${t.unread_count}</b>`:''}</span>`;
+      const _chatBtn=`<button type="button" data-cm15-task="${t.id}" class="vt-chat-btn${_hasUnread?' vt-chat-blink':''}" onclick="tvtChatMenu(${t.id})">${ic('chat')} Chat${_hasUnread?` <b class="vt-chat-badge">${t.unread_count}</b>`:''}</button>`;
       const _finalRej=(t.status==='rejected'||t.status==='reshoot')&&(t.no_resubmit||t.proposal_ok==='rejected');
       const _sbHead=(t.status==='reshoot')?`<div class="vt-resh-head">${ic('refresh')} Reshoot needed${t.review_remarks?` — ${esc(t.review_remarks)}`:''}</div>`
         :(t.status==='rejected')?`<div class="vt-resh-head" style="background:rgba(220,38,38,.1);color:#b91c1c;border-color:rgba(220,38,38,.35)">${ic('alert')} Rejected${t.review_remarks?` — ${esc(t.review_remarks)}`:''}</div>`:'';
@@ -24916,7 +24849,7 @@ window.tReviewOpen=function(id){
 window.tReviewChat=function(id){
   // teacher portal doesn't ship the production chat CSS by default — inject it first
   try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-  try{ var v=(window._trevMap||{})[id]||{}; window._prodTaskInfo=window._prodTaskInfo||{}; window._prodTaskInfo[id]={title:v.title||'',ref:'',creator:(v.editor_name?('Editor: '+v.editor_name):'Editor'),ctype:''}; }catch(e){}
+  try{ var v=(window._trevMap||{})[id]||{}; window._prodTaskInfo=window._prodTaskInfo||{}; window._prodTaskInfo[id]={title:v.title||window._prodTaskInfo[id]?.title||'',ref:'',creator:(v.editor_name?('Editor: '+v.editor_name):'Editor'),ctype:''}; }catch(e){}
   _ytcOpen({getUrl:'/api/teacher/tasks/'+id+'/review-chat',postUrl:'/api/teacher/tasks/'+id+'/review-chat',
     pingUrl:'/api/teacher/tasks/'+id+'/review-chat-ping',audience:'review',mineRole:'teacher',
     title:'Chat with Editor',taskId:id,barPortal:'',multiTray:true,
@@ -26263,7 +26196,7 @@ function p10TaskActions(t){
       const delTaskBtn=`<button class="btn btn-ghost btn-sm vt-del" onclick="vtDeleteTask(${t.id})" title="Delete this task permanently">${ic('trash')} Delete</button>`;
       const ytBtn=`<button class="btn btn-ghost btn-sm" onclick="openVtYtLink(${t.id},'${esc(t.youtube_url||'').replace(/'/g,'')}')" title="Post the published YouTube link">${ic('play')} ${t.youtube_url?'Edit YT Link':'Post YT Link'}</button>`;
       const histBtn=`<button class="btn btn-ghost btn-sm" onclick="vtStatusOpen(${t.id},'a',event)" title="See the full status timeline">${ic('history')} Timeline</button>`;
-      const admChatBtn=`<button class="btn btn-ghost btn-sm" onclick="vtAdminChat(${t.id})" title="See all chat between PM, creator, editor & graphics">${ic('send')} Chat${t.unread_count?` <b style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;margin-left:3px">${t.unread_count}</b>`:''}</button>`;
+      const admChatBtn=`<button class="btn btn-ghost btn-sm" type="button" data-cm15-task="${t.id}" onclick="vtAdminChat(${t.id})" title="Choose a conversation on this task">${ic('send')} Chat${t.unread_count?` <b style="background:#dc2626;color:#fff;border-radius:999px;padding:0 6px;margin-left:3px">${t.unread_count}</b>`:''}</button>`;
       const _aRefv=(t.reference_video||'').trim()||((/^https?:\/\//i.test((t.reference||'').trim()))?(t.reference||'').trim():'');
       const refvBtn=_aRefv?`<button class="btn btn-sm vt-refv-btn" onclick="window.open('${esc(_aRefv).replace(/'/g,'')}','_blank','noopener')" title="Teacher's reference video">${ic('play')} Reference Video</button>`:'';
       const convoBtn=`<button class="btn btn-ghost btn-sm" onclick="aVtConvo(${t.id})" title="Reference video, remarks and the conversation with the teacher">${ic('alert')} Video Needs</button>`;
@@ -28981,7 +28914,7 @@ function initTeacherChat(){
 function loadTeacherChat(){
   var el=document.getElementById('t-chatmgr-content'); if(!el) return;
   try{
-    window._cmMount(el, { portal:'teacher', inbox:'/api/teacher/chat/inbox?compact=1', isMgr:false,
+    return window._cmMount(el, { portal:'teacher', inbox:'/api/teacher/chat/inbox?compact=1', isMgr:false,
       open:function(c){ try{ window._cmOpenDispatch('teacher', c.task_id, c.audience); }catch(e){ toast('Could not open chat',true); } } });
   }catch(e){ el.innerHTML='<div class="cm-empty">Could not load Chat Manager.</div>'; }
 }
@@ -29024,7 +28957,6 @@ function initAdminChat(){
   }
 }
 function loadAdminChat(){
-  _admin12CommunicationsCss();
   var el=document.getElementById('a-chatmgr-content'); if(!el) return;
   try{
     return window._cmMount(el, { portal:'admin', inbox:'/api/production/chat/inbox?compact=1', isMgr:true,
@@ -43644,7 +43576,8 @@ const etStaffInbox=(()=>{
   }
   function teacherPage(n){
     const t=n.notif_type||'';
-    if(['recording_feedback','creative_brief','task_chat','video_chat','video_task','video_review'].includes(t))return 'vtasks';
+    if(window._cm15Notice?.('teacher',t,n.link,true))return 'tchatmgr';
+    if(['recording_feedback','creative_brief','video_task','video_review'].includes(t))return 'vtasks';
     if(t==='material_checked'||t==='material_message')return window._tActiveCat?'matchecker':'material';
     if(t==='new_test')return 'tests';
     if(t==='class_soon'||t==='class_live')return 'timetable';
@@ -43680,6 +43613,7 @@ const etStaffInbox=(()=>{
     },open:n=>{
       const page=teacherPage(n),t=n.notif_type||'',link=String(n.link||'');
       if(!alive()||!page||!etTeach.allowed(page))return;
+      if(window._cm15Notice?.('teacher',t,link))return;
       if(/^\d+(?::\d+)?$/.test(link)&&['recording_feedback','creative_brief','video_review'].includes(t))
         return notifLinkOpen('teacher',n.id,encodeURIComponent(link),t,page,n.title,true);
       const ref=/^mvsnav:/.test(link)?link.slice(7):/^\d+(?::\d+)?$/.test(link)?link:'';
@@ -51319,6 +51253,8 @@ window.addEventListener('hashchange',()=>{
     const tid=prodNoticeId(n.task_id), cid=prodNoticeId(n.chapter_id);
     const kind=n.notif_type||n.type||'';
     const target=(category,glyph,tone,action='',run=null)=>({category,glyph,tone,action,run});
+    const chatRef=tid&&n.audience?tid+':'+n.audience:n.link;
+    if(window._cm15Notice?.(portal,kind,chatRef,true))return target('Task chats','chat','blue','Open chat',()=>window._cm15Notice(portal,kind,chatRef));
     const quoted=((n.message||'')+' '+(n.title||'')).match(/[“"]([^”"]+)[”"]/);
     const chapterTitle=quoted?.[1]||'';
     if((tid||cid)&&portal==='editor'&&kind==='creative_brief'){
@@ -51530,10 +51466,7 @@ window.addEventListener('hashchange',()=>{
   window._pmResetShell=function(){
     ++pmRefreshSeq; ++pmSearchSeq; ++pmDashboardSeq; ++pmQueueSeq; ++pmBadgeSeq; ++pmLiveSeq; ++pmNotifySeq;
     clearTimeout(window._prodGSt); clearInterval(window._ytpPoll); clearInterval(window._pltInt);
-    if(window._CM?.portal==='production'){
-      clearInterval(window._cmTimer); clearInterval(window._chatPollTimer);
-      window._CM=window._chatRefetch=null;
-    }
+    if(window._CM?.portal==='production')window._cm15Stop?.();
     window._prodLastUnread={}; window._prodNpopDismissed=null;
     window._pqCache=null; window._pqFilter=''; window._ytpList=[]; window._ytpIdx=0;
     window._upSchedTasks=[]; window._upSched={mode:'week',q:'',ch:''};
@@ -51584,6 +51517,13 @@ window.addEventListener('hashchange',()=>{
     const canSnapshot=p=>portal!=='production' && ['tasks','videos','dashboard'].includes(p);
     _prodSeqNext(portal);
     var _prevPage=(window._prodCurPage=window._prodCurPage||{})[portal];
+    if(window._CM?.portal===portal){
+      if(page!=='chatmgr')window._cm15Stop();
+      else if(cm15Current(window._CM)){
+        if(el.classList.contains('side-open')){el.classList.remove('side-open');_prodScrollFix(el);}
+        return _cmLoad(false);
+      }
+    }
     try{
       if(_prevPage && _prevPage!==page && canSnapshot(_prevPage)){
         var _ob=document.getElementById(portal+'-body');
@@ -51602,9 +51542,7 @@ window.addEventListener('hashchange',()=>{
       clearTimeout(window._prodGSt);
       document.getElementById('prod-gs-panel')?.remove();
       if(_prevPage) window._pmLeaveTasks?.(_prevPage);
-      if(page!==_prevPage && _prevPage==='chatmgr' && window._CM?.portal==='production'){
-        clearInterval(window._chatPollTimer); window._chatRefetch=null; window._CM=null;
-      }
+
     }
     window._prodCurPage[portal]=page;
     // FILTER ISOLATION: is section ka filter yahin set kar do (cache-restore/silent-refresh se pehle),
@@ -53034,83 +52972,202 @@ window.addEventListener('hashchange',()=>{
     }).catch(function(e){ toast((e&&e.message)||'Could not load',true); });
   };
   // ---- Graphics <-> PM chat (shared task thread; admin bhi dekh sakta hai) ----
-  window._chatImg=null;
-  // ===== Chat Manager two-pane: thread ko right pane me dikhao (jab chat manager active ho),
-  // warna modal. Same chat engine dono jagah — koi bhi open-chat function change nahi karna pada. =====
-  function _cmThreadPlaceholder(){
-    if(window._CM?.portal==='admin')return `<div class="cm-thread-empty"><span>${ic('chat')}</span><h3>Select a conversation</h3><p>Choose a thread to see the video, read messages and reply.</p></div>`;
-    return '<div class="cm-thread-empty">'+ic('chat')+'<div style="margin-top:12px;font-weight:800;font-size:1.02rem">Select a conversation</div><div style="font-size:.85rem;color:var(--muted);margin-top:5px">Kisi bhi chat par tap karke poori baat-cheet yahan kholo.</div></div>';
+  // One owner for the visible thread. An async response may only touch its own
+  // mounted shell, in the same login and (for a split pane) the same inbox.
+  function _chat15Current(cfg){
+    return !!(cfg && cfg===window._chatCfg && cfg.epoch===_sessionEpoch && cfg.role===ROLE
+      && cfg.host?.isConnected && (!cfg.inbox || (cfg.inbox===window._CM
+        && (ROLE!=='admin' || adminAllowed('chatmgr')))));
   }
-  function _chatShow(inner){
-    var old=document.getElementById('prod-modal'); if(old) old.remove();
-    var pane=document.getElementById('cm-thread-pane');
-    if(pane && pane.getClientRects().length){
-      var two=(pane.closest?pane.closest('.cm-2pane'):null); if(two) two.classList.add('show-thread');
-      pane.classList.add('has-thread');
-      pane.innerHTML='<div class="cm-thread-shell">'+inner+'</div>';
+  function _chat15Visible(cfg){
+    return _chat15Current(cfg) && cfg.host.getClientRects().length && !document.hidden
+      && !document.getElementById('modal')?.classList.contains('open')
+      && (!cfg.inbox || !document.querySelector('#prod-modal,#prod-drawer'));
+  }
+  function _chat15Row(cfg){
+    return cfg.inbox?.convs?.find(c=>+c.task_id===cfg.taskId && c.audience===cfg.audience)||cfg.launchRow;
+  }
+  // The inbox owns text drafts. Photo bytes and task references never leave
+  // the current composer. A different assignee must never inherit its draft.
+  function _chat15Draft(cfg){
+    const item=_chat15Row(cfg);
+    const fresh={text:cfg.initialMessage||'',pending:false,uncertain:false};
+    if(!cfg.inbox || cfg.initialMessage || cfg.thumbnailUrl || cfg.project)return fresh;
+    const key=JSON.stringify([cfg.epoch,cfg.role,cfg.taskId,cfg.audience,item?.party_uid,item?.party_name]);
+    const drafts=cfg.inbox.textDrafts ||= new Map();
+    if(!drafts.has(key))drafts.set(key,fresh);
+    return drafts.get(key);
+  }
+  function _chat15Delivery(cfg){
+    const draft=cfg.draft;
+    if(draft.pending)return _chat15Status(cfg,'Sending…');
+    if(!draft.uncertain)return _chat15Status(cfg,'');
+    _chat15Status(cfg,'Send unconfirmed. Check this conversation before trying again.'+
+      (draft.reattach?' Reattach any photos or task before retrying.':''),true);
+    if(draft.previous){
+      const details=document.createElement('details');
+      const summary=document.createElement('summary');summary.textContent='Show previous message';
+      const copy=document.createElement('p');copy.textContent=draft.previous;
+      details.append(summary,copy);cfg.host.querySelector('.chat-status').append(details);
+    }
+  }
+  window._chat15Stop=function(){
+    const cfg=window._chatCfg;
+    clearInterval(window._chatPollTimer);
+    if(window._chatMenuClose) document.removeEventListener('click',window._chatMenuClose);
+    if(window._chatTaskMenuClose) document.removeEventListener('click',window._chatTaskMenuClose);
+    if(cfg?.onVisible) document.removeEventListener('visibilitychange',cfg.onVisible);
+    if(cfg?.typing && cfg.epoch===_sessionEpoch && cfg.role===ROLE) _chatTypingStop(cfg);
+    // Detached readers, old menu callbacks and completed uploads cannot modify a new chat.
+    window._chatCfg=window._chatMeta=window._chatRefetch=window._chatPollTimer=null;
+    window._chatBackFn=window._pmChatReturn=window._chatPingUrl=window._chatMenuClose=null;
+    window._chatPartyTasks=window._chatAttachTask=window._chatLastPresence=null;
+    window._chatImgs=[]; window._chatLastComments=[]; window._chatRoleFilter='';
+    window._chatDirty=null;
+  };
+  function _cmThreadPlaceholder(){
+    return window._cm15Placeholder?.() || '<div class="cm-thread-empty">'+ic('chat')+'<h3>Select a conversation</h3></div>';
+  }
+  function _chatShow(cfg,inner){
+    document.getElementById('prod-modal')?.remove();
+    if(cfg.pane){
+      cfg.pane.closest('.cm-2pane')?.classList.add('show-thread');
+      cfg.pane.classList.add('has-thread');
+      cfg.pane.innerHTML='<div class="cm-thread-shell cm15-thread">'+inner+'</div>';
+      cfg.host=cfg.pane.firstElementChild;
       return;
     }
-    var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-    dr.innerHTML='<div class="p-modal chat-fs">'+inner+'</div>';
-    dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
+    const dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
+    dr.innerHTML='<div class="p-modal chat-fs cm15-thread">'+inner+'</div>';
+    dr.addEventListener('click',e=>{ if(e.target===dr && _chat15Current(cfg)) prodDismiss(); });
     document.body.appendChild(dr);
+    cfg.host=dr.firstElementChild;
   }
   window._cmClosePane=function(){
-    try{ if(window._chatPollTimer){ clearInterval(window._chatPollTimer); window._chatPollTimer=null; } }catch(e){}
-    window._chatRefetch=null; window._chatCfg=null; window._cmActive=null;
-    var two=document.querySelector('.cm-2pane'); if(two) two.classList.remove('show-thread');
-    var pane=document.getElementById('cm-thread-pane'); if(pane){ pane.classList.remove('has-thread'); pane.innerHTML=_cmThreadPlaceholder(); }
-    try{ document.querySelectorAll('.cm-row.active').forEach(function(r){ r.classList.remove('active'); }); }catch(e){}
-    // chat band karte hi inbox list silently refresh -> jo abhi padha uska unread badge turant hate
-    try{ if(typeof _cmLoad==='function') _cmLoad(true); }catch(e){}
+    window._chat15Stop(); window._cmActive=null;
+    const pane=document.getElementById('cm-thread-pane');
+    if(pane){
+      pane.closest('.cm-2pane')?.classList.remove('show-thread');
+      pane.classList.remove('has-thread'); pane.innerHTML=_cmThreadPlaceholder();
+    }
+    document.querySelectorAll('.cm-row.active').forEach(r=>{r.classList.remove('active');r.removeAttribute('aria-current');});
+    if(typeof _cmLoad==='function'){_cmPaint();_cmLoad(true);}
   };
   window._chatCloseUnified=function(){
-    window._pmChatReturn=null;   // a full close drops any pending "return to chooser"
-    var pane=document.getElementById('cm-thread-pane');
-    if(pane && pane.getClientRects().length && pane.classList.contains('has-thread')){ window._cmClosePane(); }
-    else { prodDismiss(); }
+    if(window._chatCfg?.pane) window._cmClosePane();
+    else prodDismiss();
   };
-  // Back arrow: if a chat was opened from another screen (e.g. the QC review modal),
-  // return to THAT screen instead of closing to the board. Otherwise behave like close.
   window._chatBack=function(){
-    var f=window._chatBackFn; window._chatBackFn=null;
-    // stop live-poll for the chat we're leaving
-    try{ if(window._chatPollTimer){ clearInterval(window._chatPollTimer); window._chatPollTimer=null; } }catch(e){}
-    if(typeof f==='function'){ try{ f(); return; }catch(e){} }
-    // fall back to the PM chat chooser if this chat was opened from it (survives send re-renders)
-    var r=window._pmChatReturn; window._pmChatReturn=null;
-    if(typeof r==='function'){ try{ r(); return; }catch(e){} }
+    const back=window._chatBackFn || window._pmChatReturn;
+    if(typeof back==='function' && !window._chatCfg?.pane){
+      window._chat15Stop(); document.getElementById('prod-modal')?.remove();
+      try{ back(); return; }catch(e){}
+    }
     window._chatCloseUnified();
   };
-  function _ytcRender(comments, presence){
+  function _chat15Status(cfg,text,failed){
+    const status=cfg.host.querySelector('.chat-status');
+    status.hidden=!text;
+    status.classList.toggle('chat-error',!!failed);
+    status.textContent=text||'';
+  }
+  function _chat15Shell(cfg){
     try{ _reviewEnsureCss(); }catch(e){}
-    var cfg=window._chatCfg||{};
-    window._chatLastComments=comments||[]; window._chatLastPresence=presence;
-    var _fc=_chatApplyRoleFilter(comments);
-    var _emptyMsg=(comments&&comments.length)?'<div style="color:var(--muted);text-align:center;padding:22px">No messages in this view yet.</div>':'<div style="color:var(--muted);text-align:center;padding:22px">No messages yet \u2014 start the conversation below.</div>';
-    var body='<div id="chat-scroll" style="display:flex;flex-direction:column;gap:8px;flex:1;min-height:120px;overflow-y:auto;padding:4px 2px">'+(_fc.length?_fc.map(function(c){return _chatBubble(c,cfg.mineRole);}).join(''):_emptyMsg)+'</div>';
-    var _rvtag=(cfg.audience==='review')?' <span class="chat-rvtag">'+ic('video')+' Reviewing edited video</span>':'';
-    var _hdr=(cfg._adminPills && window._vtAdminHead)?window._vtAdminHead(cfg._adminAud):('<div class="h-title">'+esc(cfg.title||'Chat')+_rvtag+'</div>');
-    var _pills=(cfg._adminPills && window._vtAdminPills)?window._vtAdminPills(cfg._adminAud):'';
-    var inner='<div class="pd-head"><div style="display:flex;align-items:center;gap:10px"><button class="chat-back" title="Back" onclick="_chatBack()">'+_BACKIC+'</button><div>'+_hdr+'<div id="chat-presence" class="chat-presence"></div></div></div><button class="pd-x" onclick="_chatCloseUnified()">&times;</button></div><div class="p-modal-body">'+_pills+(cfg.taskId?_prodChatBar(cfg.taskId,cfg.barPortal||''):'')+_chatRoleChipsHtml()+body+'</div><div class="pd-foot" style="display:block">'+_chatFootInner('ytcSend()')+'</div>';
-    _chatShow(inner);
-    _chatWireInputs();
-    _chatPresenceBar(presence);
-    if(cfg._adminPills && window._vtAdminHeadAvatar) window._vtAdminHeadAvatar(cfg._adminAud);
-    var sc=document.getElementById('chat-scroll'); if(sc) sc.scrollTop=sc.scrollHeight;
+    const row=_chat15Row(cfg);
+    const title=row?.party_name || cfg.title || 'Chat';
+    const tag=cfg.audience==='review'?'Video review':cfg.audience==='internal'?'Internal':row?.party_role || '';
+    const headLetters=Array.from(String(title).trim().split(/\s+/).filter(s=>/[\p{L}\p{N}]/u.test(s)).slice(0,2),s=>Array.from(s)[0]).join('').toUpperCase();
+    const avatar=row?'<span class="cm15-head-icon" aria-hidden="true">'+esc(headLetters)+'</span>':'';
+    const heading=
+      '<div class="h-title">'+esc(title)+(tag && tag!==title?' <span class="chat-rvtag">'+esc(tag)+'</span>':'')+'</div>';
+
+    const thumb=cfg.thumbnail?'<button type="button" class="p-btn cm15-thumbs" onclick="_chatCloseUnified();pmThumbReview('+cfg.taskId+')">'+ic('image')+' Thumbnails</button>':'';
+    const bar=cfg.taskId && !cfg.project?_prodChatBar(cfg.taskId,cfg.barPortal||'',row):'';
+    _chatShow(cfg,`<div class="pd-head"><div class="cm15-identity" style="display:flex;align-items:center;gap:10px;min-width:0">
+      <button type="button" class="chat-back cm15-back" title="Back" aria-label="Back" onclick="_chatBack()">${_BACKIC}</button>
+      ${avatar}<div style="min-width:0">${heading}<div id="chat-presence" class="chat-presence"></div></div>
+    </div>${thumb}<button type="button" class="pd-x cm15-close" aria-label="Close chat" onclick="_chatCloseUnified()">&times;</button></div>
+    <div class="p-modal-body">${bar}${_chatRoleChipsHtml()}
+      <div id="chat-scroll" role="log" aria-label="Conversation" aria-busy="true" style="display:flex;flex-direction:column;gap:8px;flex:1;min-height:0;overflow-y:auto;padding:4px 2px"><div class="chat-empty chat-loading" role="status">Loading conversation…</div></div>
+    </div><div class="pd-foot" style="display:block"><div class="chat-status" role="status" hidden></div><div class="cm15-composer"></div></div>`);
+
   }
-  // har chat open par (taskId, audience, party-tasks URL) yaad rakho — attach-task picker ke liye
-  function _chatSetMeta(portal, taskId, audience, ptUrl){
-    window._chatMeta={portal:portal||'', taskId:taskId||0, audience:audience||'creator', ptUrl:ptUrl||''};
-    window._chatAttachTask=null; window._chatPartyTasks=null;
+  function _chat15Composer(cfg){
+    const foot=cfg.host.querySelector('.cm15-composer');
+    if(cfg.readOnly){
+      foot.innerHTML='<div class="chat-readonly">This conversation is read-only.</div>';
+    }else if(!foot.querySelector('#chat-msg')){
+      foot.innerHTML=_chatFootInner();
+      _chatWireInputs(cfg);
+    }
   }
-  function _ytcOpen(cfg){ window._chatCfg=cfg; window._chatImg=null; window._chatImgs=[]; window._chatRoleFilter=''; window._chatBackFn=cfg.onBack||null; if(cfg.barPortal) window._chatDirty=cfg.barPortal; window._chatPingUrl=cfg.pingUrl||'';
-    var _ptu=(cfg.getUrl||'').replace('/pair-comments','/party-tasks').replace('/comments','/party-tasks');
-    _chatSetMeta(cfg.barPortal||'', cfg.taskId||0, cfg.audience||'creator', _ptu);
-    api(cfg.getUrl).then(function(r){ _ytcRender((r&&r.comments)||[], r&&r.presence); _chatLivePoll(function(){ api(cfg.getUrl).then(function(rr){ _chatUpdateThread((rr&&rr.comments)||[], cfg.mineRole, rr&&rr.presence); }); }); }).catch(function(e){ toast((e&&e.message)||'Could not load chat',true); }); }
+  async function _chat15ReadThread(cfg){
+    if(!_chat15Visible(cfg)||cfg.reading||(cfg.draft.pending&&cfg.ready))return;
+    const revision=cfg.revision, first=!cfg.ready, log=cfg.host.querySelector('#chat-scroll');
+    cfg.reading=true;
+    if(first){
+      log.setAttribute('aria-busy','true');
+      log.innerHTML='<div class="chat-empty chat-loading" role="status">Loading conversation…</div>';
+    }
+    try{
+      _apiForget(cfg.getUrl);
+      const data=await api(cfg.getUrl,'GET',null,true);
+      if(!_chat15Current(cfg)||revision!==cfg.revision)return;
+      if(!Array.isArray(data?.comments)||data.ok===false) throw Error('Invalid response');
+      cfg.readOnly=data.can_send===false || _chat15Row(cfg)?.can_send===false;
+      _chatUpdateThread(data.comments,cfg.mineRole,data.presence,first);
+      _chat15Composer(cfg);
+      cfg.ready=true;
+      if(cfg.interrupted){cfg.interrupted=false;_chat15Status(cfg,'');}
+      if(cfg.launchRow)cm15CardRead(cfg,data.comments);
+      if(cfg.inbox && _chat15Visible(cfg)){
+        try{ window._cm15Read?.(cfg.taskId,cfg.audience,data.comments); }catch(e){}
+      }
+    }catch(e){
+      if(!_chat15Current(cfg)||revision!==cfg.revision)return;
+      if(first){
+        log.innerHTML='<div class="chat-empty chat-error" role="alert">Could not load this conversation. <button class="p-btn" type="button">Retry</button></div>';
+        log.querySelector('button').onclick=()=>_chat15ReadThread(cfg);
+      }else if(!cfg.draft.uncertain){
+        cfg.interrupted=true;
+        _chat15Status(cfg,'Live updates paused. Reconnecting…',true);
+      }
+    }finally{
+      cfg.reading=false; log.setAttribute('aria-busy','false');
+      if(revision!==cfg.revision && !cfg.draft.pending && _chat15Current(cfg)) _chat15ReadThread(cfg);
+    }
+  }
+  function _ytcOpen(options){
+    window._cmCss?.();
+    window._vtChatReq=(window._vtChatReq||0)+1;
+    const pane=document.getElementById('cm-thread-pane');
+    const inline=pane && (pane.closest('.cm-2pane')||pane).getClientRects().length;
+    if(inline && ROLE==='admin' && !adminAllowed('chatmgr'))return;
+    window._chat15Stop();
+    const cfg=window._chatCfg=Object.assign({},options,{
+      taskId:+options.taskId||0, role:ROLE, epoch:_sessionEpoch, revision:0,
+      mineRole:ROLE==='admin'?'admin':options.mineRole, project:/\/(?:projects|chapters)\//.test(options.getUrl),
+      pane:inline?pane:null, inbox:inline?window._CM:null, tray:[], pendingFiles:0, imageBytes:0
+    });
+    if(cm15Launch?.row?.task_id===cfg.taskId&&cm15Launch.row.audience===cfg.audience){cfg.launchRow=cm15Launch.row;cfg.launchRows=cm15Launch.rows;cfg.launchPortal=cm15Launch.portal;}
+    cfg.draft=_chat15Draft(cfg);
+    if(!cfg.inbox && cfg.barPortal && ROLE!=='admin')window._chatDirty=cfg.barPortal;
+    window._chatBackFn=cfg.onBack||null; window._chatPingUrl=cfg.pingUrl||'';
+    const taskBase=cfg.project?'':cfg.getUrl.split('?')[0].replace(/\/(?:pair-comments|review-chat|comments)$/,'').replace('/teacher/tasks/','/teacher/video-tasks/');
+    window._chatMeta={portal:cfg.barPortal||'',taskId:cfg.taskId,audience:cfg.audience,
+      ptUrl:taskBase && cfg.taskId?taskBase+'/party-tasks?audience='+encodeURIComponent(cfg.audience):''};
+    _chat15Shell(cfg);
+    window._chatRefetch=()=>_chat15ReadThread(cfg);
+    cfg.onVisible=()=>{if(!document.hidden) _chat15ReadThread(cfg);};
+    document.addEventListener('visibilitychange',cfg.onVisible);
+    window._chatPollTimer=setInterval(()=>{
+      if(!_chat15Current(cfg)){ if(cfg===window._chatCfg)window._chat15Stop(); return; }
+      if(cfg.ready||!cfg.host.querySelector('.chat-error')) _chat15ReadThread(cfg);
+    },3500);
+    return _chat15ReadThread(cfg);
+  }
   window._ytcOpen=_ytcOpen;
-  // Chat thread khula hai ya nahi — background refreshers isse check karke apne aap ko rok dete hain
-  window._chatOpen=function(){ return !!(document.getElementById('chat-scroll')||document.getElementById('chat-thread')); };
+  window._chatOpen=function(){return _chat15Current(window._chatCfg);};
   // Global heartbeat: while the portal is open, tell the server we're active every ~25s so
   // teammates see us as "Online" even when we don't have a chat open.
   function _startPortalHeartbeat(){ if(!window._hbTimer){ window._hbTimer=setInterval(function(){
@@ -53119,29 +53176,93 @@ window.addEventListener('hashchange',()=>{
     // (warna 9 ghante purana khula tab bhi live dikhta tha).
     if(typeof _isUserActive==='function' ? !_isUserActive() : (document.hidden||document.visibilityState!=='visible')) return;
     var url=window._hbUrl;
-    if(!url && window._chatPingUrl){ url=window._chatPingUrl; if(url.indexOf('/teacher/')>=0) url='/api/teacher/heartbeat'; else url=url.replace(/\/tasks\/\d+\/chat-ping.*/,'/heartbeat'); window._hbUrl=url; }
+    if(!url && window._chatPingUrl){ url=window._chatPingUrl; var origin=url.match(/^\/api\/(teacher|production|editor|graphics|youtuber)\//); url=origin?origin[0]+'heartbeat':''; window._hbUrl=url; }
     if(url){ try{ api(url,'POST',{page:(window._hbPage||''),active:true}).catch(function(){}); }catch(e){} }
   }, 40000); } }
   window._startPortalHeartbeat=_startPortalHeartbeat;
-  window.ytcSend=function(){
-    if(window._chatCfg?.adminManager)return _cm12Send(window._chatCfg);
-    var cfg=window._chatCfg; if(!cfg) return;
-    var inp=document.getElementById('chat-msg'); var msg=(inp&&inp.value||'').trim();
-    var tray=(cfg.multiTray && (window._chatImgs||[]).length)?window._chatImgs.slice():null;
-    if(!msg && !window._chatImg && !tray) return;
-    var body={message:msg, audience:cfg.audience};
-    if(tray) body.images=tray; else if(window._chatImg) body.images=[window._chatImg];
-    body.ref_task_id=window._chatTakeRef();
-    if(inp) inp.value=''; var keep=window._chatImg, keepT=tray, keepMsg=msg; window._chatImg=null; if(cfg.multiTray){ window._chatImgs=[]; _chatTrayRender(); }
-    api(cfg.postUrl,'POST',body).then(function(){ api(cfg.getUrl).then(function(r){ _ytcRender((r&&r.comments)||[]); }); }).catch(function(e){ toast((e&&e.message)||'Send failed',true); window._chatImg=keep; var i2=document.getElementById('chat-msg'); if(i2&&!i2.value) i2.value=keepMsg; if(cfg.multiTray && keepT){ window._chatImgs=keepT; _chatTrayRender(); } });
+  function _chat15Busy(cfg){
+    const busy=cfg.draft.pending||cfg.pendingFiles>0, wrap=cfg.host.querySelector('.cm15-composer');
+    wrap.setAttribute('aria-busy',String(!!busy));
+    wrap.querySelectorAll('button, input').forEach(el=>{el.disabled=!!cfg.draft.pending;});
+    const input=wrap.querySelector('#chat-msg');
+    if(!input)return;
+    const send=wrap.querySelector('.chat-send-btn');
+    send.disabled=!!(busy||(!input.value.trim()&&!cfg.tray.length&&!cfg.thumbnailUrl&&!window._chatAttachTask));
+    send.title=cfg.draft.pending?'Sending…':cfg.pendingFiles?'Preparing images…':'Send';
+    send.setAttribute('aria-label',send.title);
+  }
+  function _chat15Sent(cfg,response){
+    // A POST may return just the new comments. Never use them as the whole history.
+    const sent=Array.isArray(response?.comments)?response.comments:(response?.comment?[response.comment]:[]);
+    const comments=window._chatLastComments||[], ids=new Set(comments.map(c=>Number(c.id)));
+    const additions=sent.filter(c=>c&&Number(c.id)>0&&!ids.has(Number(c.id)));
+    if(additions.length) _chatUpdateThread(comments.concat(additions),cfg.mineRole,window._chatLastPresence,true);
+  }
+  window.ytcSend=async function(){
+    const cfg=window._chatCfg;
+    if(!_chat15Visible(cfg)||!cfg.ready||cfg.readOnly||cfg.draft.pending||cfg.pendingFiles||_chat15Row(cfg)?.can_send===false)return;
+    const input=cfg.host.querySelector('#chat-msg');
+    if(!input)return;
+    const value=input.value, message=value.trim(), ref=window._chatAttachTask, images=cfg.tray.map(x=>x.src);
+    if(!message&&!ref&&!images.length&&!cfg.thumbnailUrl)return;
+    const body={message,audience:cfg.audience};
+    if(images.length)body.images=images;
+    if(cfg.thumbnailUrl)body.attachment_url=cfg.thumbnailUrl;
+    if(ref&&!cfg.project)body.ref_task_id=+ref.id;
+    const draft=cfg.draft;
+    draft.pending=true;draft.text='';draft.uncertain=false;draft.previous='';
+    input.value='';input.style.height='';
+    cfg.revision++;cfg.interrupted=false;
+    _chatTaskPickerClose();
+    cfg.host.querySelector('#chat-attach-menu').style.display='none';
+    _chat15Busy(cfg);_chat15Delivery(cfg);_chatTypingStop(cfg);
+    let response;
+    try{
+      response=await api(cfg.postUrl,'POST',body,true);
+      if(!response||response.ok===false)throw Error('Send not confirmed');
+    }catch(e){
+      draft.uncertain=true;
+      if(!draft.text)draft.text=value;
+      else draft.previous=value;
+      draft.reattach=cfg!==window._chatCfg && !!(images.length||cfg.thumbnailUrl||ref);
+    }finally{
+      draft.pending=false;
+    }
+    // An in-flight message may finish after this conversation was reopened.
+    // Only the exact same draft may unlock that composer, never another thread.
+    const owner=window._chatCfg;
+    if(!_chat15Current(owner)||owner.draft!==draft){
+      if(draft.uncertain&&cfg.epoch===_sessionEpoch&&cfg.role===ROLE){
+        toast('Send unconfirmed in '+(cfg.title||'chat')+'. Check the conversation before retrying.',true);
+      }
+      return;
+    }
+    if(owner!==cfg)owner.revision++;
+    const current=owner.host.querySelector('#chat-msg');
+    if(current&&current.value!==draft.text){
+      current.value=draft.text;owner.resizeInput?.();
+    }
+    if(!draft.uncertain&&owner===cfg){
+      cfg.tray=[];cfg.imageBytes=0;cfg.thumbnailUrl='';
+      window._chatAttachTask=null;
+      _chatRenderAttachPrev();_chatTrayRender();
+      _chat15Sent(cfg,response);
+    }
+    _chat15Busy(owner);_chat15Delivery(owner);
+    _chat15ReadThread(owner);
   };
-  window.ytChatPM=function(id){ _ytcOpen({getUrl:P.youtuber.api+'/videos/'+id+'/comments?audience=creator',postUrl:P.youtuber.api+'/videos/'+id+'/comments',audience:'creator',mineRole:'youtuber',title:'Chat with PM'}); };
+  function _chatYtThread(id,audience,title){
+    const base=P.youtuber.api+'/videos/'+id, q='?audience='+audience;
+    return _ytcOpen({getUrl:base+'/comments'+q,postUrl:base+'/comments',pingUrl:base+'/chat-ping'+q,
+      audience,mineRole:'youtuber',title,taskId:id,barPortal:'youtuber'});
+  }
+  window.ytChatPM=function(id){return _chatYtThread(id,'creator','Chat with PM');};
   window.ytDeleteVideo=function(id){
     if(!confirm('Delete this video? Ye aapke aur production dono panel se hat jaayega. Wapas nahi hoga.')) return;
     api(P.youtuber.api+'/videos/'+id,'DELETE').then(function(){ toast('Deleted'); _refresh('youtuber'); }).catch(function(e){ toast((e&&e.message)||'Delete failed',true); });
   };
-  window.ytChatEditor=function(id){ _ytcOpen({getUrl:P.youtuber.api+'/videos/'+id+'/comments?audience=editor',postUrl:P.youtuber.api+'/videos/'+id+'/comments',audience:'editor',mineRole:'youtuber',title:'Chat with Editor'}); };
-  window.ytChatGraphics=function(id){ _ytcOpen({getUrl:P.youtuber.api+'/videos/'+id+'/comments?audience=graphics',postUrl:P.youtuber.api+'/videos/'+id+'/comments',audience:'graphics',mineRole:'youtuber',title:'Chat with Graphics'}); };
+  window.ytChatEditor=function(id){return _chatYtThread(id,'editor','Editor & PM');};
+  window.ytChatGraphics=function(id){return _chatYtThread(id,'graphics','Chat with Graphics');};
   // YouTuber: apni edited video review karo (Approve / Changes). PM/Admin/YouTuber koi bhi karde -> done.
   window.ytQcReview=function(id){
     api(P.youtuber.api+'/videos/'+id).then(function(t){
@@ -53172,77 +53293,61 @@ window.addEventListener('hashchange',()=>{
     }
   };
   // One "Chat" button for the youtuber -> menu with PM / Editor / Graphics (jitne assigned hain).
-  window.ytChatMenu=function(id, hasEditor, hasGraphics){
-    var old=document.getElementById('prod-modal'); if(old) old.remove();
-    var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-    var opts='<button class="pcm-opt" onclick="prodDismiss();ytChatPM('+id+')">'+ic('users')+'<span class="pcm-label">Chat with PM</span><span class="pcm-arw">›</span></button>';
-    if(hasEditor) opts+='<button class="pcm-opt" onclick="prodDismiss();ytChatEditor('+id+')">'+ic('play')+'<span class="pcm-label">Chat with Editor</span><span class="pcm-arw">›</span></button>';
-    if(hasGraphics) opts+='<button class="pcm-opt" onclick="prodDismiss();ytChatGraphics('+id+')">'+ic('image')+'<span class="pcm-label">Chat with Graphics</span><span class="pcm-arw">›</span></button>';
-    dr.innerHTML='<div class="p-modal" style="max-width:380px">'+
-      '<div class="pd-head"><div class="h-title">Chat about this video</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-      '<div class="p-modal-body"><div class="pcm-list">'+opts+'</div></div></div>';
-    dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-    document.body.appendChild(dr);
-  };
-  window.edtChatCreator=function(id){ _ytcOpen({getUrl:P.editor.api+'/tasks/'+id+'/comments',postUrl:P.editor.api+'/tasks/'+id+'/comments',audience:'editor',mineRole:'editor',title:'Chat with YouTuber',taskId:id,barPortal:'editor',pingUrl:P.editor.api+'/tasks/'+id+'/chat-ping'}); };
-  window.gfxChat=function(id){
-    window._chatImg=null;
-    window._chatPingUrl=P.graphics.api+'/tasks/'+id+'/chat-ping';
-    _chatSetMeta('graphics', id, 'internal', P.graphics.api+'/tasks/'+id+'/party-tasks?audience=internal');
-    api(P.graphics.api+'/tasks/'+id+'/comments').then(function(r){ window._chatDirty='graphics'; _gfxChatRender(id,(r&&r.comments)||[],r&&r.presence); _chatLivePoll(function(){ api(P.graphics.api+'/tasks/'+id+'/comments').then(function(rr){ _chatUpdateThread((rr&&rr.comments)||[],'graphics',rr&&rr.presence); }); }); })
-      .catch(function(e){ toast((e&&e.message)||'Could not load chat',true); });
-  };
-  function _chatUpdateThread(comments, mineRole, presence){
-    var th=document.getElementById('chat-thread')||document.getElementById('chat-scroll'); if(!th) return;
-    window._chatLastComments=comments||[]; window._chatLastPresence=presence;
-    var _fc=_chatApplyRoleFilter(comments);
-    var _emptyMsg=(comments&&comments.length)?'No messages in this view yet.':'No messages yet.';
-    var nearBottom=(th.scrollHeight-th.scrollTop-th.clientHeight)<70;
-    var typing=presence&&presence.typing;
-    if(ROLE==='admin' || ROLE==='production_manager'){
-      // Polls with identical messages must not reset selection, media or scroll.
-      const signature=JSON.stringify([_fc,mineRole,!!typing,_emptyMsg]);
-      if(th._adminChatSignature===signature){ _chatPresenceBar(presence); return; }
-      th._adminChatSignature=signature;
+  window.ytChatMenu=id=>cm15Choose('youtuber',id);
+  // The editor and creator share a production discussion on YouTuber videos.
+  window.edtChatCreator=function(id){return _ytcOpen({getUrl:P.editor.api+'/tasks/'+id+'/comments',postUrl:P.editor.api+'/tasks/'+id+'/comments',audience:'editor',mineRole:'editor',title:'YouTuber & PM',taskId:id,barPortal:'editor',pingUrl:P.editor.api+'/tasks/'+id+'/chat-ping'});};
+  function _chatGraphicsThread(id,audience,title){
+    const base=P.graphics.api+'/tasks/'+id,q='?audience='+audience;
+    return _ytcOpen({getUrl:base+'/comments'+q,postUrl:base+'/comments'+q,pingUrl:base+'/chat-ping'+q,
+      audience,mineRole:'graphics',title,taskId:id,barPortal:'graphics'});
+  }
+  window.gfxChat=function(id){return _chatGraphicsThread(id,'internal','Chat with PM');};
+  window.gfxChatCreator=function(id){return _chatGraphicsThread(id,'graphics','Chat with YouTuber');};
+  function _chatUpdateThread(comments,mineRole,presence,scroll){
+    const cfg=window._chatCfg;if(!_chat15Current(cfg))return;
+    const th=cfg.host.querySelector('#chat-scroll');
+    window._chatLastComments=comments;window._chatLastPresence=presence;
+    const rows=_chatApplyRoleFilter(comments),typing=presence?.typing;
+    const bottom=scroll||th.scrollHeight-th.scrollTop-th.clientHeight<70;
+    const signature=JSON.stringify([rows,mineRole,!!comments.length]);
+    if(th._chatSignature!==signature){
+      th.innerHTML=rows.length?cm15Transcript(rows,mineRole):
+        '<div class="chat-empty">'+ic('chat')+'<strong>'+(comments.length?'No messages in this view':'No messages yet')+'</strong>'+
+          (!comments.length&&!cfg.readOnly?'<span>Send a message to start the conversation.</span>':'')+'</div>';
+      th._chatSignature=signature;
+      if(bottom)th.querySelectorAll('img').forEach(img=>img.addEventListener('load',()=>{
+        if(img.isConnected && th.scrollHeight-th.scrollTop-th.clientHeight<70+img.offsetHeight)th.scrollTop=th.scrollHeight;
+      },{once:true}));
     }
-    th.innerHTML=(_fc.length?_fc.map(function(c){return _chatBubble(c,mineRole);}).join(''):'<div style="color:var(--muted);text-align:center;padding:14px">'+_emptyMsg+'</div>')+(typing?'<div class="chat-typing"><span></span><span></span><span></span> '+esc((presence.name||'They')+' is typing\u2026')+'</div>':'');
-    if(nearBottom) th.scrollTop=th.scrollHeight;
+    const marker=th.querySelector('.chat-typing');
+    if(!typing)marker?.remove();
+    else if(!marker)th.insertAdjacentHTML('beforeend','<div class="chat-typing" aria-label="Typing"><span></span><span></span><span></span> Typing…</div>');
+    if(bottom)th.scrollTop=th.scrollHeight;
     _chatPresenceBar(presence);
   }
   function _chatPresenceBar(presence){
-    var el=document.getElementById('chat-presence'); if(!el||!presence) return;
-    if(presence.online){ el.innerHTML='<span class="cp-dot online"></span> Online'; }
-    else if(presence.last_seen){ el.innerHTML='<span class="cp-dot"></span> last seen '+esc(presence.last_seen); }
-    else { el.innerHTML=''; }
-  }
-  function _chatLivePoll(refetchFn){
-    window._chatRefetch=refetchFn;
-    if(window._chatPollTimer){ clearInterval(window._chatPollTimer); }
-    window._chatPollTimer=setInterval(function(){
-      if(ROLE==='admin' || ROLE==='production_manager'){
-        const thread=document.getElementById('chat-thread')||document.getElementById('chat-scroll');
-        if(document.hidden || (thread && !thread.getClientRects().length)) return;
-      }
-      if((document.getElementById('chat-thread')||document.getElementById('chat-scroll')) && window._chatRefetch){ try{ window._chatRefetch(); }catch(e){} }
-      else { clearInterval(window._chatPollTimer); window._chatPollTimer=null; }
-    }, 3500);
+    const el=window._chatCfg?.host?.querySelector('#chat-presence');if(!el)return;
+    if(presence?.online)el.innerHTML='<span class="cp-dot online"></span> Online';
+    else if(presence?.last_seen)el.innerHTML='<span class="cp-dot"></span> Last seen '+esc(presence.last_seen);
+    else el.textContent='';
   }
   function _chatRefHtml(c){
-    if(!c.ref_task_id) return '';
-    var rt=c.ref_task||{}; var title=esc(rt.title||('Task #'+c.ref_task_id));
-    var st=_chatTaskStatusLabel(rt.status);
-    return '<div class="chat-ref" onclick="event.stopPropagation();_chatOpenRefTask('+c.ref_task_id+')" title="Open this task">'+
-      '<span class="chat-ref-bar"></span>'+
-      '<div class="chat-ref-b"><div class="chat-ref-t">'+title+'</div>'+
-      '<div class="chat-ref-m">'+(st?('<span class="chat-ref-st">'+esc(st)+'</span>'):'')+'<span class="chat-ref-go">Open task \u203a</span></div></div>'+
-    '</div>';
+    const id=Number(c.ref_task_id);
+    if(!Number.isSafeInteger(id)||id<=0)return '';
+    const rt=c.ref_task||{}, title=rt.title||('Task #'+id), st=_chatTaskStatusLabel(rt.status);
+    return '<button type="button" class="chat-ref" onclick="_chatOpenRefTask('+id+')" title="Open this task">'+
+      '<span class="chat-ref-bar"></span><span class="chat-ref-b"><span class="chat-ref-t">'+esc(title)+'</span>'+
+      '<span class="chat-ref-m">'+(st?'<span class="chat-ref-st">'+esc(st)+'</span>':'')+'<span class="chat-ref-go">Open task ›</span></span></span></button>';
   }
-  function _chatBubble(c, mineRole){
-    var mine=(typeof c.mine==='boolean')?c.mine:(c.role===mineRole);
-    var who=esc((c.role||'').replace('production_manager','PM').replace('graphics','Graphics').replace('admin','Admin').replace('teacher','Teacher'));
-    var img=c.attachment_url?'<img loading="lazy" src="'+esc(c.attachment_url)+'" onclick="event.stopPropagation();prodLightbox(\''+esc(c.attachment_url)+'\')" style="max-width:190px;max-height:150px;border-radius:8px;margin-top:'+(c.message?'5px':'0')+';cursor:pointer;display:block">':'';
-    var tick=mine?('<span title="'+(c.seen?'Seen':'Sent')+'" style="margin-left:5px;font-weight:900;letter-spacing:-2px;color:'+(c.seen?'#2f80ed':'#9aa0a6')+'">\u2713\u2713</span>'):'';
-    return '<div class="chat-bub'+(mine?' mine':' them')+'" style="max-width:82%;padding:7px 11px;border-radius:12px;font-size:.83rem;'+(mine?'align-self:flex-end;background:rgba(46,158,107,.14);border:1px solid rgba(46,158,107,.3)':'align-self:flex-start;background:var(--surface-2,#f0ead9);border:1px solid var(--border)')+'"><div style="font-weight:800;font-size:.7rem;color:var(--muted);margin-bottom:2px">'+esc(c.author||'')+' \u00b7 '+who+'</div>'+_chatRefHtml(c)+(c.message?'<div>'+_msgHtml(c.message)+'</div>':'')+img+'<div style="font-size:.66rem;color:var(--muted);margin-top:3px">'+esc(c.at||'')+tick+'</div></div>';
+  function _chatBubble(c,mineRole){
+    const mine=typeof c.mine==='boolean'?c.mine:c.role===mineRole;
+    const role=({production_manager:'PM',graphics:'Graphics',teacher:'Teacher',editor:'Editor',admin:'Admin',youtuber:'YouTuber'})[c.role]||c.role;
+    const who=[c.author,role].filter(Boolean).join(' · ');
+    const image=c.attachment_url?'<img class="chat-image" loading="lazy" alt="Open attached image" tabindex="0" role="button" referrerpolicy="no-referrer" src="'+esc(c.attachment_url)+'" onclick="event.stopPropagation();prodLightbox(this.src)" onkeydown="if(event.key===\'Enter\'||event.key===\' \'){event.preventDefault();this.click()}" style="max-width:min(190px,100%);max-height:180px;border-radius:8px;cursor:zoom-in">':'';
+    const tick=mine?'<span class="chat-tick'+(c.seen?' seen':'')+'" title="'+(c.seen?'Seen':'Sent')+'">'+(c.seen?'✓✓':'✓')+'</span>':'';
+    return '<div class="chat-bub '+(mine?'mine':'them')+'" style="align-self:'+(mine?'flex-end':'flex-start')+';max-width:82%;overflow-wrap:anywhere">'+
+      '<div class="chat-sender">'+esc(who)+'</div>'+_chatRefHtml(c)+(c.message?'<div class="chat-message">'+_msgHtml(c.message)+'</div>':'')+image+
+      '<div class="chat-meta">'+esc(String(c.at||'').split(/,\s*/).pop())+tick+'</div></div>';
   }
   // ===== Role filter chips (chapter chat: shared thread + "channel" feel without private pairs) =====
   function _chatApplyRoleFilter(comments){
@@ -53279,23 +53384,44 @@ window.addEventListener('hashchange',()=>{
     if(box){ Array.prototype.forEach.call(box.querySelectorAll('.chat-rchip'),function(b){ b.classList.toggle('on',(b.getAttribute('data-rf')||'')===(window._chatRoleFilter||'')); }); }
     _chatUpdateThread(window._chatLastComments||[], (window._chatCfg||{}).mineRole, window._chatLastPresence);
   };
-  function _chatReadImg(file, prevId){ if(!file) return; var rd=new FileReader(); rd.onload=function(){ window._chatImg=rd.result; var p=document.getElementById(prevId); if(p) p.innerHTML='<div style="display:inline-flex;align-items:center;gap:6px;background:var(--surface-2);border:1px solid var(--border);border-radius:8px;padding:4px 8px"><img loading="lazy" src="'+rd.result+'" style="height:34px;border-radius:4px"><button class="p-btn" style="padding:2px 8px" onclick="window._chatImg=null;var e=document.getElementById(\''+prevId+'\');if(e)e.innerHTML=\'\'">\u00d7</button></div>'; }; rd.readAsDataURL(file); }
-  // ===== MULTI-IMAGE TRAY (opt-in via cfg.multiTray) \u2014 paste/attach several screenshots, send together =====
-  window._chatImgs=window._chatImgs||[];
-  function _chatTrayRender(){ var p=document.getElementById('chat-prev'); if(!p) return;
-    var arr=window._chatImgs||[];
-    if(!arr.length){ p.innerHTML=''; return; }
-    p.innerHTML='<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">'+arr.map(function(s,i){
-      return '<div style="position:relative;display:inline-block"><img loading="lazy" src="'+s+'" style="height:46px;width:46px;object-fit:cover;border-radius:7px;border:1px solid var(--border)"><button type="button" title="Remove" onclick="_chatTrayRemove('+i+')" style="position:absolute;top:-6px;right:-6px;width:18px;height:18px;border-radius:50%;border:none;background:#d1443a;color:#fff;font-size:12px;line-height:1;cursor:pointer;display:flex;align-items:center;justify-content:center">\u00d7</button></div>';
-    }).join('')+'<span style="font-size:.7rem;color:var(--muted);font-weight:700">'+arr.length+' screenshot'+(arr.length>1?'s':'')+'</span></div>';
+  function _chatTrayRender(){
+    const cfg=window._chatCfg;if(!_chat15Current(cfg))return;
+    const prev=cfg.host.querySelector('#chat-prev');if(!prev)return;
+    const images=cfg.thumbnailUrl?[{src:cfg.thumbnailUrl}]:cfg.tray;
+    prev.innerHTML=images.length?'<div class="chat-tray" style="display:flex;gap:8px;overflow-x:auto;padding:6px">'+images.map((image,index)=>
+      '<div style="position:relative;flex:none"><img alt="Image '+(index+1)+'" src="'+esc(image.src)+'" style="height:52px;width:52px;object-fit:cover;border-radius:9px">'+
+      '<button type="button" title="Remove image '+(index+1)+'" aria-label="Remove image '+(index+1)+'" onclick="_chatTrayRemove('+index+')" style="position:absolute;top:-5px;right:-5px;display:grid;place-items:center;padding:0;width:22px;height:22px;border:1px solid var(--border);border-radius:50%;background:var(--card);color:var(--text);cursor:pointer">×</button></div>').join('')+'</div>':'';
+    _chat15Busy(cfg);
   }
-  window._chatTrayRemove=function(i){ try{ window._chatImgs.splice(i,1); }catch(e){} _chatTrayRender(); };
-  function _chatTrayAdd(file){ if(!file) return; if((window._chatImgs||[]).length>=8){ toast('Max 8 screenshots at a time',true); return; } var rd=new FileReader(),tray=window._chatImgs;
-    rd.onload=function(){
-      if(tray!==window._chatImgs||tray.length>=8)return;
-      tray.push(rd.result);_chatTrayRender();
+  window._chatTrayRemove=function(i){
+    const cfg=window._chatCfg;if(!_chat15Current(cfg)||cfg.draft.pending)return;
+    if(cfg.thumbnailUrl)cfg.thumbnailUrl='';
+    else if(cfg.tray[i])cfg.imageBytes-=cfg.tray.splice(i,1)[0].size;
+    _chatTrayRender();
+  };
+  function _chatTrayAdd(file){
+    const cfg=window._chatCfg;
+    if(!file||!_chat15Current(cfg)||cfg.draft.pending||cfg.readOnly)return;
+    if(cfg.thumbnailUrl)return toast('Remove the selected thumbnail to attach new photos.',true);
+    if(!/^image\/(?:png|jpeg|webp|gif)$/i.test(file.type)||!file.size)return toast('Choose a JPEG, PNG, WebP or GIF image.',true);
+    if(cfg.tray.length+cfg.pendingFiles>=8)return toast('Attach up to 8 images at a time.',true);
+    if(cfg.imageBytes+file.size>10*1024*1024)return toast('Images must total 10 MB or less.',true);
+    const reader=new FileReader(),order=cfg.order=(cfg.order||0)+1;
+    cfg.pendingFiles++;cfg.imageBytes+=file.size;
+    _chat15Busy(cfg);
+    reader.onloadend=function(){
+      if(!_chat15Current(cfg))return;
+      cfg.pendingFiles--;
+      if(reader.result){
+        cfg.tray.push({src:reader.result,size:file.size,order});
+        cfg.tray.sort((a,b)=>a.order-b.order);
+      }else{
+        cfg.imageBytes-=file.size;toast('Could not read the image. Try another file.',true);
+      }
+      _chatTrayRender();
     };
-    rd.readAsDataURL(file); }
+    reader.readAsDataURL(file);
+  }
   window._chatTrayAddFile=_chatTrayAdd;
   // emoji-free clean line icons for the attach menu
   var _CHAT_IC_IMG='<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="M21 15l-5-5L5 21"/></svg>';
@@ -53304,20 +53430,20 @@ window.addEventListener('hashchange',()=>{
   var _CHAT_IC_SEND='<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2L11 13"/><path d="M22 2l-7 20-4-9-9-4 20-7z"/></svg>';
   var _BACKIC='<svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>';
   try{ window._BACKIC=_BACKIC; }catch(e){}
-  function _chatFootInner(sendExpr){
+  function _chatFootInner(){
     var optS='display:flex;align-items:center;gap:10px;width:100%;padding:10px 12px;border:none;background:transparent;cursor:pointer;font-weight:700;font-size:.9rem;color:var(--text,#14213d);border-radius:9px';
     return '<div id="chat-attach-prev">'+_chatAttachPrevHtml()+'</div>'+
       '<div id="chat-prev" style="margin-bottom:6px"></div>'+
       '<div class="chat-compose" style="position:relative">'+
-        '<button class="chat-mini-btn" title="Attach photo" onclick="_chatAttachMenu(event)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>'+
+        '<button type="button" aria-label="Attach photo" class="chat-mini-btn" title="Attach photo" onclick="_chatAttachMenu(event)"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>'+
         '<div id="chat-attach-menu" style="display:none;position:absolute;bottom:52px;left:0;background:var(--card,#fff);border:1px solid var(--border,#e5ddcb);border-radius:14px;box-shadow:0 10px 30px rgba(18,20,45,.22);padding:6px;flex-direction:column;gap:2px;z-index:8;min-width:186px">'+
-          '<button type="button" style="'+optS+'" onmouseover="this.style.background=\'rgba(37,211,102,.10)\'" onmouseout="this.style.background=\'transparent\'" onclick="_chatPickGallery()"><span class="chat-amenu-ic">'+_CHAT_IC_IMG+'</span> Photos &amp; Videos</button>'+
+          '<button type="button" style="'+optS+'" onmouseover="this.style.background=\'rgba(37,211,102,.10)\'" onmouseout="this.style.background=\'transparent\'" onclick="_chatPickGallery()"><span class="chat-amenu-ic">'+_CHAT_IC_IMG+'</span> Photos</button>'+
           '<button type="button" style="'+optS+'" onmouseover="this.style.background=\'rgba(37,211,102,.10)\'" onmouseout="this.style.background=\'transparent\'" onclick="_chatPickCamera()"><span class="chat-amenu-ic">'+_CHAT_IC_CAM+'</span> Camera</button>'+
         '</div>'+
-        '<button class="chat-mini-btn chat-task-mini'+(window._chatAttachTask?' on':'')+'" title="Attach a task to this message" onclick="_chatTaskPicker(event)">'+_CHAT_IC_TASK+'</button>'+
+        (window._chatMeta?.ptUrl?'<button type="button" aria-label="Attach task" class="chat-mini-btn chat-task-mini'+(window._chatAttachTask?' on':'')+'" title="Attach a task to this message" onclick="_chatTaskPicker(event)">'+_CHAT_IC_TASK+'</button>':'')+
         '<div id="chat-task-menu" class="chat-task-menu" style="display:none"><div class="ctm-head">Attach a task<button class="ctm-x" onclick="_chatTaskPickerClose()">&times;</button></div><div class="ctm-list" id="chat-task-list"><div class="ctm-empty">Loading tasks…</div></div></div>'+
-        '<input class="chat-input" id="chat-msg" placeholder="Type a message..." onkeydown="if(event.key===\'Enter\')'+sendExpr+'">'+
-        '<button class="chat-send-btn" title="Send" onclick="'+sendExpr+'">'+_CHAT_IC_SEND+'</button>'+
+        '<textarea rows="1" class="chat-input" id="chat-msg" aria-label="Message" placeholder="Message…" style="resize:none;max-height:120px"></textarea>'+
+        '<button type="button" class="chat-send-btn" title="Send" aria-label="Send" onclick="ytcSend()">'+_CHAT_IC_SEND+'</button>'+
         '<input type="file" id="chat-file" accept="image/*" style="display:none">'+
         '<input type="file" id="chat-file-multi" accept="image/*" multiple style="display:none">'+
         '<input type="file" id="chat-file-cam" accept="image/*" capture="environment" style="display:none">'+
@@ -53334,18 +53460,18 @@ window.addEventListener('hashchange',()=>{
       '<button class="chat-atp-x" title="Remove" onclick="_chatClearAttach()">&times;</button></div>';
   }
   function _chatRenderAttachPrev(){ var b=document.getElementById('chat-attach-prev'); if(b) b.innerHTML=_chatAttachPrevHtml();
-    var mb=document.querySelector('.chat-task-mini'); if(mb) mb.classList.toggle('on',!!window._chatAttachTask); }
-  window._chatClearAttach=function(){ window._chatAttachTask=null; _chatRenderAttachPrev(); };
-  // send ke waqt ref id lo + attach clear karo (re-render fresh footer)
-  window._chatTakeRef=function(){ var t=window._chatAttachTask; window._chatAttachTask=null; try{ _chatRenderAttachPrev(); }catch(e){} return (t&&t.id)||undefined; };
+    var mb=document.querySelector('.chat-task-mini'); if(mb) mb.classList.toggle('on',!!window._chatAttachTask); if(_chat15Current(window._chatCfg)) _chat15Busy(window._chatCfg); }
+  window._chatClearAttach=function(){ if(window._chatCfg?.draft?.pending)return; window._chatAttachTask=null; _chatRenderAttachPrev(); };
   window._chatTaskPickerClose=function(){ var m=document.getElementById('chat-task-menu'); if(m) m.style.display='none'; document.removeEventListener('click',window._chatTaskMenuClose); };
   window._chatTaskPicker=function(e){ if(e){ e.stopPropagation(); }
-    var m=document.getElementById('chat-task-menu'); if(!m) return;
+    const cfg=window._chatCfg;if(!_chat15Current(cfg)||cfg.draft.pending||!window._chatMeta?.ptUrl)return;
+    const m=cfg.host.querySelector('#chat-task-menu'); if(!m)return;
+    cfg.host.querySelector('#chat-attach-menu').style.display='none';
     if(m.style.display && m.style.display!=='none'){ _chatTaskPickerClose(); return; }
     // NOTE: 'flex' zaruri hai (block NAHI) — warna .ctm-list ka flex-scroll toot jaata hai
     // aur lambi list scroll nahi hoti (menu content ke saath badh jaata / cut ho jaata hai).
     m.style.display='flex';
-    setTimeout(function(){ document.addEventListener('click',window._chatTaskMenuClose); },0);
+    document.addEventListener('click',window._chatTaskMenuClose);
     _chatLoadPartyTasks();
   };
   window._chatTaskMenuClose=function(ev){ var m=document.getElementById('chat-task-menu'); if(!m){ document.removeEventListener('click',window._chatTaskMenuClose); return; }
@@ -53363,7 +53489,7 @@ window.addEventListener('hashchange',()=>{
     if(!arr.length){ box.innerHTML='<div class="ctm-empty">No active tasks for this person.</div>'; return; }
     box.innerHTML=arr.map(function(t){
       var st=_chatTaskStatus(t.lifecycle||t.status);
-      return '<button type="button" class="ctm-row'+(t.current?' current':'')+'" onclick="_chatPickTask('+t.id+')">'+
+      return '<button type="button" class="ctm-row'+(t.current?' current':'')+'" onclick="_chatPickTask('+Number(t.id)+')">'+
         '<span class="ctm-ic">'+_CHAT_IC_TASK+'</span>'+
         '<span class="ctm-mid"><span class="ctm-title">'+esc(t.title||('Task #'+t.id))+(t.current?' <span class="ctm-cur">this chat</span>':'')+'</span>'+
         '<span class="ctm-meta">'+(st.label?('<span class="ctm-badge '+st.cls+'"><span class="cbd"></span>'+esc(st.label)+'</span>'):'')+(t.channel?('<span class="ctm-ch">'+esc(t.channel)+'</span>'):'')+'</span></span>'+
@@ -53388,135 +53514,118 @@ window.addEventListener('hashchange',()=>{
     return {label:(s?s.replace(/_/g,' '):''),cls:'s-neutral'};
   }
   function _chatTaskStatusLabel(s){ return _chatTaskStatus(s).label; }
-  function _chatLoadPartyTasks(force){
-    var meta=window._chatMeta||{};
-    if(window._chatPartyTasks && !force){ _chatPaintPartyTasks(); return; }
-    if(!meta.ptUrl){ var b=document.getElementById('chat-task-list'); if(b) b.innerHTML='<div class="ctm-empty">Task list not available here.</div>'; return; }
-    api(meta.ptUrl).then(function(r){ window._chatPartyTasks=(r&&r.tasks)||[]; _chatPaintPartyTasks(); })
-      .catch(function(){ var b=document.getElementById('chat-task-list'); if(b) b.innerHTML='<div class="ctm-empty">Could not load tasks.</div>'; });
+  async function _chatLoadPartyTasks(force){
+    const cfg=window._chatCfg, meta=window._chatMeta;
+    if(!_chat15Current(cfg)||!meta?.ptUrl||cfg.loadingTasks)return;
+    if(window._chatPartyTasks && !force){_chatPaintPartyTasks();return;}
+    const box=cfg.host.querySelector('#chat-task-list');
+    cfg.loadingTasks=true;
+    box.innerHTML='<div class="ctm-empty">Loading tasks…</div>';
+    try{
+      const result=await api(meta.ptUrl,'GET',null,true);
+      if(!_chat15Current(cfg))return;
+      if(!Array.isArray(result?.tasks))throw Error('Invalid task list');
+      window._chatPartyTasks=result.tasks;_chatPaintPartyTasks();
+    }catch(e){
+      if(_chat15Current(cfg))box.innerHTML='<div class="ctm-empty">Could not load tasks. Reopen to retry.</div>';
+    }finally{cfg.loadingTasks=false;}
   }
-  window._chatPickTask=function(id){ id=+id; var arr=window._chatPartyTasks||[]; var t=null; for(var i=0;i<arr.length;i++){ if(arr[i].id===id){ t=arr[i]; break; } }
+  window._chatPickTask=function(id){
+    if(!_chat15Current(window._chatCfg)||window._chatCfg.draft.pending)return;
+    const t=(window._chatPartyTasks||[]).find(x=>Number(x.id)===Number(id));
     if(t){ window._chatAttachTask={id:t.id,title:t.title,status:t.status,channel:t.channel}; }
     _chatTaskPickerClose(); _chatRenderAttachPrev();
     var inp=document.getElementById('chat-msg'); if(inp) inp.focus(); };
-  // referenced task ko viewer ke apne portal me kholo
-  function _chatCurPortal(){ var ids=['production','editor','graphics','youtuber','teacher','admin']; for(var i=0;i<ids.length;i++){ var a=document.getElementById(ids[i]+'-app'); if(a&&a.classList.contains('active')) return ids[i]; } return (window._chatMeta&&window._chatMeta.portal)||''; }
-  window._chatOpenRefTask=function(id){ id=+id; var p=_chatCurPortal();
-    if(p==='admin') p='production';
-    if(p && p!=='teacher' && typeof prodOpenTask==='function'){ try{ prodOpenTask(p,id); return; }catch(e){} }
-    if(p==='teacher'){ try{ if(typeof _chatCloseUnified==='function') _chatCloseUnified(); if(typeof navTo==='function'){ navTo('teacher-app','vtasks'); toast('Opened your Tasks — find it in the list.'); return; } }catch(e){} }
-    if(typeof prodOpenTask==='function'){ try{ prodOpenTask('production',id); return; }catch(e){} }
-    toast('Open the task from your Tasks list.'); };
-  window._chatAttachMenu=function(e){ if(e){ e.stopPropagation(); } var m=document.getElementById('chat-attach-menu'); if(!m) return; m.style.display=(m.style.display==='none'||!m.style.display)?'flex':'none'; };
+  window._chatOpenRefTask=function(id){
+    if(!_chat15Current(window._chatCfg)||!Number.isSafeInteger(+id)||+id<1)return;
+    if(ROLE==='admin'&&!adminAllowed('vtasks')&&!adminAllowed('urgent'))return toast('You do not have access to this task.',true);
+    if(ROLE==='teacher'){
+      _chatCloseUnified();
+      if(!_tvtActive())navTo('teacher-app','vtasks');
+      _openVTaskDL(+id); return;
+    }
+    const portal=ROLE==='admin'||ROLE==='production_manager'?'production':ROLE;
+    if(P[portal]) _chatOpenTask(portal,+id);
+  };
+  window._chatAttachMenu=function(e){
+    e?.stopPropagation();_chatTaskPickerClose();
+    const m=document.getElementById('chat-attach-menu');if(m)m.style.display=m.style.display==='flex'?'none':'flex';
+  };
   window._chatPickGallery=function(){ var m=document.getElementById('chat-attach-menu'); if(m) m.style.display='none'; var i=document.getElementById('chat-file-multi'); if(i) i.click(); };
   window._chatPickCamera=function(){ var m=document.getElementById('chat-attach-menu'); if(m) m.style.display='none'; var i=document.getElementById('chat-file-cam'); if(i) i.click(); };
-  window._chatSendMulti=function(files){
-    var cfg=window._chatCfg;
-    if(!cfg||!cfg.postUrl){ if(files&&files[0]) _chatReadImg(files[0],'chat-prev'); return; }
-    var arr=[].slice.call(files||[]); if(!arr.length) return;
-    if(arr.length>1) toast('Sending '+arr.length+' photos\u2026');
-    var i=0; (function next(){
-      if(i>=arr.length){ if(cfg.getUrl){ api(cfg.getUrl).then(function(r){ _ytcRender((r&&r.comments)||[]); }); } return; }
-      var f=arr[i++]; var rd=new FileReader();
-      rd.onload=function(){ api(cfg.postUrl,'POST',{message:'',audience:cfg.audience,images:[rd.result]}).then(next).catch(next); };
-      rd.readAsDataURL(f);
-    })();
-  };
-  function _chatFooter(id, sendFn){
-    return '<div class="pd-foot" style="display:block">'+_chatFootInner(sendFn+'('+id+')')+'</div>';
-  }
-  function _chatWireInputs(){
-    // Only one set of delegated input handlers should be active after switching threads.
-    if(window._chatMenuClose)document.removeEventListener('click',window._chatMenuClose);
-    if(window._chatPasteH)document.removeEventListener('paste',window._chatPasteH);
-    var _mt=function(){ return !!(window._chatCfg && window._chatCfg.multiTray); };
-    var fi=document.getElementById('chat-file'); if(fi) fi.addEventListener('change',function(e){ var f=(e.target.files||[])[0]; if(f){ if(_mt()) _chatTrayAdd(f); else _chatReadImg(f,'chat-prev'); } });
-    var fm=document.getElementById('chat-file-multi'); if(fm) fm.addEventListener('change',function(e){ var fs=e.target.files||[]; if(_mt()){ [].slice.call(fs).forEach(_chatTrayAdd); } else if(fs.length>1 && window._chatCfg && window._chatCfg.postUrl){ _chatSendMulti(fs); } else if(fs[0]){ _chatReadImg(fs[0],'chat-prev'); } e.target.value=''; });
-    var fc=document.getElementById('chat-file-cam'); if(fc) fc.addEventListener('change',function(e){ var f=(e.target.files||[])[0]; if(f){ if(_mt()) _chatTrayAdd(f); else _chatReadImg(f,'chat-prev'); } e.target.value=''; });
-    window._chatMenuClose=function(ev){ var m=document.getElementById('chat-attach-menu'); if(!m){ document.removeEventListener('click',window._chatMenuClose); return; } if(m.style.display==='flex' && !(ev.target.closest && ev.target.closest('#chat-attach-menu'))){ m.style.display='none'; } };
+  function _chatWireInputs(cfg){
+    const host=cfg.host,input=host.querySelector('#chat-msg');
+    const resize=cfg.resizeInput=()=>{
+      input.style.height='auto'; input.style.height=Math.min(input.scrollHeight+2,120)+'px';
+    };
+    const files=arr=>{
+      if(!_chat15Current(cfg)||cfg.draft.pending)return;
+      Array.from(arr).slice(0,8).forEach(_chatTrayAdd);
+      if(arr.length>8)toast('Only the first 8 photos were selected.',true);
+    };
+    host.querySelectorAll('.chat-compose input[type="file"]').forEach(el=>el.onchange=()=>{files(el.files);el.value='';});
+    window._chatMenuClose=function(e){
+      if(!e.target.closest?.('#chat-attach-menu')){
+        const menu=host.querySelector('#chat-attach-menu');if(menu)menu.style.display='none';
+      }
+    };
     document.addEventListener('click',window._chatMenuClose);
-    window._chatPasteH=function(e){
-      if(ROLE==='admin'&&window._chatCfg?.adminManager&&(!document.querySelector('#a-chatmgr-content #chat-msg')?.getClientRects().length||document.getElementById('modal')?.classList.contains('open')))return;
-      if(!document.getElementById('chat-msg')){ document.removeEventListener('paste',window._chatPasteH); return; } var items=(e.clipboardData||{}).items||[]; var mt=!!(window._chatCfg && window._chatCfg.multiTray); for(var i=0;i<items.length;i++){ if(items[i].type&&items[i].type.indexOf('image')===0){ if(mt) _chatTrayAdd(items[i].getAsFile()); else _chatReadImg(items[i].getAsFile(),'chat-prev'); e.preventDefault(); } } };
-    document.addEventListener('paste',window._chatPasteH);
-    var mi=document.getElementById('chat-msg'); if(mi){ mi.addEventListener('input',_chatTypingPing);
-      if(window._chatPendingMsg){ mi.value=window._chatPendingMsg; window._chatPendingMsg=null; }
-      mi.focus(); }
-    if(window._chatPendingUrl){ var pv=document.getElementById('chat-prev'); if(pv){ pv.innerHTML='<div style="display:inline-flex;align-items:center;gap:8px;background:var(--surface-2,#f0ead9);border:1px solid var(--border);border-radius:9px;padding:5px 9px"><img loading="lazy" src="'+window._chatPendingUrl+'" style="height:40px;border-radius:5px"><span style="font-size:.76rem;font-weight:700;color:var(--muted)">Thumbnail attached \u2014 add a note &amp; Send</span><button class="p-btn" style="padding:2px 8px" onclick="window._chatPendingUrl=null;var e=document.getElementById(\'chat-prev\');if(e)e.innerHTML=\'\'">\u00d7</button></div>'; } }
+    input.onpaste=e=>{
+      const list=Array.from(e.clipboardData?.items||[]).filter(i=>i.kind==='file').map(i=>i.getAsFile()).filter(Boolean);
+      if(list.length){e.preventDefault();files(list);}
+    };
+    host.ondragover=e=>{if(Array.from(e.dataTransfer?.types||[]).includes('Files'))e.preventDefault();};
+    host.ondrop=e=>{if(e.dataTransfer?.files?.length){e.preventDefault();e.stopPropagation();files(e.dataTransfer.files);}};
+    input.onkeydown=e=>{
+      if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing&&e.keyCode!==229){
+        e.preventDefault();
+        if(!e.repeat&&_chat15Current(cfg))window.ytcSend();
+      }
+    };
+    input.oninput=()=>{
+      if(!_chat15Current(cfg))return;
+      cfg.draft.text=input.value;resize();_chat15Busy(cfg);
+      if(input.value.trim())_chatTypingPing(cfg);else _chatTypingStop(cfg);
+    };
+    input.onblur=()=>{if(_chat15Current(cfg))_chatTypingStop(cfg);};
+    if(cfg.draft.text){input.value=cfg.draft.text;resize();}
+    _chat15Delivery(cfg);
+    _chatTrayRender();
+    if(_chat15Visible(cfg)&&matchMedia('(pointer:fine)').matches&&(!cfg.pane||document.activeElement===document.body))input.focus({preventScroll:true});
   }
-  function _chatTypingPing(){
-    if(!window._chatPingUrl) return;
-    var now=Date.now();
-    if(window._chatTypingLast && (now-window._chatTypingLast)<2500) return; // throttle
-    window._chatTypingLast=now;
-    try{ api(window._chatPingUrl,'POST',{typing:true}).then(function(r){ if(r&&r.presence) _chatPresenceBar(r.presence); }).catch(function(){}); }catch(e){}
+  function _chatTypingStop(cfg){
+    if(!cfg.typing)return;
+    cfg.typing=false;cfg.typedAt=0;
+    clearTimeout(cfg.typingTimer);
+    api(cfg.pingUrl,'POST',{typing:false},true).catch(()=>{});
   }
-  function _gfxChatRender(id, comments, presence){
-    var thread=comments.length?comments.map(function(c){ return _chatBubble(c,'graphics'); }).join(''):'<div style="color:var(--muted);font-size:.82rem;padding:10px 0;text-align:center">No messages yet. Start the conversation with the PM about this thumbnail.</div>';
-    var inner=(
-      '<div class="pd-head"><div><div class="h-title">Chat with PM</div><div id="chat-presence" class="chat-presence"></div></div><button class="pd-x" onclick="_chatCloseUnified()">&times;</button></div>'+
-      '<div class="p-modal-body">'+_prodChatBar(id,'graphics')+'<div id="chat-thread" style="flex:1;min-height:120px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 0">'+thread+'</div></div>'+
-      _chatFooter(id,'gfxChatSend'));
-    _chatShow(inner);
-    var th=document.getElementById('chat-thread'); if(th) th.scrollTop=th.scrollHeight;
-    _chatPresenceBar(presence); _chatWireInputs();
+  function _chatTypingPing(cfg){
+    if(!cfg.pingUrl||!_chat15Visible(cfg))return;
+    clearTimeout(cfg.typingTimer);
+    cfg.typingTimer=setTimeout(()=>{if(_chat15Current(cfg))_chatTypingStop(cfg);},3600);
+    const now=Date.now();
+    if(now-(cfg.typedAt||0)<2500)return;
+    cfg.typedAt=now;cfg.typing=true;
+    api(cfg.pingUrl,'POST',{typing:true},true).then(r=>{
+      if(_chat15Current(cfg)&&cfg.typing&&cfg.typedAt===now&&r?.presence)_chatPresenceBar(r.presence);
+    }).catch(()=>{});
   }
-  window.gfxChatSend=function(id){
-    var inp=document.getElementById('chat-msg'); var msg=inp?(inp.value||'').trim():'';
-    if(!msg && !window._chatImg) return;
-    var body={message:msg}; if(window._chatImg) body.attachment=window._chatImg; body.ref_task_id=window._chatTakeRef();
-    if(inp) inp.value=''; var keep=window._chatImg; window._chatImg=null;
-    api(P.graphics.api+'/tasks/'+id+'/comments','POST',body).then(function(){ gfxChat(id); })
-      .catch(function(e){ toast((e&&e.message)||'Failed',true); window._chatImg=keep; });
-  };
-  // ---- PM <-> Graphics INTERNAL chat (teacher ko NAHI dikhta; admin dekhta hai) ----
-  window.prodGfxChat=function(id){
-    window._chatImg=null;
-    window._chatPingUrl=P.production.api+'/tasks/'+id+'/chat-ping?audience=internal';
-    _chatSetMeta('production', id, 'internal', P.production.api+'/tasks/'+id+'/party-tasks?audience=internal');
-    api(P.production.api+'/tasks/'+id+'/comments?audience=internal').then(function(r){ window._chatDirty='production'; _pgChatRender(id,(r&&r.comments)||[],r&&r.presence); _chatLivePoll(function(){ api(P.production.api+'/tasks/'+id+'/comments?audience=internal').then(function(rr){ _chatUpdateThread((rr&&rr.comments)||[],'production_manager',rr&&rr.presence); }); }); })
-      .catch(function(e){ toast((e&&e.message)||'Could not load chat',true); });
-  };
-  function _pgChatRender(id, comments, presence){
-    var thread=comments.length?comments.map(function(c){ return _chatBubble(c,'production_manager'); }).join(''):'<div style="color:var(--muted);font-size:.82rem;padding:10px 0;text-align:center">No messages yet. Start the conversation with the graphics designer. (Teacher ko ye chat nahi dikhta.)</div>';
-    var inner=(
-      '<div class="pd-head"><div style="display:flex;align-items:center;gap:10px"><button class="chat-back" title="Back" onclick="_chatBack()">'+_BACKIC+'</button><div><div class="h-title">Chat with Graphics <span style="font-size:.66rem;font-weight:700;color:var(--muted)">\u00b7 internal</span></div><div id="chat-presence" class="chat-presence"></div></div></div><button class="p-btn" style="padding:6px 11px;font-size:.78rem;font-weight:800;margin-right:6px" onclick="_chatCloseUnified();pmThumbReview('+id+')">\uD83D\uDDBC Thumbnails</button><button class="pd-x" onclick="_chatCloseUnified()">&times;</button></div>'+
-      '<div class="p-modal-body">'+_prodChatBar(id,'production')+'<div id="chat-thread" style="flex:1;min-height:120px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 0">'+thread+'</div></div>'+
-      _chatFooter(id,'prodGfxChatSend'));
-    _chatShow(inner);
-    var th=document.getElementById('chat-thread'); if(th) th.scrollTop=th.scrollHeight;
-    _chatPresenceBar(presence); _chatWireInputs();
+  function _chatProductionThread(id,audience,title,extra){
+    const base=P.production.api+'/tasks/'+id,q='?audience='+audience;
+    return _ytcOpen({getUrl:base+'/comments'+q,postUrl:base+'/comments',pingUrl:base+'/chat-ping'+q,
+      audience,mineRole:'production_manager',title,taskId:id,barPortal:'production',...extra});
   }
-  window.prodGfxChatSend=function(id){
-    var inp=document.getElementById('chat-msg'); var msg=inp?(inp.value||'').trim():'';
-    if(!msg && !window._chatImg && !window._chatPendingUrl) return;
-    var body={message:msg,audience:'internal'}; if(window._chatImg) body.attachment=window._chatImg; else if(window._chatPendingUrl) body.attachment_url=window._chatPendingUrl; body.ref_task_id=window._chatTakeRef();
-    if(inp) inp.value=''; var keep=window._chatImg; var keepU=window._chatPendingUrl; window._chatImg=null; window._chatPendingUrl=null;
-    var pv=document.getElementById('chat-prev'); if(pv) pv.innerHTML='';
-    api(P.production.api+'/tasks/'+id+'/comments','POST',body).then(function(){ prodGfxChat(id); })
-      .catch(function(e){ toast((e&&e.message)||'Failed',true); window._chatImg=keep; window._chatPendingUrl=keepU; });
+  window.prodGfxChat=function(id,thumbnailUrl,initialMessage){
+    return _chatProductionThread(id,'internal','Chat with Graphics',{thumbnail:true,thumbnailUrl,initialMessage});
   };
-  // PM <-> Editor chat (audience=editor; editor reads/writes the same via their portal)
-  window.prodEdtChat=function(id){
-    window._chatImg=null; window._chatBackFn=null;
-    window._chatPingUrl=P.production.api+'/tasks/'+id+'/chat-ping?audience=editor';
-    _chatSetMeta('production', id, 'editor', P.production.api+'/tasks/'+id+'/party-tasks?audience=editor');
-    api(P.production.api+'/tasks/'+id+'/comments?audience=editor').then(function(r){ window._chatDirty='production'; _peChatRender(id,'editor','Chat with Editor',(r&&r.comments)||[],'prodEdtChatSend',r&&r.presence); _chatLivePoll(function(){ api(P.production.api+'/tasks/'+id+'/comments?audience=editor').then(function(rr){ _chatUpdateThread((rr&&rr.comments)||[],'production_manager',rr&&rr.presence); }); }); })
-      .catch(function(e){ toast((e&&e.message)||'Could not load chat',true); });
-  };
-  window.prodEdtChatSend=function(id){
-    var inp=document.getElementById('chat-msg'); var msg=inp?(inp.value||'').trim():'';
-    if(!msg && !window._chatImg) return;
-    var body={message:msg,audience:'editor'}; if(window._chatImg) body.attachment=window._chatImg; body.ref_task_id=window._chatTakeRef();
-    if(inp) inp.value=''; var keep=window._chatImg; window._chatImg=null;
-    api(P.production.api+'/tasks/'+id+'/comments','POST',body).then(function(){ prodEdtChat(id); })
-      .catch(function(e){ toast((e&&e.message)||'Failed',true); window._chatImg=keep; });
-  };
+  window.prodEdtChat=function(id){return _chatProductionThread(id,'editor','Chat with Editor');};
   // Fetch the real task title and fill the chat-context bar (so it never shows "Task #id").
   function _seedChatTitle(apiBase, id){
+    const cfg=window._chatCfg;
+    if(!cfg || cfg.inbox||cfg.launchRow)return;
     try{
       api(apiBase+'/tasks/'+id).then(function(t){
-        if(!t) return;
+        if(!t||!_chat15Current(cfg)) return;
         window._prodTaskInfo=window._prodTaskInfo||{};
         window._prodTaskInfo[id]={title:(t.title||('Task #'+id)),ref:(t.ref_code||''),creator:(t.editor_name?('Editor: '+t.editor_name):(t.creator_name||'')),ctype:''};
         var bt=document.querySelector('#prod-modal .pcb-title, #cm-thread-pane .pcb-title');
@@ -53534,24 +53643,14 @@ window.addEventListener('hashchange',()=>{
       onBack:(fromQc?function(){ try{ pmQcReview(id); }catch(e){} }:null)});
     _seedChatTitle(P.production.api, id);
   };
-  function _peChatRender(id, aud, title, comments, sendFn, presence){
-    try{ _reviewEnsureCss(); }catch(e){}
-    var thread=comments.length?comments.map(function(c){ return _chatBubble(c,'production_manager'); }).join(''):'<div style="color:var(--muted);font-size:.82rem;padding:10px 0;text-align:center">No messages yet. Start the conversation.</div>';
-    var inner=(
-      '<div class="pd-head"><div style="display:flex;align-items:center;gap:10px"><button class="chat-back" title="Back" onclick="_chatBack()">'+_BACKIC+'</button><div><div class="h-title">'+esc(title)+' <span style="font-size:.66rem;font-weight:700;color:var(--muted)">\u00b7 internal</span></div><div id="chat-presence" class="chat-presence"></div></div></div><button class="pd-x" onclick="_chatCloseUnified()">&times;</button></div>'+
-      '<div class="p-modal-body">'+_prodChatBar(id,'production')+'<div id="chat-thread" style="flex:1;min-height:120px;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px 0">'+thread+'</div></div>'+
-      _chatFooter(id,sendFn));
-    _chatShow(inner);
-    var th=document.getElementById('chat-thread'); if(th) th.scrollTop=th.scrollHeight;
-    _chatPresenceBar(presence); _chatWireInputs();
-  }
-  // Chooser: PM picks who to chat with about this video
+
   // Task-info bar shown at the top of every chat so you always know WHICH video it's about.
-  function _prodChatBar(id, portal){
-    var i=(window._prodTaskInfo||{})[id]||{};
-    var title=i.title||('Task #'+id); var ref=i.ref||''; var who=i.creator||'';
-    var open=portal?('<button class="pcb-open" onclick="_chatOpenTask(\''+portal+'\','+id+')">Open task \u203a</button>'):'';
-    return '<div class="pcb"><div class="pcb-i">'+ic('play')+'</div><div class="pcb-t"><div class="pcb-title">'+esc(title)+'</div><div class="pcb-meta">'+(ref?esc(ref):'')+(who?(' \u00b7 '+esc(who)):'')+'</div></div>'+open+'</div>';
+  function _prodChatBar(id,portal,row){
+    const info=(window._prodTaskInfo||{})[id]||(ROLE==='teacher' && (window._tvtMap||{})[id])||{};
+    const title=row?.title||info.title||('Task #'+id);
+    const details=[info.ref||info.ref_code||('#'+id),row?row.channel:info.creator].filter(Boolean).join(' · ');
+    const open=(portal||ROLE==='teacher')&&(ROLE!=='admin'||adminAllowed('vtasks')||adminAllowed('urgent'))?'<button type="button" class="pcb-open" onclick="_chatOpenRefTask('+Number(id)+')">Open task ›</button>':'';
+    return '<div class="pcb"><div class="pcb-i">'+ic('play')+'</div><div class="pcb-t"><div class="pcb-title">'+esc(title)+'</div><div class="pcb-meta">'+esc(details)+'</div></div>'+open+'</div>';
   }
   // "Open task" chat bar se: agar chat two-pane ke thread pane me khuli hai to us open chat ko
   // TODNA nahi hai \u2014 sirf task drawer upar khol do (pane wesa hi live chalta rahe). Modal (full
@@ -53563,50 +53662,7 @@ window.addEventListener('hashchange',()=>{
     try{ prodDismiss(); }catch(e){}
     try{ prodOpenTask(portal,id); }catch(e){}
   };
-  window.prodChatMenu=function(id, tc, gc, ec, rc){
-    tc=tc||0; gc=gc||0; ec=ec||0; rc=rc||0;
-    // remember these args so a chat opened from here can rebuild THIS exact chooser on Back
-    window._pcmArgs={id:id,tc:tc,gc:gc,ec:ec,rc:rc};
-    var _b=function(n){ return n>0?' <span class="pcm-badge chat-blink">'+n+'</span>':''; };
-    _pcmEnsureCss();
-    var old=document.getElementById('prod-modal'); if(old) old.remove();
-    var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-    dr.innerHTML='<div class="p-modal" style="max-width:390px">'+
-      '<div class="pd-head"><div class="h-title">Chat about this video</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-      '<div class="p-modal-body"><div class="pcm-list">'+
-        '<button class="pcm-opt" onclick="prodChatPick(\'teacher\','+id+')">'+ic('users')+'<span class="pcm-label">Chat with Teacher</span>'+_b(tc)+'<span class="pcm-arw">\u203a</span></button>'+
-        '<button class="pcm-opt" onclick="prodChatPick(\'graphics\','+id+')">'+ic('image')+'<span class="pcm-label">Chat with Graphics</span>'+_b(gc)+'<span class="pcm-arw">\u203a</span></button>'+
-        '<button class="pcm-opt" onclick="prodChatPick(\'editor\','+id+')">'+ic('play')+'<span class="pcm-label">Chat with Editor</span>'+_b(ec)+'<span class="pcm-arw">\u203a</span></button>'+
-        '<div class="pcm-div"><span>Oversight</span></div>'+
-        '<button class="pcm-opt pcm-opt-rv" onclick="prodChatPick(\'review\','+id+')">'+ic('team')+'<span class="pcm-label">Teacher \u2194 Editor<span class="pcm-sub2">See what they discussed on the edit</span></span>'+_b(rc)+'<span class="pcm-arw">\u203a</span></button>'+
-      '</div></div>'+
-      '</div>';
-    dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-    document.body.appendChild(dr);
-  };
-  function _pcmEnsureCss(){
-    if(document.getElementById('pcm-xcss')) return;
-    var s=document.createElement('style'); s.id='pcm-xcss';
-    s.textContent='.pcm-div{display:flex;align-items:center;gap:9px;margin:6px 2px 2px;font-size:.6rem;font-weight:900;letter-spacing:.08em;text-transform:uppercase;color:var(--text-muted,#a89a74)}'+
-      '.pcm-div::before,.pcm-div::after{content:"";flex:1 1 auto;height:1px;background:var(--border,#e7dfc6)}'+
-      'body.dark .pcm-div::before,body.dark .pcm-div::after{background:#2c405e}'+
-      '.pcm-opt-rv{border-color:rgba(201,138,46,.45);background:linear-gradient(180deg,rgba(201,138,46,.07),transparent)}'+
-      '.pcm-opt-rv:hover{border-color:#c98a2e}'+
-      '.pcm-label .pcm-sub2{display:block;font-size:.68rem;font-weight:600;color:var(--text-muted,#8a7d5c);margin-top:1px;letter-spacing:0;text-transform:none}';
-    document.head.appendChild(s);
-  }
-  // open a chat from the chooser; its Back arrow returns to THIS chooser instead of the card.
-  // We use a PERSISTENT return pointer (_pmChatReturn) rather than _chatBackFn, because sending a
-  // message re-renders the chat (which can reset _chatBackFn) — the return-to-chooser must survive that.
-  window.prodChatPick=function(which, id){
-    var a=window._pcmArgs||{id:id};
-    if(which==='teacher') prodConvo(id);
-    else if(which==='graphics') prodGfxChat(id);
-    else if(which==='editor') prodEdtChat(id);
-    else prodReviewChat(id);
-    window._chatBackFn=null;   // clear any stale per-chat back (e.g. a previous QC-review back)
-    window._pmChatReturn=function(){ prodChatMenu(a.id, a.tc, a.gc, a.ec, a.rc); };
-  };
+  window.prodChatMenu=id=>cm15Choose('production',id);
   // Editor side: Chat with PM (same audience=editor thread)
   window.edtChatPM=function(id){ _ytcOpen({getUrl:P.editor.api+'/tasks/'+id+'/comments',postUrl:P.editor.api+'/tasks/'+id+'/comments',audience:'editor',mineRole:'editor',title:'Chat with PM',taskId:id,barPortal:'editor',pingUrl:P.editor.api+'/tasks/'+id+'/chat-ping'}); };
   // Editor DIRECT pairs: editor<->teacher (te_ed), editor<->graphics (ed_gf)
@@ -53615,25 +53671,11 @@ window.addEventListener('hashchange',()=>{
   // Editor <-> Teacher VIDEO REVIEW thread (PM/admin bhi dekh sakte hain) — edited video ke baare me.
   window.edtReviewChat=function(id){ _ytcOpen({getUrl:P.editor.api+'/tasks/'+id+'/review-chat',postUrl:P.editor.api+'/tasks/'+id+'/review-chat',pingUrl:P.editor.api+'/tasks/'+id+'/review-chat-ping',audience:'review',mineRole:'editor',title:'Chat with Teacher',taskId:id,barPortal:'editor',multiTray:true}); _seedChatTitle(P.editor.api, id); };
   // Editor: PM + Teacher + Graphics se baat kar sakta hai.
-  // one teacher thread (the edited-video review thread) — no duplicate "Video Review" entry
-  window.edtChatMenu=function(id){ _prodChatChooser(id,'Chat about this video',[
-    ['users','Chat with PM','edtChatPM'],['team','Chat with Teacher','edtReviewChat'],['image','Chat with Graphics','edtChatGraphics']]); };
+  window.edtChatMenu=id=>cm15Choose('editor',id);
   // Graphics DIRECT pairs: graphics<->teacher (te_gf), graphics<->editor (ed_gf)
   window.gfxChatTeacher=function(id){ _ytcOpen({getUrl:P.graphics.api+'/tasks/'+id+'/pair-comments?audience=te_gf',postUrl:P.graphics.api+'/tasks/'+id+'/pair-comments',pingUrl:P.graphics.api+'/tasks/'+id+'/pair-ping?audience=te_gf',audience:'te_gf',mineRole:'graphics',title:'Chat with Teacher',taskId:id,barPortal:'graphics'}); };
   window.gfxChatEditor=function(id){ _ytcOpen({getUrl:P.graphics.api+'/tasks/'+id+'/pair-comments?audience=ed_gf',postUrl:P.graphics.api+'/tasks/'+id+'/pair-comments',pingUrl:P.graphics.api+'/tasks/'+id+'/pair-ping?audience=ed_gf',audience:'ed_gf',mineRole:'graphics',title:'Chat with Editor',taskId:id,barPortal:'graphics'}); };
-  // Graphics: PM + Editor se baat karega (Teacher se nahi).
-  window.gfxChatMenu=function(id){ _prodChatChooser(id,'Chat about this video',[
-    ['users','Chat with PM','gfxChat'],['play','Chat with Editor','gfxChatEditor']]); };
-  // shared chooser modal (premium) for role -> pair options
-  function _prodChatChooser(id, title, opts){
-    var old=document.getElementById('prod-modal'); if(old) old.remove();
-    var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-    var rows=opts.map(function(o){ return '<button class="pcm-opt" onclick="prodDismiss();'+o[2]+'('+id+')">'+ic(o[0])+'<span class="pcm-label">'+esc(o[1])+'</span><span class="pcm-arw">›</span></button>'; }).join('');
-    dr.innerHTML='<div class="p-modal" style="max-width:380px"><div class="pd-head"><div class="h-title">'+esc(title)+'</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div><div class="p-modal-body"><div class="pcm-list">'+rows+'</div></div></div>';
-    dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-    document.body.appendChild(dr);
-  }
-  window._prodChatChooser=_prodChatChooser;
+  window.gfxChatMenu=id=>cm15Choose('graphics',id);
   // Never mix the selection or review version from two rapidly opened tasks.
   var _thumbRequest=0;
   function _reviewRead(portal,url,show){
@@ -53734,8 +53776,7 @@ window.addEventListener('hashchange',()=>{
     return _reviewWrite(dialog,P.production.api+'/tasks/'+id+ep,body,function(){
       prodDismiss();
       if(action==='changes'){
-        window._chatPendingUrl=selected; window._chatPendingMsg=rem;
-        prodGfxChat(id);
+        prodGfxChat(id,selected,rem);
         return;
       }
       toast(action==='approve'?'Thumbnail approved':'Thumbnail rejected');
@@ -56712,7 +56753,7 @@ window.addEventListener('hashchange',()=>{
       if(t.creative_brief_summary && t.creative_brief_summary.has) acts+='<button class="ptc-btn" style="border-color:rgba(37,99,235,.4)" onclick="event.stopPropagation();edtBriefOpen('+t.id+',0)">'+ic('clipboard')+' Creative Brief</button>';
       var _euc=t.unread_total||0; var _eb=(_euc>0?' <span class="chat-badge">'+_euc+'</span>':''); var _ebl=(_euc>0?' chat-blink':'');
       // Editor sabse hamesha PM se hi baat karega (youtuber se direct nahi) \u2014 PM hi coordinate karega
-      acts+='<button class="ptc-btn'+_ebl+'" onclick="event.stopPropagation();edtChatMenu('+t.id+')">\uD83D\uDCAC Chat'+_eb+'</button>';
+      acts+='<button type="button" data-cm15-task="'+t.id+'" class="ptc-btn'+_ebl+'" onclick="event.stopPropagation();edtChatMenu('+t.id+')">'+cm15Icon('chat')+' Chat'+_eb+'</button>';
       acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodStatusHistory('+t.id+')">Timeline</button>';
     } else if(portal==='graphics'){
       if(g.status==='new'||g.status==='pending') acts+='<button class="ptc-btn ptc-ok" onclick="event.stopPropagation();prodAct(\'graphics\','+t.id+',\'/start\')">Start Designing</button>';
@@ -56720,7 +56761,7 @@ window.addEventListener('hashchange',()=>{
       else if(g.status==='changes'){ acts+='<button class="ptc-btn" onclick="event.stopPropagation();gfxChangesView('+t.id+')">View Changes</button>';
         acts+='<button class="ptc-btn ptc-ok" onclick="event.stopPropagation();gfxSubmitModal('+t.id+')">Submit New Thumbnail</button>'; }
       if(g.reference_image||g.instructions) acts+='<button class="ptc-btn ptc-ref-blink" onclick="event.stopPropagation();gfxReference('+t.id+')"><span class="rev-dot"></span>Reference &amp; Brief</button>';
-      acts+='<button class="ptc-btn'+(t.unread_total>0?' chat-blink':(g.status==='changes'?' ptc-ok':''))+'" onclick="event.stopPropagation();gfxChatMenu('+t.id+')">\uD83D\uDCAC Chat'+(t.unread_total>0?(' <span class="chat-badge">'+t.unread_total+'</span>'):'')+'</button>';
+      acts+='<button type="button" data-cm15-task="'+t.id+'" class="ptc-btn'+(t.unread_total>0?' chat-blink':(g.status==='changes'?' ptc-ok':''))+'" onclick="event.stopPropagation();gfxChatMenu('+t.id+')">'+cm15Icon('chat')+' Chat'+(t.unread_total>0?(' <span class="chat-badge">'+t.unread_total+'</span>'):'')+'</button>';
       acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodStatusHistory('+t.id+')">Timeline</button>';
     } else if(portal==='youtuber'){
       if(['uploaded','completed'].indexOf(lc)<0) acts+='<button class="ptc-btn" onclick="event.stopPropagation();ytEditTask('+t.id+')">Edit</button>';
@@ -56738,7 +56779,7 @@ window.addEventListener('hashchange',()=>{
       if(t.youtube_url||t.submitted_link) acts+='<button class="ptc-btn" onclick="event.stopPropagation();window.open(\''+esc(t.youtube_url||t.submitted_link)+'\',\'_blank\')">Open Video</button>';
       // Ek hi "Chat" button -> PM / Editor / Graphics (jitne assigned hain) ka menu.
       var _ycu=t.unread_total||t.unread_count||0; var _ycb=(_ycu>0?' <span class="chat-badge">'+_ycu+'</span>':''); var _ycbl=(_ycu>0?' chat-blink':'');
-      acts+='<button class="ptc-btn'+_ycbl+'" onclick="event.stopPropagation();ytChatMenu('+t.id+','+(t.editor_id?'true':'false')+','+((t.graphics&&t.graphics.graphics_id)?'true':'false')+')">💬 Chat'+_ycb+'</button>';
+      acts+='<button type="button" data-cm15-task="'+t.id+'" class="ptc-btn'+_ycbl+'" onclick="event.stopPropagation();ytChatMenu('+t.id+','+(t.editor_id?'true':'false')+','+((t.graphics&&t.graphics.graphics_id)?'true':'false')+')">'+cm15Icon('chat')+' Chat'+_ycb+'</button>';
       acts+='<button class="ptc-btn'+(_hasThumb?'':' ptc-ok')+'" onclick="event.stopPropagation();prodThumbUpload(\'youtuber\','+t.id+')">'+(_hasThumb?'Change Thumbnail':'Upload Thumbnail')+'</button>';
       acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodStatusHistory('+t.id+')">Timeline</button>';
       acts+='<button class="ptc-btn" style="color:#b91c1c" onclick="event.stopPropagation();ytDeleteVideo('+t.id+')">Delete</button>';
@@ -56792,7 +56833,7 @@ window.addEventListener('hashchange',()=>{
     acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodVideoNeeds('+t.id+')">Video Needs</button>';
     acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodStatusHistory('+t.id+')">Timeline</button>';
     var _cu=t.unread||{}; var _ctot=t.unread_total||((_cu.teacher||0)+(_cu.graphics||0)+(_cu.editor||0)+(_cu.review||0));
-    acts+='<button class="ptc-btn ptc-chat'+(_ctot>0?' chat-blink':'')+'" onclick="event.stopPropagation();prodChatMenu('+t.id+','+(_cu.teacher||0)+','+(_cu.graphics||0)+','+(_cu.editor||0)+','+(_cu.review||0)+')">\uD83D\uDCAC Chat'+(_ctot>0?' <span class="chat-badge">'+_ctot+'</span>':'')+'</button>';
+    acts+='<button type="button" data-cm15-task="'+t.id+'" class="ptc-btn ptc-chat'+(_ctot>0?' chat-blink':'')+'" onclick="event.stopPropagation();prodChatMenu('+t.id+','+(_cu.teacher||0)+','+(_cu.graphics||0)+','+(_cu.editor||0)+','+(_cu.review||0)+')">'+cm15Icon('chat')+' Chat'+(_ctot>0?' <span class="chat-badge">'+_ctot+'</span>':'')+'</button>';
     acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodEditTask('+t.id+')">Edit</button>';
     if(t.youtube_url) acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodNotifyStudents('+t.id+')">Send to Students</button>';
     acts+='<button class="ptc-btn" onclick="event.stopPropagation();prodMarkOld('+t.id+','+(t.is_old?'false':'true')+')">'+(t.is_old?'Mark New':'Mark Old')+'</button>';
@@ -60284,357 +60325,466 @@ window.addEventListener('hashchange',()=>{
   }
 
   // ===== CHAT MANAGER (WhatsApp-style inbox — Phase 1) =====
-  window._cmCss=function(){
-    if(document.getElementById('cm-css')) return;
-    var s=document.createElement('style'); s.id='cm-css'; s.textContent=[
-      '.cm-wrap{max-width:820px;margin:0 auto}',
-      '.cm-head{margin-bottom:14px}',
-      '.cm-title{font-size:1.35rem;font-weight:800;color:var(--text,#14213d);display:flex;align-items:center;gap:10px}',
-      '.cm-sub{font-size:.85rem;color:var(--muted,#8a8578);margin-top:2px}',
-      '.cm-search{width:100%;margin-top:12px;padding:11px 15px;border:1.5px solid var(--border,#e5ddcb);border-radius:12px;background:var(--card,#fff);font-size:.92rem;outline:none;color:var(--text,#14213d)}',
-      '.cm-search:focus{border-color:#25d366}',
-      '.cm-filters{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}',
-      /* ---- Role dropdown (All / Teacher / Editor / Graphics) ---- */
-      '.cm-drop{position:relative}',
-      '.cm-drop-btn{display:inline-flex;align-items:center;gap:8px;border:1.5px solid var(--border,#e5ddcb);background:var(--card,#fff);color:var(--text,#14213d);border-radius:12px;padding:9px 14px;font-weight:800;font-size:.85rem;cursor:pointer;transition:.16s;box-shadow:0 1px 2px rgba(18,20,45,.04)}',
-      '.cm-drop-btn:hover{border-color:#c98a2e;box-shadow:0 4px 14px rgba(201,138,46,.14)}',
-      '.cm-drop.active .cm-drop-btn{border-color:#c98a2e;color:#8a5e17;background:linear-gradient(180deg,#fff,#fdf6e7)}',
-      'body.dark .cm-drop.active .cm-drop-btn{background:#2a2008;color:#e6c169}',
-      '.cm-drop-chev{transition:transform .18s;opacity:.7}',
-      '.cm-drop.open .cm-drop-chev{transform:rotate(180deg)}',
-      '.cm-drop-menu{position:absolute;top:calc(100% + 6px);left:0;min-width:180px;background:var(--card,#fff);border:1px solid var(--border,#ece7d8);border-radius:14px;box-shadow:0 14px 40px rgba(18,20,45,.16);padding:6px;z-index:60;opacity:0;transform:translateY(-6px) scale(.98);pointer-events:none;transition:.16s}',
-      '.cm-drop.open .cm-drop-menu{opacity:1;transform:translateY(0) scale(1);pointer-events:auto}',
-      '.cm-drop-item{display:flex;align-items:center;width:100%;text-align:left;border:none;background:transparent;color:var(--text,#14213d);border-radius:9px;padding:10px 12px;font-weight:700;font-size:.86rem;cursor:pointer;transition:.12s}',
-      '.cm-drop-item:hover{background:rgba(201,138,46,.10)}',
-      '.cm-drop-item.on{background:linear-gradient(90deg,rgba(201,138,46,.16),rgba(201,138,46,.04));color:#8a5e17}',
-      '.cm-drop-item.on::after{content:"\\2713";margin-left:auto;font-weight:900;color:#c98a2e}',
-      'body.dark .cm-drop-item.on{color:#e6c169}',
-      /* ---- Unread chip ---- */
-      '.cm-fchip{display:inline-flex;align-items:center;gap:7px;border:1.5px solid var(--border,#e5ddcb);background:var(--card,#fff);color:var(--muted,#8a7d5c);border-radius:12px;padding:9px 15px;font-weight:800;font-size:.85rem;cursor:pointer;transition:.16s;box-shadow:0 1px 2px rgba(18,20,45,.04)}',
-      '.cm-fchip:hover{border-color:#25c15d}',
-      '.cm-fchip-dot{width:8px;height:8px;border-radius:50%;background:#c4c9d0;transition:.16s}',
-      '.cm-fchip.on{background:linear-gradient(180deg,#2fd06f,#22b457);border-color:#22b457;color:#fff;box-shadow:0 5px 16px rgba(37,193,93,.32)}',
-      '.cm-fchip.on .cm-fchip-dot{background:#fff}',
-      '.cm-list{display:flex;flex-direction:column;gap:6px;background:transparent;border:none;border-radius:16px;overflow-y:auto;padding:2px;box-shadow:none}',
-      '.cm-row{display:flex;align-items:center;gap:13px;padding:12px 14px;cursor:pointer;transition:background .14s,box-shadow .14s,transform .14s,border-color .14s;border:1px solid transparent;border-radius:14px;position:relative;background:var(--card,#fff);box-shadow:0 1px 3px rgba(18,20,45,.05)}',
-      '.cm-row:hover{background:var(--card,#fff);border-color:rgba(201,138,46,.35);box-shadow:0 8px 22px rgba(18,20,45,.10);transform:translateY(-1px)}',
-      '.cm-row.unread{border-color:rgba(37,193,93,.35);background:linear-gradient(90deg,rgba(37,193,93,.06),transparent 60%)}',
-      '.cm-row.unread::before{content:"";position:absolute;left:0;top:14px;bottom:14px;width:3px;border-radius:0 3px 3px 0;background:#25c15d}',
-      '.cm-av{width:50px;height:50px;border-radius:15px;flex-shrink:0;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:800;font-size:1.05rem;position:relative;box-shadow:0 4px 12px rgba(18,20,45,.16)}',
-      '.cm-dot{position:absolute;right:-2px;bottom:-2px;width:14px;height:14px;border-radius:50%;border:2.5px solid var(--card,#fff);background:#c4c9d0}',
-      '.cm-dot.online{background:#25d366;box-shadow:0 0 0 3px rgba(37,211,102,.18)}',
-      '.cm-mid{flex:1;min-width:0}',
-      '.cm-r1{display:flex;align-items:center;gap:8px}',
-      '.cm-name{font-weight:800;font-size:1.02rem;color:var(--text,#14213d);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:52%;letter-spacing:-.1px}',
-      '.cm-role{font-size:.62rem;font-weight:800;padding:3px 9px;border-radius:20px;letter-spacing:.4px;text-transform:uppercase;flex-shrink:0}',
-      '.cm-role.r-teacher{background:rgba(124,58,237,.12);color:#6d3fb0}',
-      '.cm-role.r-editor{background:rgba(37,99,235,.12);color:#2563eb}',
-      '.cm-role.r-graphics{background:rgba(217,119,6,.14);color:#b45309}',
-      '.cm-role.r-team{background:rgba(20,33,61,.10);color:#14213d}',
-      '.cm-role.r-direct{background:rgba(13,148,136,.14);color:#0d9488}',
-      '.cm-time{margin-left:auto;font-size:.72rem;color:var(--muted,#9aa0a6);flex-shrink:0;font-weight:600}',
-      '.cm-r2{font-size:.8rem;color:var(--muted,#8a8578);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}',
-      '.cm-taskcount{display:inline-block;font-size:.66rem;font-weight:800;color:#8a5e17;background:rgba(201,138,46,.14);border-radius:999px;padding:1px 7px;vertical-align:1px}',
-      'body.dark .cm-taskcount{color:#e6c169;background:rgba(201,138,46,.2)}',
-      '.cm-r3{display:flex;align-items:center;gap:8px;margin-top:3px}',
-      '.cm-prev{flex:1;min-width:0;font-size:.88rem;color:#5a6270;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-      '.cm-row.unread .cm-prev{color:var(--text,#14213d);font-weight:700}',
-      '.cm-me{color:#9aa0a6;font-weight:600}',
-      '.cm-badge{flex-shrink:0;min-width:20px;height:20px;padding:0 6px;border-radius:10px;background:#25d366;color:#fff;font-size:.72rem;font-weight:800;display:flex;align-items:center;justify-content:center}',
-      '.cm-empty{padding:44px 20px;text-align:center;color:var(--muted,#8a8578);font-size:.95rem}',
-      '.cm-row.active{background:linear-gradient(90deg,rgba(201,150,46,.18),rgba(201,150,46,.04))!important;border-color:#c98a2e!important;box-shadow:0 6px 18px rgba(201,138,46,.20)!important}',
-      '.cm-row.active .cm-name{color:#8a5e17}',
-      'body.dark .cm-row.active .cm-name{color:#e6c169}',
-      /* ---- TWO-PANE (WhatsApp-style: left list + right thread) ---- */
-      '.cm-2pane{display:flex;gap:16px;align-items:stretch;height:calc(100vh - 150px);min-height:520px;max-width:1180px}',
-      '.cm-listcol{width:370px;flex-shrink:0;display:flex;flex-direction:column;min-height:0}',
-      '.cm-2pane .cm-list{flex:1;min-height:0;overflow-y:auto}',
-      '.cm-threadcol{flex:1;min-width:0;background:var(--card,#fff);border:1px solid var(--border,#ece7d8);border-radius:18px;box-shadow:0 6px 22px rgba(18,20,45,.06);overflow:hidden;display:flex;flex-direction:column}',
-      '.cm-thread-shell{display:flex;flex-direction:column;height:100%;min-height:0}',
-      '.cm-thread-shell .p-modal-body{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;background:var(--surface-2,#faf7ef);padding:14px 18px}',
-      'body.dark .cm-thread-shell .p-modal-body{background:#0d1828}',
-      '.cm-thread-shell #chat-scroll,.cm-thread-shell #chat-thread{flex:1 1 auto;min-height:120px;max-height:none}',
-      '.cm-thread-shell .pd-head{padding:16px 18px 12px;border-bottom:1px solid var(--border,#ece7d8);display:flex;justify-content:space-between;align-items:flex-start;gap:10px;background:var(--card,#fff)}',
-      '.cm-thread-shell .pd-foot{padding:12px 16px;border-top:1px solid var(--border,#ece7d8);background:var(--card,#fff)}',
-      '.cm-thread-empty{margin:auto;text-align:center;color:var(--muted,#8a8578);padding:30px}',
-      '.cm-thread-empty svg{width:44px;height:44px;opacity:.5}',
-      '@media(max-width:820px){.cm-2pane{height:auto;min-height:0;display:block}.cm-listcol{width:100%}'+
-        '.cm-threadcol{position:fixed;inset:0;z-index:250;border-radius:0;transform:translateX(100%);transition:transform .22s ease}'+
-        '.cm-2pane.show-thread .cm-threadcol{transform:translateX(0)}'+
-        '.cm-thread-empty{display:none}}',
-      '@media(max-width:640px){.cm-name{max-width:52%;font-size:.94rem}.cm-row{padding:11px 12px;gap:10px}.cm-av{width:46px;height:46px;font-size:.95rem}.cm-time{font-size:.66rem}.cm-prev{font-size:.84rem}.cm-list{border-radius:14px}}'
-    ].join('');
-    document.head.appendChild(s);
-  };
-  var _CM_COLORS=['#6d3fb0','#2563eb','#b45309','#0e9f6e','#dc2626','#0891b2','#7c3aed','#c2410c','#0d9488','#4f46e5'];
-  function _cmColor(name){ var h=0,s=String(name||'?'); for(var i=0;i<s.length;i++){ h=(h*31+s.charCodeAt(i))>>>0; } return _CM_COLORS[h%_CM_COLORS.length]; }
-  // avatar gradient ke liye thoda gehra shade
-  function _cmShade(hex){ try{ var c=hex.replace('#',''); var r=parseInt(c.slice(0,2),16),g=parseInt(c.slice(2,4),16),b=parseInt(c.slice(4,6),16); var f=.72; r=Math.round(r*f);g=Math.round(g*f);b=Math.round(b*f); return 'rgb('+r+','+g+','+b+')'; }catch(e){ return hex; } }
-  function _cmInitials(name){ try{ return initials(name); }catch(e){ var p=String(name||'?').trim().split(/\s+/); return ((p[0]||'')[0]||'?')+((p[1]||'')[0]||''); } }
-  var _CM_ROLE_OPTS=[['all','All chats'],['teacher','Teacher'],['editor','Editor'],['graphics','Graphics']];
-  function _cmRoleLabel(k){ for(var i=0;i<_CM_ROLE_OPTS.length;i++){ if(_CM_ROLE_OPTS[i][0]===k) return _CM_ROLE_OPTS[i][1]; } return 'All chats'; }
-  // Filters: manager ke liye role ka dropdown (All / Teacher / Editor / Graphics) + alag "Unread" chip.
-  // Baaki roles ke liye sirf "Unread" chip.
-  function _cmFiltersHtml(cfg){
-    var chev='<svg class="cm-drop-chev" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"></polyline></svg>';
-    var drop=cfg.isMgr?(
-      '<div class="cm-drop" id="cm-drop">'+
-        '<button type="button" class="cm-drop-btn" onclick="_cmDropToggle(event)"><span class="cm-drop-lbl" id="cm-drop-lbl">All chats</span>'+chev+'</button>'+
-        '<div class="cm-drop-menu" id="cm-drop-menu">'+
-          _CM_ROLE_OPTS.map(function(o){ return '<button type="button" class="cm-drop-item'+(o[0]==='all'?' on':'')+'" data-r="'+o[0]+'" onclick="_cmRoleFilter(\''+o[0]+'\')">'+o[1]+'</button>'; }).join('')+
-        '</div>'+
-      '</div>'
-    ):'';
-    return '<div class="cm-filters">'+drop+
-      '<button type="button" class="cm-fchip" id="cm-unread-chip" onclick="_cmToggleUnread()"><span class="cm-fchip-dot"></span>Unread</button>'+
-    '</div>';
+  // Each task card uses the same server-authorised channels as the inbox.
+  let cm15Launch=null;
+  function cm15Channel(c){
+    const shared=c.party_role==='Shared';
+    return ({creator:c.participant_roles?.includes('youtuber')?'YouTuber & production':'Creator & production',
+      editor:shared?'YouTuber, editor & production':'Editor & production',
+      graphics:'YouTuber, graphics & production',internal:'Graphics & production',
+      te_ed:'Teacher & editor',ed_gf:'Editor & graphics',te_gf:'Teacher & graphics',
+      review:'Video review · teacher, editor & production'})[c.audience]||'Task conversation';
+  }
+  async function cm15Choose(portal,value){
+    const id=Number(value),session=_sessionEpoch;
+    if(!Number.isSafeInteger(id)||id<=0)return;
+    if(portal==='admin'&&(!adminAllowed('chatmgr')&&!adminAllowed('vtasks')&&!adminAllowed('urgent')))return;
+    const apiBase=portal==='teacher'?'/api/teacher':P[portal==='admin'?'production':portal].api;
+    window._prodEnsureCSS?.();window._cmCss();
+    const old=document.getElementById('prod-modal');
+    if(old?.querySelector('.cm15-thread'))window._chat15Stop();
+    old?.remove();
+    const trigger=document.activeElement;
+    const el=document.createElement('div');el.id='prod-modal';el.className='p-modal-wrap';
+    el.innerHTML=`<div class="p-modal cm15-picker" data-portal="${portal}" role="dialog" aria-modal="true" aria-labelledby="cm15-picker-title">
+      <header><div><small>VIDEO TASK · #${id}</small><h2 id="cm15-picker-title">Choose a conversation</h2></div>
+      <button type="button" aria-label="Close" class="cm15-cancel">×</button></header>
+      <div class="cm15-options" aria-live="polite"><p>Finding the people on this task…</p></div></div>`;
+    document.body.append(el);
+    const box=el.querySelector('.cm15-options'), close=()=>{el.remove();if(trigger?.isConnected)trigger.focus?.({preventScroll:true});};
+    el.querySelector('.cm15-cancel').onclick=close;
+    el.querySelector('.cm15-cancel').focus({preventScroll:true});
+    el.onkeydown=e=>{
+      if(e.key==='Escape'){e.stopPropagation();close();}
+      if(e.key==='Tab'){
+        const tabs=Array.from(el.querySelectorAll('button'));
+        if(e.shiftKey&&e.target===tabs[0]){e.preventDefault();tabs.at(-1).focus();}
+        else if(!e.shiftKey&&e.target===tabs.at(-1)){e.preventDefault();tabs[0].focus();}
+      }
+    };
+    el.onclick=e=>{if(e.target===el)close();};
+    const live=()=>el.isConnected&&session===_sessionEpoch&&document.getElementById('prod-modal')===el;
+    try{
+      const data=await api(apiBase+'/chat/inbox?task_id='+id,'GET',null,true);
+      if(!live())return;
+      if(!Array.isArray(data?.conversations))throw Error();
+      const rows=data.conversations.filter(c=>+c?.task_id===id&&cm15Route(portal,c.audience));
+      if(!rows.length){box.innerHTML='<p>No conversations are available for this assignment.</p>';return;}
+      const label=document.createElement('p');label.textContent=rows[0].title||'Video task';box.replaceChildren(label);
+      for(const c of rows.sort((a,b)=>Number(!!b.unread)-Number(!!a.unread)||Number(b.has_messages)-Number(a.has_messages))){
+        const btn=document.createElement('button');btn.type='button';btn.dataset.aud=c.audience;
+        btn.innerHTML=`<i>${cm15Icon(c.audience==='review'?'video':'chat')}</i><span><b>${esc(c.party_name||'Team')}</b>
+          <small>${esc(cm15Channel(c))}${c.can_send===false?' · Read only':''}</small></span>${c.unread?`<strong>${cm15Count(+c.unread)}</strong>`:''}${cm15Icon('right')}`;
+        btn.onclick=()=>{
+          if(!live())return;
+          el.remove();
+          const back=()=>cm15Choose(portal,id);
+          cm15Launch={row:c,rows,back,portal};
+          try{
+            if(window._CM?.portal===portal&&cm15Current(window._CM)){
+              if(!window._CM.convs.some(r=>cm15Key(r)===cm15Key(c))){c.index=cm15Index(c);window._CM.convs.unshift(c);}
+              window._cmActive={tid:id,aud:c.audience};_cmPaint();
+            }
+            _cmOpenDispatch(portal,id,c.audience);
+            if(!window._chatCfg?.pane)window._chatBackFn=back;
+          }catch(e){toast('Could not open this conversation.',true);}
+          finally{cm15Launch=null;}
+        };
+        box.append(btn);
+      }
+    }catch(e){
+      if(!live())return;
+      box.innerHTML='<p>Could not load this task’s conversations.</p><button type="button">Try again</button>';
+      box.querySelector('button').onclick=()=>cm15Choose(portal,id);
+    }
+  }
+  window._cm15Choose=cm15Choose;
+  function cm15TextDay(at){
+    const parts=String(at||'').split(/,\s*/);
+    return parts.length===2?parts[0]:'';
+  }
+  function cm15Transcript(rows,mineRole){
+    let day='',html='';
+    for(const c of rows){
+      const stamp=cm15TextDay(c.at);
+      if(stamp&&day!==stamp){
+        day=stamp;
+        html+=`<div class="cm15-day">${esc(day)}</div>`;
+      }
+      html+=_chatBubble(c,mineRole);
+    }
+    return html;
   }
 
-  // The admin uses the same six production audiences as the manager. Keep
-  // an independent read token so an older thread cannot repaint a newer one.
-  function _cm12Shell(){
-    return `<section class="cm-wrap cm-2pane cm12">
-      <div class="cm-listcol">
-        <div class="cm-head">
-          <div class="cm-title">Conversations <span id="cm12-total" aria-live="polite"></span>
-            <button class="cm12-refresh" type="button" aria-label="Refresh conversations" title="Refresh conversations" onclick="_adminRefreshInbox()">${ic('refresh')}</button>
-          </div>
-          <label class="cm12-search">${ic('search')}<input type="search" class="cm-search" placeholder="Search people or videos" aria-label="Search conversations" oninput="_cmSearch(this.value)"></label>
-          <div class="cm-filters">
-            <select aria-label="Filter by role" class="form-control" onchange="_cmRoleFilter(this.value)">
-              ${_CM_ROLE_OPTS.concat([['direct','Direct chats'],['team','Team']]).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}
-            </select>
-            <button type="button" class="cm-fchip" id="cm-unread-chip" aria-pressed="false" onclick="_cmToggleUnread()">Unread <b id="cm12-unread">0</b></button>
-          </div>
+  // A read only consumes the specific channel that finished loading. The rest
+  // of the card total comes from the same task's role-filtered picker response.
+  function cm15CardRead(cfg,comments){
+    const c=cfg.launchRow;
+    if(!c||cfg.inbox||cfg.cardRead||!cfg.launchRows||!_chat15Visible(cfg))return;
+    if(Number(c.last_id)>Number(comments.at(-1)?.id||0))return;
+    cfg.cardRead=true;
+    c.unread=0;
+    const n=cfg.launchRows.reduce((sum,r)=>sum+(Number(r.unread)||0),0);
+    const id=Number(c.task_id),root=document.getElementById(cfg.launchPortal+'-app');
+    const task=(cfg.launchPortal==='teacher'?window._tvtMap:cfg.launchPortal==='admin'?window._avtMap:null)?.[id];
+    if(task){task.unread_count=n;task.unread_total=n;}
+    if(!root)return;
+    if(cfg.launchPortal==='teacher'&&c.audience==='review'){
+      if(window._trevMap?.[id])window._trevMap[id].review_unread=0;
+      root.querySelectorAll('.vt-rev-btn[onclick="tReviewOpen('+id+')"] .vt-chat-badge').forEach(b=>b.remove());
+    }
+    for(const btn of root.querySelectorAll('[data-cm15-task="'+id+'"]')){
+      const existing=btn.querySelector('.vt-chat-badge,.chat-badge,b');
+      if(!n){existing?.remove();btn.classList.remove('vt-chat-blink','chat-blink');continue;}
+      const badge=existing||document.createElement('b');
+      if(!existing){
+        badge.className=btn.classList.contains('ptc-btn')?'chat-badge':'vt-chat-badge';
+        btn.append(' ',badge);
+      }
+      badge.textContent=cm15Count(n);
+      badge.setAttribute('aria-label',n+' unread messages');
+    }
+  }
+
+  // Task conversations are scoped by assignment AND audience, never by person.
+  window._cmCss=function(){
+    if(document.getElementById('et-task-chat-15'))return;
+    const style=document.createElement('style');
+    style.id='et-task-chat-15';style.textContent="/* R12.15 \u00b7 Task chat workspace. These tokens also reach task-card dialogs outside the portal tree. */\n.cm15, #prod-modal :is(.cm15-thread,.cm15-picker) {\n --c15-card:#fff;--c15-text:#132d40;--c15-dim:#526b7e;--c15-muted:#607589;--c15-line:#dce6ec;--c15-well:#f4f8fa;--c15-canvas:#f0f6f7;\n --c15-accent:#00796e;--c15-on:#fff;--c15-soft:#e2f5f1;--c15-tint:#effaf7;--c15-accentline:#97d4c7;--c15-live:#1bb681;--c15-alarm:#c33451;\n --c15-shadow:0 6px 24px rgba(18,51,70,.055),0 1px 2px rgba(18,51,70,.045);--c15-pattern:rgba(67,105,127,.106);\n color:var(--c15-text);font-family:inherit;font-size:14px;line-height:1.45;text-align:left;color-scheme:light;\n}\n.cm15:is([data-portal=\"admin\"],[data-portal=\"production\"],[data-portal=\"editor\"],[data-portal=\"youtuber\"],[data-portal=\"graphics\"]),body:not(.et-teacher-session) #prod-modal :is(.cm15-thread,.cm15-picker) {\n --c15-accent:#5145c4;--c15-soft:#eeedff;--c15-tint:#f5f5ff;--c15-accentline:#bfbbfa;--c15-text:#202442;--c15-canvas:#f4f5fb;--c15-well:#f6f7fc;--c15-line:#e1e4f0;--c15-dim:#585f78;--c15-muted:#636b83;\n}\nbody.dark .cm15.cm-wrap,body.dark #prod-modal :is(.cm15-thread,.cm15-picker),[data-theme=dark] .cm15.cm-wrap,[data-theme=dark] #prod-modal :is(.cm15-thread,.cm15-picker) {\n color-scheme:dark;--c15-card:#132435;--c15-text:#eef7ff;--c15-dim:#b5c6d8;--c15-muted:#a1b5c8;--c15-canvas:#0d1b29;--c15-well:#1b3043;--c15-line:#2b4256;--c15-on:#082733;--c15-accent:#65dcc7;--c15-soft:#183e43;--c15-tint:#153439;--c15-accentline:#367f7c;--c15-alarm:#bc304d;--c15-pattern:rgba(168,205,220,.075);\n}\nbody.dark .cm15.cm-wrap:not([data-portal=teacher]),body.dark:not(.et-teacher-session) #prod-modal :is(.cm15-thread,.cm15-picker),[data-theme=dark] .cm15.cm-wrap:not([data-portal=teacher]),[data-theme=dark] body:not(.et-teacher-session) #prod-modal :is(.cm15-thread,.cm15-picker) {\n --c15-card:#191e34;--c15-well:#242941;--c15-canvas:#12172b;--c15-line:#333b57;--c15-soft:#32315b;--c15-tint:#292b49;--c15-on:#1d1942;--c15-accent:#b7b1ff;--c15-accentline:#5b5897;\n}\n:is(.cm15,.cm15-thread) *{box-sizing:border-box;letter-spacing:normal}\n:is(.cm15,.cm15-thread) [hidden]{display:none!important}\n:is(.cm15,.cm15-thread) button{cursor:pointer;font:inherit;line-height:1.4;color:inherit;background:none;box-shadow:none;transform:none;min-width:0;min-height:0;touch-action:manipulation}\n:is(.cm15,.cm15-thread) button:disabled{cursor:default}\n:is(.cm15,.cm15-thread) :is(button,input,textarea,select):focus-visible{outline:2px solid var(--c15-accent);outline-offset:2px}\n.cm15.cm-2pane{display:grid;grid-template-columns:clamp(316px,34%,426px) minmax(0,1fr);width:100%;min-width:0;height:var(--c15-h,76vh);border:1px solid var(--c15-line);border-radius:19px;overflow:hidden;background:var(--c15-card);box-shadow:var(--c15-shadow);isolation:isolate;position:relative}\n.cm15 .cm-listcol,.cm15 .cm-threadcol{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:hidden}\n.cm15 .cm-listcol{border-right:1px solid var(--c15-line)}\n.cm15 .cm-head{padding:15px 16px 12px;background:var(--c15-card);border-bottom:1px solid var(--c15-line);flex:none}\n.cm15 .cm15-top,.cm15 .cm15-tools,.cm15 .cm15-tabs,.cm15 .cm15-searchbox,.cm15 .cm15-line,.cm15 .cm15-loaderror{display:flex;gap:8px;align-items:center}\n.cm15 .cm15-top{justify-content:space-between;margin-bottom:11px}\n.cm15 .cm-title{margin:0;font-size:19px;font-weight:800;letter-spacing:-.6px;color:var(--c15-text);line-height:1.3}\n.cm15 .cm15-top .cm15-refresh,.cm15 .cm15-role{border-radius:11px;width:35px;height:35px;display:grid;place-items:center;color:var(--c15-dim);background:var(--c15-card);padding:0;border:1px solid var(--c15-line)}\n.cm15 .cm15-refresh:disabled svg{opacity:.55}\n.cm15 .cm15-tools{gap:7px}\n.cm15 .cm15-searchbox{flex:1;min-width:0;height:41px;border-radius:11px;background:var(--c15-well);padding:0 11px;color:var(--c15-muted);border:1px solid var(--c15-line);margin:0}\n.cm15 .cm15-searchbox svg{flex:none}\n.cm15.cm-wrap .cm15-searchbox input.cm-search{border:0!important;background:transparent!important;height:100%;min-width:0;width:100%;padding:0!important;box-shadow:none!important;font:inherit;font-weight:500;font-size:13px;outline:none!important;margin:0;color:var(--c15-text)!important}\n.cm15 .cm15-searchbox:focus-within,.cm15 .cm15-role:focus-within{border-color:var(--c15-accent);box-shadow:0 0 0 3px var(--c15-soft)}\n.cm15 .cm15-role{position:relative;margin:0;flex:none;width:41px;height:41px}\n.cm15 .cm15-role select{cursor:pointer;position:absolute!important;inset:0;opacity:0;width:100%!important;height:100%!important;min-width:0!important;padding:0!important;font-size:16px}\n.cm15.cm-wrap .cm15-tabs{gap:5px;margin:12px 0 0;flex-wrap:wrap}\n.cm15 .cm15-tabs button,.cm15 .cm15-role-tag,.cm15 .cm15-more,.cm15 .cm15-clear,.cm15 .cm15-loaderror button,.cm15 .cm15-next,.cm15-thread .chat-error button{\n padding:7px 12px;border-radius:10px;display:inline-flex;align-items:center;justify-content:center;gap:5px;color:var(--c15-dim);font-size:12.5px;font-weight:700;border:1px solid var(--c15-line);background:var(--c15-card);margin:0;white-space:nowrap;min-height:34px;\n}\n.cm15 .cm15-tabs button[aria-pressed=true],.cm15 .cm15-next{background:var(--c15-accent);color:var(--c15-on);border-color:transparent}\n.cm15 .cm15-tabs button[data-cmfilter=new]{margin-left:auto;padding:7px 9px;gap:3px}\n.cm15 .cm15-tabs button[data-cmfilter=new]:not([aria-pressed=true]){background:var(--c15-soft);color:var(--c15-accent);border-color:transparent}\n.cm15 .cm15-tabs svg{width:15px;height:15px}\n.cm15 .cm15-role-tag{background:var(--c15-soft);color:var(--c15-accent);border:0;margin-top:9px;padding:3px 10px;min-height:26px}\n.cm15 .cm15-tabs button span,.cm15 .cm15-count,.cm15-nav-count{display:inline-flex;flex:none;min-width:19px;height:19px;justify-content:center;align-items:center;background:var(--c15-alarm,#c33451);color:white;font-size:11px;line-height:1;font-weight:750;border-radius:20px;padding:0 5px;font-variant-numeric:tabular-nums}\n.cm15 .cm15-count{min-width:21px;height:21px}\n.cm15-nav-count{margin-left:auto}\n.cm15 .cm15-loaderror{font-size:12px;color:var(--c15-text);justify-content:space-between;margin-top:9px}\n.cm15 .cm-list,.cm15-thread #chat-scroll{overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--c15-accentline) transparent;overflow-x:hidden}\n.cm15 .cm-list{flex:1;min-height:0;min-width:0;padding:6px 7px}\n.cm15 .cm-list .cm-row{border:1px solid transparent;border-radius:12px;display:flex;align-items:flex-start;gap:11px;text-align:left;padding:13px 10px;width:100%;position:relative;background:transparent;margin:1px 0;overflow:hidden;color:var(--c15-text);box-shadow:none}\n.cm15 .cm-list .cm-row:focus-visible{outline-offset:-2px}\n.cm15 .cm-list .cm-row:not(.active):not(:hover)+.cm-row:not(.active):not(:hover):before{content:\"\";position:absolute;top:-1px;left:61px;right:9px;border-top:2px solid var(--c15-line);opacity:.65}\n.cm15 .cm-list .cm-row.active{background:var(--c15-soft);border-color:var(--c15-accentline)}\n.cm15 .cm-list .cm-row.active:after{content:\"\";position:absolute;left:0;top:17px;bottom:17px;width:3px;background:var(--c15-accent);border-radius:0 6px 6px 0}\n.cm15 .cm15-avatar{position:relative;display:grid;place-items:center;flex:0 0 40px;aspect-ratio:1;margin-top:1px;background:#def3ee;color:#006957;font-size:14px;font-weight:800;border-radius:14px}\n.cm15 .cm15-avatar[data-tone=blue]{background:#e4ebfc;color:#2e52a5}\n.cm15 .cm15-avatar[data-tone=rose]{background:#fae5ee;color:#984269}\n.cm15 .cm15-avatar[data-tone=violet]{background:#eae5ff;color:#5945a2}\n.cm15 .cm15-avatar[data-tone=red]{background:#fbe6de;color:#a94028}\n:is(body.dark,[data-theme=dark]) .cm15 .cm15-avatar{background:var(--c15-well);color:var(--c15-accent);border:1px solid var(--c15-line)}\n.cm15 .cm15-avatar i{position:absolute;width:12px;height:12px;border:2px solid var(--c15-card);background:var(--c15-live);border-radius:50%;right:-2px;bottom:-2px}\n.cm15 .cm15-info{flex:1;display:grid;grid-template-columns:minmax(0,1fr);gap:3px;min-width:0}\n.cm15 .cm15-line b,.cm15 .cm15-task,.cm15 .cm15-preview{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.cm15 .cm15-line{gap:6px;line-height:1.35;min-width:0}\n.cm15 .cm15-line b{font-size:14px;font-weight:750;letter-spacing:-.24px}\n.cm15 .cm15-line small{font-size:10px;font-weight:700;color:var(--c15-dim);line-height:1.45;flex:none;padding:1px 5px;border-radius:5px;background:var(--c15-well)}\n.cm15 .cm15-task{font-size:13px;color:var(--c15-text);font-weight:550}\n.cm15 .cm15-preview{font-size:12.5px;color:var(--c15-dim)}\n.cm15 .unread .cm15-preview,.cm15 .unread .cm15-tail time,.cm15 .active .cm15-line b{font-weight:750;color:var(--c15-accent)}\n.cm15 .cm15-tail{display:flex;flex-direction:column;justify-content:space-between;align-self:stretch;align-items:flex-end;padding:3px 0 1px;color:var(--c15-muted);font-size:10.5px}\n.cm15 .cm15-tail svg{margin:auto}\n.cm15 .cm15-label{padding:12px 10px 6px;font-size:11px;letter-spacing:.7px;text-transform:uppercase;color:var(--c15-dim);font-weight:750}\n.cm15 .cm15-more{display:flex;width:100%;margin:7px 0;min-height:39px}\n.cm15 .cm-threadcol,.cm15-thread .p-modal-body{background:radial-gradient(circle,var(--c15-pattern) .9px,transparent 1px) center/19px 19px,var(--c15-canvas)!important}\n.cm15 .cm-thread-empty,.cm15 .cm-empty,.cm15-thread .chat-empty{display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;color:var(--c15-dim);gap:9px;max-width:360px;margin:auto;padding:18px;font-size:14px;line-height:1.6}\n.cm15 .cm-thread-empty h3,.cm15 .cm-empty b,.cm15-thread .chat-empty strong{font-size:18px;line-height:1.35;font-weight:800;margin:0;color:var(--c15-text);letter-spacing:-.5px}\n.cm15 .cm-thread-empty p{margin:0;color:var(--c15-dim)}\n.cm15 .cm-empty{font-size:13px}\n.cm15 .cm15-art{width:min(220px,70%);height:auto;color:var(--c15-accent);margin-bottom:11px}\n.cm15 .cm15-next{margin-top:9px;padding:10px 14px 10px 16px}\n.cm15 .cm-empty>svg,.cm15-thread .chat-empty>svg{background:var(--c15-card);color:var(--c15-accent);width:60px;height:60px;padding:16px;border-radius:21px;box-shadow:var(--c15-shadow);margin-bottom:7px}\n.cm15.cm15-small{display:flex;flex-direction:column;border-radius:15px}\n.cm15-small .cm-listcol,.cm15-small .cm-threadcol{height:100%;border:0}\n.cm15.cm15-small:not(.show-thread) .cm-threadcol,.cm15.cm15-small.show-thread .cm-listcol{display:none}\n.cm15 img,.cm15-thread img{max-width:100%}\n\n/* Shared transcript, attached tasks, image picker and send controls. */\n.cm15 .cm-thread-shell.cm15-thread,#prod-modal .chat-fs.cm15-thread{min-width:0;display:flex;flex-direction:column;background:var(--c15-card)!important;position:relative;overflow:hidden;max-width:100%}\n.cm15 .cm-thread-shell.cm15-thread{height:100%;width:100%;border:0;border-radius:0}\n#prod-modal .chat-fs.cm15-thread{border:1px solid var(--c15-line);width:min(760px,96vw);height:min(820px,92dvh);border-radius:20px!important}\n.cm15-thread>.pd-head,.cm15-thread>.pd-foot{position:relative!important;inset:auto!important;background:var(--c15-card)!important;flex:none;min-width:0;box-shadow:none!important;z-index:2;margin:0!important}\n.cm15-thread>.pd-head{display:flex!important;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--c15-line)!important;padding:16px 20px!important}\n.cm15-thread .cm15-identity{flex:1;min-width:0}\n.cm15-thread .cm15-identity .h-title{color:var(--c15-text)!important;font-size:17px!important;font-weight:800;line-height:1.3;letter-spacing:-.4px;overflow-wrap:anywhere;display:flex;gap:6px;align-items:center;flex-wrap:wrap}\n.cm15-thread .cm15-identity .chat-rvtag{font-size:10.5px!important;letter-spacing:.25px!important;font-weight:750;background:var(--c15-soft)!important;color:var(--c15-accent)!important;padding:4px 8px;border:0!important;border-radius:7px;line-height:1.2;text-transform:uppercase}\n.cm15-thread #chat-presence{font-size:12px;line-height:1.4;color:var(--c15-dim)!important;margin-top:3px;min-height:0}\n.cm15-thread #chat-presence:empty,.cm15-thread .pcb-meta:empty,.cm15-thread .pd-foot:has(.cm15-composer:empty):has(.chat-status[hidden]){display:none!important}\n.cm15-thread #chat-presence .cp-dot{display:inline-block;width:7px;height:7px;border-radius:100%;background:var(--c15-muted)!important;margin-right:3px}\n.cm15-thread #chat-presence .cp-dot.online{background:var(--c15-live)!important}\n.cm15-thread .pd-head :is(.cm15-back,.cm15-close),.cm15-thread .chat-compose :is(.chat-mini-btn,.chat-send-btn){margin:0!important;height:39px!important;width:39px!important;min-height:39px!important;min-width:39px!important;flex:none!important;background:var(--c15-well)!important;border:1px solid var(--c15-line)!important;display:inline-flex;align-items:center;justify-content:center;box-shadow:none!important;border-radius:12px!important;color:var(--c15-dim)!important;font-size:23px;line-height:1;padding:0!important}\n.cm15-thread .pd-head .cm15-thumbs,.cm15-thread .pcb .pcb-open{display:inline-flex;gap:5px;align-items:center;justify-content:center;cursor:pointer;flex:none;background:var(--c15-card)!important;border:1px solid var(--c15-line)!important;border-radius:10px!important;box-shadow:none!important;font-weight:700;font-size:12.5px!important;padding:8px 11px!important;color:var(--c15-accent)!important;margin:0}\n.cm15:not(.cm15-small) .cm15-thread .cm15-back,.cm15-small .cm15-thread .cm15-close{display:none!important}\n.cm15-thread .p-modal-body{padding:0!important;flex:1;min-height:0;display:flex;flex-direction:column;overflow:hidden!important;gap:0!important}\n.cm15-thread .p-modal-body .pcb{display:flex;align-items:center;flex:none;gap:10px;min-width:0;padding:12px 20px!important;margin:0!important;background:var(--c15-tint)!important;border:0!important;border-bottom:1px solid var(--c15-line)!important;border-radius:0!important;box-shadow:none!important}\n.cm15-thread .pcb .pcb-i{color:var(--c15-accent)!important;background:var(--c15-soft)!important;width:36px;height:36px;border-radius:11px;flex:none;display:grid;place-items:center}\n.cm15-thread .pcb .pcb-t{flex:1;min-width:0}\n.cm15-thread .pcb .pcb-title,.cm15-thread .pcb .pcb-meta{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}\n.cm15-thread .pcb .pcb-title{font-size:14px!important;font-weight:750;line-height:1.4;color:var(--c15-text)!important}\n.cm15-thread .pcb .pcb-meta{color:var(--c15-dim)!important;font-size:12px!important;margin-top:2px}\n.cm15-thread #chat-scroll{background:transparent!important;padding:18px 20px!important;gap:10px!important}\n.cm15-thread #chat-scroll .chat-bub{position:relative;min-width:0;border:1px solid var(--c15-line)!important;flex:none;margin:0;line-height:1.48;background:var(--c15-card)!important;color:var(--c15-text)!important;padding:11px 14px 8px!important;border-radius:5px 16px 16px 16px!important;box-shadow:0 1px 3px rgba(26,47,76,.045)!important}\n.cm15-thread #chat-scroll .chat-bub.mine{border-radius:16px 5px 16px 16px!important;background:var(--c15-soft)!important;border-color:var(--c15-accentline)!important}\n.cm15-thread #chat-scroll .chat-sender{color:var(--c15-accent)!important;font-size:12px;font-weight:750;margin:0 0 3px;overflow-wrap:anywhere}\n.cm15-thread #chat-scroll .chat-bub.mine .chat-sender{display:none}\n.cm15-thread #chat-scroll .chat-message{font-weight:500;font-size:14px;color:var(--c15-text)!important;overflow-wrap:anywhere;white-space:pre-wrap}\n.cm15-thread #chat-scroll .chat-message a{color:var(--c15-accent)!important;text-decoration:underline;text-underline-offset:2px}\n.cm15-thread #chat-scroll .chat-image{display:block;cursor:zoom-in;width:auto;max-width:min(100%,320px)!important;max-height:min(310px,35vh);margin:7px 0 4px;border-radius:11px;object-fit:contain}\n.cm15-thread #chat-scroll .chat-meta{font-size:10.5px;color:var(--c15-dim)!important;opacity:1!important;display:flex;gap:6px;align-items:center;justify-content:flex-end;margin:5px 0 0;line-height:1.25;font-weight:550;font-variant-numeric:tabular-nums}\n.cm15-thread .chat-meta .chat-tick{font-size:13px;letter-spacing:-2px}\n.cm15-thread .chat-meta .chat-tick.seen,.cm15-thread .chat-typing{color:var(--c15-accent)!important}\n.cm15-thread .pd-foot{width:100%;border-top:1px solid var(--c15-line)!important;padding:12px 15px!important;overflow:visible!important}\n.cm15-thread .chat-compose{display:flex!important;align-items:flex-end;gap:7px!important;padding:0!important;border:none!important;background:var(--c15-card)!important;min-width:0}\n.cm15-thread .chat-compose :is(.chat-mini-btn,.chat-send-btn){width:43px!important;height:43px!important;min-width:43px!important;color:var(--c15-accent)!important}\n.cm15-thread .chat-compose .chat-send-btn{background:var(--c15-accent)!important;border-color:transparent!important;color:var(--c15-on)!important}\n.cm15-thread .chat-compose .chat-send-btn:disabled{background:var(--c15-soft)!important;color:var(--c15-accent)!important;opacity:1!important}\n.cm15-thread .chat-compose .chat-send-btn svg,.cm15-thread .chat-compose .chat-mini-btn svg{stroke:currentColor!important;width:20px;height:20px}\n.cm15-thread .chat-compose #chat-msg.chat-input{flex:1;min-width:0!important;width:auto!important;height:43px;min-height:43px!important;background:var(--c15-well)!important;border-radius:13px!important;padding:10px 13px!important;line-height:21px!important;font-size:14px!important;color:var(--c15-text)!important;border:1px solid var(--c15-line)!important;box-shadow:none!important;margin:0!important;outline:0;font-family:inherit}\n.cm15-thread .chat-compose #chat-msg.chat-input:focus{border-color:var(--c15-accent)!important;box-shadow:0 0 0 2px var(--c15-soft)!important}\n.cm15-thread .chat-compose #chat-msg::placeholder,.cm15 .cm15-searchbox .cm-search::placeholder{color:var(--c15-muted)!important;opacity:1}\n.cm15-thread #chat-prev:empty{display:none}\n.cm15-thread :is(#chat-attach-menu,#chat-task-menu){background:var(--c15-card)!important;color:var(--c15-text)!important;border-color:var(--c15-line)!important;max-width:100%;box-shadow:0 7px 26px #0b234126!important}\n.cm15-thread #chat-task-menu{position:absolute;bottom:50px;left:0;width:min(370px,100%);border:1px solid var(--c15-line);border-radius:13px;z-index:5;overflow:hidden}\n.cm15-thread #chat-task-list{overflow-y:auto;max-height:min(245px,30dvh);overscroll-behavior:contain}\n.cm15-thread #chat-attach-menu button,.cm15-thread #chat-task-menu :is(button,.ctm-head,.ctm-title,.ctm-empty){color:var(--c15-text)!important}\n.cm15-thread :is(.chat-amenu-ic,.ctm-head,.chat-ref,.chat-attach-prev,.chat-typing,.chat-task-mini.on){color:var(--c15-accent)!important;background:var(--c15-soft)!important;border-color:var(--c15-accentline)!important}\n.cm15-thread :is(.chat-ref-t,.chat-ref-go,.chat-ref-st,.ctm-meta,.ctm-st){color:var(--c15-accent)!important}\n.cm15-thread .chat-ref-bar,.cm15-thread .chat-typing span{background:var(--c15-accent)!important}\n.cm15-thread .chat-ref{max-width:100%;border-radius:9px;overflow:hidden}\n.cm15-thread .chat-ref .chat-ref-t{overflow:hidden;text-overflow:ellipsis}\n.cm15-thread :is(.chat-status,.chat-readonly){color:var(--c15-dim);font-weight:600;font-size:13px;text-align:center;line-height:1.45}\n.cm15-thread .chat-status{padding:5px 9px 11px}\n.cm15-thread .chat-status.chat-error{color:var(--c15-text);background:var(--c15-well);padding:9px;border-radius:8px;margin-bottom:10px}\n.cm15-thread .chat-status button,.cm15-thread .chat-error button{color:var(--c15-accent);font-weight:750;border:1px solid var(--c15-accentline);padding:6px 10px;background:var(--c15-soft);border-radius:8px}\n@media(hover:hover){\n .cm15 .cm-list .cm-row:not(.active):hover,.cm15 .cm15-top .cm15-refresh:hover,.cm15 .cm15-tabs button[aria-pressed=false]:hover,.cm15 .cm15-role:hover{background:var(--c15-well);color:var(--c15-accent)}\n .cm15-thread .chat-compose .chat-mini-btn:hover,.cm15-thread .pd-head button:hover,.cm15-thread .pcb .pcb-open:hover,.cm15-thread #chat-attach-menu button:hover,.cm15-thread #chat-task-menu button:hover{background:var(--c15-soft)!important;color:var(--c15-accent)!important}\n}\n.cm15-small .cm15-thread .pd-head{padding:12px!important}\n.cm15-small .cm15-thread .p-modal-body .pcb{padding:10px 12px!important;gap:8px}\n.cm15-small .cm15-thread #chat-scroll{padding:12px!important}\n.cm15-small .cm15-thread .pd-foot{padding:10px!important}\n.cm15-small .cm15-thread .cm15-identity .h-title{font-size:15px!important}\n.cm15-small .cm15-thread .cm15-thumbs{padding:6px!important;font-size:11px!important}\n.cm15-short .cm-head{padding:7px 10px}\n.cm15-short .cm15-top{display:none}\n.cm15-short .cm15-tabs{margin-top:6px}\n.cm15-short .cm15-thread .pd-head,.cm15-short .cm15-thread .p-modal-body .pcb,.cm15-short .cm15-thread .pd-foot{padding:6px 10px!important}\n.cm15-short .cm15-thread .pcb .pcb-meta,.cm15-short .cm15-thread .chat-presence,.cm15-short .cm15-art{display:none!important}\n@media(max-width:740px){\n #prod-modal .chat-fs.cm15-thread{height:100dvh;max-height:100dvh;width:100%;border-radius:0!important}\n #prod-modal .cm15-thread .pd-foot{padding:10px 10px calc(10px + env(safe-area-inset-bottom))!important}\n .cm15.cm-wrap .cm15-searchbox input.cm-search,.cm15-thread .chat-compose #chat-msg.chat-input{font-size:16px!important}\n .cm15 .cm15-searchbox{padding:0 8px}\n .cm15 .cm15-searchbox input::placeholder{font-size:13px}\n .cm15-thread .chat-compose{gap:5px!important}\n .cm15 .cm15-tabs button{min-height:36px}\n .cm15-thread .chat-compose :is(.chat-mini-btn,.chat-send-btn){min-width:38px!important;width:38px!important}\n .cm15-thread .chat-compose #chat-msg.chat-input{padding:10px 9px!important}\n .cm15-thread .pcb .pcb-open{font-size:12px!important;padding:8px!important}\n}\n@media(max-width:375px){\n .cm15 .cm-head{padding:10px}\n .cm15 .cm15-tabs button,.cm15 .cm15-tabs button[data-cmfilter=new]{font-size:12px;padding:6px 8px}\n .cm15 .cm15-avatar{flex-basis:33px;border-radius:11px}\n .cm15 .cm-list .cm-row{gap:7px;padding:12px 7px}\n .cm15 .cm15-line b{font-size:13px}\n .cm15-thread .pcb .pcb-i{display:none}\n .cm15-thread .chat-compose :is(.chat-mini-btn,.chat-send-btn){min-width:35px!important;width:35px!important}\n}\n/* Task context, day breaks and task-card recipients. */\n.cm15-thread .chat-status details>p{max-height:5em;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text}\n.cm15-thread .chat-status summary{cursor:pointer;font-weight:750;color:var(--c15-accent)}\n.cm15-thread .cm15-day{flex:none;align-self:center;background:var(--c15-card);border:1px solid var(--c15-line);border-radius:30px;font-weight:700;padding:4px 12px;font-size:11.5px;color:var(--c15-dim);box-shadow:0 1px 3px #0d233408;margin-bottom:5px}\n.cm15-thread .cm15-head-icon{display:grid;place-items:center;color:var(--c15-accent);background:var(--c15-soft);width:43px;height:43px;flex:none;font-size:15px;font-weight:800;border-radius:14px}\n.cm15-thread .cm15-identity .h-title{max-height:3.9em;overflow-y:auto}\n.cm15-thread #chat-scroll .chat-message{font-size:14.5px}\n.cm15-thread #chat-scroll .chat-meta{font-size:11px}\n.cm15 .cm15-line b{font-size:14.5px}\n.cm15 .cm15-task{font-size:13.5px}\n.cm15 .cm15-preview{font-size:13px}\n.cm15 .cm15-tail time{font-size:11px;line-height:1.2}\n.cm15-thread .chat-empty strong{font-size:17px}\n.cm15-short .cm15-head-icon{display:none}\n@media(max-width:530px){.cm15-thread .cm15-head-icon{display:none}.cm15-thread .pd-head{padding:12px!important}.cm15-thread .p-modal-body .pcb{padding:10px 12px!important}}\n#prod-modal .p-modal.cm15-picker{background:var(--c15-card)!important;color:var(--c15-text)!important;box-shadow:0 20px 80px #04142836;display:flex;flex-direction:column;min-height:0;max-height:min(86dvh,700px);width:min(450px,94vw);padding:0;overflow:hidden;border-radius:21px;border:1px solid var(--c15-line);margin:auto}\n.cm15-picker header{padding:22px 22px 18px;border-bottom:1px solid var(--c15-line);display:flex;align-items:center;justify-content:space-between;gap:12px}\n.cm15-picker header small{font-size:11px;font-weight:750;letter-spacing:.085em;color:var(--c15-accent)}\n.cm15-picker header h2{font-size:20px!important;color:var(--c15-text)!important;font-weight:800;letter-spacing:-.5px;line-height:1.2;margin:6px 0 0}\n.cm15-picker button{cursor:pointer;display:flex;align-items:center;justify-content:center;gap:10px;background:var(--c15-card)!important;color:var(--c15-text)!important;border:1px solid var(--c15-line);border-radius:13px;padding:12px;margin:0;font:inherit}\n.cm15-picker button.cm15-cancel{width:38px;height:38px;flex:none;font-size:24px;background:var(--c15-well)!important;color:var(--c15-dim)!important}\n.cm15-picker .cm15-options{padding:16px 20px 22px;display:flex;flex-direction:column;overflow:auto;min-height:0;overscroll-behavior:contain;gap:9px}\n.cm15-picker .cm15-options p{margin:0 0 5px;overflow-wrap:anywhere;color:var(--c15-dim);font-size:14px;line-height:1.5;font-weight:600}\n.cm15-picker .cm15-options button{text-align:left;flex:none}\n.cm15-picker .cm15-options button:hover,.cm15-picker .cm15-options button:focus-visible{background:var(--c15-tint)!important;border-color:var(--c15-accentline);outline:0}\n.cm15-picker .cm15-options button i{display:grid;place-items:center;border-radius:11px;color:var(--c15-accent);background:var(--c15-soft);height:36px;flex:0 0 36px}\n.cm15-picker .cm15-options button>svg{flex:none;color:var(--c15-dim)}\n.cm15-picker .cm15-options button>span{flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px}\n.cm15-picker .cm15-options button small{display:block;font-size:12px;line-height:1.4;color:var(--c15-dim);font-weight:550;margin-top:3px}\n.cm15-picker .cm15-options button strong{padding:3px 6px;background:var(--c15-alarm);color:white;line-height:1.3;font-size:12px;border-radius:32px}\n/* Keep the production-family legacy gold theme outside the chat section. */\n.prodwrap.cm15-section{--w15:#f4f5fb;--w15-card:#fff;--w15-ink:#202442;--w15-line:#e0e4ef;--w15-accent:#5145c4;--w15-muted:#626984}\nbody.dark .prodwrap.cm15-section,[data-theme=dark] .prodwrap.cm15-section{--w15:#101629;--w15-card:#191e34;--w15-ink:#f0f5ff;--w15-line:#333b57;--w15-accent:#b7b1ff;--w15-muted:#a1b5c8}\n.prodwrap.cm15-section,.prodwrap.cm15-section :is(.prodmain,.prodbody,.prodhead){background:var(--w15)!important;color:var(--w15-ink)!important;border-color:var(--w15-line)!important}\n.prodwrap.cm15-section .prodside{background:#151d3a!important;color:#e5e9ff!important;border-color:#2a355b!important}\n.prodwrap.cm15-section .prodside :is(.ps-title,.ps-prof,.ps-prof b,.ps-fbtn,.ps-close,.ps-item){color:#eef1ff!important}\n.prodwrap.cm15-section .prodside :is(.ps-sub,.ps-prof small,.ps-group){color:#bec7ea!important}\n.prodwrap.cm15-section .prodside :is(.ps-logo,.ps-prof-av,.ps-item.on,.ps-item:hover){background:#5649ce!important;color:#fff!important;box-shadow:none!important}\n.prodwrap.cm15-section .prodside :is(.ps-foot,.ps-fbtn,.ps-brand){border-color:#354063!important}\n.prodwrap.cm15-section .prodhead :is(.ph-hi,.ph-bell,.ph-badge,.ph-search input,.prod-burger){color:var(--w15-ink)!important;border-color:var(--w15-line)!important}\n.prodwrap.cm15-section .prodhead :is(.ph-search input,.prod-burger,.ph-badge,.ph-bell){background:var(--w15-card)!important;color:var(--w15-accent)!important}\n.prodwrap.cm15-section .prodhead .ph-date{color:var(--w15-muted)!important}\n.prodwrap.cm15-section .prodhead .ph-search input{color:var(--w15-ink)!important}\n.prodwrap.cm15-section .prodhead .ph-search input::placeholder{color:var(--w15-muted)!important}\n@media(max-width:375px){\n .cm15 .cm15-tools .cm15-searchbox{gap:5px}\n .cm15 .cm15-line b{font-size:13.5px}\n .cm15 .cm15-tail time{font-size:10px}\n .cm15 .cm15-task,.cm15 .cm15-preview{font-size:12px}\n .cm15-picker .cm15-options{padding:14px}\n .cm15-picker .cm15-options button{gap:7px;padding:11px}\n .cm15-picker header{padding:16px 14px}\n .cm15-picker .cm15-options button>svg{display:none}\n}\n/* Task-card action, also visible before the first inbox visit */\nbody :is(#teacher-app,#admin-app,.prodwrap) button[data-cm15-task]{\n display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 12px;\n border-radius:10px!important;min-height:35px;font-family:inherit;font-weight:750;cursor:pointer;\n color:var(--chat-ink,#493ab6)!important;background:var(--chat-tint,#f0eeff)!important;border:1px solid var(--chat-edge,#d5d1fa)!important;\n animation:none!important;box-shadow:none!important\n}\nbody #teacher-app button[data-cm15-task]{--chat-ink:#00685d;--chat-tint:#e4f7f3;--chat-edge:#a1dbcd}\nbody.dark button[data-cm15-task]{--chat-ink:#d9d6ff;--chat-tint:#2a294e;--chat-edge:#534f8c}\nbody.dark #teacher-app button[data-cm15-task]{--chat-ink:#a0f4de;--chat-tint:#0e3835;--chat-edge:#257667}\nbody button[data-cm15-task] svg{width:16px;height:16px}\nbody button[data-cm15-task]:is(:hover,:focus-visible){outline:2px solid var(--chat-ink,#6250d2);outline-offset:1px}\nbody button[data-cm15-task] :is(b,.chat-badge){display:inline-grid;place-items:center;min-width:19px;height:19px;background:#c62d4a!important;color:#fff!important;font-size:11px;border-radius:20px;padding:0 5px!important}\n@media(max-width:700px){body :is(#teacher-app,#admin-app,.prodwrap) button[data-cm15-task]{min-height:42px}}\n";document.head.appendChild(style);
+  };
+  window._cmCss();
+  const cm15Path={
+    reload:'M20 4v6h-6m-10 10v-6h6M4 10a8.2 8.2 0 0 1 15.5-2l.5 2M4 14l.5 2A8.2 8.2 0 0 0 20 14',
+    search:'M15 15l6 6M17.5 10a7.5 7.5 0 1 1-15 0 7.5 7.5 0 0 1 15 0Z',
+    chat:'M5 17a3 3 0 0 1-2-3V6a3 3 0 0 1 3-3h12a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3h-7l-6 4zM8 8h8M8 12h5',
+    right:'m9 6 6 6-6 6',down:'m6 9 6 6 6-6',check:'m3 12 4 4L16 7m-5 9 1.5 1.5L22 8',
+    filter:'M3 6h6m4 0h8M3 12h12m4 0h2M3 18h2m4 0h12M9 4v4m6 2v4M5 16v4',
+    video:'M4 5h10a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zM16 10l6-4v12l-6-4',
+    plus:'M12 5v14M5 12h14'
+  };
+  function cm15Icon(kind){return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${cm15Path[kind]}"/></svg>`;}
+  window._cm15Placeholder=()=>`<div class="cm-thread-empty">
+    <svg class="cm15-art" viewBox="0 0 220 156" fill="none" aria-hidden="true">
+      <ellipse cx="110" cy="80" rx="104" ry="48" stroke="currentColor" stroke-dasharray="3 6" opacity=".33" transform="rotate(-21 110 80)"/>
+      <circle cx="110" cy="78" r="71" fill="currentColor" opacity=".065"/>
+      <g stroke="currentColor" stroke-width="2.5" stroke-linejoin="round" stroke-linecap="round">
+        <path d="M61 37h65q14 0 14 14v33q0 14-14 14H88l-24 16V98h-3q-14 0-14-14V51q0-14 14-14Z" fill="var(--c15-card)"/>
+        <path d="M66 57h47M66 70h23" stroke-width="4"/>
+        <path d="M112 73h49q12 0 12 12v23q0 11-12 11v13l-18-13h-31q-13 0-13-11V85q0-12 13-12Z" fill="currentColor"/>
+        <path d="M29 63h10m-5-5v10m141-23h13m-6-6v12M67 133h7m-3-4v7"/>
+      </g>
+      <g fill="var(--c15-on)"><circle cx="121" cy="96" r="3.4"/><circle cx="136" cy="96" r="3.4"/><circle cx="151" cy="96" r="3.4"/></g>
+    </svg>
+    <h3>Choose a conversation</h3><p>Open a video task to share feedback, attach an image or check the latest reply.</p>
+    <button type="button" class="cm15-next" hidden></button></div>`;
+  const cm15Audiences={
+    teacher:{creator:'tvtChatPM',te_ed:'tvtChatEditor',review:'tReviewChat'},
+    editor:{editor:'edtChatPM',te_ed:'edtChatTeacher',ed_gf:'edtChatGraphics',review:'edtReviewChat'},
+    graphics:{internal:'gfxChat',ed_gf:'gfxChatEditor',graphics:'gfxChatCreator'},
+    youtuber:{editor:'ytChatEditor',graphics:'ytChatGraphics',creator:'ytChatPM'},
+    production:{creator:'prodConvo',editor:'prodEdtChat',internal:'prodGfxChat',review:'prodReviewChat',te_ed:'prodPairChat',te_gf:'prodPairChat',ed_gf:'prodPairChat',graphics:'prodPairChat'}
+  };
+  function cm15Route(p,a){
+    const routes=cm15Audiences[p==='admin'?'production':p];
+    return routes&&Object.hasOwn(routes,a)?routes[a]:'';
+  }
+  function cm15Current(C){return !!C&&C===window._CM&&C.session===_sessionEpoch&&C.root.isConnected;}
+  function cm15Key(c){return c.task_id+':'+c.audience;}
+  const cm15Active=c=>+c.task_id===window._cmActive?.tid&&c.audience===window._cmActive?.aud;
+  function cm15Count(n){return n>99?'99+':String(n);}
+  function cm15Badge(C,n){
+    const app=document.getElementById(C.portal+'-app');
+    if(!app)return;
+    const nodes=app.querySelectorAll(C.portal==='teacher'?'.nav-item[onclick*="tchatmgr"],#eth-rail [data-teach-go="tchatmgr"]':C.portal==='admin'?'.nav-item[onclick*="chatmgr"]':'.ps-item[data-page="chatmgr"]');
+    for(const node of nodes){
+      const old=node.querySelector('.cm15-nav-count');
+      if(!n){old?.remove();continue;}
+      const b=old||document.createElement('span');
+      b.className='cm15-nav-count'; b.textContent=cm15Count(n);
+      b.setAttribute('aria-label',n+' unread task messages'); if(!old)node.appendChild(b);
+    }
+  }
+  function cm15Fit(C){
+    if(!cm15Current(C)||!C.root.getClientRects().length)return;
+    const bounds=C.root.getBoundingClientRect();
+    const vv=window.visualViewport;
+    let bottom=Math.min(innerHeight,vv?vv.height+vv.offsetTop:innerHeight);
+    for(const el of document.querySelectorAll('#eth-bottom, #'+C.portal+'-app :is(.p-bnav,.p-bottom-nav,.bottom-nav,.mobile-nav,.a9-bottom)')){
+      const r=el.getBoundingClientRect();
+      if(r.height>0&&r.top>bounds.top&&r.top<bottom&&getComputedStyle(el).position==='fixed')bottom=r.top;
+    }
+    const h=Math.max(244,Math.floor(bottom-Math.max(0,bounds.top)-(innerWidth>780?19:9)));
+    C.root.style.setProperty('--c15-h',h+'px');
+    C.root.classList.toggle('cm15-small',bounds.width<699);
+    C.root.classList.toggle('cm15-short',h<428);
+  }
+  function cm15MountShell(){
+    return `<section class="cm-wrap cm-2pane cm15" aria-label="Task conversations">
+      <div class="cm-listcol"><div class="cm-head">
+        <div class="cm15-top"><h2 class="cm-title">Conversations</h2>
+          <button type="button" class="cm15-refresh" title="Refresh conversations" aria-label="Refresh conversations">${cm15Icon('reload')}</button></div>
+        <div class="cm15-tools"><label class="cm15-searchbox">${cm15Icon('search')}<input type="search" class="cm-search" autocomplete="off" placeholder="Search people or tasks" aria-label="Search names, task IDs, titles, channels and messages"></label>
+          <label class="cm15-role" title="Filter by role">${cm15Icon('filter')}<select aria-label="Filter by role"><option value="">All roles</option></select></label></div>
+        <div class="cm15-tabs" role="group" aria-label="Filter chats">
+          <button type="button" aria-pressed="true" data-cmfilter="all">All</button>
+          <button type="button" id="cm-unread-chip" aria-pressed="false" data-cmfilter="unread">Unread <span hidden></span></button>
+          <button type="button" aria-pressed="false" data-cmfilter="new" hidden>${cm15Icon('plus')} Start chat</button>
+        </div><button type="button" class="cm15-role-tag" hidden></button>
+        <div class="cm15-loaderror" role="status" hidden></div>
         </div>
-        <div class="cm-list" id="cm-list"><div class="cm12-loading" role="status">Loading conversations…</div></div>
+        <div class="cm-list" id="cm-list" aria-label="Task chats"><div class="cm-empty" role="status">Loading conversations…</div></div>
       </div>
-      <div class="cm-threadcol" id="cm-thread-pane">${_cmThreadPlaceholder()}</div>
+      <div class="cm-threadcol" id="cm-thread-pane">${window._cm15Placeholder()}</div>
     </section>`;
   }
-  function _cm12Role(c){
-    return ['te_ed','te_gf','ed_gf'].includes(c.audience)?'direct':(c.party_role||'Team').toLowerCase();
+  function cm15Row(c,day){
+    const name=c.party_name||'Production team', title=c.title||'Task #'+c.task_id;
+    const letters=(name.match(/[\p{L}\p{N}]+/gu)||['T']).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
+    const color=({Editor:'blue',Graphics:'rose',Teacher:'teal',YouTuber:'red',Direct:'violet',PM:'violet'})[c.party_role]||'teal';
+    const date=c.has_messages?String(c.last_at||'').split(',')[0]:'';
+    const when=(date===day?String(c.last_at||'').split(',')[1]?.trim():date)||date;
+    const active=cm15Active(c);
+    const line=c.has_messages?`${c.last_mine?'You · ':''}${esc(c.last||'Attachment')}`:esc(c.channel||'Task #'+c.task_id);
+    const role=c.audience==='review'?'Review':c.party_role||'Team';
+    return `<button type="button" class="cm-row${c.unread?' unread':''}${active?' active':''}" data-tid="${c.task_id}" data-aud="${esc(c.audience)}" aria-current="${active}" title="${esc([name,role,title,c.channel,'#'+c.task_id].filter(Boolean).join(' · '))}">
+      <span class="cm15-avatar" data-tone="${color}">${esc(letters)}${c.online?'<i title="Online"></i>':''}</span>
+      <span class="cm15-info"><span class="cm15-line"><b>${esc(name)}</b><small>${esc(role)}</small></span>
+        <span class="cm15-task">${esc(title)}</span><span class="cm15-preview">${line}</span></span>
+      <span class="cm15-tail">${when?`<time title="${esc(c.last_at)}">${esc(when)}</time>`:''}
+        ${c.unread?`<span class="cm15-count" aria-label="${c.unread} unread">${cm15Count(c.unread)}</span>`:!c.has_messages?cm15Icon('right'):''}</span></button>`;
   }
-  function _cm12Row(c){
-    const name=c.party_name||'Team', count=Number(c.unread)||0;
-    const active=window._cmActive?.tid===Number(c.task_id)&&window._cmActive.aud===c.audience;
-    const video=[c.title,c.channel].filter(Boolean).join(' · ');
-    const role=_cm12Role(c);
-    return `<button type="button" class="cm-row${count?' unread':''}${active?' active':''}" data-tid="${Number(c.task_id)}" data-aud="${esc(c.audience)}" onclick="_cmClick(this)" aria-current="${active}">
-      <span class="cm-av" aria-hidden="true">${esc(_cmInitials(name))}${c.online?'<span class="cm-dot online"></span>':''}</span>
-      <span class="cm-mid">
-        <span class="cm-r1"><span class="cm-name" title="${esc(name)}">${esc(name)}</span><span class="cm-time">${c.online?'Online':esc(c.last_at||'')}</span></span>
-        <span class="cm-r2"><span class="cm-role">${esc(role==='direct'?'Direct':c.party_role||'Team')}</span><span title="${esc(video)}">${esc(video)}</span></span>
-        <span class="cm-r3"><span class="cm-prev">${c.last_mine?'You · ':''}${esc(c.last||'No messages yet')}</span>${count?`<span class="cm-badge" aria-label="${count} unread">${count>99?'99+':count}</span>`:''}</span>
-      </span>
-    </button>`;
+  function cm15Matches(C){
+    const q=C.q.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return C.convs.filter(c=>(!C.roleFilter||c.party_role===C.roleFilter)&&q.every(term=>c.index.includes(term)));
   }
-  function _cm12Paint(C,box){
-    if(!C.ready)return;
-    const filter=JSON.stringify([C.q,C.roleFilter,C.unreadOnly]);
-    if(filter!==C.filter){C.filter=filter;C.limit=32;box.scrollTop=0}
-    const matched=C.convs.filter(c=>(C.roleFilter==='all'||_cm12Role(c)===C.roleFilter)&&(!C.q||c._index.includes(C.q)));
-    const unread=matched.filter(c=>c.unread>0), rows=C.unreadOnly?unread:matched;
-    document.getElementById('cm12-total').textContent=String(rows.length);
-    document.getElementById('cm12-unread').textContent=String(unread.length);
-    document.getElementById('cm-unread-chip').setAttribute('aria-pressed',String(C.unreadOnly));
-    const scroll=box.scrollTop;
-    const shown=rows.slice(0,C.limit);
-    box.innerHTML=shown.length?shown.map(_cm12Row).join(''):'<div class="cm-empty">'+(C.convs.length?'No matching conversations.':'No conversations yet.')+'</div>';
-    if(rows.length>C.limit){
-      const more=document.createElement('button');
-      more.type='button';more.className='btn btn-ghost cm12-more';
-      more.textContent='Show more · '+(rows.length-C.limit)+' left';
-      more.onclick=()=>{const from=C.limit;C.limit+=32;_cm12Paint(C,box);box.children[from]?.focus({preventScroll:true})};
-      box.append(more);
+  function _cmPaint(reset=false){
+    const C=window._CM;if(!cm15Current(C)||!C.ready)return;
+    const s=C.root, list=C.list, matches=cm15Matches(C);
+    const count=matches.reduce((sum,c)=>sum+c.unread,0);
+    const hasNew=C.convs.some(c=>!c.has_messages);
+    if(!hasNew&&C.mode==='new')C.mode='all';
+    for(const btn of s.querySelectorAll('[data-cmfilter]')){
+      btn.setAttribute('aria-pressed',String(C.mode===btn.dataset.cmfilter));
+      if(btn.dataset.cmfilter==='new')btn.hidden=!hasNew;
     }
-    box.scrollTop=scroll;
-  }
-  async function _cm12Open(C,tid,aud){
-    const row=C.convs.find(c=>Number(c.task_id)===tid&&c.audience===aud);
-    if(!row||!adminAllowed('chatmgr'))return;
-    const root='/api/production/tasks/'+tid,query='?audience='+encodeURIComponent(aud);
-    const cfg=window._chatCfg={adminManager:true,multiTray:true,taskId:tid,audience:aud,title:row.party_name||'Team',
-      barPortal:'production',mineRole:'admin',getUrl:root+'/comments'+query,postUrl:root+'/comments'};
-    const pane=document.querySelector('#a-chatmgr-content #cm-thread-pane');
-    const current=()=>C===window._CM && cfg===window._chatCfg && pane?.isConnected && pane.getClientRects().length && ROLE==='admin' && adminAllowed('chatmgr');
-    if(!current())return;
-    clearInterval(window._chatPollTimer);
-    window._chatRefetch=null;window._chatRoleFilter='';window._chatBackFn=null;window._pmChatReturn=null;
-    window._chatImg=null;window._chatImgs=[];window._chatPendingUrl=null;window._chatPendingMsg=null;window._chatPingUrl=root+'/chat-ping'+query;
-    _chatSetMeta('production',tid,aud,root+'/party-tasks'+query);
-    _chatShow(`<div class="cm-empty"><button type="button" class="btn btn-ghost" onclick="_cmClosePane()">Back</button><p role="status">Loading conversation…</p></div>`);
-    async function read(first){
-      if(!current()||cfg.reading)return;
-      cfg.reading=true;
-      try{
-        const r=await api(cfg.getUrl);
-        if(!current())return;
-        if(first){
-          _ytcRender(r.comments||[],r.presence);
-          for(const item of C.convs)if(Number(item.task_id)===tid&&item.audience===aud)item.unread=0;
-          _cmPaint();
-          _chatLivePoll(()=>read(false));
-        }else _chatUpdateThread(r.comments||[],cfg.mineRole,r.presence);
-        if(!adminAllowed('vtasks')){
-          pane.querySelectorAll('.pcb-open,.chat-ref-go,.chat-task-mini').forEach(btn=>btn.remove());
-          pane.querySelectorAll('.pcb,.chat-ref').forEach(btn=>{btn.removeAttribute('onclick');btn.removeAttribute('title');btn.style.cursor='default'});
-        }
-        pane.querySelector('#chat-msg')?.setAttribute('aria-label','Message');
-      }catch(e){
-        if(first&&current()){
-          pane.innerHTML=`<div class="cm-empty" role="alert"><p>Could not open this conversation.</p><button type="button" class="btn btn-ghost" onclick="_cmClosePane()">Back</button> <button type="button" class="btn btn-primary">Retry</button></div>`;
-          pane.querySelector('.btn-primary').onclick=()=>_cm12Open(C,tid,aud);
-        }
-      }finally{
-        cfg.reading=false;
-        if(cfg.readAgain){cfg.readAgain=false;read(false)}
-      }
+    const unread=s.querySelector('#cm-unread-chip span');
+    unread.hidden=!count;unread.textContent=cm15Count(count);
+    cm15Badge(C,C.convs.reduce((sum,c)=>sum+c.unread,0));
+    const tag=s.querySelector('.cm15-role-tag');tag.hidden=!C.roleFilter;tag.textContent=C.roleFilter+'  ×';
+    const roles=[...new Set(C.convs.map(c=>c.party_role).filter(Boolean))].sort();
+    if(C.roleFilter&&!roles.includes(C.roleFilter))roles.push(C.roleFilter);
+    const select=s.querySelector('select');
+    if(C.roleKey!==JSON.stringify(roles)){
+      C.roleKey=JSON.stringify(roles);
+      select.innerHTML='<option value="">All roles</option>'+roles.map(r=>`<option value="${esc(r)}">${esc(r)}</option>`).join('');
+      select.value=C.roleFilter;
     }
-    cfg.reload=()=>{if(cfg.reading)cfg.readAgain=true;else read(false)};
-    return read(true);
-  }
-  async function _cm12Send(cfg){
-    const pane=document.querySelector('#a-chatmgr-content #cm-thread-pane'), input=pane?.querySelector('#chat-msg');
-    if(!input||cfg.sending||!adminAllowed('chatmgr'))return;
-    const message=input.value.trim(),photos=window._chatImgs.slice(),ref=window._chatAttachTask;
-    if(!message&&!photos.length)return;
-    const btn=pane.querySelector('.chat-send-btn');
-    cfg.sending=true;if(btn)btn.disabled=true;
-    const session=_sessionEpoch;
-    const current=()=>session===_sessionEpoch&&cfg===window._chatCfg&&input.isConnected&&adminAllowed('chatmgr');
-    try{
-      // The production endpoint accepts one attachment per comment. Preserve
-      // unsent photos when a request fails or the user changes conversations.
-      for(let i=0;i<Math.max(photos.length,1);i++){
-        if(!current())return;
-        const attachment=photos[i];
-        if(attachment&&!window._chatImgs.includes(attachment))continue;
-        await api(cfg.postUrl,'POST',{message:i?'':message,audience:cfg.audience,attachment,ref_task_id:ref?.id});
-        if(!current())return;
-        if(!i&&input.value.trim()===message)input.value='';
-        if(ref===window._chatAttachTask)window._chatTakeRef();
-        if(attachment){
-          const idx=window._chatImgs.indexOf(attachment);
-          if(idx>=0)window._chatImgs.splice(idx,1);
-          _chatTrayRender();
-        }
-        cfg.reload();
+    select.parentNode.hidden=roles.length<2&&!C.roleFilter;
+    const rows=matches.filter(c=>C.mode==='unread'?c.unread:C.mode==='new'?!c.has_messages:true);
+    const next=s.querySelector('.cm15-next');
+    if(next){
+      const unreadRow=rows.find(c=>c.unread);
+      next.hidden=!unreadRow; next.innerHTML='Open next unread '+cm15Icon('right');
+    }
+    const before=document.activeElement;
+    const focus=before?.closest('.cm-row');
+    const top=reset?0:list.scrollTop;
+    const day=new Date().toLocaleDateString('en-GB',{day:'2-digit',month:'short',timeZone:'Asia/Kolkata'});
+    let html='', startShown=false;
+    for(const c of rows.slice(0,C.limit)){
+      if(!startShown&&!c.has_messages){
+        startShown=true;html+='<div class="cm15-label">Available tasks</div>';
       }
-    }catch(e){if(current())toast(e.message||'Could not send message',true)}
-    finally{cfg.sending=false;if(btn)btn.disabled=false}
+      html+=cm15Row(c,day);
+    }
+    if(rows.length>C.limit)html+=`<button type="button" class="cm15-more">Show more (${rows.length-C.limit})</button>`;
+    if(!rows.length){
+      const filtered=!!(C.q||C.roleFilter||C.mode!=='all');
+      const reason=(C.q||C.roleFilter)?'No matching conversations':C.mode==='unread'?'You’re all caught up':'No task chats yet';
+      html=`<div class="cm-empty">${cm15Icon(C.q?'search':'chat')}<b>${reason}</b>${filtered?'<button type="button" class="cm15-clear">Show all chats</button>':'<span>Conversations for your video tasks will appear here.</span>'}</div>`;
+    }
+    if(C.html!==html){
+      C.html=html;list.innerHTML=html;
+      if(focus)list.querySelector(`[data-tid="${focus.dataset.tid}"][data-aud="${focus.dataset.aud}"]`)?.focus({preventScroll:true});
+    }
+    list.scrollTop=top;
   }
-
-  function _cmRow(c, cfg){
-    var nm=c.party_name||'Team'; var rl=(c.party_role||'Team').toLowerCase();
-    var prev=(c.last_mine?'<span class="cm-me">You: </span>':'')+esc(c.last||'No messages yet');
-    var task=esc(c.title||'')+(c.channel?('  ·  '+esc(c.channel)):'');
-    if(c.task_count>1) task+='  ·  <span class="cm-taskcount">'+c.task_count+' videos</span>';   // ek person ke multiple video
-    var pres=c.online?'<span class="cm-dot online"></span>':'<span class="cm-dot"></span>';
-    var badge=c.unread>0?'<span class="cm-badge">'+(c.unread>99?'99+':c.unread)+'</span>':'';
-    var time=esc(c.online?'online':(c.last_at||''));
-    return '<div class="cm-row'+(c.unread>0?' unread':'')+'" data-tid="'+c.task_id+'" data-aud="'+esc(c.audience)+'" data-s="'+esc((nm+' '+task+' '+rl).toLowerCase())+'" onclick="_cmClick(this)">'+
-      '<div class="cm-av" style="background:linear-gradient(135deg,'+_cmColor(nm)+','+_cmShade(_cmColor(nm))+')">'+esc(_cmInitials(nm))+pres+'</div>'+
-      '<div class="cm-mid">'+
-        '<div class="cm-r1"><span class="cm-name">'+esc(nm)+'</span><span class="cm-role r-'+rl+'">'+esc(c.party_role||'Team')+'</span><span class="cm-time">'+time+'</span></div>'+
-        '<div class="cm-r2">'+task+'</div>'+
-        '<div class="cm-r3"><span class="cm-prev">'+prev+'</span>'+badge+'</div>'+
-      '</div></div>';
+  function cm15Select(C,c){
+    if(!cm15Current(C)||!c)return;
+    const tid=+c.task_id,aud=c.audience;
+    if(cm15Active(c)&&C.root.classList.contains('show-thread'))return;
+    if(!cm15Route(C.portal,aud))return toast('This chat is unavailable.',true);
+    C.target=null;
+    window._cmActive={tid,aud};_cmPaint();
+    try{_cmOpenDispatch(C.portal,tid,aud);}
+    catch(e){window._cmClosePane?.();toast('Could not open this conversation. Please try again.',true);}
   }
-  window._cmClick=function(el){ var C=window._CM; if(!C) return; var tid=+el.getAttribute('data-tid'); var aud=el.getAttribute('data-aud');
-    try{ document.querySelectorAll('.cm-row.active').forEach(function(r){ r.classList.remove('active'); }); el.classList.add('active'); }catch(e){}
-    window._cmActive={tid:tid,aud:aud};
-    if(C.portal==='admin')return _cm12Open(C,tid,aud);
-    // REALTIME: chat kholte hi is row ka unread turant 0 + badge hatao (server GET bhi read mark
-    // karta hai). Isse reply/seen ke baad count wahin ka wahin nahi rehta.
-    try{
-      (C.convs||[]).forEach(function(c){ if(+c.task_id===tid && String(c.audience||'')===String(aud||'')){ c.unread=0; } });
-      el.classList.remove('unread');
-      var _b=el.querySelector('.cm-badge'); if(_b) _b.remove();
-      if(typeof _cmSyncNavBadge==='function') _cmSyncNavBadge();
-    }catch(e){}
-    try{ C.open({task_id:tid, audience:aud}); }catch(e){ toast('Could not open chat',true); } };
-  // Role dropdown open/close
-  window._cmDropToggle=function(e){ try{ if(e) e.stopPropagation(); }catch(_e){} var d=document.getElementById('cm-drop'); if(!d) return;
-    var open=d.classList.toggle('open');
-    if(open){ setTimeout(function(){ document.addEventListener('click', _cmDropClose); },0); } else { document.removeEventListener('click', _cmDropClose); } };
-  function _cmDropClose(){ var d=document.getElementById('cm-drop'); if(d) d.classList.remove('open'); document.removeEventListener('click', _cmDropClose); }
-  window._cmRoleFilter=function(r){ var C=window._CM; if(!C) return; C.roleFilter=r||'all';
-    var lbl=document.getElementById('cm-drop-lbl'); if(lbl) lbl.textContent=_cmRoleLabel(C.roleFilter);
-    try{ document.querySelectorAll('#cm-drop-menu .cm-drop-item').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-r')===C.roleFilter); }); }catch(e){}
-    var d=document.getElementById('cm-drop'); if(d){ d.classList.toggle('active', C.roleFilter!=='all'); d.classList.remove('open'); }
-    document.removeEventListener('click', _cmDropClose);
-    _cmPaint(); };
-  window._cmToggleUnread=function(){ var C=window._CM; if(!C) return; C.unreadOnly=!C.unreadOnly;
-    var chip=document.getElementById('cm-unread-chip'); if(chip) chip.classList.toggle('on', C.unreadOnly); _cmPaint(); };
-  window._cmSearch=function(v){ var C=window._CM; if(!C) return; C.q=(v||'').toLowerCase().trim(); _cmPaint(); };
-  function _cmPaint(){
-    var C=window._CM; if(!C) return; var box=document.getElementById(C.dom+'-list'); if(!box) return;
-    if(C.portal==='admin')return _cm12Paint(C,box);
-    var rf=C.roleFilter||'all';
-    var rows=(C.convs||[]).filter(function(c){
-      if(C.unreadOnly && !(c.unread>0)) return false;
-      if(rf!=='all' && (c.party_role||'').toLowerCase()!==rf) return false;
-      if(C.q){ var s=(c.party_name+' '+c.title+' '+(c.channel||'')+' '+(c.party_role||'')).toLowerCase(); if(s.indexOf(C.q)<0) return false; }
-      return true;
-    });
-    if(!rows.length){ box.innerHTML='<div class="cm-empty">'+(C.q||rf!=='all'||C.unreadOnly?'No matching chats.':'No conversations yet. Chats will appear here once messages are exchanged on a task.')+'</div>'; return; }
-    var _sc=box.scrollTop;   // silent 12s reload par scroll position bani rahe (list jump na kare)
-    box.innerHTML=rows.map(function(c){ return _cmRow(c,C); }).join('');
-    try{ box.scrollTop=_sc; }catch(e){}
-    // two-pane: jo chat abhi khuli hai us row ka highlight wapas lagao
-    try{ if(window._cmActive){ var a=box.querySelector('.cm-row[data-tid="'+window._cmActive.tid+'"][data-aud="'+window._cmActive.aud+'"]'); if(a) a.classList.add('active'); } }catch(e){}
-  }
-  window._cmMount=function(bodyEl, cfg){
-    window._cmCss();
-    try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}   // thread pane (bubbles/head/foot) turant styled rahe
-    window._cmActive=null;
-    var dom='cm'; window._CM={dom:dom, portal:cfg.portal, inbox:cfg.inbox, open:cfg.open, isMgr:!!cfg.isMgr, convs:[], roleFilter:'all', unreadOnly:false, q:''};
-    if(cfg.portal==='admin')bodyEl.innerHTML=_cm12Shell();
-    else bodyEl.innerHTML='<div class="cm-wrap cm-2pane">'+
-      '<div class="cm-listcol">'+
-        '<div class="cm-head"><div class="cm-title">'+ic('chat')+' Chat Manager</div>'+
-          '<div class="cm-sub">'+(cfg.isMgr?'Every task conversation across the team — tap to open.':'All your task chats in one place — tap to open.')+'</div>'+
-          '<input class="cm-search" placeholder="Search name, video or channel..." oninput="_cmSearch(this.value)"></div>'+
-        _cmFiltersHtml(cfg)+
-        '<div class="cm-list" id="'+dom+'-list"><div class="cm-empty">Loading conversations…</div></div>'+
-      '</div>'+
-      '<div class="cm-threadcol" id="cm-thread-pane">'+_cmThreadPlaceholder()+'</div>'+
-    '</div>';
-    const inbox=_cmLoad();
-    try{ if(window._cmTimer) clearInterval(window._cmTimer); }catch(e){}
-    // Live conversation messages have their own poll. Do not redraw the Admin inbox.
-    if(cfg.portal==='admin'||cfg.portal==='production'){ window._cmTimer=null; return inbox; }
-    window._cmTimer=setInterval(function(){
-      // koi chat khuli ho -> background list refresh MAT karo (open thread disturb na ho)
-      if(window._chatOpen&&window._chatOpen()) return;
-      if(document.getElementById('prod-modal')) return;
-      if(document.getElementById('modal')&&document.getElementById('modal').classList.contains('open')) return;
-      if(document.getElementById(dom+'-list')){ _cmLoad(true); } else { clearInterval(window._cmTimer); }
-    }, 12000);
+  window._cmClick=function(el){
+    const C=window._CM;
+    if(cm15Current(C)&&C.list.contains(el))cm15Select(C,C.convs.find(c=>+c.task_id===+el.dataset.tid&&c.audience===el.dataset.aud));
   };
-  window._adminRefreshInbox=()=>_cmLoad(false);
-  function _cmLoad(silent){
-    var C=window._CM; if(!C) return;
-    const seq=C.readSeq=(C.readSeq||0)+1;
-    const refresh=document.querySelector('#a-chatmgr-content .cm12-refresh');
-    if(refresh)refresh.disabled=true;
-    const session=_sessionEpoch;
-    return api(C.inbox).then(function(r){ if(session!==_sessionEpoch)return; if(C!==window._CM || seq!==C.readSeq) return; C.convs=(r&&r.conversations)||[];
-      if(C.portal==='admin'){
-        C.ready=true;
-        C.convs=C.convs.map(c=>({...c,_index:[c.party_name,c.title,c.channel,c.party_role,c.last].join(' ').toLowerCase()}));
+  window._cm15Read=function(tid,aud,comments){
+    const C=window._CM;
+    if(!cm15Current(C)||!Array.isArray(comments))return;
+    const c=C.convs.find(row=>+row.task_id===+tid&&row.audience===aud);
+    if(!c||!cm15Active(c)||document.hidden)return;
+    const last=comments[comments.length-1];
+    const id=+last?.id||0;
+    if(c.last_id&&id<c.last_id)return;
+    if(!c.unread&&(!id||id===c.last_id))return;
+    c.unread=0;
+    if(id){
+      C.seen.set(cm15Key(c),id);
+      if(id>c.last_id){
+        c.last_id=id; c.has_messages=true;c.last_mine=!!last.mine;
+        c.last=String(last.message||'Attachment').slice(0,160);
+        c.index=cm15Index(c);
+        c.last_at=String(last.at||last.created_at||c.last_at||'').replace(/ \d{4},/,',');
+        if(C.mode==='new')C.mode='all';
       }
-      // chat ke task-bar me asli video ka NAAM dikhe (teacher/editor sab ko) — inbox se populate
-      try{ window._prodTaskInfo=window._prodTaskInfo||{}; C.convs.forEach(function(c){ if(c.task_id) window._prodTaskInfo[c.task_id]={title:(c.title||''),ref:'',creator:(c.party_name||''),ctype:''}; }); }catch(e){}
-      _cmPaint(); })
-      .catch(function(e){
-        if(silent||C!==window._CM||seq!==C.readSeq||session!==_sessionEpoch)return;
-        const box=document.getElementById(C.dom+'-list');
-        if(C.portal==='admin'&&C.ready){toast('Could not refresh conversations.',true);return}
-        if(box)box.innerHTML='<div class="cm-empty">Could not load chats. '+esc(e.message||'')+(C.portal==='admin'?'<p><button type="button" class="btn btn-ghost" onclick="_adminRefreshInbox()">Retry</button></p>':'')+'</div>';
-      }).finally(()=>{if(refresh&&seq===C.readSeq)refresh.disabled=false});
+    }
+    _cmPaint();
+  };
+  function cm15Index(c){return [c.party_name,c.party_role,c.title,c.channel,c.has_messages?c.last:'',c.audience==='review'?'Review':'','#'+c.task_id].join(' ').toLowerCase();}
+  let cm15Pending=null;
+  function cm15Target(C){
+    if(!C.target||!C.ready)return;
+    const t=C.target;
+    const row=C.convs.find(c=>+c.task_id===t.id&&c.audience===t.aud);
+    C.target=null;
+    if(!row){toast('This conversation is no longer available.',true);return;}
+    C.mode='all';C.q=C.roleFilter=''; C.root.querySelector('select').value=C.root.querySelector('.cm-search').value='';
+    C.limit=Math.max(C.limit,C.convs.indexOf(row)+1);
+    cm15Select(C,row);
+    C.list.querySelector('.active')?.scrollIntoView({block:'nearest'});
   }
+  function _cmLoad(silent=false){
+    const C=window._CM;if(!cm15Current(C))return;
+    if(C.loading){if(!silent)C.again=true;return C.loading;}
+    const retry=C.root.querySelector('.cm15-loaderror');
+    const refresh=C.root.querySelector('.cm15-refresh');
+    const wasReady=!!C.ready;
+    refresh.disabled=true;C.list.setAttribute('aria-busy','true');
+    C.loading=(async()=>{
+      try{
+        const r=await api(C.inbox,'GET',null,true);
+        if(!cm15Current(C))return;
+        if(!Array.isArray(r?.conversations))throw Error('missing chats');
+        const unique=new Map();
+        for(const raw of r.conversations){
+          const tid=+raw?.task_id;
+          if(!Number.isSafeInteger(tid)||tid<=0||!cm15Route(C.portal,raw.audience))continue;
+          const c={...raw,task_id:tid,last_id:Number(raw.last_id)||0,unread:Math.max(0,Number(raw.unread)||0)};
+          c.has_messages=!!(c.unread||c.last_id||(raw.has_messages??(raw.last_at_ts||raw.last_at||(raw.last&&raw.last!=='Tap to start the chat'))));
+          const key=cm15Key(c);
+          if(C.seen.has(key)&&c.last_id<=C.seen.get(key)){
+            c.unread=0;
+            const prior=C.byKey?.get(key);
+            if(prior&&prior.last_id>c.last_id){unique.set(key,prior);continue;}
+          }
+          c.index=cm15Index(c);
+          unique.set(key,c);
+        }
+        const active=window._cmActive, key=active&&(active.tid+':'+active.aud);
+        const prior=key&&C.byKey?.get(key), now=key&&unique.get(key);
+        if(prior&&now&&(prior.party_uid!==now.party_uid||prior.party_name!==now.party_name)){
+          window._cmClosePane?.();toast('The assignment changed. Choose a conversation again.',true);
+        }
+        C.byKey=unique;
+        C.convs=Array.from(unique.values()).sort((a,b)=>Number(b.has_messages)-Number(a.has_messages)||
+          (b.last_at_ts||0)-(a.last_at_ts||0)||b.last_id-a.last_id||b.task_id-a.task_id);
+        C.ready=true;retry.hidden=true;
+        if(window._cmActive&&!C.convs.some(cm15Active)&&wasReady){
+          window._cmClosePane?.();toast('This conversation is no longer available.',true);
+        }
+        _cmPaint();cm15Target(C);
+      }catch(e){
+        if(!cm15Current(C))return;
+        if(!C.ready)C.list.innerHTML='';
+        retry.hidden=false;
+        retry.innerHTML=`<span>${C.ready?'Could not refresh. Showing previous results.':'Could not load conversations.'}</span><button type="button">Retry</button>`;
+      }finally{
+        C.loading=null;refresh.disabled=false;C.list.removeAttribute('aria-busy');
+        if(C.again&&cm15Current(C)){C.again=false;_cmLoad(true);}
+      }
+    })();
+    return C.loading;
+  }
+  window._adminRefreshInbox=()=>_cmLoad(false);
+  window._cm15Stop=function(logout=false){
+    const C=window._CM;
+    clearInterval(window._cmTimer);window._cmTimer=null;
+    if(C)cm15Badge(C,0);
+    if(C?.teardown)C.teardown();
+    C?.textDrafts?.clear();
+    if(logout&&document.querySelector('#prod-modal :is(.cm15-picker,.cm15-thread)'))document.getElementById('prod-modal').remove();
+    if(C||logout)window._chat15Stop?.();
+    if(C?.root)C.root.remove();
+    window._CM=null;window._cmActive=null;
+    if(logout){cm15Pending=null;document.querySelectorAll('.cm15-nav-count').forEach(b=>b.remove());}
+  };
+  window._cmMount=function(bodyEl,cfg){
+    if(!bodyEl?.isConnected||!cfg?.inbox)return;
+    if(cfg.portal==='admin'&&!adminAllowed('chatmgr'))return;
+    const target=cm15Pending?.portal===cfg.portal&&cm15Pending.session===_sessionEpoch&&cm15Pending.until>Date.now()?cm15Pending:null;
+    cm15Pending=null;
+    const old=window._CM;
+    if(cm15Current(old)&&old.portal===cfg.portal&&bodyEl.contains(old.root)){
+      if(target)old.target=target;
+      return _cmLoad(false);
+    }
+    window._cm15Stop();
+    window._prodEnsureCSS?.();window._cmCss();
+    bodyEl.innerHTML=cm15MountShell();
+    const root=bodyEl.querySelector('.cm15');
+    root.dataset.portal=cfg.portal;
+    const prod=bodyEl.closest('.prodwrap');
+    prod?.classList.add('cm15-section');
+    const C=window._CM={...cfg,root,session:_sessionEpoch,list:root.querySelector('#cm-list'),dom:'cm',mode:'all',q:'',roleFilter:'',limit:40,convs:[],seen:new Map(),target};
+    const search=root.querySelector('.cm-search'), select=root.querySelector('select');
+    const apply=()=>{C.q=search.value;C.roleFilter=select.value;C.limit=40;_cmPaint(true);};
+    search.oninput=apply;select.onchange=apply;
+    root.addEventListener('click',e=>{
+      if(!cm15Current(C))return;
+      const btn=e.target.closest('button');if(!btn)return;
+      if(btn.classList.contains('cm-row'))return window._cmClick(btn);
+      if(btn.matches('.cm15-refresh,.cm15-loaderror button'))return _cmLoad(false);
+      if(btn.matches('[data-cmfilter]')){C.mode=C.mode===btn.dataset.cmfilter?'all':btn.dataset.cmfilter;apply();}
+      if(btn.matches('.cm15-role-tag,.cm15-clear')){select.value='';if(btn.matches('.cm15-clear')){search.value='';C.mode='all';}apply();}
+      if(btn.matches('.cm15-more')){C.limit+=40;_cmPaint();}
+      if(btn.matches('.cm15-next'))cm15Select(C,cm15Matches(C).find(c=>c.unread));
+    });
+    const refresh=()=>{
+      if(!cm15Current(C)){if(window._CM===C)window._cm15Stop();return;}
+      if(!document.hidden&&root.getClientRects().length&&!document.getElementById('prod-modal')&&!document.querySelector('#modal.open'))_cmLoad(true);
+    };
+    const fit=()=>cm15Fit(C);
+    const events=[[window,'resize',fit],[window.visualViewport,'resize',fit],[document,'visibilitychange',refresh],[window,'focus',refresh]];
+    for(const [el,ev,fn] of events)el?.addEventListener(ev,fn);
+    C.teardown=()=>{prod?.classList.remove('cm15-section');for(const [el,ev,fn] of events)el?.removeEventListener(ev,fn);C.observer?.disconnect();};
+    if(window.ResizeObserver){C.observer=new ResizeObserver(fit);C.observer.observe(bodyEl.parentElement);}
+    fit();requestAnimationFrame(fit);
+    window._cmTimer=setInterval(refresh,cfg.isMgr?30000:20000);
+    return _cmLoad(false);
+  };
+  window._cm15Notice=function(portal,type,link,check=false){
+    if(portal==='production_manager')portal='production';
+    if(!['video_chat','task_chat','pair_chat','creator_chat','editor_chat','gfx_chat','video_review'].includes(type))return false;
+    const m=/^(?:mvsnav:)?([1-9]\d*):([a-z_]+)$/.exec(String(link||''));
+    if(!m||!cm15Route(portal,m[2])||!Number.isSafeInteger(Number(m[1])))return false;
+    if(check===true)return true;
+    if(portal==='teacher'&&!etTeach.allowed('tchatmgr')||portal==='admin'&&!adminAllowed('chatmgr'))return true;
+    const t={portal,id:+m[1],aud:m[2],session:_sessionEpoch,until:Date.now()+45000};
+    const C=window._CM;
+    if(cm15Current(C)&&C.portal===portal&&C.root.getClientRects().length){C.target=t;_cmLoad(false);return true;}
+    cm15Pending=t;
+    if(check==='defer')return true;
+    if(portal==='teacher'){initTeacherChat();tPage('tchatmgr',null);}
+    else if(portal==='admin'){initAdminChat();aPage('chatmgr',null);}
+    else window.prodNav(portal,'chatmgr');
+    return true;
+  };
+
   // PM/Admin oversight open of ANY thread (incl. direct pairs) via the production endpoints
   window.prodPairChat=function(id, aud, title){
     try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
@@ -60642,19 +60792,20 @@ window.addEventListener('hashchange',()=>{
   };
   var _PAIR_TITLE={te_ed:'Teacher ↔ Editor', te_gf:'Teacher ↔ Graphics', ed_gf:'Editor ↔ Graphics'};
   function _cmOpenDispatch(portal, taskId, aud){
-    taskId=+taskId;
-    try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-    var isPair=(aud==='te_ed'||aud==='te_gf'||aud==='ed_gf');
-    if(portal==='production'||portal==='admin'){
-      if(isPair) return window.prodPairChat(taskId, aud, _PAIR_TITLE[aud]);
-      if(aud==='editor') return window.prodEdtChat(taskId);
-      if(aud==='internal') return window.prodGfxChat(taskId);
-      return window.prodConvo(taskId);
+    const id=Number(taskId), fn=cm15Route(portal,aud);
+    if(!fn||!Number.isSafeInteger(id)||id<1)throw Error('Invalid task conversation');
+    if(portal==='admin'){
+      if(ROLE!=='admin'||!(adminAllowed('chatmgr')||cm15Launch&&(adminAllowed('vtasks')||adminAllowed('urgent'))))throw Error('No access');
+      const root='/api/production/tasks/'+id, query='?audience='+encodeURIComponent(aud);
+      return _ytcOpen({adminManager:true,multiTray:true,taskId:id,audience:aud,title:'Task chat',
+        barPortal:'production',mineRole:'admin',getUrl:root+'/comments'+query,postUrl:root+'/comments',pingUrl:root+'/chat-ping'+query});
     }
-    if(portal==='editor'){ if(aud==='te_ed') return window.edtChatTeacher(taskId); if(aud==='ed_gf') return window.edtChatGraphics(taskId); return window.edtChatPM(taskId); }
-    if(portal==='graphics'){ if(aud==='te_gf') return window.gfxChatTeacher(taskId); if(aud==='ed_gf') return window.gfxChatEditor(taskId); return window.gfxChat(taskId); }
-    if(portal==='youtuber'){ if(aud==='editor') return window.ytChatEditor(taskId); return window.ytChatPM(taskId); }
-    if(portal==='teacher'){ if(aud==='te_ed') return window.tvtChatEditor(taskId); if(aud==='te_gf') return window.tvtChatGraphics(taskId); return window.tvtChatPM(taskId); }
+    if(portal==='teacher'&&aud==='review'){
+      const u='/api/teacher/tasks/'+id+'/review-chat';
+      return _ytcOpen({getUrl:u,postUrl:u,pingUrl:u+'-ping',audience:aud,mineRole:'teacher',title:'Video review',taskId:id,barPortal:'',multiTray:true});
+    }
+    if(fn==='prodPairChat')return window.prodPairChat(id,aud,_PAIR_TITLE[aud]||'Graphics chat');
+    return window[fn](id);
   }
   window._cmOpenDispatch=_cmOpenDispatch;
   function renderChatMgr(portal, body){
@@ -61082,22 +61233,7 @@ window.addEventListener('hashchange',()=>{
     }).catch(function(){ box.innerHTML=''; });
   }
   // PM <-> Teacher chat (premium: ticks, online/last-seen, typing, image paste, live updates)
-  window.prodConvo=function(id){
-    window._chatImg=null;
-    window._chatPingUrl=P.production.api+'/tasks/'+id+'/chat-ping?audience=creator';
-    _chatSetMeta('production', id, 'creator', P.production.api+'/tasks/'+id+'/party-tasks?audience=creator');
-    api(P.production.api+'/tasks/'+id+'/comments?audience=creator').then(function(r){ window._chatDirty='production'; _peChatRender(id,'creator','Chat with Teacher',(r&&r.comments)||[],'prodConvoSend',r&&r.presence); _chatLivePoll(function(){ api(P.production.api+'/tasks/'+id+'/comments?audience=creator').then(function(rr){ _chatUpdateThread((rr&&rr.comments)||[],'production_manager',rr&&rr.presence); }); }); })
-      .catch(function(e){ toast((e&&e.message)||'Could not load chat',true); });
-  };
-  window.prodConvoSend=function(id){
-    var inp=document.getElementById('chat-msg'); var msg=inp?(inp.value||'').trim():'';
-    if(!msg && !window._chatImg && !window._chatPendingUrl) return;
-    var body={message:msg,audience:'creator'}; if(window._chatImg) body.attachment=window._chatImg; else if(window._chatPendingUrl) body.attachment_url=window._chatPendingUrl; body.ref_task_id=window._chatTakeRef();
-    if(inp) inp.value=''; var keep=window._chatImg; window._chatImg=null; window._chatPendingUrl=null;
-    var pv=document.getElementById('chat-prev'); if(pv) pv.innerHTML='';
-    api(P.production.api+'/tasks/'+id+'/comments','POST',body).then(function(){ prodConvo(id); })
-      .catch(function(e){ toast((e&&e.message)||'Failed',true); window._chatImg=keep; });
-  };
+  window.prodConvo=function(id){return _chatProductionThread(id,'creator','Chat with '+((window._prodTaskInfo||{})[id]?.ctype==='youtuber'?'YouTuber':'Teacher'));};
   // PM: Video Needs = ONLY the shooting brief the PM set at assign time (reference + remarks). No chat.
   window.prodVideoNeeds=function(id){
     ensureCSS();
@@ -61247,10 +61383,14 @@ window.addEventListener('hashchange',()=>{
     try{ if(window._qcPasteH){ document.removeEventListener('paste',window._qcPasteH); window._qcPasteH=null; } }catch(e){}
     try{ if(window._ytPasteH){ document.removeEventListener('paste',window._ytPasteH); window._ytPasteH=null; } }catch(e){}
     try{ var _dw=document.getElementById('prod-drawer'); if(_dw) _dw.remove(); var _fdw=document.getElementById('prod-fdrawer'); if(_fdw) _fdw.remove(); }catch(e){}
-    // A chat was open and got marked read → refresh that portal's cards so the unread count clears.
-    try{ if(window._chatPollTimer){ clearInterval(window._chatPollTimer); window._chatPollTimer=null; } window._chatRefetch=null; window._chatPendingUrl=null; window._chatPendingMsg=null;
-      if(window._chatPingUrl){ try{ api(window._chatPingUrl,'POST',{typing:false}).catch(function(){}); }catch(e){} window._chatPingUrl=null; } }catch(e){}
-    try{ if(window._chatDirty){ var _cp=window._chatDirty; window._chatDirty=null; _apiBust(); _refresh(_cp); } }catch(e){} };
+    // Closing a task drawer must not kill an inline conversation underneath it.
+    const cfg=window._chatCfg;
+    if(cfg&&!cfg.pane){
+      const dirty=window._chatDirty;
+      window._chat15Stop();
+      if(dirty){_apiBust();_refresh(dirty);}
+    }
+  };
   window.prodTab=function(tab){
     var st=window._prodTask; if(!st) return;
     document.querySelectorAll('#prod-drawer .pd-tab').forEach(function(b){ b.classList.toggle('on', b.getAttribute('data-tab')===tab); });

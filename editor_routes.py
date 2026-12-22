@@ -459,55 +459,22 @@ def _my_task(db, sp, tid):
 # ===== EDITOR: VIDEO REVIEW CHAT (teacher checks the edited video, editor replies) =====
 @router.get("/tasks/{tid}/review-chat")
 def editor_review_chat_get(tid: int, db: Session = Depends(get_db), me=Depends(get_editor)):
-    sp = _me_staff(db, me)
-    _my_task(db, sp, tid)
-    from video_tasks import _vtc_list_v, _vtc_mark_read, _chat_touch, _chat_other_presence
-    _vtc_mark_read(db, me, tid, "review")
-    _chat_touch(db, me, tid, "review")
-    return {"comments": _vtc_list_v(db, tid, "review", getattr(me, "id", None)),
-            "presence": _chat_other_presence(db, getattr(me, "id", None), tid, "review")}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, "review", "read")
 
 
 @router.post("/tasks/{tid}/review-chat")
 def editor_review_chat_add(tid: int, payload: dict = Body(...), db: Session = Depends(get_db),
                            me=Depends(get_editor)):
-    sp = _me_staff(db, me)
-    t = _my_task(db, sp, tid)
-    from video_tasks import _review_chat_add, _chat_touch, _collab_all_ids
-    msg = (payload.get("message") or "").strip()
-    imgs = payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else [])
-    att = (payload.get("attachment_url") or "").strip()
-    comments = _review_chat_add(db, me, tid, msg, imgs, "editor", attachment_url=att)
-    if not comments:
-        raise HTTPException(400, "Message cannot be empty")
-    try: _chat_touch(db, me, tid, "review", typing=False)
-    except Exception: pass
-    # notify teachers (creator + collab) and PMs — the review chat is PM/admin visible
-    try:
-        from models import TeacherProfile as _TP
-        _snip = (msg or "📷 screenshot")[:110]
-        for teach_id in _collab_all_ids(t):
-            tp = db.query(_TP).filter(_TP.id == teach_id).first()
-            if tp and tp.user_id:
-                pc.notify(db, tp.user_id, "Editor replied on your video review",
-                          f'Reply on "{t.title}": {_snip}', "video_review", link=str(tid))
-        pc.notify_pms(db, "Editor replied on video review",
-                      f'{getattr(me, "name", "Editor")} on "{t.title}": {_snip}',
-                      "video_review", link=str(tid))
-    except Exception:
-        pass
-    db.commit()
-    return {"ok": True, "comments": comments}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, "review", "send", payload)
 
 
 @router.post("/tasks/{tid}/review-chat-ping")
 def editor_review_chat_ping(tid: int, payload: dict = Body(default={}), db: Session = Depends(get_db),
                             me=Depends(get_editor)):
-    sp = _me_staff(db, me)
-    _my_task(db, sp, tid)
-    from video_tasks import _chat_touch, _chat_other_presence
-    _chat_touch(db, me, tid, "review", typing=bool((payload or {}).get("typing")))
-    return {"presence": _chat_other_presence(db, getattr(me, "id", None), tid, "review")}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, "review", "ping", payload)
 
 
 def _open_session(db, sp, tid):
@@ -692,18 +659,14 @@ def editor_tasks(status: str = "", filter: str = "", db: Session = Depends(get_d
     rows = q.options(defer(VideoTask.thumbnail_b64)).order_by(VideoTask.updated_at.desc()).all()
     # LIKE can over-match (12 vs 120) -> exact membership check
     rows = [t for t in rows if pc.editor_can_access(t, sp.id)]
-    _ccm = pc.comment_count_map(db, [t.id for t in rows])
+    from video_tasks import _task_chat_counts, _chat_badge
+    _ccm, unread = _task_chat_counts(db, me.id, [t.id for t in rows])
     _tm = pc.thumb_map_for(db, [t.id for t in rows])
     cards = pc.prefetch_task_cards(db, rows)
     _outs = [pc.task_out(db, t, light=True, viewer="editor", comment_count=_ccm.get(t.id, 0),
                          thumb_map=_tm, prefetch=cards) for t in rows]
-    try:
-        from video_tasks import _vtc_unread_bulk
-        _un = _vtc_unread_bulk(db, getattr(me, "id", None), [t.id for t in rows])
-        for _o in _outs:
-            _o["unread_total"] = (_un.get(_o.get("id"), {}) or {}).get("editor", 0)
-    except Exception:
-        pass
+    for item in _outs:
+        _chat_badge(item, unread)
     return {"tasks": _outs}
 
 
@@ -742,19 +705,13 @@ def editor_task_detail(tid: int, db: Session = Depends(get_db), me=Depends(get_e
 # ============================================================ ACTIONS
 @router.get("/tasks/{tid}/comments")
 def editor_comments(tid: int, db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    sp = _me_staff(db, me)
-    _my_task(db, sp, tid)
-    _VT._vtc_mark_read(db, me, tid, "editor")
-    _VT._chat_touch(db, me, tid, "editor")
-    return {"comments": _VT._vtc_list_v(db, tid, "editor", getattr(me, "id", None)),
-            "presence": _VT._chat_other_presence(db, getattr(me, "id", None), tid, "editor")}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, "editor", "read")
 
 @router.get("/tasks/{tid}/party-tasks")
 def editor_party_tasks(tid: int, audience: str = "editor", db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    sp = _me_staff(db, me); _my_task(db, sp, tid)
-    return {"tasks": _VT._chat_party_tasks(db, tid, (audience or "editor"))}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, audience, "choices")
 
 
 @router.post("/heartbeat")
@@ -767,99 +724,51 @@ def editor_heartbeat(payload: dict = Body(default={}), db: Session = Depends(get
 
 
 @router.get("/chat/inbox")
-def editor_chat_inbox(db: Session = Depends(get_db), me=Depends(get_editor)):
+def editor_chat_inbox(db: Session = Depends(get_db), me=Depends(get_editor), task_id: int = None):
     import video_tasks as _VT
     _VT._chat_touch_global(db, me)
-    return {"conversations": _VT._chat_inbox(db, me, "editor")}
+    return {"conversations": _VT._chat_inbox(db, me, "editor", task_id=task_id)}
 
 
 # ---- Editor DIRECT-PAIR chats: editor<->teacher (te_ed), editor<->graphics (ed_gf) ----
 @router.get("/tasks/{tid}/pair-comments")
 def editor_pair_get(tid: int, audience: str = "", db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    aud = (audience or "").strip().lower()
-    if not _VT._pair_check("editor", aud):
+    from video_tasks import _task_chat
+    aud = audience
+    if aud not in ('te_ed', 'ed_gf'):
         raise HTTPException(400, "Invalid conversation")
-    sp = _me_staff(db, me); _my_task(db, sp, tid)
-    _VT._vtc_mark_read(db, me, tid, aud); _VT._chat_touch(db, me, tid, aud)
-    return {"comments": _VT._vtc_list_v(db, tid, aud, getattr(me, "id", None)),
-            "presence": _VT._chat_other_presence(db, getattr(me, "id", None), tid, aud)}
+    return _task_chat(db, me, "editor", tid, aud, "read")
 
 
 @router.post("/tasks/{tid}/pair-comments")
 def editor_pair_add(tid: int, payload: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    from models import VideoTask
-    aud = (payload.get("audience") or "").strip().lower()
-    if not _VT._pair_check("editor", aud):
+    from video_tasks import _task_chat
+    aud = payload.get("audience")
+    if aud not in ('te_ed', 'ed_gf'):
         raise HTTPException(400, "Invalid conversation")
-    sp = _me_staff(db, me); _my_task(db, sp, tid)
-    t = db.query(VideoTask).filter(VideoTask.id == tid).first()
-    if not t:
-        raise HTTPException(404, "Task not found")
-    _att = _VT._resolve_chat_att(db, t, payload, me)
-    c = _VT._vtc_add(db, tid, me, payload.get("message"), "editor", attachment_url=_att, audience=aud, ref_task_id=payload.get("ref_task_id"))
-    if not c:
-        raise HTTPException(400, "Message cannot be empty")
-    try: _VT._chat_touch(db, me, tid, aud, typing=False)
-    except Exception: pass
-    _VT._pair_notify(db, tid, aud, me, c.message)
-    db.commit()
-    return {"ok": True, "comment": _VT._vtc_out(db, c)}
+    return _task_chat(db, me, "editor", tid, aud, "send", payload)
 
 
 @router.post("/tasks/{tid}/pair-ping")
 def editor_pair_ping(tid: int, audience: str = "", payload: dict = Body(default={}),
                      db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    aud = (audience or (payload or {}).get("audience") or "").strip().lower()
-    if _VT._pair_check("editor", aud):
-        _VT._chat_touch(db, me, tid, aud, typing=bool((payload or {}).get("typing")))
-    return {"presence": _VT._chat_other_presence(db, getattr(me, "id", None), tid, aud)}
+    from video_tasks import _task_chat
+    aud = audience or payload.get("audience")
+    if aud not in ('te_ed', 'ed_gf'):
+        raise HTTPException(400, "Invalid conversation")
+    return _task_chat(db, me, "editor", tid, aud, "ping", payload)
 
 
 @router.post("/tasks/{tid}/chat-ping")
 def editor_chat_ping(tid: int, payload: dict = Body(default={}), db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    _VT._chat_touch(db, me, tid, "editor", typing=bool((payload or {}).get("typing")))
-    return {"presence": _VT._chat_other_presence(db, getattr(me, "id", None), tid, "editor")}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, "editor", "ping", payload)
 
 
 @router.post("/tasks/{tid}/comments")
 def editor_comment_add(tid: int, payload: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_editor)):
-    import video_tasks as _VT
-    from models import VideoTask, YouTuberProfile
-    sp = _me_staff(db, me)
-    t = _my_task(db, sp, tid)
-    att = (payload.get("attachment_url") or "").strip()
-    imgs = payload.get("images")
-    if imgs and not att:
-        try:
-            urls = pc.save_images(db, t, imgs if isinstance(imgs, list) else [imgs], "chat", None, me, return_urls=True) or []
-            if urls:
-                att = urls[0]
-        except Exception:
-            pass
-    c = _VT._vtc_add(db, tid, me, payload.get("message") or "", "editor", attachment_url=att, audience="editor", ref_task_id=payload.get("ref_task_id"))
-    try: _VT._chat_touch(db, me, tid, "editor", typing=False)
-    except Exception: pass
-    if not c:
-        raise HTTPException(400, "Empty message")
-    # notify the PM/admins so the editor's message shows on their side
-    try:
-        pc.notify_pms(db, "Editor messaged you on a video",
-                      f'{me.name} on "{t.title}": {(payload.get("message") or "").strip()[:100]}',
-                      "editor_chat", link=str(t.id))
-    except Exception:
-        pass
-    # youtuber videos: also notify the youtuber (creator)
-    if getattr(t, "creator_type", "") == "youtuber" and t.youtuber_id:
-        yp = db.query(YouTuberProfile).filter(YouTuberProfile.id == t.youtuber_id).first()
-        if yp and yp.user_id:
-            pc.notify(db, yp.user_id, "Message from Editor",
-                      f'{me.name}: "{(payload.get("message") or "").strip()[:60]}"', "editor_chat", link=str(t.id))
-    db.commit()
-    return {"ok": True, "comment": _VT._vtc_out(db, c)}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "editor", tid, "editor", "send", payload)
 
 
 @router.post("/tasks/{tid}/start")

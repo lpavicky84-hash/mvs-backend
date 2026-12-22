@@ -43,10 +43,10 @@ def yt_heartbeat(payload: dict = Body(default={}), db: Session = Depends(get_db)
 
 
 @router.get("/chat/inbox")
-def yt_chat_inbox(db: Session = Depends(get_db), me=Depends(get_youtuber)):
+def yt_chat_inbox(db: Session = Depends(get_db), me=Depends(get_youtuber), task_id: int = None):
     from video_tasks import _chat_inbox, _chat_touch_global
     _chat_touch_global(db, me)
-    return {"conversations": _chat_inbox(db, me, "youtuber")}
+    return {"conversations": _chat_inbox(db, me, "youtuber", task_id=task_id)}
 
 
 _UPLOADED = ("uploaded", "completed")
@@ -139,13 +139,14 @@ def yt_refresh_views(db: Session = Depends(get_db), me=Depends(get_youtuber)):
         VideoTask.creator_type == "youtuber", VideoTask.youtuber_id == yp.id))
 
 
-def _video_cards(db, rows):
+def _video_cards(db, rows, me):
     ids = [t.id for t in rows]
-    comments = pc.comment_count_map(db, ids)
+    from video_tasks import _task_chat_counts, _chat_badge
+    comments, unread = _task_chat_counts(db, me.id, ids)
     thumbs = pc.thumb_map_for(db, ids)
     prefetch = pc.prefetch_task_cards(db, rows)
-    return [pc.task_out(db, t, light=True, comment_count=comments.get(t.id, 0),
-                        thumb_map=thumbs, prefetch=prefetch) for t in rows]
+    return [_chat_badge(pc.task_out(db, t, light=True, comment_count=comments.get(t.id, 0),
+                                    thumb_map=thumbs, prefetch=prefetch), unread) for t in rows]
 
 
 @router.get("/videos")
@@ -170,7 +171,7 @@ def yt_videos(status: str = "", filter: str = "", db: Session = Depends(get_db),
     if status:
         q = q.filter(VideoTask.lifecycle == status)
     rows = q.options(defer(VideoTask.thumbnail_b64)).order_by(VideoTask.updated_at.desc()).all()
-    return {"videos": _video_cards(db, rows)}
+    return {"videos": _video_cards(db, rows, me)}
 
 
 @router.get("/videos/{tid}")
@@ -194,7 +195,7 @@ def yt_upload_schedule(db: Session = Depends(get_db), me=Depends(get_youtuber)):
                     _or(VideoTask.upload_date != None,
                         VideoTask.lifecycle.in_(["ready_for_youtube", "uploaded"])))
             .order_by(VideoTask.upload_date.asc()).all())
-    return {"tasks": _video_cards(db, rows)}
+    return {"tasks": _video_cards(db, rows, me)}
 
 
 @router.get("/thumbnail-reviews")
@@ -206,7 +207,7 @@ def yt_thumbnail_reviews(db: Session = Depends(get_db), me=Depends(get_youtuber)
         defer(VideoTask.thumbnail_b64)).filter(
         VideoTask.youtuber_id == yp.id, VideoTask.cancelled == False,
         GraphicsTask.status.in_(("submitted", "changes"))).order_by(VideoTask.updated_at.desc()).all()
-    cards = _video_cards(db, rows)
+    cards = _video_cards(db, rows, me)
     return {"pending": [c for c in cards if c["graphics"]["status"] == "submitted"],
             "changes": [c for c in cards if c["graphics"]["status"] == "changes"]}
 
@@ -673,65 +674,27 @@ def yt_assign_graphics(tid: int, payload: dict = Body(...), db: Session = Depend
 
 @router.get("/videos/{tid}/comments")
 def yt_comments(tid: int, audience: str = "creator", db: Session = Depends(get_db), me=Depends(get_youtuber)):
-    import video_tasks as _VT
-    yp = _me_yt(db, me)
-    _my_task(db, yp, tid)
-    aud = (audience or "creator").strip().lower()
-    if aud not in ("creator", "editor", "graphics"):
-        aud = "creator"
-    return {"comments": _VT._vtc_list(db, tid, aud)}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "youtuber", tid, audience, "read")
 
 
 @router.get("/videos/{tid}/party-tasks")
 def yt_party_tasks(tid: int, audience: str = "creator", db: Session = Depends(get_db), me=Depends(get_youtuber)):
-    import video_tasks as _VT
-    yp = _me_yt(db, me); _my_task(db, yp, tid)
-    return {"tasks": _VT._chat_party_tasks(db, tid, (audience or "creator"))}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "youtuber", tid, audience, "choices")
+
+
+@router.post("/videos/{tid}/chat-ping")
+def yt_chat_ping(tid: int, audience: str = "", payload: dict = Body(default={}),
+                 db: Session = Depends(get_db), me=Depends(get_youtuber)):
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "youtuber", tid, audience or payload.get("audience") or "creator", "ping", payload)
 
 
 @router.post("/videos/{tid}/comments")
-def yt_comment_add(tid: int, payload: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_youtuber)):
-    import video_tasks as _VT
-    from models import ProductionStaffProfile
-    yp = _me_yt(db, me)
-    t = _my_task(db, yp, tid)
-    aud = (payload.get("audience") or "creator").strip().lower()
-    if aud not in ("creator", "editor", "graphics"):
-        aud = "creator"
-    att = (payload.get("attachment_url") or "").strip()
-    imgs = payload.get("images")
-    if imgs and not att:
-        try:
-            urls = pc.save_images(db, t, imgs if isinstance(imgs, list) else [imgs], "chat", None, me, return_urls=True) or []
-            if urls:
-                att = urls[0]
-        except Exception:
-            pass
-    c = _VT._vtc_add(db, tid, me, payload.get("message") or "", "youtuber", attachment_url=att, audience=aud, ref_task_id=payload.get("ref_task_id"))
-    if not c:
-        raise HTTPException(400, "Empty message")
-    _snip = (payload.get("message") or "").strip()[:60]
-    if aud == "editor":
-        if t.editor_id:
-            ep = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == t.editor_id).first()
-            if ep and ep.user_id:
-                pc.notify(db, ep.user_id, "Message from YouTuber",
-                          f'{me.name}: "{_snip}"', "creator_chat", link=str(t.id))
-    elif aud == "graphics":
-        # graphics thread (PM<->graphics internal) — youtuber bhi ismein baat kar sakta hai;
-        # graphics designer + PMs dono ko notify karo
-        if t.graphics_id:
-            gp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == t.graphics_id).first()
-            if gp and gp.user_id:
-                pc.notify(db, gp.user_id, "Message from YouTuber",
-                          f'{me.name}: "{_snip}"', "creator_chat", link=str(t.id))
-        pc.notify_pms(db, "Message from YouTuber (graphics)",
-                      f'{me.name}: "{_snip}"', "creator_chat", link=str(t.id))
-    else:
-        pc.notify_pms(db, "Message from YouTuber",
-                      f'{me.name}: "{_snip}"', "creator_chat", link=str(t.id))
-    db.commit()
-    return {"ok": True, "comment": _VT._vtc_out(db, c)}
+def yt_comment_add(tid: int, payload: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_youtuber), audience: str = ""):
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "youtuber", tid, audience or payload.get("audience") or "creator", "send", payload)
 
 
 @router.post("/proposals")

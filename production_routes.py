@@ -166,7 +166,7 @@ def pm_dashboard(db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
                       for r in rows]
     else:
         rows, urls = pc.pm_card_rows(pc.pm_card_query(pending).all())
-        pending_yt = pc.pm_list_cards(db, rows, urls)
+        pending_yt = pc.pm_list_cards(db, rows, urls, viewer_id=me.id)
     return {"greeting_name": me.name, "date": today.isoformat(),
             "kpis": kpis, "secondary": secondary,
             "events": pc.active_events_for(db, "all"),
@@ -465,17 +465,18 @@ def pm_tasks(status: str = "", creator_type: str = "", editor_id: int = 0,
 
 @router.get("/tasks/{tid}/comments")
 def pm_task_comments(tid: int, audience: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    from video_tasks import _vtc_list_v, _vtc_mark_read, _chat_touch, _chat_other_presence
-    _aud = (audience or "creator")
-    _vtc_mark_read(db, me, tid, _aud)
-    _chat_touch(db, me, tid, _aud)
-    return {"comments": _vtc_list_v(db, tid, (audience or None), getattr(me, "id", None)),
-            "presence": _chat_other_presence(db, getattr(me, "id", None), tid, _aud)}
+    from video_tasks import _task_chat, _vtc_list, _chat_manager_allowed
+    if audience:
+        return _task_chat(db, me, "manager", tid, audience, "read")
+    # All-thread oversight is read-only. It must not clear the creator channel.
+    if not _chat_manager_allowed(me):
+        raise HTTPException(403, "Task Manager access required")
+    return {"comments": _vtc_list(db, tid)}
 
 @router.get("/tasks/{tid}/party-tasks")
 def pm_party_tasks(tid: int, audience: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    from video_tasks import _chat_party_tasks
-    return {"tasks": _chat_party_tasks(db, tid, (audience or "creator"))}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "manager", tid, audience or "creator", "choices")
 
 
 @router.get("/review-alerts")
@@ -503,123 +504,24 @@ def pm_heartbeat(payload: dict = Body(default={}), db: Session = Depends(get_db)
 
 
 @router.get("/chat/inbox")
-def pm_chat_inbox(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False):
+def pm_chat_inbox(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), compact: bool = False, task_id: int = None):
     """Manager oversight inbox — every task chat thread (teacher/editor/graphics)."""
     from video_tasks import _chat_inbox, _chat_touch_global
     _chat_touch_global(db, me)
-    return {"conversations": _chat_inbox(db, me, "manager", pm_summary=compact)}
+    return {"conversations": _chat_inbox(db, me, "manager", pm_summary=compact, task_id=task_id)}
 
 
 @router.post("/tasks/{tid}/chat-ping")
 def pm_chat_ping(tid: int, audience: str = "", payload: dict = Body(default={}), db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    from video_tasks import _chat_touch, _chat_other_presence
-    _aud = (audience or (payload or {}).get("audience") or "creator")
-    _chat_touch(db, me, tid, _aud, typing=bool((payload or {}).get("typing")))
-    return {"presence": _chat_other_presence(db, getattr(me, "id", None), tid, _aud)}
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "manager", tid, audience or payload.get("audience") or "creator", "ping", payload)
 
 
 @router.post("/tasks/{tid}/comments")
 def pm_task_comment_add(tid: int, payload: dict = Body(...),
-                        db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    from video_tasks import _vtc_add, _vtc_out
-    t = _task(db, tid)
-    _att = ""
-    _url_att = (payload.get("attachment_url") or "").strip()
-    if _url_att:
-        _att = _url_att  # already-hosted image (e.g. an existing thumbnail) — no re-upload
-    _imgs = [] if _att else (payload.get("images") or ([payload.get("attachment")] if payload.get("attachment") else []))
-    if _imgs:
-        try:
-            urls = pc.save_images(db, t, _imgs[:1], "chat", None, me, return_urls=True) or []
-            if urls:
-                _att = urls[0]
-        except Exception:
-            _att = ""
-    _aud = (payload.get("audience") or "creator").strip().lower()
-    if _aud not in ("creator", "internal", "editor", "te_ed", "te_gf", "ed_gf", "review"):
-        _aud = "creator"
-    _crole = "admin" if getattr(me, "role", "") == "admin" else "production_manager"
-    c = _vtc_add(db, tid, me, payload.get("message"), _crole, _att, _aud, ref_task_id=payload.get("ref_task_id"))
-    from video_tasks import _chat_touch as _ct0
-    try: _ct0(db, me, tid, _aud, typing=False)
-    except Exception: pass
-    if not c:
-        raise HTTPException(400, "Message cannot be empty")
-    if _aud in ("te_ed", "te_gf", "ed_gf"):
-        # Manager stepping into a direct-pair thread (oversight) — notify both pair members.
-        try:
-            from video_tasks import _pair_members
-            for oid in _pair_members(db, tid, _aud, getattr(me, "id", None)):
-                pc.notify(db, oid, "Manager messaged on a video",
-                          f'{getattr(me, "name", "Manager")} on "{t.title}": {c.message[:110]}',
-                          "pair_chat", link=str(tid))
-        except Exception:
-            pass
-        db.commit()
-        return {"ok": True, "comment": _vtc_out(db, c)}
-    if _aud == "editor":
-        # PM <-> Editor thread — notify the assigned editor.
-        try:
-            from models import ProductionStaffProfile
-            if t.editor_id:
-                sp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == t.editor_id).first()
-                if sp and sp.user_id:
-                    pc.notify(db, sp.user_id, "PM messaged you on a video",
-                              f'{getattr(me, "name", "PM")} on "{t.title}": {c.message[:110]}',
-                              "editor_chat", link=str(tid))
-        except Exception:
-            pass
-        db.commit()
-        return {"ok": True, "comment": _vtc_out(db, c)}
-    if _aud == "review":
-        # Teacher <-> Editor review thread (PM/admin oversight) — notify editor AND teachers.
-        try:
-            from models import ProductionStaffProfile, TeacherProfile as _TP
-            from video_tasks import _collab_all_ids as _cai
-            if t.editor_id:
-                sp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == t.editor_id).first()
-                if sp and sp.user_id:
-                    pc.notify(db, sp.user_id, "Message on video review",
-                              f'{getattr(me, "name", "PM")} on "{t.title}": {c.message[:110]}',
-                              "video_review", link=str(tid))
-            for teach_id in _cai(t):
-                tp = db.query(_TP).filter(_TP.id == teach_id).first()
-                if tp and tp.user_id:
-                    pc.notify(db, tp.user_id, "Message on your video review",
-                              f'{getattr(me, "name", "PM")} on "{t.title}": {c.message[:110]}',
-                              "video_review", link=str(tid))
-        except Exception:
-            pass
-        db.commit()
-        return {"ok": True, "comment": _vtc_out(db, c)}
-    if _aud == "internal":
-        # Internal thumbnail chat — notify the graphics designer, NOT the teacher.
-        try:
-            from models import GraphicsTask, ProductionStaffProfile
-            g = db.query(GraphicsTask).filter(GraphicsTask.task_id == tid).first()
-            if g and g.graphics_id:
-                sp = db.query(ProductionStaffProfile).filter(ProductionStaffProfile.id == g.graphics_id).first()
-                if sp and sp.user_id:
-                    pc.notify(db, sp.user_id, "PM replied on thumbnail",
-                              f'{getattr(me, "name", "PM")} on "{t.title}": {c.message[:110]}',
-                              "gfx_chat", link=str(tid))
-        except Exception:
-            pass
-        db.commit()
-        return {"ok": True, "comment": _vtc_out(db, c)}
-    # creator thread → notify the creator (and collaborators)
-    try:
-        from video_tasks import _collab_all_ids as _cai
-        from models import TeacherProfile as _TP
-        for teach_id in _cai(t):
-            tp = db.query(_TP).filter(_TP.id == teach_id).first()
-            if tp and tp.user_id:
-                pc.notify(db, tp.user_id, "Manager replied on your video task",
-                          f'Message on "{t.title}": {c.message[:120]}', "video_task", link=str(tid))
-    except Exception:
-        pass
-    db.commit()
-    return {"ok": True, "comment": _vtc_out(db, c)}
+                        db: Session = Depends(get_db), me=Depends(get_pm_or_admin), audience: str = ""):
+    from video_tasks import _task_chat
+    return _task_chat(db, me, "manager", tid, audience or payload.get("audience") or "creator", "send", payload)
 
 
 @router.post("/tasks/{tid}/submit-link")
@@ -4239,7 +4141,7 @@ def prod_queues(db: Session = Depends(get_db), me=Depends(get_pm_or_admin), comp
                      "deadline": pc._dt_raw(r.deadline), "created_at": pc._dt(r.created_at)}
                     for r in rows]
         rows, urls = pc.pm_card_rows(pc.pm_card_query(query).all())
-        return pc.pm_list_cards(db, rows, urls)
+        return pc.pm_list_cards(db, rows, urls, viewer_id=me.id)
     return {"proposals": items(t.proposal_ok == "pending"), "urgent": items(t.kind == "urgent")}
 
 
@@ -7187,7 +7089,7 @@ def pm_deadline_requests(db: Session = Depends(get_db), me=Depends(get_pm_or_adm
                 "editor_name": r.name or ""} for r in rows]
     else:
         rows, urls = pc.pm_card_rows(pc.pm_card_query(query).all())
-        out = pc.pm_list_cards(db, rows, urls)
+        out = pc.pm_list_cards(db, rows, urls, viewer_id=me.id)
     # The editor enters local IST deadlines. Keep the old full API contract for older clients.
     deadline_label = pc._dt_raw if compact else pc._dt
     for r, item in zip(rows, out):
