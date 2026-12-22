@@ -8,6 +8,7 @@ from datetime import datetime, date, timedelta
 from typing import List, Optional
 
 from database import get_db
+from lecture_audience import LectureAudience
 from security import get_teacher, get_current_user
 import grading
 import re as _hi_re
@@ -99,6 +100,8 @@ def teacher_tt_batches(db: Session = Depends(get_db), current_user=Depends(get_t
     return {"batches": [{"id": b.id, "name": b.name, "session": getattr(b, "session", "") or "",
                          "mode": getattr(b, "mode", "live") or "live",
                          "type": getattr(b, "type", "") or "",
+                         "class_level": b.class_level or "",
+                         "can_share": not b.archived_at and (b.status or "").strip().lower() not in ("archived","inactive","draft"),
                          "is_new": bool(getattr(b, "is_new", False)),
                          "standalone": (None if getattr(b, "standalone", None) is None else bool(b.standalone)),
                          "report_mode": ((getattr(b, "report_mode", None) or "").strip().lower() or "regular"),
@@ -161,6 +164,22 @@ def teacher_tt_chapters(subject: str = "", class_level: str = "", crash: int = 0
     return {"chapters": out[:500]}
 
 
+def _tt_batch_id(value):
+    """0 means the global timetable only. Invalid IDs must never fall back to global."""
+    key = str(value).strip() if value is not None else ""
+    if not re.fullmatch(r"0|[1-9][0-9]{0,9}", key):
+        raise HTTPException(400, "Choose a batch or the global timetable.")
+    return int(key) or None
+
+
+def _tt_new_batches(payload):
+    # Manual creation can explicitly target several batches. Each gets its own rows.
+    selected = payload.get("batch_ids") or [payload.get("batch_id") or 0]
+    if not isinstance(selected, list):
+        raise HTTPException(400, "Choose a valid batch.")
+    return list(dict.fromkeys(_tt_batch_id(v) for v in selected))
+
+
 @router.post("/tt-create")
 def teacher_tt_create(payload: dict = Body(...), db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     """Teacher builds a timetable -> saved as PENDING (hidden from students until admin approves)."""
@@ -176,7 +195,6 @@ def teacher_tt_create(payload: dict = Body(...), db: Session = Depends(get_db), 
     subject = (payload.get("subject") or "").strip()
     if not subject:
         raise HTTPException(status_code=400, detail="Subject is required")
-    _targets = _create_target_batches(payload)   # multi-batch: har chune batch ke liye same pending timetable
     entries = payload.get("entries") or []
     _clean = []
     for e in entries:
@@ -196,6 +214,8 @@ def teacher_tt_create(payload: dict = Body(...), db: Session = Depends(get_db), 
                            day=(e.get("day") or None), time_text=(e.get("time") or None),
                            entry_type=(e.get("type") or "lecture"),
                            youtube_link=((e.get("youtube") or "").strip() or None)))
+    _targets = (_et14_create_batches(db, tp, "add", payload, [c["entry_date"] for c in _clean])
+                if "batch_selection" in payload else _tt_new_batches(payload))
     added = 0
     for _bid in _targets:
         for c in _clean:
@@ -212,7 +232,8 @@ def teacher_tt_pending(db: Session = Depends(get_db), current_user=Depends(get_t
     from models import TimetableEntry, Batch
     tp = get_teacher_profile(current_user, db)
     rows = (db.query(TimetableEntry)
-            .filter(TimetableEntry.teacher_id == tp.id, TimetableEntry.status == "pending").all())
+            .filter(TimetableEntry.teacher_id == tp.id, TimetableEntry.status == "pending",
+                    TimetableEntry.archive_gen_id.is_(None)).all())
     bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()} if rows else {}
     groups = {}
     for r in rows:
@@ -225,16 +246,17 @@ def teacher_tt_pending(db: Session = Depends(get_db), current_user=Depends(get_t
 
 
 @router.delete("/tt-pending")
-def teacher_tt_pending_delete(subject: str = "", class_name: str = "", batch_id: int = 0,
+def teacher_tt_pending_delete(subject: str = "", class_name: str = "", batch_id: Optional[int] = None,
                               db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     """Teacher deletes their own still-pending group (before approval)."""
     from models import TimetableEntry
     tp = get_teacher_profile(current_user, db)
     q = db.query(TimetableEntry).filter(TimetableEntry.teacher_id == tp.id,
                                         TimetableEntry.status == "pending",
+                                        TimetableEntry.archive_gen_id.is_(None),
                                         TimetableEntry.subject == subject,
                                         TimetableEntry.class_name == class_name)
-    q = q.filter(TimetableEntry.batch_id == (batch_id or None)) if not batch_id else q.filter(TimetableEntry.batch_id == batch_id)
+    q = q.filter(TimetableEntry.batch_id == _tt_batch_id(batch_id))
     n = q.delete(synchronize_session=False)
     db.commit()
     return {"ok": True, "deleted": n}
@@ -1695,6 +1717,7 @@ def _serialize_tt(e, canon=None):
         "end_time": getattr(e, "end_time", None),
         "resched_by": getattr(e, "resched_by", None),
         "batch_id": getattr(e, "batch_id", None),
+        "mirror_of_id": getattr(e, "mirror_of_id", None),
         "youtube_link": getattr(e, "youtube_link", None) or "",
         "linked_test_id": getattr(e, "linked_test_id", None),
         "completed_at": str(getattr(e, "completed_at", "")) if getattr(e, "completed_at", None) else None
@@ -1711,11 +1734,9 @@ def add_tt_entry(payload: dict, db: Session = Depends(get_db), current_user=Depe
             edate = datetime.strptime(d, "%Y-%m-%d").date()
         except Exception:
             edate = None
-    try:
-        _bid = int(payload.get("batch_id") or 0)
-    except Exception:
-        _bid = 0
-    e = TimetableEntry(
+    bids = (_et14_create_batches(db, tp, "add", payload, [edate]) if "batch_selection" in payload
+            else [_tt_batch_id(payload.get("batch_id") or 0)])
+    entries = [TimetableEntry(
         teacher_id=tp.id,
         subject=(payload.get("subject") or "").strip(),
         class_name=(payload.get("class_name") or "").strip(),
@@ -1725,16 +1746,19 @@ def add_tt_entry(payload: dict, db: Session = Depends(get_db), current_user=Depe
         day=(payload.get("day") or "").strip() or None,
         time_text=(payload.get("time") or "").strip() or None,
         entry_type=(payload.get("type") or "chapter").strip(),
-        batch_id=(_bid or None)
-    )
-    db.add(e); db.commit(); db.refresh(e)
-    return _serialize_tt(e)
+        batch_id=bid
+    ) for bid in bids]
+    db.add_all(entries)
+    db.commit()
+    return dict(_serialize_tt(entries[0]), added=len(entries))
+
 
 @router.get("/timetable-entries")
 def list_tt_entries(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry
-    es = db.query(TimetableEntry).filter(TimetableEntry.teacher_id == tp.id).order_by(
+    es = db.query(TimetableEntry).filter(TimetableEntry.teacher_id == tp.id,
+        TimetableEntry.archive_gen_id.is_(None)).order_by(
         TimetableEntry.subject, TimetableEntry.chapter, TimetableEntry.entry_date
     ).all()
     return [_serialize_tt(e) for e in es]
@@ -1762,90 +1786,54 @@ def _can_delete_schedule(tp, entry):
 
 @router.get("/timetable-entry/{entry_id}/batches")
 def tt_entry_batches(entry_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Ek part/class kin-kin BATCHES me hai (same physical class ke sister-batch copies) — delete se
-    pehle teacher ko dikhane ke liye. Grouping bilkul wahi jo edit/report propagate karta hai
-    (same subject+date+time, alag batch, chapter-type). Isse delete bhi edit jaisa batch-aware."""
+    """Preview only this entry. A shared report never grants a bulk delete."""
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry, Batch
     e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
     if not _can_delete_schedule(tp, e):
         raise HTTPException(status_code=404, detail="Entry not found")
-    try:
-        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
-    except Exception:
-        bmap = {}
-    try:
-        sibs = [row for row in _report_group_siblings(db, e) if _can_delete_schedule(tp, row)]
-    except Exception:
-        sibs = []
-    batches = []
-    seen = set()
-    for x in [e] + list(sibs):
-        key = x.batch_id if getattr(x, "batch_id", None) else ("cls:" + (getattr(x, "class_name", "") or ""))
-        if key in seen:
-            continue
-        seen.add(key)
-        batches.append({"id": x.id, "batch_id": getattr(x, "batch_id", None),
-                        "batch": _tt_batch_label(x, bmap),
-                        "completed": bool(getattr(x, "completed", False)),
-                        "is_this": (x.id == e.id)})
+    name = db.query(Batch.name).filter(Batch.id == e.batch_id).scalar() if e.batch_id else None
+    item = {"id": e.id, "batch_id": e.batch_id, "batch": _tt_batch_label(e, {e.batch_id: name}),
+            "completed": bool(e.completed), "is_this": True}
     return {"id": e.id, "part": e.part or "", "chapter": e.chapter or "",
             "subject": e.subject or "", "date": str(e.entry_date) if e.entry_date else "",
-            "time": getattr(e, "time_text", "") or "", "count": len(batches), "batches": batches}
+            "time": e.time_text or "", "count": 1, "batches": [item]}
 
 
 @router.delete("/timetable-entry/{entry_id}")
 def delete_tt_entry(entry_id: int, scope: str = "one", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Teacher apni timeline me dikhne wali koi bhi class delete kar sakta hai — apni uploaded ya
-    admin-uploaded (subject match), same scope jaise my-timetable.
-    scope='all' -> ye part jin-jin BATCHES me hai sabse delete (edit jaisa batch-aware). Default
-    'one' -> sirf yahi entry (purana safe behaviour; dusre callers par koi asar nahi)."""
+    """Delete this entry only, including when the same lesson exists in other batches."""
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry, Batch
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
+    if scope != "one":
+        raise HTTPException(400, "Refresh your timetable and choose a single batch entry.")
+    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).with_for_update().first()
     if not _can_delete_schedule(tp, e):
         raise HTTPException(status_code=404, detail="Entry not found")
-    _subj, _chap, _part = e.subject, e.chapter, e.part
-    _pd = e.entry_date.strftime("%d %b") if e.entry_date else ""
-    targets = [e]
-    batch_labels = []
-    if (scope or "").lower() in ("all", "group", "across", "batches"):
-        try:
-            sibs = [row for row in _report_group_siblings(db, e) if _can_delete_schedule(tp, row)]
-            targets = [e] + list(sibs)
-        except Exception:
-            targets = [e]
-    try:
-        bmap = {b.id: b.name for b in db.query(Batch.id, Batch.name).all()}
-    except Exception:
-        bmap = {}
-    for t in targets:
-        lbl = _tt_batch_label(t, bmap)
-        if lbl not in batch_labels:
-            batch_labels.append(lbl)
-    n = 0
-    for t in targets:
-        db.delete(t); n += 1
+    name = db.query(Batch.name).filter(Batch.id == e.batch_id).scalar() if e.batch_id else None
+    label = _tt_batch_label(e, {e.batch_id: name})
+    detail = ("Deleted part '%s'" % e.part) if e.part else "Deleted class"
+    if e.entry_date:
+        detail += " (%s)" % e.entry_date.strftime("%d %b")
+    db.delete(e)
     db.commit()
-    _det = ("Deleted part '%s'" % _part) if _part else "Deleted class"
-    if _pd:
-        _det += " (%s)" % _pd
-    if n > 1:
-        _det += " from %d batches: %s" % (len(batch_labels), ", ".join(batch_labels))
-    _log_activity(db, tp, "class_delete", _subj, _chap, _det)
-    return {"message": "Class deleted", "deleted": n, "batches": batch_labels}
+    _log_activity(db, tp, "class_delete", e.subject, e.chapter, detail)
+    return {"message": "Class deleted", "deleted": 1, "batches": [label]}
+
 
 @router.delete("/timetable-entries/all")
-def clear_tt_entries(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+def clear_tt_entries(db: Session = Depends(get_db), current_user=Depends(get_teacher),
+                     batch_id: Optional[int] = None):
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry
     db.query(TimetableEntry).filter(
         TimetableEntry.teacher_id == tp.id, TimetableEntry.archive_gen_id.is_(None),
+        TimetableEntry.batch_id == _tt_batch_id(batch_id),
         func.coalesce(TimetableEntry.status, "") != "pending").delete(synchronize_session=False)
     db.commit()
-    return {"message": "All entries cleared"}
+    return {"message": "Batch timetable cleared"}
 
-# ===== PDF TIMETABLE UPLOAD (auto-parse) =====
+
 @router.post("/timetable-pdf")
 async def upload_timetable_pdf(
     file: UploadFile = File(...),
@@ -1854,7 +1842,8 @@ async def upload_timetable_pdf(
     replace: str = Form("false"),
     preview: str = Form("false"),
     db: Session = Depends(get_db),
-    current_user=Depends(get_teacher)
+    current_user=Depends(get_teacher),
+    batch_id: Optional[int] = Form(None)
 ):
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry
@@ -1877,30 +1866,10 @@ async def upload_timetable_pdf(
             pass
         return {"added": 0, "subjects": subjects_found, "preview": rows}
     # replace sirf SAME CLASS ki entries hatao — dusri class ka same-name subject alag timetable hai
-    if replace.lower() == "true":
-        db.query(TimetableEntry).filter(
-            TimetableEntry.teacher_id == tp.id,
-            TimetableEntry.subject.in_(subjects_found),
-            TimetableEntry.class_name == class_name
-        ).delete(synchronize_session=False)
+    return teacher_timetable_pdf_commit({"rows": rows, "class_name": class_name,
+        "replace": replace, "batch_id": batch_id}, db=db, current_user=current_user)
 
-    added = 0
-    for r in rows:
-        edate = None
-        try:
-            edate = datetime.strptime(r["date"], "%Y-%m-%d").date()
-        except Exception:
-            pass
-        db.add(TimetableEntry(
-            teacher_id=tp.id, subject=r["subject"], class_name=class_name,
-            chapter=r["chapter"], part=r["part"], entry_date=edate,
-            day=r["day"] or None, time_text=r["time"] or None, entry_type=r["type"]
-        ))
-        added += 1
-    db.commit()
-    return {"added": added, "subjects": subjects_found}
 
-# ===== TEACHER: TIMETABLE PDF COMMIT (preview edit ke baad final save) =====
 @router.post("/timetable-pdf-commit")
 def teacher_timetable_pdf_commit(payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     tp = get_teacher_profile(current_user, db)
@@ -1909,11 +1878,7 @@ def teacher_timetable_pdf_commit(payload: dict, db: Session = Depends(get_db), c
     class_name = (payload.get("class_name") or "Class 12").strip()
     replace = str(payload.get("replace") or "false")
     # batch-scoped commit: batch_id>0 -> us batch ka timetable; 0/blank -> global (batch_id NULL)
-    try:
-        _bid = int(payload.get("batch_id") or 0)
-    except Exception:
-        _bid = 0
-    _bid = _bid or None
+    _bid = _tt_batch_id(0 if payload.get("batch_id") == "" else payload.get("batch_id"))
     clean = []
     for r in rows:
         sub = (r.get("subject") or "").strip()
@@ -1929,31 +1894,39 @@ def teacher_timetable_pdf_commit(payload: dict, db: Session = Depends(get_db), c
     if not clean:
         raise HTTPException(status_code=400, detail="No valid rows left — keep at least 1 chapter.")
     subjects_found = sorted(set(r["subject"] for r in clean))
-    classes_found = sorted(set(r["class_name"] for r in clean if r.get("class_name")))
+    targets = [_bid]
+    if "batch_selection" in payload:
+        if replace.lower() == "true":
+            raise HTTPException(400, "Replace is available for a single batch only.")
+        for row in clean:
+            try:
+                row["parsed_date"] = datetime.strptime(row["date"], "%Y-%m-%d").date() if row["date"] else None
+            except (TypeError, ValueError):
+                raise HTTPException(400, "Check the dates in the timetable before importing.")
+        targets = _et14_create_batches(db, tp, "import", dict(payload, subjects=clean),
+                                       [r["parsed_date"] for r in clean])
     if replace.lower() == "true":
-        # replace sirf SAME SCOPE me — batch-scoped upload doosre batch/global ko kabhi na chhue,
-        # aur global upload kisi batch ka timetable na mitaaye. Class bhi upload me jo aaye wahi.
-        _q = db.query(TimetableEntry).filter(
-            TimetableEntry.teacher_id == tp.id,
-            TimetableEntry.subject.in_(subjects_found))
-        if classes_found:
-            _q = _q.filter(TimetableEntry.class_name.in_(classes_found))
-        _q = _q.filter(TimetableEntry.batch_id == _bid) if _bid else _q.filter(TimetableEntry.batch_id.is_(None))
-        _q.delete(synchronize_session=False)
+        from sqlalchemy import tuple_
+        # Match exact subject/class pairs, avoiding cross-products on mixed Excel imports.
+        pairs = {(r["subject"], r["class_name"]) for r in clean}
+        t = TimetableEntry
+        db.query(t).filter(t.teacher_id == tp.id, t.archive_gen_id.is_(None),
+            t.batch_id == _bid, tuple_(t.subject, t.class_name).in_(pairs)).delete(synchronize_session=False)
     added = 0
     for r in clean:
         edate = None
         try: edate = datetime.strptime(r["date"], "%Y-%m-%d").date()
         except Exception: pass
-        db.add(TimetableEntry(
-            teacher_id=tp.id, subject=r["subject"], class_name=r["class_name"],
-            chapter=r["chapter"], part=r["part"], entry_date=edate,
-            day=r["day"] or None, time_text=r["time"] or None, entry_type=r["type"],
-            batch_id=_bid
-        ))
-        added += 1
+        for target in targets:
+            db.add(TimetableEntry(
+                teacher_id=tp.id, subject=r["subject"], class_name=r["class_name"],
+                chapter=r["chapter"], part=r["part"], entry_date=edate,
+                day=r["day"] or None, time_text=r["time"] or None, entry_type=r["type"],
+                batch_id=target
+            ))
+            added += 1
     db.commit()
-    return {"added": added, "subjects": subjects_found, "batch_id": _bid}
+    return {"added": added, "subjects": subjects_found, "batch_id": _bid, "batches": len(targets)}
 
 
 # ===== TT-2: TIMETABLE EXPORT (download) + EXCEL RE-UPLOAD (batch-wise) =====
@@ -1967,6 +1940,7 @@ def _tt_export_rows(db, tp, batch):
         return []
     scope = _subj_scope_for(db, TimetableEntry, subs)
     q = db.query(TimetableEntry).filter(TimetableEntry.subject.in_(list(scope)),
+        TimetableEntry.archive_gen_id.is_(None),
         or_(TimetableEntry.status == None, TimetableEntry.status != 'pending'))
     _b = str(batch or "").strip().lower()
     if _b in ("global", "-1"):
@@ -2231,81 +2205,47 @@ async def upload_timetable_xlsx(
     subjects_found = sorted(set(r["subject"] for r in rows if r.get("subject")))
     return {"added": 0, "subjects": subjects_found, "preview": rows}
 
-# ===== TEACHER: EDIT TIMETABLE ENTRY TOPIC/PART =====
-def _crash_propagate(db, e, fields, *, staged=False):
-    """Crash entry (part='Day N') ke diye hue fields ko same subject + same Day + same class
-    ke doosre crash batches me copy karo. Isse Class-12 ke shared subjects (Data Entry, English,
-    Home Science) ka chapter/youtube/completion EK BAAR set karo -> sabhi Class-12 crash batches
-    me chala jaata hai. class_name match hone se Class-10 alag rehta hai."""
-    import re as _re
-    try:
-        if not e or not e.part or not _re.match(r"^day\s*\d+$", (e.part or "").strip(), _re.I):
-            return
-        from models import TimetableEntry
-        sibs = db.query(TimetableEntry).filter(
-            TimetableEntry.subject == e.subject,
-            TimetableEntry.part == e.part,
-            TimetableEntry.class_name == e.class_name,
-            TimetableEntry.id != e.id,
-            TimetableEntry.archive_gen_id.is_(None) if staged else True).all()
-        n = 0
-        for s in sibs:
-            if not (s.part and _re.match(r"^day\s*\d+$", (s.part or "").strip(), _re.I)):
-                continue
-            for f in fields:
-                setattr(s, f, getattr(e, f))
-            n += 1
-        if n and not staged:
-            db.commit()
-    except Exception:
-        if staged:
-            raise
-        try:
-            db.rollback()
-        except Exception:
-            pass
-
-
 def _report_group_siblings(db, e, *, strict=False):
-    """SAME physical class ke doosre BATCH-entries: same teacher + same date + same time +
-    same subject, par ALAG batch, live (archived nahi), chapter-type. Grouping SIRF tab jab
-    subject+date+time EXACTLY match karein — alag time/subject/date kabhi merge nahi hote.
-    Isi se "ek baar report -> saare same-time batches done" hota hai. Agar column/data missing
-    ho to khaali list (purana behaviour safe)."""
-    from models import TimetableEntry
+    """Narrow candidates for report publication only. Schedule edits never use this."""
+    from models import TimetableEntry as T
+    if not (e and e.batch_id and e.entry_date and (e.time_text or "").strip() and e.subject):
+        return []
     try:
-        if not e or not e.entry_date:
-            return []
-        tm = (e.time_text or "").strip()
-        sub = (e.subject or "").strip()
-        if not tm or not sub:
-            return []
-        q = db.query(TimetableEntry).filter(
-            TimetableEntry.id != e.id,
-            TimetableEntry.teacher_id == e.teacher_id,
-            TimetableEntry.subject == e.subject,
-            TimetableEntry.entry_date == e.entry_date,
-            TimetableEntry.time_text == e.time_text,
-            TimetableEntry.entry_type == "chapter")
-        if hasattr(TimetableEntry, "archive_gen_id"):
-            q = q.filter(TimetableEntry.archive_gen_id.is_(None))
-        out = []
-        for s in q.all():
-            # DIFFERENT batch hona chahiye (same batch ko group nahi karte)
-            if e.batch_id and s.batch_id:
-                if s.batch_id == e.batch_id:
-                    continue
-            elif (s.class_name or "") == (e.class_name or ""):
-                continue
-            out.append(s)
-        return out
+        siblings = (db.query(T).options(defer(T.shift_plan)).filter(
+            T.id != e.id, T.teacher_id == e.teacher_id, T.subject == e.subject,
+            T.entry_date == e.entry_date, T.time_text == e.time_text,
+            T.entry_type.in_(("chapter", "lecture")), T.batch_id != e.batch_id,
+            T.archive_gen_id.is_(None)).order_by(T.id).with_for_update().all())
+        return _tt_running(db, siblings)
     except Exception:
         if strict:
             raise
         return []
 
 
-def _group_propagate_completion(db, primary, payload, *, staged=False):
+def _same_report_lesson(primary, other, *, previous_chapter=None):
+    """Only live, matching batch copies of the lesson. A shared time alone
+    cannot link a test, another teacher's slot or a different chapter/part."""
+    def active(e):
+        return (e.archive_gen_id is None and e.status in (None, "", "approved")
+                and e.entry_type in ("chapter", "lecture") and not e.linked_test_id
+                and not _tt_is_test_entry(e))
+    def key(e):
+        # A crash report can fill an empty scheduled chapter. Compare the two
+        # schedules *before* the report so another batch's edit is never overwritten.
+        chapter = previous_chapter if e is primary and previous_chapter is not None else e.chapter
+        return tuple((x or "").strip().casefold() for x in
+                     (e.subject, chapter, e.part, e.time_text))
+    return bool(primary and other and primary.entry_date and (primary.time_text or "").strip()
+                and (primary.chapter or "").strip() and active(primary) and active(other)
+                and primary.teacher_id == other.teacher_id and primary.entry_date == other.entry_date
+                and primary.batch_id is not None and primary.batch_id != other.batch_id and other.batch_id is not None
+                and (primary.class_name == other.class_name or not
+                     re.fullmatch(r"day\s*\d+", (primary.part or "").strip(), re.I))
+                and key(primary) == key(other))
+
+
+def _group_propagate_completion(db, primary, payload, *, staged=False, profile=None, previous_chapter=None, selected=None):
     """Primary class ki report ko same-time sister batches me copy karo + unhe MIRROR mark karo.
     Mirror entry har batch me 'completed' dikhegi (students ko notes milenge) par teacher ke
     HOURS/CLASS-COUNT me count NAHI hogi -> ek physical class ek hi baar. Returns mirror ids."""
@@ -2313,11 +2253,20 @@ def _group_propagate_completion(db, primary, payload, *, staged=False):
     if not hasattr(TimetableEntry, "mirror_of_id"):
         return []
     try:
-        sibs = _report_group_siblings(db, primary, strict=staged)
+        # Explicit rows were matched and locked against the original lesson,
+        # before the teacher's crash-course chapter choices changed its name.
+        sibs = (selected[1:] if selected is not None
+                else _report_group_siblings(db, primary, strict=staged))
         mids = []
         for s in sibs:
-            if s.completed:          # kisi aur ne/pehle se complete -> chhedo mat
+            if (s.completed or s.mirror_of_id or (profile and not _can_delete_schedule(profile, s))
+                    or (selected is None and not _same_report_lesson(
+                        primary, s, previous_chapter=previous_chapter))):
+                if selected is not None:
+                    raise HTTPException(409, "A selected class changed. Review the batches again.")
                 continue
+            if previous_chapter is not None:
+                s.chapter = primary.chapter
             s.completed = True
             s.completed_at = primary.completed_at
             # topic/homework/timing/remarks = jo physically padhaya (same class). chapter (scheduled
@@ -2343,83 +2292,51 @@ def _group_propagate_completion(db, primary, payload, *, staged=False):
         return []
 
 
-def _group_propagate_topic(db, primary):
-    """Primary class ka TOPIC (part) same-time sister batches me copy karo -> teacher ek baar topic
-    dale aur same-subject same-date same-time jitni bhi classes alag batches me hain sab me aa jaaye
-    (bilkul class-notes jaisa jo ek baar upload hone par saare batches me aata hai). Sirf un sisters
-    ko jinki class abhi 'completed' nahi hui -> jo padh li gayi usko kabhi overwrite nahi karte.
-    Returns: kitni sister classes me topic laga."""
-    from models import TimetableEntry
-    if not primary or not (primary.part or "").strip():
-        return 0
-    if (getattr(primary, "entry_type", "") or "chapter") != "chapter":
-        return 0
-    try:
-        sibs = _report_group_siblings(db, primary)
-        n = 0
-        for s in sibs:
-            if s.completed or getattr(s, "mirror_of_id", None):
-                continue
-            s.part = primary.part
-            n += 1
-        if n:
-            db.commit()
-        return n
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        return 0
-
-
 @router.patch("/timetable-entry/{entry_id}")
 def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
-    # BUGFIX: dashboard today-classes subject ke VARIANTS (e.g. "Data Entry Operations (229)")
-    # ko _subj_scope_for se dikhata hai, par pehle edit sirf exact tp.subjects check karta tha
-    # -> variant/admin-uploaded entry par "Add Topic" 404 ho ke save nahi hota tha. Ab edit scope
-    # ko display scope ke barabar kar diya -> jo class dikh rahi hai uska topic add ho jaayega.
-    _scope = _subj_scope_for(db, TimetableEntry, tp.subjects or [])
-    if not e or (e.subject not in _scope and e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
+    selected = "batch_selection" in payload
+    if selected:
+        rows = _et14_select(db, tp, entry_id, "edit", payload)
+    else:
+        rows = [db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).with_for_update().first()]
+    e = rows[0]
+    if not _can_delete_schedule(tp, e):
         raise HTTPException(status_code=404, detail="Entry not found")
     _old_time = e.time_text or ""
     _old_date = e.entry_date.strftime("%d %b") if e.entry_date else ""
     _changed = []
-    if "part" in payload:
-        e.part = (payload.get("part") or "").strip() or None
-    if "time" in payload:
-        e.time_text = (payload.get("time") or "").strip() or None
-    if "chapter" in payload and (payload.get("chapter") or "").strip():
-        e.chapter = (payload.get("chapter") or "").strip()
-    if "youtube_link" in payload:
-        _yl = (payload.get("youtube_link") or "").strip()
-        try:
-            e.youtube_link = _yl or None
-        except Exception:
-            pass
-    if "type" in payload and (payload.get("type") or "").strip() in ("chapter", "event"):
-        e.entry_type = (payload.get("type") or "").strip()
+    patch = {}
+    for key, attr in (("part", "part"), ("time", "time_text"), ("youtube_link", "youtube_link")):
+        if key in payload:
+            patch[attr] = (payload.get(key) or "").strip() or None
+    chapter = (payload.get("chapter") or "").strip()
+    if chapter:
+        patch["chapter"] = chapter
+    if (payload.get("type") or "").strip() in ("chapter", "event"):
+        patch["entry_type"] = payload["type"].strip()
     if "entry_date" in payload:
-        d = (payload.get("entry_date") or "").strip()
-        if d:
-            try:
-                e.entry_date = datetime.strptime(d, "%Y-%m-%d").date()
-                e.day = e.entry_date.strftime("%A")
-            except Exception:
-                raise HTTPException(status_code=400, detail="Date must be in YYYY-MM-DD format")
-        else:
-            e.entry_date = None
+        value = (payload.get("entry_date") or "").strip()
+        try:
+            day = datetime.strptime(value, "%Y-%m-%d").date() if value else None
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Date must be in YYYY-MM-DD format")
+        patch.update(entry_date=day, day=day.strftime("%A") if day else None)
+    next_date = patch.get("entry_date", e.entry_date)
+    next_time = patch.get("time_text", e.time_text)
+    if selected and (next_date != e.entry_date or next_time != e.time_text):
+        _et14_date_guard(db, [row.batch_id for row in rows], [next_date])
+        if next_date and next_time:
+            _et14_schedule_conflicts(db, tp, rows, next_time, next_date)
+    # The crash form sends both fields. Editing only chapters must not clear
+    # another batch's existing YouTube link when the source link was untouched.
+    if selected and "youtube_link" in patch and patch["youtube_link"] == (e.youtube_link or None):
+        patch.pop("youtube_link")
+    for row in rows:
+        for key, value in patch.items():
+            setattr(row, key, value)
     db.commit()
-    # SAME-TIME MULTI-BATCH: topic (part) ek baar dalo -> same-subject same-time jitni classes alag
-    # batches me hain sab me apne aap aa jaaye. Teacher ko 6 baar nahi dalna padega.
-    _topic_synced = 0
-    if "part" in payload:
-        _topic_synced = _group_propagate_topic(db, e)
-    _crash_propagate(db, e, ["chapter", "youtube_link"])   # Class-12 shared crash subjects
-    # ---- activity log: timing change / date change / edit ----
     _new_time = e.time_text or ""
     _new_date = e.entry_date.strftime("%d %b") if e.entry_date else ""
     if _old_time != _new_time:
@@ -2428,14 +2345,8 @@ def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), c
         _changed.append("date %s \u2192 %s" % (_old_date or "\u2014", _new_date or "\u2014"))
     _act = "timing_change" if (_old_time != _new_time or _old_date != _new_date) else "class_edit"
     _log_activity(db, tp, _act, e.subject, e.chapter,
-                  ("; ".join(_changed) or "Edited class details"))
-    _res = _serialize_tt(e)
-    try:
-        if _topic_synced:
-            _res["topic_synced"] = _topic_synced
-    except Exception:
-        pass
-    return _res
+                  ("; ".join(_changed) or "Edited class details") + f" ({len(rows)} entries)")
+    return dict(_serialize_tt(e), updated=len(rows))
 
 
 def _log_activity(db, tp, action, subject="", chapter="", detail=""):
@@ -2449,22 +2360,33 @@ def _log_activity(db, tp, action, subject="", chapter="", detail=""):
         db.rollback()
 
 # ===== TEACHER: DELETE OWN SUBJECT TIMETABLE (one click, type-to-confirm on frontend) =====
+def _tt_subject_query(db, tp, subject, batch_id, class_name):
+    """Shared guard for bulk timetable operations, including the global timetable."""
+    from models import TimetableEntry as t
+    from sqlalchemy import or_
+    if not isinstance(class_name, str):
+        raise HTTPException(400, "Select a class in the timetable.")
+    target = _tt_batch_id(batch_id)
+    constraints = (t.batch_id == target, t.archive_gen_id.is_(None),
+                   func.trim(func.coalesce(t.class_name, "")) == class_name.strip(),
+                   or_(t.teacher_id == tp.id, t.teacher_id.is_(None)),
+                   or_(t.status.is_(None), t.status == "", t.status == "approved"))
+    names = _subj_scope_for(db, t, [subject], *constraints)
+    return db.query(t).filter(t.subject.in_(list(names)), *constraints)
+
+
 @router.delete("/timetable-subject")
-def teacher_delete_tt_subject(subject: str, db: Session = Depends(get_db), current_user=Depends(get_teacher), expected: Optional[List[int]] = None):
-    """Teacher apne kisi subject ka poora timetable ek click me delete kar sakta hai.
-    Scope wahi hai jo my-timetable me dikhta hai: subject unke assigned subjects me
-    hona chahiye (ya unki khud ki uploaded entries). Doosre subjects delete nahi hote."""
+def teacher_delete_tt_subject(subject: str, db: Session = Depends(get_db), current_user=Depends(get_teacher),
+                              expected: Optional[List[int]] = None, batch_id: Optional[int] = None,
+                              class_name: Optional[str] = None):
+    """Delete only the selected subject within one batch, class and current generation."""
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry
-    from sqlalchemy import or_
     subject = (subject or "").strip()
     if not subject:
         raise HTTPException(status_code=400, detail="Subject is required")
-    names = _subj_scope_for(db, TimetableEntry, [subject])
     t = TimetableEntry
-    query = db.query(t).filter(t.subject.in_(list(names)),
-        t.archive_gen_id.is_(None), or_(t.teacher_id == tp.id, t.teacher_id.is_(None)),
-        or_(t.status.is_(None), t.status != "pending"))
+    query = _tt_subject_query(db, tp, subject, batch_id, class_name)
     rows = query.with_entities(t.id, t.teacher_id, t.subject, t.class_name, t.archive_gen_id, t.status).with_for_update().all()
     allowed = [row.id for row in rows if _can_delete_schedule(tp, row)]
     if not allowed and not any(_subj_eq(subject, name) for name in tp.subjects or []):
@@ -3137,71 +3059,191 @@ def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher
         or_(TimetableEntry.status.is_(None), TimetableEntry.status != "pending"), *days
     ).order_by(TimetableEntry.subject, TimetableEntry.entry_date).all()
     es = _class_filter(tp, es)
+    rows = [_serialize_tt(e, scope.get(e.subject)) for e in es]
     if permissions:
-        return [dict(_serialize_tt(e, scope.get(e.subject)), can_delete=_can_delete_schedule(tp, e)) for e in es]
-    return [_serialize_tt(e, scope.get(e.subject)) for e in es]
+        for d, e in zip(rows, es):
+            d["can_delete"] = _can_delete_schedule(tp, e)
+    return _tag_tt_batches(db, rows)
 
-# ===== TEACHER: TODAY'S CLASSES with material status =====
+
+def _tag_tt_batches(db, rows):
+    """Resolve batch labels once, including retired names missing from the picker.
+    Neither a display name nor a session is a timetable identity."""
+    from models import Batch
+    ids = {r["batch_id"] for r in rows if r.get("batch_id") is not None}
+    if ids:
+        meta = {b.id: b for b in db.query(Batch.id, Batch.name, Batch.session, Batch.code)
+                .filter(Batch.id.in_(ids))}
+        for r in rows:
+            b = meta.get(r.get("batch_id"))
+            if b:
+                r.update(batch_name=b.name or "", batch_session=b.session or "", batch_code=b.code or "")
+    return rows
+
+
+def _tt_running(db, entries):
+    """Do not copy materials or reports into a different run of a course."""
+    from models import Batch
+    ids = {e.batch_id for e in entries if e.batch_id is not None}
+    live = {}
+    if ids:
+        live = {b.id: b for b in db.query(Batch.id, Batch.start_date, Batch.end_date).filter(
+            Batch.id.in_(ids), Batch.active.isnot(False), Batch.archived_at.is_(None),
+            func.lower(func.coalesce(Batch.status, "")).notin_(("archived", "completed", "draft", "inactive")))}
+    def eligible(e):
+        if e.archive_gen_id is not None or e.status not in (None, "", "approved"):
+            return False
+        if e.batch_id is None:
+            return True
+        b = live.get(e.batch_id)
+        return bool(b and (not e.entry_date or ((not b.start_date or b.start_date <= e.entry_date)
+                            and (not b.end_date or b.end_date >= e.entry_date))))
+    return [e for e in entries if eligible(e)]
+
+
+def _tt_note_links(db, tp, entries):
+    """Only a recorded common report can share notes. Never group schedule rows."""
+    scope = {e.id: e for e in _tt_running(db, entries)
+             if e.completed and _can_delete_schedule(tp, e)}
+    plans = {}
+    for e in scope.values():
+        root = scope.get(e.mirror_of_id)
+        if (root and not root.mirror_of_id and _same_report_lesson(root, e)):
+            plans.setdefault(root.id, [root]).append(e)
+    return {member.id: plan for plan in plans.values() for member in plan}
+
+
+def _tt_today_row(e, canonical, today, states, links):
+    d = _serialize_tt(e, canonical)
+    d.update(completed=_class_status(e, today) == "Completed", lesson_id=e.id,
+             batch_ids=[e.batch_id] if e.batch_id is not None else [],
+             notes="notes" in states[e.id], dpp="dpp" in states[e.id])
+    if not d["notes"]:
+        targets = [x for x in links.get(e.id, [e]) if "notes" not in states[x.id]]
+        d["missing_note_entry_ids"] = sorted(x.id for x in targets)
+        d["missing_note_batch_ids"] = sorted({x.batch_id for x in targets if x.batch_id is not None})
+    else:
+        d.update(missing_note_batch_ids=[], missing_note_entry_ids=[])
+    return d
+
+
+def _today_material_states(db, entries, subjects):
+    """Check material availability independently for each timetable entry. No PDF or
+    base64 is loaded into Python, including for legacy mirror checks."""
+    from sqlalchemy import or_
+    from models import Batch, Material
+    kinds = {e.id: set() for e in entries}
+    if not entries:
+        return kinds
+    # Bound both queries to today's batches and chapters. Keep the indexed
+    # columns bare and include legacy NULL chapters only for untitled slots.
+    bids = {e.batch_id for e in entries if e.batch_id is not None}
+    chapters = {e.chapter or "" for e in entries}
+    chapter_filter = Material.chapter.in_(chapters)
+    if "" in chapters:
+        chapter_filter = or_(chapter_filter, Material.chapter.is_(None))
+    batch_filter = Material.batch_id.is_(None)
+    if bids:
+        batch_filter = or_(Material.batch_id.in_(bids), batch_filter)
+    relevant = (batch_filter, chapter_filter, Material.archive_gen_id.is_(None),
+                Material.material_type.in_(("notes", "dpp")))
+    scope = _subj_scope_for(db, Material, subjects, *relevant)
+    rows = db.query(Material.id, Material.teacher_id, Material.subject, Material.chapter, Material.class_name,
+                    Material.part, Material.material_type, Material.batch_id).filter(
+                        Material.subject.in_(list(scope)), *relevant,
+                        or_(Material.approval_status.is_(None), Material.approval_status != "rejected"),
+                        or_(Material.content_b64 != "", Material.external_link != "")).all()
+    # A timetable with its own batch only receives global material if that
+    # batch explicitly inherits global content (student material filter).
+    global_batches = {None}
+    if bids and any(m.batch_id is None for m in rows):
+        global_batches.update(i for i, in db.query(Batch.id).filter(
+            Batch.id.in_(bids), Batch.standalone.is_(False)))
+    by_chapter = {}
+    for m in rows:
+        by_chapter.setdefault((_subj_norm(m.subject), m.chapter or ""), []).append(m)
+    def level(x):
+        return _cls_digits_t(x) or (x or "").strip().casefold()
+    by_id = {e.id: e for e in entries}
+    matches = {}
+    candidates = {}
+    for e in entries:
+        for m in by_chapter.get((_subj_norm(e.subject), e.chapter or ""), []):
+            if m.batch_id != e.batch_id and not (m.batch_id is None and e.batch_id in global_batches):
+                continue
+            if m.teacher_id is not None and e.teacher_id is not None and m.teacher_id != e.teacher_id:
+                continue
+            if m.part and m.part.strip().casefold() != (e.part or "").strip().casefold():
+                continue
+            if level(m.class_name) and level(e.class_name) and level(m.class_name) != level(e.class_name):
+                # Older uploads stored the PRIMARY grade even in the other
+                # batch. Only consider a scoped copy on an explicit mirror.
+                root = by_id.get(e.mirror_of_id)
+                if (e.completed and root and root.completed and not root.mirror_of_id
+                        and _same_report_lesson(root, e) and m.batch_id == e.batch_id
+                        and level(m.class_name) == level(root.class_name)):
+                    candidates[m.id, e.id] = m.material_type
+                continue
+            kinds[e.id].add(m.material_type)
+            if m.batch_id == e.batch_id:
+                matches.setdefault((e.id, m.material_type), []).append(m.id)
+    # Verify exact source and destination file equality plus the active
+    # lecture. A missing/deleted copy must still offer Upload Notes.
+    pairs = {}
+    for (copy_id, entry_id), kind in candidates.items():
+        if kind not in kinds[entry_id]:
+            root_id = by_id[entry_id].mirror_of_id
+            for original in matches.get((root_id, kind), ()):
+                pairs[root_id, original, copy_id] = (entry_id, kind)
+    if pairs:
+        from sqlalchemy import LargeBinary, and_, cast, tuple_
+        from sqlalchemy.orm import aliased
+        from models import Lecture
+        src = aliased(Material)
+        verified = (db.query(Lecture.timetable_entry_id, src.id, Material.id)
+            .select_from(Lecture)
+            .join(src, and_(src.teacher_id == Lecture.teacher_id, src.subject == Lecture.subject,
+                            src.title == Lecture.title))
+            .join(Material, and_(Material.teacher_id == src.teacher_id, Material.filename == src.filename,
+                                 Material.title == src.title, Material.part.isnot_distinct_from(src.part)))
+            .filter(Lecture.timetable_entry_id.in_({k[0] for k in pairs}),
+                    src.id.in_({k[1] for k in pairs}), Material.id.in_({k[2] for k in pairs}),
+                    tuple_(Lecture.timetable_entry_id, src.id, Material.id).in_(list(pairs)),
+                    Lecture.is_active.is_(True),
+                    or_(and_(src.material_type == "notes", Lecture.pdf_b64 != ""),
+                        and_(src.material_type == "dpp", Lecture.dpp_b64 != "")),
+                    src.content_b64 != "",
+                    cast(src.content_b64, LargeBinary) == cast(Material.content_b64, LargeBinary)))
+        for key in verified:
+            entry_id, kind = pairs[tuple(key)]
+            kinds[entry_id].add(kind)
+    return kinds
+
+
 @router.get("/today-classes")
 def today_classes(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    from models import TimetableEntry, Material
+    from models import TimetableEntry
     tp = _schedule_profile(current_user, db)
     subs = tp.subjects or []
     if not subs:
         return []
     today = ist_today()
     from sqlalchemy import or_
-    scope = _subj_scope_for(db, TimetableEntry, subs)
-    es = db.query(TimetableEntry).filter(
+    scope = _subj_scope_for(db, TimetableEntry, subs, TimetableEntry.entry_date == today)
+    es = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
         TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(scope)), TimetableEntry.entry_date == today,
-        or_(TimetableEntry.status==None, TimetableEntry.status!='pending')).all()
-    es = _class_filter(tp, es)
-    if not es:
-        return []
-    # Only today's chapters and lightweight matching fields. A different class,
-    # part, or batch must not silently turn the Upload Notes button into "Done".
-    chapters = {e.chapter or "" for e in es}
-    mats = (db.query(Material.subject, Material.chapter, Material.class_name, Material.part,
-                     Material.material_type, Material.batch_id).filter(
-        Material.subject.in_(list(_subj_scope_for(db, Material, subs))),
-        Material.archive_gen_id.is_(None),
-        Material.material_type.in_(("notes", "dpp")),
-        func.coalesce(Material.chapter, "").in_(chapters)).distinct())
-    by_chapter = {}
-    for m in mats:
-        by_chapter.setdefault((_subj_norm(m.subject), m.chapter or ""), []).append(m)
-    def _level(value):
-        return re.sub(r"\D", "", str(value or ""))
-    def _matches(m, entry):
-        if m.batch_id is not None and m.batch_id != entry.batch_id:
-            return False
-        if _level(m.class_name) and _level(entry.class_name) and _level(m.class_name) != _level(entry.class_name):
-            return False
-        return (not m.part or not entry.part or m.part.strip().lower() == entry.part.strip().lower())
-    out = []
-    _seen = set()
-    # duplicate collapse me pending (incomplete) copy ko prefer karo — taaki teacher ko
-    # "Submit Report" / "Upload Notes" ka action mile (complete karte hi baaki bhi mark honge).
-    es = sorted(es, key=lambda x: 1 if getattr(x, "completed", False) else 0)
-    for e in es:
-        kinds = {m.material_type for m in by_chapter.get((_subj_norm(e.subject), e.chapter or ""), [])
-                 if _matches(m, e)}
-        notes, dpp = "notes" in kinds, "dpp" in kinds
-        # Match the seven-day view. Collapse only copies of the same
-        # lesson across batches, keeping different chapters and events.
-        _k = tuple(str(value or "").strip().lower() for value in (
-            scope.get(e.subject) or e.subject, e.class_name, e.chapter, e.part,
-            e.entry_date, e.time_text, e.entry_type or "chapter"))
-        if _k in _seen:
-            continue
-        _seen.add(_k)
-        d = _serialize_tt(e, scope.get(e.subject)); d["notes"] = notes; d["dpp"] = dpp
-        out.append(d)
+        or_(TimetableEntry.status==None, TimetableEntry.status!='pending')).order_by(TimetableEntry.id).all()
+    starts = _batch_start_map(db)
+    es = [e for e in _class_filter(tp, es) if not _entry_before_batch_start(e, starts)]
+    states = _today_material_states(db, es, subs)
+    links = _tt_note_links(db, tp, es)
+    out = [_tt_today_row(e, scope.get(e.subject), today, states, links) for e in es]
     def _start(row):
         start = _slot_start(row.get("time"))
         return start if start is not None else 24 * 60
     out.sort(key=_start)
-    return out
+    return _tag_tt_batches(db, out)
+
 
 # ===== TEACHER: REQUEST EXTRA CLASS (needs admin approval) =====
 @router.post("/request-class")
@@ -4859,78 +4901,6 @@ def _entry_before_batch_start(e, bmap):
         return False
 
 
-def _reconcile_missed_sisters(db, tp, subjects=None):
-    """Koi uncompleted class agar same subject+date+time pe KISI AUR batch me pehle se COMPLETED hai
-    -> use bhi completed (MIRROR) maan lo. Teacher ko dobara report nahi deni padti aur teaching
-    HOURS double nahi hote (mirror_of_id hours/count me nahi aata). Naye batch (same timetable) ki
-    'saari pending' classes jo purane batches me done hain, apne-aap done ho jaati hain. Idempotent."""
-    from models import TimetableEntry
-    if not hasattr(TimetableEntry, "mirror_of_id"):
-        return 0
-    try:
-        subs = subjects or tp.subjects or []
-        if not subs:
-            return 0
-        today = ist_today()
-        from sqlalchemy import or_
-        q = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
-            TimetableEntry.mirror_of_id.is_(None),
-            TimetableEntry.time_text.isnot(None), TimetableEntry.time_text != "",
-            or_(TimetableEntry.status.is_(None), TimetableEntry.status != "pending"),
-            or_(TimetableEntry.teacher_id.is_(None), TimetableEntry.teacher_id == tp.id),
-            TimetableEntry.subject.in_(subs),
-            TimetableEntry.entry_date.isnot(None),
-            TimetableEntry.entry_date <= today,
-            TimetableEntry.entry_type == "chapter")
-        if hasattr(TimetableEntry, "archive_gen_id"):
-            q = q.filter(TimetableEntry.archive_gen_id.is_(None))
-        # Skip historic reports on dates with no outstanding classes.
-        pending_dates = q.with_entities(TimetableEntry.entry_date).filter(
-            TimetableEntry.completed.isnot(True)).distinct().subquery()
-        ents = _class_filter(tp, q.join(pending_dates, TimetableEntry.entry_date == pending_dates.c.entry_date).all())
-        groups = {}
-        for e in ents:
-            tm = (e.time_text or "").strip()
-            if not tm:
-                continue
-            # same PHYSICAL class = same teacher + subject + date + time
-            groups.setdefault((e.teacher_id, e.subject, e.entry_date, tm), []).append(e)
-        n = 0
-        now = datetime.now()
-        for _k, grp in groups.items():
-            if len(grp) < 2:
-                continue
-            done = [x for x in grp if x.completed and not getattr(x, "mirror_of_id", None)]
-            if not done:
-                continue
-            primary = done[0]
-            for x in grp:
-                if x.id == primary.id or x.completed or getattr(x, "mirror_of_id", None):
-                    continue
-                if primary.batch_id and x.batch_id and primary.batch_id == x.batch_id:
-                    continue  # same batch -> skip (different physical class)
-                x.completed = True
-                x.completed_at = primary.completed_at or now
-                x.topic_covered = primary.topic_covered
-                x.start_time = primary.start_time
-                x.end_time = primary.end_time
-                x.homework = primary.homework
-                x.dpp_given = primary.dpp_given
-                x.remarks = primary.remarks
-                x.mirror_of_id = primary.id
-                n += 1
-        if n:
-            db.commit()
-        return n
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        return 0
-
-
-# ===== TEACHER ACCOUNTABILITY: classes with status, mark-complete, compliance =====
 def _class_status(e, today=None):
     """Upcoming | Live | Completed | Missed based on date/time + completed flag."""
     # Linked test slot = done (test timetable se connect ho gaya -> report dubara nahi maangni).
@@ -4956,7 +4926,6 @@ def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), curren
         return {"today": [], "missed": 0, "completed": 0, "recent": []} if overview else []
     names = _subj_scope_for(db, TimetableEntry, subs)
     _reconcile_test_tt(db, tp, list(names))
-    _reconcile_missed_sisters(db, tp, list(names))
     today = ist_today()
     q = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
         TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(names)),
@@ -4970,22 +4939,30 @@ def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), curren
     starts = _batch_start_map(db)
     entries = [e for e in _class_filter(tp, q.all()) if not _entry_before_batch_start(e, starts)]
 
+    today_entries = [e for e in entries if e.entry_date == today]
+    states = _today_material_states(db, today_entries, subs)
+    links = _tt_note_links(db, tp, today_entries)
+
     def row(e):
-        d = _serialize_tt(e, names.get(e.subject))
+        d = (_tt_today_row(e, names.get(e.subject), today, states, links)
+             if e.id in states else _serialize_tt(e, names.get(e.subject)))
         d["live_status"] = _class_status(e, today)
         if d["live_status"] == "Completed":
             d["completed"] = True
         return d
 
     if not overview:
-        return [row(e) for e in entries]
+        return _tag_tt_batches(db, [row(e) for e in entries])
     done = [e for e in entries if _class_status(e, today) == "Completed"]
     missed = sum(_class_status(e, today) == "Missed" and not _tt_is_test_entry(e) for e in entries)
-    return {"today": [row(e) for e in entries if e.entry_date == today], "missed": missed,
-            "completed": len(done), "recent": [row(e) for e in reversed(done[-24:])]}
+    daily = [row(e) for e in today_entries]
+    recent = [row(e) for e in reversed(done[-24:])]
+    _tag_tt_batches(db, daily + recent)
+    return {"today": daily, "missed": missed, "completed": len(done), "recent": recent}
 
 
 def _set_class_report_fields(e, payload):
+    previous_chapter = None
     e.completed = True
     e.completed_at = datetime.now()
     e.topic_covered = (payload.get("topic_covered") or e.chapter or "").strip() or None
@@ -4998,6 +4975,8 @@ def _set_class_report_fields(e, payload):
             if x and x not in _clean:
                 _clean.append(x)
         if _clean:
+            if re.fullmatch(r"day\s*\d+", (e.part or "").strip(), re.I):
+                previous_chapter = e.chapter or ""
             e.chapter = " | ".join(_clean)
             e.topic_covered = " | ".join(_clean)
     e.start_time = (payload.get("start_time") or "").strip() or None
@@ -5005,6 +4984,90 @@ def _set_class_report_fields(e, payload):
     e.homework = (payload.get("homework") or "").strip() or None
     e.dpp_given = bool(payload.get("dpp_given"))
     e.remarks = (payload.get("remarks") or "").strip() or None
+    return previous_chapter
+
+
+def _tt_report_members(db, tp, entry):
+    from models import TimetableEntry as T
+    from sqlalchemy import or_
+    root_id = entry.mirror_of_id or entry.id
+    linked = (db.query(T).options(defer(T.shift_plan)).filter(
+        or_(T.id == root_id, T.mirror_of_id == root_id), T.archive_gen_id.is_(None))
+        .order_by(T.id).with_for_update().all())
+    return _tt_note_links(db, tp, linked).get(entry.id, [entry])
+
+
+def _tt_notes_notify(destinations, subject, title):
+    from database import SessionLocal
+    db = SessionLocal()
+    try:
+        recipients = set()
+        for batch_id, grade in destinations:
+            recipients.update(_tt_student_users(db, subject, batch_id, grade))
+        for uid in recipients:
+            notify(db, uid, "New class notes", (subject + " · " + title)[:220], "new_material")
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+
+
+@router.post("/class/{entry_id}/notes")
+def teacher_fill_notes(entry_id: int, payload: dict, background_tasks: BackgroundTasks = None,
+                       db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    """One file, one transaction. Only fill missing copies on this specific report.
+    Refresh on a stale destination list. Never infer a batch from a course name."""
+    from models import TimetableEntry as T, Material
+    tp = get_teacher_profile(current_user, db)
+    try:
+        pdf = payload.get("pdf_b64")
+        if not isinstance(pdf, str) or len(pdf) > 28_000_000:
+            raise ValueError
+        raw = base64.b64decode(pdf.split(",", 1)[-1], validate=True)
+        if len(raw) > 20 * 1024 * 1024 or b"%PDF-" not in raw[:1024]:
+            raise ValueError
+        del raw
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Choose a valid PDF up to 20 MB.")
+    try:
+        chosen = (_et14_select(db, tp, entry_id, "notes", payload)
+                  if "batch_selection" in payload else None)
+        e = chosen[0] if chosen is not None else db.query(T).filter(T.id == entry_id).with_for_update().first()
+        if (not _can_delete_schedule(tp, e) or not e.completed or not _tt_running(db, [e])
+                or e.linked_test_id or e.entry_type == "event"):
+            raise HTTPException(409, "This class is no longer available. Refresh your timetable.")
+        entries = chosen if chosen is not None else _tt_report_members(db, tp, e)
+        states = _today_material_states(db, entries, [e.subject])
+        missing = [x for x in entries if "notes" not in states[x.id]]
+        if chosen is not None and len(missing) != len(chosen):
+            raise HTTPException(409, "Notes changed. Review the selected batches again.")
+        if not missing:
+            db.rollback()
+            return {"uploaded": 0, "already_saved": True}
+        if chosen is None and (payload.get("entries") != sorted([[x.id, x.batch_id] for x in missing])
+                or payload.get("date") != str(e.entry_date) or payload.get("chapter") != (e.chapter or "")
+                or payload.get("part") != (e.part or "")):
+            raise HTTPException(409, "This lesson or its batches changed. Refresh before uploading.")
+        title = (str(payload.get("title") or "").strip() or e.chapter or e.subject or "Class notes")[:190]
+        filename = str(payload.get("pdf_filename") or "Notes.pdf")[:190]
+        stored = __import__("r2_storage").normalize(pdf, "materials", "application/pdf")
+        if not stored:
+            raise HTTPException(503, "Notes could not be saved. Please retry.")
+        for item in missing:
+            db.add(Material(teacher_id=tp.id, teacher_name=current_user.name, subject=item.subject,
+                class_name=item.class_name, chapter=item.chapter, part=item.part, batch_id=item.batch_id,
+                material_type="notes", title=title, filename=filename, content_b64=stored))
+        targets = [(x.batch_id, x.class_name) for x in missing]
+        subject = e.subject
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    if background_tasks is not None:
+        background_tasks.add_task(_tt_notes_notify, targets, subject, title)
+    return {"uploaded": len(targets)}
+
 
 
 @router.post("/class/{entry_id}/report")
@@ -5025,10 +5088,25 @@ def teacher_publish_report(entry_id: int, payload: dict, background_tasks: Backg
         raise HTTPException(400, "End time is required")
     tp = get_teacher_profile(current_user, db)
     try:
-        entry = (db.query(TimetableEntry).filter(TimetableEntry.id == entry_id,
-                 TimetableEntry.archive_gen_id.is_(None)).with_for_update().first())
-        if not entry or (entry.subject not in (tp.subjects or []) and entry.teacher_id != tp.id):
-            raise HTTPException(404, "Class not found")
+        chosen = None
+        if "batch_selection" in payload:
+            # A network retry after commit sees a different selection snapshot.
+            # Acknowledge the existing report without ever expanding its audience.
+            prior = (db.query(Lecture.id).join(TimetableEntry, Lecture.timetable_entry_id == TimetableEntry.id)
+                     .filter(TimetableEntry.id == entry_id, TimetableEntry.archive_gen_id.is_(None),
+                             TimetableEntry.completed.is_(True), Lecture.teacher_id == tp.id,
+                             Lecture.is_active.is_(True), func.length(Lecture.pdf_b64) > 0).first())
+            if prior:
+                original = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
+                if _can_delete_schedule(tp, original) and _tt_running(db, [original]):
+                    db.rollback()
+                    return {"id": prior.id, "already_saved": True, "also_marked_batches": 0}
+            chosen = _et14_select(db, tp, entry_id, "report", payload)
+        entry = chosen[0] if chosen is not None else (
+            db.query(TimetableEntry).filter(TimetableEntry.id == entry_id,
+                    TimetableEntry.archive_gen_id.is_(None)).with_for_update().first())
+        if not _can_delete_schedule(tp, entry) or not _tt_running(db, [entry]):
+            raise HTTPException(404, "Class not found in this batch session")
         if entry.mirror_of_id:
             raise HTTPException(409, "This class is already linked to another report. Refresh the timetable.")
         previous = (db.query(Lecture.id, Lecture.teacher_id).filter(
@@ -5043,9 +5121,9 @@ def teacher_publish_report(entry_id: int, payload: dict, background_tasks: Backg
         recovering = bool(entry.completed)
         mirrors = []
         if not recovering:
-            _set_class_report_fields(entry, payload)
-            _crash_propagate(db, entry, ["chapter", "topic_covered", "completed", "completed_at"], staged=True)
-            mirrors = _group_propagate_completion(db, entry, payload, staged=True)
+            before = _set_class_report_fields(entry, payload)
+            mirrors = _group_propagate_completion(db, entry, payload, staged=True, profile=tp,
+                                                  previous_chapter=before, selected=chosen)
             db.flush()  # material fan-out reads mirror_of_id, with autoflush disabled
         subject = entry.subject or ""
         chapter, part = entry.chapter or "", entry.part or ""
@@ -5059,7 +5137,7 @@ def teacher_publish_report(entry_id: int, payload: dict, background_tasks: Backg
             "title": title, "lecture_date": str(entry.entry_date) if entry.entry_date else None,
             "timetable_entry_id": entry.id, "homework": entry.homework, "pdf_b64": pdf,
             "pdf_filename": str(payload.get("pdf_filename") or "notes.pdf")[:200]
-        }, None, db, current_user, staged=True)
+        }, None, db, current_user, staged=True, selected=chosen)
         name = current_user.name or "Your teacher"
         dpp_given = bool(entry.dpp_given)
         db.commit()
@@ -5070,9 +5148,11 @@ def teacher_publish_report(entry_id: int, payload: dict, background_tasks: Backg
         _maybe_warn_late(db, tp, entry)
     if background_tasks is not None:
         if not recovering:
-            background_tasks.add_task(_notify_class_done, subject, chapter, part, name, dpp_given)
-        background_tasks.add_task(_notify_lecture_students, subject, title, name)
-    return {"id": lecture["id"], "also_marked_batches": len(mirrors), "recovered": recovering}
+            background_tasks.add_task(_notify_class_done, subject, chapter, part, name, dpp_given,
+                                      lecture["destinations"])
+        background_tasks.add_task(_notify_lecture_students, subject, title, name, lecture["destinations"])
+    return {"id": lecture["id"], "also_marked_batches": len(mirrors), "recovered": recovering,
+            "updated": len(chosen) if chosen is not None else len(mirrors) + 1}
 
 
 @router.post("/class/{entry_id}/complete")
@@ -5080,26 +5160,27 @@ def teacher_complete_class(entry_id: int, payload: dict, background_tasks: Backg
                            db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     from models import TimetableEntry
     tp = get_teacher_profile(current_user, db)
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
-    # Guard: subject match YA teacher is entry ka owner ho (delete_tt_entry jaisa hi scope).
-    # Crash-course ki class teacher khud add karta hai (teacher_id=tp.id) — uska subject
-    # kabhi tp.subjects se exact match na kare (e.g. "Maths" vs "Mathematics", ya subjects
-    # baad me badle) to bhi apni class ki report submit kar sake. Pehle sirf subject check
-    # tha, isliye owned crash class pe "Class not found" aa raha tha.
-    if not e or (e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
-        raise HTTPException(status_code=404, detail="Class not found")
-    _set_class_report_fields(e, payload)
+    chosen = (_et14_select(db, tp, entry_id, "report", payload)
+              if "batch_selection" in payload else None)
+    e = chosen[0] if chosen is not None else db.query(TimetableEntry).filter(TimetableEntry.id == entry_id).first()
+    if not _can_delete_schedule(tp, e) or not _tt_running(db, [e]):
+        raise HTTPException(404, "Class not found in this batch session")
+    if e.mirror_of_id or (chosen is not None and e.completed):
+        raise HTTPException(409, "Already reported. Refresh the timetable.")
+    before = _set_class_report_fields(e, payload)
+    _mir = _group_propagate_completion(db, e, payload, staged=True, profile=tp,
+                                       previous_chapter=before, selected=chosen)
+    destinations = None
+    if background_tasks is not None and e.batch_id is not None:
+        destinations = [(bid, cls) for bid, cls in db.query(
+            TimetableEntry.batch_id, TimetableEntry.class_name).filter(
+            TimetableEntry.id.in_([e.id] + _mir))]
     db.commit()
-    _crash_propagate(db, e, ["chapter", "topic_covered", "completed", "completed_at"])   # shared crash completion
-    # SAME-TIME MULTI-BATCH: ek physical class jo kai batches me hai -> report EK baar, baaki
-    # batches apne-aap complete (mirror). Hours/count ek hi baar. (crash propagate se alag; wo
-    # Day-N wise hai, ye same date+time+subject wise.)
-    _mir = _group_propagate_completion(db, e, payload)
     _maybe_warn_late(db, tp, e)
     if background_tasks is not None:
         background_tasks.add_task(_notify_class_done, e.subject, e.chapter or "",
                                   e.part or "", current_user.name or "Your teacher",
-                                  bool(e.dpp_given))
+                                  bool(e.dpp_given), destinations)
     return {"message": "Class marked as completed.", "also_marked_batches": len(_mir or [])}
 
 
@@ -5135,6 +5216,7 @@ def teacher_crash_progress(batch: int = 0, subject: str = "", class_level: str =
     total = len(total_keys)
     q = db.query(TimetableEntry).filter(TimetableEntry.subject == subject,
                                         TimetableEntry.part.like("Day %"),
+                                        TimetableEntry.archive_gen_id.is_(None),
                                         TimetableEntry.completed == True)
     if batch:
         q = q.filter(TimetableEntry.batch_id == batch)
@@ -5185,13 +5267,24 @@ def teacher_crash_add_day(payload: dict = Body(...), db: Session = Depends(get_d
         edate = datetime.strptime(date, "%Y-%m-%d").date()
     except Exception:
         edate = None
-    e = TimetableEntry(teacher_id=tp.id, subject=subject, class_name=class_name, batch_id=batch_id,
+    bids = [batch_id]
+    if "batch_selection" in payload:
+        groups = _et14_series_selected(db, tp, "crash", payload)
+        bids = [group[0].batch_id for group in groups]
+        _et14_date_guard(db, bids, [edate])
+        duplicate = db.query(TimetableEntry.batch_id).filter(
+            TimetableEntry.batch_id.in_(bids), TimetableEntry.subject == subject,
+            TimetableEntry.class_name == class_name, TimetableEntry.archive_gen_id.is_(None),
+            func.lower(TimetableEntry.part) == ("day %s" % day)).with_for_update().first()
+        if duplicate:
+            raise HTTPException(409, f"Day {day} already exists in batch #{duplicate[0]}. Review the batches.")
+    entries = [TimetableEntry(teacher_id=tp.id, subject=subject, class_name=class_name, batch_id=bid,
                        chapter="", part=("Day %s" % day), entry_date=edate,
                        day=(edate.strftime("%A") if edate else None),
-                       time_text=(time or None), entry_type="lecture", status="approved")
-    db.add(e); db.commit()
-    _crash_propagate(db, e, ["chapter", "youtube_link"])
-    return {"ok": True, "id": e.id}
+                       time_text=(time or None), entry_type="lecture", status="approved") for bid in bids]
+    db.add_all(entries)
+    db.commit()
+    return {"ok": True, "id": entries[0].id, "added": len(entries)}
 
 
 def _maybe_warn_late(db, tp, entry):
@@ -5229,11 +5322,20 @@ def _maybe_warn_late(db, tp, entry):
         db.rollback()
 
 
-def _notify_class_done(subject, chapter, part, teacher_name, dpp_given):
+def _tt_alert_user_ids(db, subject, destinations):
+    """None means legacy global content. Scoped reports never fall back to all students."""
+    if destinations is None:
+        from models import StudentProfile as sp
+        rows = db.query(sp.user_id, sp.subjects).join(User, sp.user_id == User.id)
+        return {uid for uid, subjects in rows if subject in (subjects or [])}
+    return {uid for batch, grade in destinations if batch is not None
+            for uid in _tt_student_users(db, subject, batch, grade)}
+
+
+def _notify_class_done(subject, chapter, part, teacher_name, dpp_given, destinations=None):
     """Tell the subject's students the class report is up, and guide them to the
     class notes / DPP / verification so they know exactly what to do next."""
     from database import SessionLocal
-    from models import StudentProfile
     db = SessionLocal()
     try:
         topic = " \u00b7 ".join([x for x in (chapter, part) if x])
@@ -5244,9 +5346,8 @@ def _notify_class_done(subject, chapter, part, teacher_name, dpp_given):
                % (teacher_name, subject, (" (" + topic + ")") if topic else "", subject,
                   ("\u2022 DPP: download it from the DPP Submit page, solve it and upload it back\n"
                    if dpp_given else "")))
-        for sp in db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).all():
-            if subject in (sp.subjects or []) and sp.user:
-                notify(db, sp.user_id, "\U0001F4DA %s class complete" % subject, msg, "class")
+        for uid in _tt_alert_user_ids(db, subject, destinations):
+            notify(db, uid, "\U0001F4DA %s class complete" % subject, msg, "class")
         db.commit()
     except Exception:
         db.rollback()
@@ -5280,7 +5381,6 @@ def teacher_compliance(db: Session = Depends(get_db), current_user=Depends(get_t
     month_start = date(today.year, today.month, 1)
     if subs:
         _reconcile_test_tt(db, tp)
-        _reconcile_missed_sisters(db, tp)   # same physical class mirror -> count sahi + hours double na ho
     tt = TimetableEntry
     classes = db.query(tt.teacher_id, tt.part, tt.class_name, tt.subject, tt.entry_date, tt.batch_id,
                        tt.completed, tt.linked_test_id, tt.mirror_of_id).filter(TimetableEntry.subject.in_(subs),
@@ -6390,247 +6490,81 @@ def _tt_is_test_entry(e):
     return bool(_re.search(r"test|mission|mock|pyq|subjective|assessment", str(e.chapter or ""), _re.I))
 
 
-def _tt_ch_norm(x):
-    import re as _re
-    return _re.sub(r"[^a-z0-9]+", "", str(x or "").lower())
-
-
-def _auto_complete_test_tt(db, tp, subject, class_name, chapter=None):
-    """Jab teacher test section me test CREATE karta hai (time pe ya delay se), us subject ki
-    TEST timetable-entries ko AUTOMATIC 'Done' mark kar do — taaki timetable pe 'Create Test / Pending'
-    nag hat jaaye aur student ko bhi test dikhne lage. FIX: pehle sirf EK entry mark hoti thi, isliye
-    jab test SABHI batches me jaata hai to baaki batch-copies 'Pending' reh jaati thi. Ab us subject+class
-    ke current test-slot (sabse recent due date) ki SAARI batch-copies ek saath 'Done' hoti hain.
-    Best-effort — fail ho to test creation kabhi block na ho."""
-    try:
-        from models import TimetableEntry
-        from sqlalchemy import or_
-        if not subject:
-            return
-        _sn = _subj_norm(subject)
-        _my_cls = _re_class_digits(class_name) if class_name else ""
-        _ch = _tt_ch_norm(chapter) if chapter else ""
-        today = ist_today()
-        # teacher_id par depend NAHI (entries subject-scope se store hoti hain, teacher_id alag/NULL
-        # ho sakta) — subject+class se match. Teacher ke apne subjects tak hi seemit rahe isliye
-        # neeche _subj_norm match already subject-specific hai.
-        cands = db.query(TimetableEntry).filter(
-            or_(TimetableEntry.completed == False, TimetableEntry.completed == None),
-            TimetableEntry.entry_date != None,
-            TimetableEntry.entry_date <= today,
-        ).order_by(TimetableEntry.entry_date.desc()).all()
-        matches = []
-        for e in cands:
-            if _subj_norm(e.subject or "") != _sn:
-                continue
-            if _my_cls and _re_class_digits(e.class_name or "") and _re_class_digits(e.class_name or "") != _my_cls:
-                continue
-            if not _tt_is_test_entry(e):
-                continue
-            matches.append(e)
-        if not matches:
-            return
-        # chapter mil jaaye to usi slot tak seemit karo (warna sab test-entries of latest date)
-        if _ch:
-            cm = [e for e in matches if _tt_ch_norm(e.chapter or "")
-                  and (_ch in _tt_ch_norm(e.chapter or "") or _tt_ch_norm(e.chapter or "") in _ch)]
-            if cm:
-                matches = cm
-        latest = max(e.entry_date for e in matches)
-        now = datetime.now()
-        for e in matches:
-            if e.entry_date == latest:        # current slot ki SAARI batch-copies
-                e.completed = True
-                e.completed_at = now
-                if not (e.topic_covered or "").strip():
-                    e.topic_covered = (e.chapter or "Test").strip() or "Test"
-                db.add(e)
-        db.commit()
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-
-
-def _re_class_digits(x):
-    import re as _re
-    m = _re.search(r"\d+", str(x or ""))
-    return m.group(0) if m else ""
-
-
-def _tt_slot_entries(db, tp, rep):
-    """rep (ek representative timetable entry) ke LOGICAL slot ki saari batch-copies laao —
-    same subject + class + date = wahi class, bas alag batch (6 batch = 6 copies).
-    FIX: pehle `teacher_id == tp.id` se match karte the, par timetable entries SUBJECT-SCOPE se
-    store/dikhti hain (admin banata hai; teacher_id alag ya NULL ho sakta) -> match 0 aata tha aur
-    connect chup-chaap fail hota tha. Ab teacher_id par depend NAHI — subject+class+date se match,
-    aur chapter se narrow (ek hi din do test ho to), warna saare test-slots pakad lo."""
-    from models import TimetableEntry
-    cands = db.query(TimetableEntry).filter(
-        TimetableEntry.entry_date == rep.entry_date,
-    ).all()
-    rsn = _subj_norm(rep.subject or "")
-    rcls = _re_class_digits(rep.class_name or "")
-    rch = _tt_ch_norm(rep.chapter or "")
-    out = []
-    for e in cands:
-        if _subj_norm(e.subject or "") != rsn:
-            continue
-        if rcls and _re_class_digits(e.class_name or "") and _re_class_digits(e.class_name or "") != rcls:
-            continue
-        if not _tt_is_test_entry(e):
-            continue
-        out.append(e)
-    # chapter se narrow (do alag test ek hi din ho to) — par exact chapter match na mile to saare rakho
-    if rch:
-        cm = [e for e in out if _tt_ch_norm(e.chapter or "") == rch]
-        if cm:
-            out = cm
-    return out
-
-
-def _connect_test_to_tt(db, tp, exam, rep_entry_id):
-    """Teacher ne test ko EXPLICITLY apni timetable slot se joda. Us slot ki SAARI batch-copies ko
-    'Done' + linked_test_id set karo (har entry ko uske apne batch ka test-copy mile to best).
-    Deterministic — koi date/chapter guessing nahi. Returns kitni entries connect huin."""
-    from models import TimetableEntry, Exam
-    try:
-        rep = db.query(TimetableEntry).filter(
-            TimetableEntry.id == int(rep_entry_id)).first()
-    except Exception:
-        rep = None
-    if not rep:
-        return 0
-    ents = _tt_slot_entries(db, tp, rep)
-    if not ents:
-        return 0
-    # is test ke saare batch-copies (same subject+class+title) -> batch:test_id map
-    sibs = db.query(Exam).filter(
-        Exam.teacher_id == tp.id, Exam.is_active == True,  # noqa: E712
-        Exam.subject == exam.subject, Exam.title == exam.title).all()
-    ex_by_batch = {}
-    for s in sibs:
-        if s.batch_id is not None:
-            ex_by_batch[s.batch_id] = s.id
+def _set_exam_slots(db, tp, copies, slot_ids, *, editing=False, previous_batch=None):
+    """One explicit timetable ID per batch, in the same transaction as the test.
+    A title, date or chapter alone cannot identify the right batch or its current run.
+    """
+    from models import TimetableEntry as T
+    if not isinstance(slot_ids, (list, tuple)):
+        slot_ids = str(slot_ids or "").split(",")
+    if (len(slot_ids) > len(copies)
+            or any(not re.fullmatch(r"[1-9][0-9]{0,9}", str(i).strip()) for i in slot_ids)):
+        raise HTTPException(400, "Select one timetable entry per batch.")
+    ids = [int(i) for i in slot_ids]
+    if any(x.teacher_id != tp.id or not x.is_active or x.archive_gen_id is not None for x in copies.values()):
+        raise HTTPException(409, "This test is no longer active.")
+    slots = (db.query(T).options(defer(T.shift_plan)).filter(
+        T.id.in_(ids), T.archive_gen_id.is_(None)).order_by(T.id).with_for_update().all()) if ids else []
+    if len(slots) != len(ids):
+        raise HTTPException(409, "The timetable has changed. Choose a current slot.")
+    if len(_tt_running(db, slots)) != len(slots):
+        raise HTTPException(409, "This slot is outside the current batch session.")
+    selected = {}
+    for slot in slots:
+        bid = slot.batch_id
+        ex = copies.get(bid)
+        if (not ex or bid in selected or not _can_delete_schedule(tp, slot)
+                or slot.status not in (None, "", "approved") or slot.mirror_of_id
+                or not _tt_is_test_entry(slot) or not _subj_eq(ex.subject, slot.subject)
+                or (ex.class_name and slot.class_name and _cls_digits_t(ex.class_name) != _cls_digits_t(slot.class_name))
+                or ((slot.completed or slot.linked_test_id) and slot.linked_test_id != ex.id)):
+            raise HTTPException(409, "Choose a pending test slot for the selected subject, class and batch.")
+        selected[bid] = slot
+    removed = 0
+    if editing:
+        # Unlink only the edited exam in its original batch. Never touch other
+        # copies (including older sessions with the same exam title).
+        ex = next(iter(copies.values()))
+        previous = db.query(T).filter(T.linked_test_id == ex.id, T.batch_id == previous_batch,
+            T.archive_gen_id.is_(None)).with_for_update().all()
+        for slot in _tt_running(db, previous):
+            if slot.id not in ids and _can_delete_schedule(tp, slot) and _tt_is_test_entry(slot):
+                removed += 1
+                slot.linked_test_id = None
+                slot.completed = False
+                slot.completed_at = None
     now = datetime.now()
-    n = 0
-    for e in ents:
-        e.completed = True
-        e.completed_at = now
-        e.linked_test_id = ex_by_batch.get(e.batch_id, exam.id)
-        if not (e.topic_covered or "").strip():
-            e.topic_covered = (e.chapter or "Test").strip() or "Test"
-        db.add(e)
-        n += 1
-    db.commit()
-    return n
-
-
-def _disconnect_test_from_tt(db, tp, exam_id):
-    """Test ko timetable slot se hata do — un entries ko pending par wapas (completed False).
-    Sirf wahi entries chhuo jinhe EXPLICITLY isi test se joda gaya tha (linked_test_id match)."""
-    from models import TimetableEntry, Exam
-    # is test + uske sibling batch-copies ke saare ids (title+subject se)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.teacher_id == tp.id).first()
-    ids = {exam_id}
-    if ex:
-        for s in db.query(Exam).filter(Exam.teacher_id == tp.id,
-                Exam.subject == ex.subject, Exam.title == ex.title).all():
-            ids.add(s.id)
-    # teacher_id par depend NAHI (entries subject-scope se hoti hain) — linked_test_id se hi match
-    ents = db.query(TimetableEntry).filter(
-        TimetableEntry.linked_test_id.in_(list(ids))).all()
-    for e in ents:
-        e.linked_test_id = None
-        e.completed = False
-        e.completed_at = None
-        db.add(e)
-    db.commit()
-    return len(ents)
+    for bid, slot in selected.items():
+        slot.linked_test_id = copies[bid].id
+        slot.completed = True
+        slot.completed_at = slot.completed_at or now
+        if not (slot.topic_covered or "").strip():
+            slot.topic_covered = (slot.chapter or "Test").strip()
+    return len(selected) if ids else removed
 
 
 def _reconcile_test_tt(db, tp, subjects=None):
-    """Catch-up: koi uncompleted TEST timetable-entry jiske liye teacher pehle se test bana chuka
-    hai (same subject+class, same date YA chapter match) -> use 'Done' mark karo. Isse purane
-    bane tests ki saari batch-copies bhi apne-aap Done ho jaati hain. Idempotent, best-effort."""
-    try:
-        from models import TimetableEntry, Exam
-        from sqlalchemy import or_
-        today = ist_today()
-        # teacher_id par depend NAHI — entries subject-scope se hoti hain. Neeche match SIRF un
-        # entries ko hota hai jinka subject teacher ke apne exam se milta hai, isliye scope safe hai.
-        names = subjects or list(_subj_scope_for(db, TimetableEntry, tp.subjects or []))
-        if not names:
-            return
-        from sqlalchemy.orm import load_only
-        t = TimetableEntry
-        ents = db.query(t).options(load_only(
-            t.id, t.teacher_id, t.subject, t.class_name, t.chapter, t.entry_type, t.part, t.entry_date,
-            t.batch_id, t.completed, t.completed_at, t.topic_covered, t.linked_test_id
-        )).filter(
-            t.subject.in_(names), t.archive_gen_id.is_(None),
-            or_(t.status.is_(None), t.status != "pending"),
-            or_(t.teacher_id.is_(None), t.teacher_id == tp.id),
-            or_(TimetableEntry.completed == False, TimetableEntry.completed == None),
-            TimetableEntry.entry_date != None,
-            TimetableEntry.entry_date <= today,
-        ).all()
-        tests = [e for e in _class_filter(tp, ents) if _tt_is_test_entry(e)]
-        if not tests:
-            return
-        # LINKED test = DONE: jo test slot pehle hi timetable se connect (linked_test_id set) ho chuka
-        # hai use turant completed maan lo -> "test done hai phir bhi Submit Report pending" fix.
-        _now0 = datetime.now()
-        _lk = 0
-        for e in tests:
-            if getattr(e, "linked_test_id", None):
-                e.completed = True
-                e.completed_at = e.completed_at or _now0
-                _lk += 1
-        # Existing links are authoritative. Avoid expiring all rows mid-loop.
-        tests = [e for e in tests if not e.linked_test_id]
-        if not tests:
-            if _lk:
-                db.commit()
-            return
-        exams = db.query(Exam.id, Exam.batch_id, Exam.scheduled_at, Exam.created_at,
-            Exam.subject, Exam.class_name, Exam.chapter).filter(
-            Exam.teacher_id == tp.id, Exam.is_active == True).order_by(Exam.id.desc()).all()
-        by_subject = {}
-        for x in exams:
-            xd = (x.scheduled_at.date() if x.scheduled_at else (x.created_at.date() if x.created_at else None))
-            _xsn = _subj_norm(x.subject or ""); _xcls = _re_class_digits(x.class_name or "")
-            by_subject.setdefault(_xsn, []).append((_xcls, xd, _tt_ch_norm(x.chapter), x.id, x.batch_id))
-        changed = bool(_lk)
-        for e in tests:
-            ecls = _re_class_digits(e.class_name or "")
-            ech = _tt_ch_norm(e.chapter)
-            matches = []
-            for xcls, xd, xch, xid, batch in by_subject.get(_subj_norm(e.subject), ()):
-                if ecls and xcls and ecls != xcls:
-                    continue
-                if e.batch_id and batch and batch != e.batch_id:
-                    continue
-                same_date = xd is not None and xd == e.entry_date
-                same_chapter = bool(ech and xch and (ech in xch or xch in ech))
-                if same_date or same_chapter:
-                    matches.append((same_date and same_chapter, same_date, e.batch_id == batch, xid))
-            if matches:
-                # Never link a different exam simply because it also belongs to that batch.
-                e.linked_test_id = max(matches)[-1]
-                e.completed = True
-                e.completed_at = _now0
-                if not (e.topic_covered or "").strip():
-                    e.topic_covered = (e.chapter or "Test").strip() or "Test"
-                changed = True
-        if changed:
-            db.commit()
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
+    """Repair only explicit, still-active links. Guessing by chapter/date would
+    silently reconnect a removed test or complete an unrelated restarted batch."""
+    from models import TimetableEntry as T, Exam
+    from sqlalchemy import or_
+    names = subjects or list(_subj_scope_for(db, T, tp.subjects or []))
+    if not names:
+        return
+    pending = db.query(T).join(Exam, T.linked_test_id == Exam.id).filter(
+        T.subject.in_(names), T.archive_gen_id.is_(None), T.completed.isnot(True),
+        or_(T.status.is_(None), T.status == "approved"),
+        or_(T.teacher_id.is_(None), T.teacher_id == tp.id),
+        Exam.teacher_id == tp.id, Exam.archive_gen_id.is_(None), Exam.is_active.is_(True),
+        T.batch_id.isnot_distinct_from(Exam.batch_id)).all()
+    changed = False
+    for e in _tt_running(db, pending):
+        if _tt_is_test_entry(e) and _can_delete_schedule(tp, e):
+            e.completed = True
+            e.completed_at = e.completed_at or datetime.now()
+            changed = True
+    if changed:
+        db.commit()
 
 
 @router.post("/exam")
@@ -6653,6 +6587,7 @@ def create_exam(payload: dict = Body(...), background_tasks: BackgroundTasks = N
     _sched = _exam_parse_dt(payload.get("scheduled_at"))
     ex = None
     _made = []
+    copies = {}
     for _tb in _targets:
         ex = Exam(teacher_id=tp.id, teacher_name=current_user.name,
                   subject=_subj_in, title=payload["title"],
@@ -6679,28 +6614,10 @@ def create_exam(payload: dict = Body(...), background_tasks: BackgroundTasks = N
                    explanation=(q.get("explanation") or None),
                    explanation_hi=(q.get("explanation_hi") or None)))
         _made.append((ex.id, _tb))
+        copies[_tb] = ex
+    if payload.get("tt_connect"):
+        _set_exam_slots(db, tp, copies, payload.get("tt_slot_ids") or payload.get("tt_slot_id"))
     db.commit()
-    # Timetable connection:
-    #   tt_connect == True + tt_slot_id  -> teacher ne EXPLICITLY is slot ko joda: us slot ki saari
-    #                                       batch-copies Done + linked (deterministic, best flow).
-    #   tt_connect == False              -> teacher ne "No" kaha: timetable ko bilkul haath mat lagao.
-    #   (field absent / purana client)   -> legacy auto-complete (guess) fallback.
-    _tt_connect = payload.get("tt_connect")
-    _tt_slot_id = payload.get("tt_slot_id")
-    if _tt_connect and _tt_slot_id:
-        try:
-            _connect_test_to_tt(db, tp, ex, _tt_slot_id)
-        except Exception:
-            try:
-                db.rollback()
-            except Exception:
-                pass
-    elif _tt_connect is False:
-        pass   # explicit No -> koi auto-mark nahi
-    else:
-        # Test ban gaya -> us subject ki due/overdue TEST timetable-entry ko AUTO 'Done' mark karo
-        # (report submit ki zaroorat nahi). Best-effort; fail ho to creation block na ho.
-        _auto_complete_test_tt(db, tp, _subj_in, _cls_name, _chapter)
     # Har target batch ke students ko notification — ab BACKGROUND me (create turant return ho).
     _gender = tp.gender
     _tname = current_user.name
@@ -6745,7 +6662,7 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
                                   medium: str = Form("English"), batch_ids: str = Form(""),
                                   duration_min: str = Form("60"), scheduled_at: str = Form(""),
                                   marks: str = Form("100"), total_questions: str = Form("0"),
-                                  tt_connect: str = Form(""), tt_slot_id: str = Form(""),
+                                  tt_connect: str = Form(""), tt_slot_id: str = Form(""), tt_slot_ids: str = Form(""),
                                   q_pdf: UploadFile = File(...), s_pdf: UploadFile = File(...),
                                   db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     """Mission 75 PDF test: Question PDF + Answer(solution) PDF. Ye ek NORMAL subjective test
@@ -6777,6 +6694,7 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
     except Exception:
         _qc = 0
     made = []
+    copies = {}
     for _tb in _batch_ids_from_str(batch_ids):
         ex = Exam(teacher_id=tp.id, teacher_name=current_user.name, subject=(subject or "").strip(),
                   title=_title, chapter=((chapter or "").strip() or None), test_type="subjective",
@@ -6786,31 +6704,11 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
         db.add(ExamQuestion(exam_id=ex.id, q_no=1, max_marks=_marks,
                question_text="Attempt the full question paper attached above, then upload a clear photo (or PDF) of your complete answer sheet."))
         made.append((ex.id, _tb))
+        copies[_tb] = ex
+    if (tt_connect or "").strip().lower() in ("1", "true", "yes", "on"):
+        selected = tt_slot_ids if isinstance(tt_slot_ids, str) and tt_slot_ids else tt_slot_id
+        _set_exam_slots(db, tp, copies, selected)
     db.commit()
-    # Timetable connection (mirrors the structured-exam create flow):
-    #   tt_connect = Yes + tt_slot_id -> explicitly link THIS slot (all its batch-copies Done + linked)
-    #   tt_connect = No               -> teacher opted out: don't touch the timetable at all
-    #   neither (legacy/absent)       -> auto-complete the due TEST slot (previous behaviour)
-    _ttc_raw = (tt_connect or "").strip().lower()
-    _ttc_yes = _ttc_raw in ("1", "true", "yes", "on")
-    _ttc_no = _ttc_raw in ("0", "false", "no", "off")
-    try:
-        _ttc_slot = int(float(tt_slot_id or "0"))
-    except Exception:
-        _ttc_slot = 0
-    if _ttc_yes and _ttc_slot and made:
-        try:
-            _connect_test_to_tt(db, tp, ex, _ttc_slot)
-        except Exception:
-            try:
-                db.rollback()
-            except Exception:
-                pass
-    elif _ttc_no:
-        pass   # explicit No -> koi auto-mark nahi
-    else:
-        # Mission 75 PDF test bhi create hote hi us subject ki due TEST timetable-entry auto 'Done'.
-        _auto_complete_test_tt(db, tp, (subject or "").strip(), (class_name or "").strip(), (chapter or "").strip())
     for _eid, _tb in made:
         try:
             _notify_new_content(db, _tb, (subject or "").strip(), current_user.name, "test", exam_id=_eid, gender=tp.gender)
@@ -6846,7 +6744,8 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
     the Question/Answer PDFs (leave a file empty to keep the existing one)."""
     from models import Exam, ExamQuestion
     tp = get_teacher_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == eid, Exam.teacher_id == tp.id).first()
+    ex = db.query(Exam).filter(Exam.id == eid, Exam.teacher_id == tp.id, Exam.archive_gen_id.is_(None)).with_for_update().first()
+    original_batch = ex.batch_id if ex else None
     if not ex:
         raise HTTPException(status_code=404, detail="Not found")
     if (subject or "").strip():
@@ -6891,22 +6790,11 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
     q = db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).order_by(ExamQuestion.q_no).first()
     if q:
         q.max_marks = ex.total_marks
+    link = (tt_connect or "").strip().lower()
+    if link or original_batch != ex.batch_id:
+        ids = tt_slot_id if link in ("1", "true", "yes", "on") else []
+        _set_exam_slots(db, tp, {ex.batch_id: ex}, ids, editing=True, previous_batch=original_batch)
     db.commit()
-    # Timetable connection (same semantics as create): Yes + slot -> link that slot; No -> leave as-is.
-    _ttc_raw = (tt_connect or "").strip().lower()
-    if _ttc_raw in ("1", "true", "yes", "on"):
-        try:
-            _slot = int(float(tt_slot_id or "0"))
-        except Exception:
-            _slot = 0
-        if _slot:
-            try:
-                _connect_test_to_tt(db, tp, ex, _slot)
-            except Exception:
-                try:
-                    db.rollback()
-                except Exception:
-                    pass
     return {"ok": True, "id": ex.id}
 
 
@@ -8028,25 +7916,19 @@ def teacher_tt_entries_lite(db: Session = Depends(get_db), current_user=Depends(
     the teacher's own entries AND by their subjects, so linking works even when
     an entry was created without a teacher_id."""
     tp = get_teacher_profile(current_user, db)
-    from models import TimetableEntry
+    from models import TimetableEntry as T
     from sqlalchemy import or_
-    subs = tp.subjects or []
-    q = db.query(TimetableEntry)
-    conds = [TimetableEntry.teacher_id == tp.id]
-    if subs:
-        conds.append(TimetableEntry.subject.in_(subs))
-    es = q.filter(or_(*conds)).order_by(TimetableEntry.entry_date.desc()).limit(120).all()
-    es = _class_filter(tp, es)   # teacher ki class hi (dual-class English 10 vs 12 merge na ho)
-    # skip test/event rows - only teachable chapter parts make sense to verify
-    out = []
-    for e in es:
-        et = (getattr(e, "entry_type", "") or "").lower()
-        if et in ("test", "exam", "event"):
-            continue
-        out.append({"id": e.id, "subject": e.subject, "chapter": e.chapter, "part": e.part,
-                    "date": str(e.entry_date) if e.entry_date else None,
-                    "class_name": e.class_name})
-    return out
+    names = list(_subj_scope_for(db, T, tp.subjects or []))
+    rows = (db.query(T).options(defer(T.shift_plan)).filter(
+        T.archive_gen_id.is_(None), T.linked_test_id.is_(None),
+        or_(T.teacher_id == tp.id, (T.teacher_id.is_(None) & T.subject.in_(names))))
+        .order_by(T.entry_date.desc(), T.id.desc()).all())
+    out = [{"id": e.id, "subject": e.subject, "chapter": e.chapter, "part": e.part,
+            "date": str(e.entry_date) if e.entry_date else None, "time": e.time_text,
+            "class_name": e.class_name, "batch_id": e.batch_id}
+           for e in _tt_running(db, rows) if _can_delete_schedule(tp, e) and e.entry_type not in ("test", "exam", "event")
+           and not _tt_is_test_entry(e)]
+    return _tag_tt_batches(db, out)
 
 
 def _lec_cls5(x):
@@ -8066,10 +7948,14 @@ def _lec_cls5(x):
 @router.post("/lecture")
 async def create_lecture(payload: dict = Body(...), background_tasks: BackgroundTasks = None,
                          db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    return _save_lecture(payload, background_tasks, db, current_user)
+    try:
+        return _save_lecture(payload, background_tasks, db, current_user)
+    except Exception:
+        db.rollback()
+        raise
 
 
-def _save_lecture(payload, background_tasks, db, current_user, *, staged=False):
+def _save_lecture(payload, background_tasks, db, current_user, *, staged=False, selected=None):
     """Publish a lecture report (summary + class notes). v98: verification
     questions removed — students mark the lecture done directly, so an empty
     question set is fine."""
@@ -8080,21 +7966,66 @@ def _save_lecture(payload, background_tasks, db, current_user, *, staged=False):
     qs = payload.get("questions") or []
     valid_qs = [q for q in qs if (q.get("question") or "").strip() and (q.get("qtype") in _LQ_TYPES)]
 
-    # v123: class resolution — single-class subject pe hamesha official class;
-    # warna payload ka class; warna linked timetable entry ka class_name.
+    _te2 = None
+    manual = None
+    if "audience_batches" in payload:
+        if "batch_selection" in payload or payload.get("timetable_entry_id"):
+            raise HTTPException(400, "Choose either a timetable class or standalone batches.")
+        if not payload.get("pdf_b64"):
+            raise HTTPException(400, "Attach the lecture notes PDF.")
+        manual = _et14_manual(db, tp, payload)
+        if not manual:
+            raise HTTPException(400, "Choose at least one batch.")
+    if "batch_selection" in payload and not payload.get("timetable_entry_id"):
+        raise HTTPException(400, "Choose the timetable entry again.")
+    if payload.get("timetable_entry_id"):
+        from models import TimetableEntry as T
+        try:
+            entry_id = int(payload["timetable_entry_id"])
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Select a valid timetable entry")
+        if "batch_selection" in payload:
+            selected = _et14_select(db, tp, entry_id, "lecture", payload)
+        _te2 = (selected[0] if selected is not None
+                else db.query(T).filter(T.id == entry_id).with_for_update().first())
+        if (not _can_delete_schedule(tp, _te2) or not _subj_eq(subject, _te2.subject)
+                or not _tt_running(db, [_te2])):
+            raise HTTPException(404, "Timetable entry no longer available for this batch")
     _cls_fixed = _subj_class_digits(db, subject)
-    if _cls_fixed:
-        _eff_cls = "Class " + _cls_fixed
-    else:
-        _eff_cls = (payload.get("class_level") or "").strip()
-        if not _eff_cls and payload.get("timetable_entry_id"):
-            try:
-                from models import TimetableEntry as _TTE
-                _te = db.query(_TTE).filter(_TTE.id == int(payload.get("timetable_entry_id"))).first()
-                if _te:
-                    _eff_cls = (_te.class_name or "").strip()
-            except Exception:
-                pass
+    _eff_cls = ((_te2.class_name if _te2 else "") or
+                ("Class " + _cls_fixed if _cls_fixed else (payload.get("class_level") or "").strip()))
+
+    scoped = selected is not None or manual is not None
+    levels = {b.id: b.class_level for b in (manual or [])}
+    if manual and _cls_digits_t(_eff_cls) and any(
+            _cls_digits_t(level) and _cls_digits_t(level) != _cls_digits_t(_eff_cls) for level in levels.values()):
+        raise HTTPException(400, "Choose batches for the selected class or clear the class for a shared subject.")
+    def _destination_class(bid, target):
+        if target is not None:
+            return target.class_name or _eff_cls
+        if manual is not None and not _eff_cls and levels.get(bid):
+            return "Class " + str(levels[bid])
+        return _eff_cls
+
+    # A scoped submission stores the very same URL (or local base64 fallback)
+    # on the lecture and each selected material. No second upload or SQL copy
+    # of the uncompressed original in the lecture when R2 is available.
+    def _lecture_file(value):
+        if not value or not scoped:
+            return value or None
+        try:
+            if not isinstance(value, str) or len(value) > 28_000_000:
+                raise ValueError
+            raw = base64.b64decode(value.split(",", 1)[-1], validate=True)
+            if len(raw) > 20 * 1024 * 1024 or b"%PDF-" not in raw[:1024]:
+                raise ValueError
+            del raw
+        except (TypeError, ValueError):
+            raise HTTPException(400, "Choose a valid PDF up to 20 MB.")
+        stored = __import__("r2_storage").normalize(value, "materials", "application/pdf")
+        if not stored:
+            raise HTTPException(503, "The PDF could not be saved. Please retry.")
+        return stored
 
     lec = Lecture(
         teacher_id=tp.id, teacher_name=(current_user.name or ""),
@@ -8103,8 +8034,8 @@ def _save_lecture(payload, background_tasks, db, current_user, *, staged=False):
         title=(payload.get("title") or (subject + " Lecture")),
         timetable_entry_id=(payload.get("timetable_entry_id") or None),
         summary=(payload.get("summary") or None), homework=(payload.get("homework") or None),
-        pdf_b64=(payload.get("pdf_b64") or None), pdf_filename=(payload.get("pdf_filename") or None),
-        dpp_b64=(payload.get("dpp_b64") or None), dpp_filename=(payload.get("dpp_filename") or None),
+        pdf_b64=_lecture_file(payload.get("pdf_b64")), pdf_filename=(payload.get("pdf_filename") or None),
+        dpp_b64=_lecture_file(payload.get("dpp_b64")), dpp_filename=(payload.get("dpp_filename") or None),
         is_active=True,
     )
     from datetime import date as _date
@@ -8114,87 +8045,61 @@ def _save_lecture(payload, background_tasks, db, current_user, *, staged=False):
             lec.lecture_date = _date.fromisoformat(ld)
         except Exception:
             pass
-    if staged and lec.chapter and len(lec.chapter) > 200:
+    if (staged or selected is not None) and lec.chapter and len(lec.chapter) > 200:
         lec.chapter = lec.chapter[:199] + "…"
     db.add(lec); db.flush()
 
     # Mirror the uploads into Materials so students find them under Study Material
     # and view/download analytics work exactly like any other material.
     from models import Material
-    # batch-scope the class material to the same batch as its timetable class (NULL = global)
-    _mat_batch_id = None
-    _te2 = None
-    try:
-        if payload.get("timetable_entry_id"):
-            from models import TimetableEntry as _TTE2
-            _te2 = db.query(_TTE2).filter(_TTE2.id == int(payload.get("timetable_entry_id"))).first()
-            if _te2 is not None:
-                _mat_batch_id = getattr(_te2, "batch_id", None)
-    except Exception:
-        if staged:
-            raise
-        _mat_batch_id = None
-    # Crash-course shared subjects (jaise Data Entry) Class-12 ke Science/Commerce/Arts — sab
-    # ALAG crash batches hain. Report EK baar submit hoti hai (ek batch me), par notes SABHI
-    # sibling Class-12 crash batches me dikhne chahiye. Yahan un sibling batch_ids ko nikaalo:
-    # same subject + same Day + same class_name -> Class-12 ke sabhi streams; class_name match
-    # hone se Class-10 (Udaan) apne-aap ALAG rehta hai (uske liye teacher alag report karega).
-    _extra_batch_ids = []
-    try:
-        import re as _re_sib
-        if _te2 is not None and _te2.part and _re_sib.match(r"^day\s*\d+$", (_te2.part or "").strip(), _re_sib.I):
-            from models import TimetableEntry as _TTE3
-            _sibs = db.query(_TTE3).filter(
-                _TTE3.subject == _te2.subject,
-                _TTE3.part == _te2.part,
-                _TTE3.class_name == _te2.class_name,
-                _TTE3.id != _te2.id,
-                _TTE3.archive_gen_id.is_(None) if staged else True).all()
-            _seen_b = set([_mat_batch_id])
-            for _s in _sibs:
-                _bid = getattr(_s, "batch_id", None)
-                if _bid is not None and _bid not in _seen_b and _re_sib.match(r"^day\s*\d+$", (_s.part or "").strip(), _re_sib.I):
-                    _seen_b.add(_bid); _extra_batch_ids.append(_bid)
-    except Exception:
-        if staged:
-            raise
-        _extra_batch_ids = []
-    # SAME-TIME MULTI-BATCH grouping: /complete ne is primary ke same-time sister entries ko
-    # mirror_of_id = primary set kar diya. Un sibling batches me bhi notes/material jaana chahiye
-    # (batch-wise — sirf grouped batches, global nahi). Unke batch_ids yahan add karo.
-    try:
-        from models import TimetableEntry as _TTEm
-        if _te2 is not None and hasattr(_TTEm, "mirror_of_id"):
-            _mirs = db.query(_TTEm).filter(_TTEm.mirror_of_id == _te2.id,
-                _TTEm.archive_gen_id.is_(None) if staged else True).all()
-            _seen2 = set([_mat_batch_id] + _extra_batch_ids)
-            for _ms in _mirs:
-                _bid = getattr(_ms, "batch_id", None)
-                if _bid is not None and _bid not in _seen2:
-                    _seen2.add(_bid)
-                    _extra_batch_ids.append(_bid)
-    except Exception:
-        if staged:
-            raise
+    # A lecture uploaded from a linked batch can use the original report too.
+    # Verify each destination again. A stale entry must never become a global upload.
+    targets = {None: None}
+    if selected is not None:
+        targets = {row.batch_id: row for row in selected}
+        if len(targets) != len(selected):
+            raise HTTPException(409, "Select only one class per batch.")
+    elif manual is not None:
+        targets = {batch.id: None for batch in manual}
+    elif _te2 is not None:
+        targets = {_te2.batch_id: _te2 if staged else None}
+        if (_te2.completed and (payload.get("chapter") or "").strip().casefold() == (_te2.chapter or "").strip().casefold()
+                and (payload.get("part") or "").strip().casefold() == (_te2.part or "").strip().casefold()):
+            for linked in _tt_report_members(db, tp, _te2):
+                targets[linked.batch_id] = linked
+    notes = {}
     def _mk(kind, b64, fname):
         if not b64:
             return
-        stored = __import__("r2_storage").normalize(b64, "materials", "application/pdf")
-        if staged and not stored:
+        stored = b64 if scoped else __import__("r2_storage").normalize(b64, "materials", "application/pdf")
+        if (staged or scoped) and not stored:
             raise HTTPException(503, "Notes could not be saved. Please retry.")
-        # primary batch + sabhi sibling Class-12 crash batches — har ek me ek Material row
-        # (stored content ek hi hai, sirf alag batch_id se link). Class-10 isme nahi aata.
-        for _bid in ([_mat_batch_id] + _extra_batch_ids):
-            db.add(Material(
+        # One copy per destination. Reuse the stored file and preserve the
+        # original class/part on standalone lecture uploads.
+        for _bid, target in targets.items():
+            use_schedule = target is not None
+            row = Material(
                 teacher_id=tp.id, teacher_name=(current_user.name or ""),
-                subject=subject, class_name=(_eff_cls or None),
-                chapter=(payload.get("chapter") or None), part=(payload.get("part") or None),
-                material_type=kind, title=(lec.title or subject),
+                subject=subject, class_name=_destination_class(_bid, target) or None,
+                chapter=(target.chapter if use_schedule else payload.get("chapter")) or None,
+                part=(target.part if use_schedule else payload.get("part")) or None,
+                material_type=kind, title=(lec.title or subject)[:200],
                 batch_id=_bid,
-                filename=(fname or ("%s.pdf" % kind)), content_b64=stored))
-    _mk("notes", payload.get("pdf_b64"), payload.get("pdf_filename"))
-    _mk("dpp", payload.get("dpp_b64"), payload.get("dpp_filename"))
+                filename=(fname or ("%s.pdf" % kind))[:200], content_b64=stored)
+            db.add(row)
+            if kind == "notes":
+                notes[_bid] = row
+    _mk("notes", lec.pdf_b64, lec.pdf_filename)
+    _mk("dpp", lec.dpp_b64, lec.dpp_filename)
     db.flush()
+    if scoped:
+        for bid, target in targets.items():
+            if bid is None:
+                continue  # existing global timetable, not a batch
+            db.add(LectureAudience(lecture_id=lec.id, batch_id=bid,
+                entry_id=target.id if target else None,
+                notes_id=notes[bid].id if bid in notes else None,
+                grade=_lec_cls5(_destination_class(bid, target))))
 
     for q in valid_qs:
         db.add(LectureQuestion(
@@ -8206,27 +8111,32 @@ def _save_lecture(payload, background_tasks, db, current_user, *, staged=False):
             correct=str(q.get("correct") if q.get("correct") is not None else ""),
             tolerance=(float(q["tolerance"]) if q.get("tolerance") not in (None, "") else None),
         ))
+    # Snapshot only IDs and grades, reusing the material destinations. Do not
+    # rely on ORM instances or a query by display name after the request closes.
+    destinations = None
+    if manual is not None or (_te2 is not None and _te2.batch_id is not None):
+        destinations = [(bid, _destination_class(bid, target))
+                        for bid, target in targets.items() if bid is not None]
     if staged:
         db.flush()
-        return {"id": lec.id}
+        return {"id": lec.id, "destinations": destinations}
     db.commit(); db.refresh(lec)
 
     # notify students of this subject in the background (fast response)
     if background_tasks is not None:
-        background_tasks.add_task(_notify_lecture_students, subject, lec.title, current_user.name)
-    return {"id": lec.id, "message": "Lecture report published"}
+        background_tasks.add_task(_notify_lecture_students, subject, lec.title,
+                                  current_user.name, destinations)
+    return {"id": lec.id, "message": "Lecture report published", "updated": len(targets)}
 
 
-def _notify_lecture_students(subject, title, teacher_name):
+def _notify_lecture_students(subject, title, teacher_name, destinations=None):
     from database import SessionLocal
     db = SessionLocal()
     try:
-        studs = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).all()
-        for sp in studs:
-            if subject in (sp.subjects or []) and sp.user:
-                notify(db, sp.user_id, "\U0001F4DA New Lecture: %s" % subject,
-                       "%s ne '%s' ka lecture report daala hai. Mark it done to verify." % (teacher_name, title),
-                       "lecture")
+        for uid in _tt_alert_user_ids(db, subject, destinations):
+            notify(db, uid, "\U0001F4DA New Lecture: %s" % subject,
+                   "%s ne '%s' ka lecture report daala hai. Mark it done to verify." % (teacher_name, title),
+                   "lecture")
         db.commit()
     except Exception:
         db.rollback()
@@ -8834,23 +8744,15 @@ def _cls_norm(s):
     return re.sub(r"[^0-9a-z]", "", (s or "").lower().replace("class", "").strip())
 
 
-def _plan_shift(db, tp, subject, new_date, class_name=None):
+def _plan_shift(db, tp, subject, new_date, class_name=None, batch_id=None):
     """Preview: extra class ke baad kya-kya shift hoga.
     Scope wahi jo teacher ko timetable me DIKHTA hai — subject-scope (teacher_id
     se nahi) + subject name variants ('English (229)') + optional class filter.
     Warna 'No classes after this date' ka jhootha message aata tha."""
     from models import TimetableEntry
-    canon = _subj_canon(subject)
-    scope = _subj_scope_for(db, TimetableEntry, tp.subjects or [])
-    variants = [s for s, c in scope.items() if c == canon] or [subject]
-    rows = db.query(TimetableEntry).filter(
-        TimetableEntry.subject.in_(variants),
-        TimetableEntry.status == "approved",
-    ).all()
-    # class filter: 10th ki extra class 12th ki timeline na khiskaye (aur vice-versa)
-    if class_name and any((e.class_name or "").strip() for e in rows):
-        cn = _cls_norm(class_name)
-        rows = [e for e in rows if _cls_norm(e.class_name) == cn]
+    q = _tt_subject_query(db, tp, subject, batch_id, class_name)
+    rows = [row for row in q.filter(TimetableEntry.completed.isnot(True)).all()
+            if _can_delete_schedule(tp, row)]
     dated = [e for e in rows if e.entry_date]
     weekdays = _subject_weekdays(dated)
 
@@ -8899,7 +8801,8 @@ def extra_class_preview(payload: dict, db: Session = Depends(get_db), current_us
     if not bool(payload.get("shift", True)):
         end, src = session_end_for(db, subject=subject)
         return {"shifted": [], "overflow": False, "session_end": str(end), "deadline_for": src}
-    return _plan_shift(db, tp, subject, nd, class_name=(payload.get("class_name") or None))
+    return _plan_shift(db, tp, subject, nd, class_name=payload.get("class_name"),
+                       batch_id=payload.get("batch_id"))
 
 
 @router.post("/extra-class")
@@ -8928,7 +8831,7 @@ def create_extra_class(payload: dict, db: Session = Depends(get_db), current_use
     clash = None
     for x in db.query(TimetableEntry).filter(
             TimetableEntry.teacher_id == tp.id,
-            TimetableEntry.entry_date == nd,
+            TimetableEntry.entry_date == nd, TimetableEntry.archive_gen_id.is_(None),
             TimetableEntry.status == "approved").all():
         if time_text and _tmin(x.time_text) == _tmin(time_text) and _tmin(time_text) >= 0:
             clash = x
@@ -8938,9 +8841,16 @@ def create_extra_class(payload: dict, db: Session = Depends(get_db), current_use
             detail=f"Is date/time pe aapki {clash.subject} class already hai "
                    f"({clash.time_text or ''}). Extra class ke liye alag timing choose karein.")
 
-    e = None
+    targets = (_et14_create_batches(db, tp, "extra", payload, [nd]) if "batch_selection" in payload
+               else _tt_new_batches(payload))
+    if "batch_selection" in payload:
+        duplicate = db.query(TimetableEntry.time_text).filter(TimetableEntry.teacher_id == tp.id,
+            TimetableEntry.entry_date == nd, TimetableEntry.archive_gen_id.is_(None),
+            TimetableEntry.status.in_(("approved", "pending"))).with_for_update().all()
+        if _tmin(time_text) < 0 or any(_tmin(t) == _tmin(time_text) for t, in duplicate):
+            raise HTTPException(409, "Check the time. Choose a free slot with no pending requests.")
     _made_ids = []
-    for _tb in _create_target_batches(payload):
+    for _tb in targets:
         e = TimetableEntry(
             teacher_id=tp.id, subject=subject,
             class_name=payload.get("class_name", "Class 12"),
@@ -8966,19 +8876,23 @@ def create_extra_class(payload: dict, db: Session = Depends(get_db), current_use
 # Sirf TEACHER ki khud ki request reschedule-count me jati hai —
 # admin ya approved-leave ki wajah se hua move count/salary ko touch nahi karta.
 # =====================================================================
-def _students_of_subject(db, subject):
-    """Us subject ke enrolled students (canon match) — notification targeting."""
-    from models import StudentProfile
-    nk = (_SR.canon_norm(subject) if _SR else subject)
-    out = []
-    for sp in db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).all():
-        try:
-            subs = sp.subjects or []
-        except Exception:
-            subs = []
-        if subs and nk in {(_SR.canon_norm(x) if _SR else x) for x in subs} and sp.user:
-            out.append(sp)
-    return out
+def _tt_student_users(db, subject, batch_id, class_name):
+    """Limit timetable alerts to active students of this subject, class and batch."""
+    from models import StudentProfile as sp, StudentBatch as sb, User
+    from sqlalchemy import or_
+    q = db.query(sp.user_id, sp.subjects, sp.class_level, sp.class_name).join(
+        User, sp.user_id == User.id).filter(User.is_active.is_(True))
+    if batch_id:
+        q = q.filter(or_(sp.batch_id == batch_id,
+                         sp.id.in_(db.query(sb.student_id).filter(sb.batch_id == batch_id))))
+    grade = _cls_digits_t(class_name or "")
+    for uid, subjects, level, cls in q:
+        student_grade = _cls_digits_t(level or cls or "")
+        if grade and student_grade and grade != student_grade:
+            continue
+        if any(_subj_eq(subject, s) for s in (subjects or [])):
+            yield uid
+
 
 def _notify_class_moved(db, tp, moved, headline, note):
     """moved = [(entry, old_date, old_time), ...] — students ko teacher ki PHOTO ke
@@ -8987,8 +8901,8 @@ def _notify_class_moved(db, tp, moved, headline, note):
     img = f"/api/student/teacher/{tp.id}/photo" if getattr(tp, "photo_b64", None) else None
     by_sub = {}
     for e, od, ot in moved:
-        by_sub.setdefault(e.subject or "", []).append((e, od, ot))
-    for subj, rows in by_sub.items():
+        by_sub.setdefault((e.subject or "", e.batch_id, e.class_name), []).append((e, od, ot))
+    for (subj, bid, grade), rows in by_sub.items():
         parts = []
         for e, od, ot in rows[:6]:
             cls = f" ({e.class_name})" if e.class_name else ""
@@ -8998,8 +8912,8 @@ def _notify_class_moved(db, tp, moved, headline, note):
         if len(rows) > 6:
             parts.append(f"+{len(rows) - 6} more")
         msg = (note + " " if note else "") + "; ".join(parts) + ". Check your time table."
-        for sp in _students_of_subject(db, subj):
-            db.add(Notification(user_id=sp.user_id, title=f"{headline}{subj}",
+        for uid in _tt_student_users(db, subj, bid, grade):
+            db.add(Notification(user_id=uid, title=f"{headline}{subj}",
                                 message=msg, notif_type="class_rescheduled",
                                 image_url=img))
 
@@ -9014,7 +8928,7 @@ def _auto_move_leave_classes(db, tp, lv):
     span = max(1, (lv.end_date - lv.start_date).days + 1)
     rows = db.query(TimetableEntry).filter(
         TimetableEntry.teacher_id == tp.id,
-        TimetableEntry.entry_date >= lv.start_date,
+        TimetableEntry.entry_date >= lv.start_date, TimetableEntry.archive_gen_id.is_(None),
         TimetableEntry.entry_date <= lv.end_date,
         TimetableEntry.status == "approved",
         TimetableEntry.completed == False).all()
@@ -9026,7 +8940,7 @@ def _auto_move_leave_classes(db, tp, lv):
         for _try in range(14):
             conf = db.query(TimetableEntry).filter(
                 TimetableEntry.teacher_id == tp.id,
-                TimetableEntry.entry_date == nd,
+                TimetableEntry.entry_date == nd, TimetableEntry.archive_gen_id.is_(None),
                 TimetableEntry.id != e.id,
                 TimetableEntry.status == "approved").all()
             if em is None or not any(_parse_hhmm(x.time_text) == em for x in conf):
@@ -9053,8 +8967,11 @@ def request_tt_reschedule(payload: dict = Body(...), db: Session = Depends(get_d
         eid = int(payload.get("entry_id"))
     except Exception:
         raise HTTPException(status_code=400, detail="entry_id is required")
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).first()
-    if not e or (e.subject not in (tp.subjects or []) and e.teacher_id != tp.id):
+    selected = "batch_selection" in payload
+    rows = (_et14_select(db, tp, eid, "reschedule", payload) if selected else
+            [db.query(TimetableEntry).filter(TimetableEntry.id == eid).with_for_update().first()])
+    e = rows[0]
+    if not _can_delete_schedule(tp, e):
         raise HTTPException(status_code=404, detail="Entry not found")
     if e.completed:
         raise HTTPException(status_code=400, detail="Completed class reschedule nahi ho sakti")
@@ -9064,34 +8981,44 @@ def request_tt_reschedule(payload: dict = Body(...), db: Session = Depends(get_d
         raise HTTPException(status_code=400, detail="Please choose a valid new date")
     nt_txt = (payload.get("new_time") or "").strip()
     mins = _parse_hhmm(nt_txt)
-    if not nt_txt or mins is None:
+    if not nt_txt or mins is None or mins < 0 or mins >= 1440:
         raise HTTPException(status_code=400, detail="Please enter a valid new time (e.g. 5:00 PM)")
     reason = (payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(status_code=400, detail="Please write a short reason")
-    dup = db.query(RescheduleRequest).filter(
-        RescheduleRequest.tt_entry_id == e.id,
-        RescheduleRequest.status == RescheduleStatus.pending).first()
+    if selected:
+        _et14_date_guard(db, [r.batch_id for r in rows], [nd])
+        _et14_schedule_conflicts(db, tp, rows, nt_txt, nd)
+    dup = db.query(RescheduleRequest.tt_entry_id).filter(
+        RescheduleRequest.tt_entry_id.in_([r.id for r in rows]),
+        RescheduleRequest.status == RescheduleStatus.pending).with_for_update().first()
     if dup:
-        raise HTTPException(status_code=400,
-                            detail="Is class ki reschedule request pehle se pending hai")
-    om = _parse_hhmm(e.time_text)
-    h, m = divmod(mins, 60)
-    rs = RescheduleRequest(
-        class_entry_id=None, tt_entry_id=e.id, teacher_id=tp.id,
-        original_date=e.entry_date,
-        original_time=(_time(*divmod(om, 60)) if om is not None else None),
-        new_date=nd, new_time=_time(h, m), reason=reason,
-        status=RescheduleStatus.pending)
-    db.add(rs)
+        raise HTTPException(409 if selected else 400,
+                            "A selected class already has a pending reschedule request. Review the batches.")
+    batches = _et14_batch_rows(db, {r.batch_id for r in rows if r.batch_id}) if selected else {}
+    for row in rows:
+        om = _parse_hhmm(row.time_text)
+        b = batches.get(row.batch_id)
+        # The existing admin approval page displays the request reason, but has
+        # no batch column. Include the exact session to distinguish same-name rows.
+        label = " · ".join(filter(None, (b.name, b.session, f"#{b.id}"))) if b else ""
+        db.add(RescheduleRequest(
+            class_entry_id=None, tt_entry_id=row.id, teacher_id=tp.id,
+            original_date=row.entry_date,
+            original_time=(_time(*divmod(om, 60)) if om is not None and 0 <= om < 1440 else None),
+            new_date=nd, new_time=_time(*divmod(mins, 60)), reason=f"{label} — {reason}" if label else reason,
+            status=RescheduleStatus.pending))
+    count = len(rows)
     for adm in db.query(User).filter(User.role == UserRole.admin).all():
         db.add(Notification(
             user_id=adm.id, title="Reschedule Request",
-            message=(f"{current_user.name} wants to move {e.subject} ({e.class_name or ''}) "
+            message=(f"{current_user.name} wants to move {e.subject} ({count} selected) "
                      f"of {e.entry_date} {e.time_text or ''} to {nd} {nt_txt}. Reason: {reason}"),
             notif_type="reschedule_request"))
     db.commit()
-    return {"message": "Request sent to the admin. The class will move after approval, and this will count toward your monthly reschedule count."}
+    return {"requested": count, "message": (f"{count} requests sent. Each class will move after admin approval "
+            "and each approved request counts toward your monthly reschedules." if count > 1 else
+            "Request sent to the admin. The class will move after approval, and this will count toward your monthly reschedule count.")}
 
 # =====================================================================
 # TEACHER ATTENDANCE (PUNCH IN / PUNCH OUT) + CONTRACT + PAYOUT
@@ -11101,53 +11028,227 @@ def delete_payout_task(tid: int, db: Session = Depends(get_db), current_user=Dep
     return {"message": "Task removed"}
 
 # ===== TEACHER: CHANGE CLASS SLOT (subject ka time — aage ki saari classes) =====
+def _et14_pairs(action, payload):
+    # Check actual imported rows at commit, never trust the proposed subject list.
+    fields = payload.get("subjects") if action == "import" else [payload]
+    if not isinstance(fields, list) or not fields:
+        raise HTTPException(400, "Select a subject and class.")
+    pairs = set()
+    for spec in fields:
+        if not (isinstance(spec, dict) and isinstance(spec.get("subject"), str)
+                and isinstance(spec.get("class_name"), str)):
+            raise HTTPException(400, "Select a valid subject and class.")
+        name, grade = spec["subject"].strip(), spec["class_name"].strip()
+        if not _subj_norm(name):
+            raise HTTPException(400, "Choose a subject.")
+        pairs.add((name, grade))
+    return sorted(pairs)
+
+
+def _et14_series(db, tp, action, payload, *, lock=False):
+    """Construct the chooser from active schedules, independent of the plan currently displayed.
+    A slot change can move only the overlapping lessons. New classes require evidence
+    of an existing shared lesson for each selected subject/class pair."""
+    from collections import Counter, defaultdict
+    from models import TimetableEntry as T
+    from sqlalchemy import or_
+    if action not in ("slot", "add", "crash", "extra", "import"):
+        raise HTTPException(400, "Unknown timetable action.")
+    source = _tt_batch_id(payload.get("batch_id"))
+    pairs = _et14_pairs(action, payload)
+    wanted = {(_subj_norm(s), c) for s, c in pairs}
+    grades = sorted({c for _, c in pairs})
+    filters = [T.archive_gen_id.is_(None), or_(T.teacher_id == tp.id, T.teacher_id.is_(None)),
+               or_(T.status == "approved", T.status == "", T.status.is_(None)),
+               T.batch_id.isnot(None) if source is not None else T.batch_id.is_(None)]
+    if action == "slot":
+        filters += [T.entry_date >= _ist_now().date(), T.completed.isnot(True)]
+    else:
+        filters.append(func.trim(func.coalesce(T.class_name, "")).in_(grades))
+    names = _subj_scope_for(db, T, [s for s, _ in pairs], *filters)
+    query = (db.query(T).options(defer(T.shift_plan)).filter(*filters, T.subject.in_(list(names)),
+              T.linked_test_id.is_(None), T.entry_type.in_(("chapter", "lecture"))).order_by(T.id))
+    if lock:
+        query = query.populate_existing().with_for_update()
+    # Read the session, activity and name together. Session metadata is part of the
+    # snapshot. A session restart or retarget between preview and save invalidates it.
+    rows = query.all()
+    bids = sorted({r.batch_id for r in rows if r.batch_id is not None})
+    batches = _et14_batch_rows(db, bids, lock)
+
+    def pair(e):
+        return (_subj_norm(e.subject), (e.class_name or "").strip())
+
+    def lesson(e):
+        # Do not infer associations from a bare day number or repeated course name.
+        part = (e.part or "").strip().casefold()
+        ch = (e.chapter or "").strip().casefold()
+        time = (e.time_text or "").strip().casefold()
+        if not (e.entry_date and time and (ch or re.fullmatch(r"day\s*\d+", part))):
+            return None
+        mode = (batches[e.batch_id].report_mode or "regular").strip().lower() if e.batch_id else ""
+        # An identical regular lesson can be shared across grades. Day numbers
+        # and crash-course schedules always stay in their original class.
+        grade = (e.class_name or "").strip()
+        if action == "slot" and mode == "regular" and not re.fullmatch(r"day\s*\d+", part):
+            grade = None
+        return ((e.subject or "").casefold(), grade, e.teacher_id, e.entry_date, time, ch, part, mode)
+
+    grouped = defaultdict(list)
+    for row in rows:
+        if (action != "slot" or row.batch_id == source) and pair(row) not in wanted:
+            continue
+        if not _can_delete_schedule(tp, row) or _tt_is_test_entry(row):
+            continue
+        if action == "crash" and not re.fullmatch(r"day\s*\d+", (row.part or "").strip(), re.I):
+            continue
+        b = batches.get(row.batch_id)
+        if row.batch_id is not None and (not b or (row.entry_date and
+                ((b.start_date and row.entry_date < b.start_date) or (b.end_date and row.entry_date > b.end_date)))):
+            continue
+        grouped[row.batch_id].append(row)
+    anchors = grouped.pop(source, [])
+    if not anchors or {pair(e) for e in anchors} != wanted:
+        if action == "slot":
+            raise HTTPException(409, "No upcoming classes available for this subject and batch.")
+        return {"batches": [], "snapshot": ""}, {}
+    base = Counter(lesson(e) for e in anchors)
+    matches = {source: anchors}
+    for bid, candidates in grouped.items():
+        counts = Counter(lesson(e) for e in candidates)
+        shared = [e for e in candidates if (key := lesson(e)) and counts[key] == base[key] == 1]
+        if shared and (action == "slot" or {pair(e) for e in shared} == wanted):
+            matches[bid] = shared
+    choices, groups, sessions = [], {}, []
+    for bid, scope in matches.items():
+        first = scope[0]
+        b = batches.get(bid)
+        choices.append({"id": first.id, "batch_id": bid, "is_this": bid == source,
+                        "batch": (b.name or "Batch") if b else "Global",
+                        "session": (b.session or "") if b else "",
+                        "class_name": " · ".join(sorted({(e.class_name or "").strip() for e in scope})),
+                        "count": len(scope)})
+        groups[first.id] = scope
+        if b:
+            sessions.append(list(b))
+    stamp = _et14_snapshot(action, [e for scope in groups.values() for e in scope],
+                           extra=[tp.id, source, pairs, sessions])
+    return {"batches": choices, "snapshot": stamp}, groups
+
+
+@router.post("/timetable-targets")
+def teacher_timetable_targets(payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    tp = get_teacher_profile(current_user, db)
+    return _et14_series(db, tp, payload.get("action"), payload)[0]
+
+
+def _et14_series_selected(db, tp, action, payload):
+    selection = payload.get("batch_selection")
+    ids = selection.get("entry_ids") if isinstance(selection, dict) else None
+    if (not isinstance(ids, list) or not ids or len(ids) > 500 or any(type(i) is not int or i <= 0 for i in ids)
+            or len(set(ids)) != len(ids)):
+        raise HTTPException(400, "Review the selected batches.")
+    preview, groups = _et14_series(db, tp, action, payload, lock=True)
+    if (not groups or selection.get("snapshot") != preview["snapshot"] or next(iter(groups)) not in ids
+            or not set(ids).issubset(groups)):
+        raise HTTPException(409, "The timetable or batch list changed. Refresh and review your selection.")
+    return [rows for key, rows in groups.items() if key in ids]
+
+
+def _et14_date_guard(db, bids, dates):
+    """A moved or newly added entry must belong to each selected run of the batch."""
+    from models import Batch
+    ids = {bid for bid in bids if bid is not None}
+    days = [d for d in dates if d]
+    if not ids or not days:
+        return
+    earliest, latest = min(days), max(days)
+    batches = (db.query(Batch.id, Batch.start_date, Batch.end_date)
+               .filter(Batch.id.in_(ids)).order_by(Batch.id).with_for_update().all())
+    if len(batches) != len(ids):
+        raise HTTPException(409, "A selected batch is no longer available.")
+    for batch in batches:
+        if (batch.start_date and earliest < batch.start_date) or (batch.end_date and latest > batch.end_date):
+            raise HTTPException(409, f"The date is outside batch #{batch.id}. Check the date or deselect this batch.")
+
+
+def _et14_create_batches(db, tp, action, payload, dates):
+    groups = _et14_series_selected(db, tp, action, payload)
+    bids = [scope[0].batch_id for scope in groups]
+    _et14_date_guard(db, bids, dates)
+    return bids
+
+
+def _et14_schedule_conflicts(db, tp, rows, time_text, new_date=None):
+    """Reject overlapping moves within the selected plan before staging writes.
+    Cross-batch copies may legitimately share a physical lesson."""
+    from models import TimetableEntry as T
+    from sqlalchemy import or_
+    minutes = _parse_hhmm(time_text)
+    if minutes is None or not (0 <= minutes < 1440):
+        raise HTTPException(400, "Choose a valid class time.")
+    target = {(e.batch_id, new_date or e.entry_date) for e in rows}
+    if len(target) != len(rows):
+        raise HTTPException(409, "This would move two classes in a batch to the same slot.")
+    days = {d for _, d in target if d}
+    if not days:
+        return
+    query = db.query(T.id, T.batch_id, T.entry_date, T.time_text).filter(
+        or_(T.teacher_id == tp.id, T.teacher_id.is_(None)),
+        T.entry_date.in_(sorted(days)), T.archive_gen_id.is_(None),
+        or_(T.status.is_(None), T.status.in_(("", "approved"))),
+        T.batch_id.is_(None) if rows[0].batch_id is None else T.batch_id.in_({b for b, _ in target}))
+    own = {e.id for e in rows}
+    for e in query.order_by(T.id).with_for_update():
+        if e.id not in own and (e.batch_id, e.entry_date) in target and _parse_hhmm(e.time_text) == minutes:
+            raise HTTPException(409, f"Another class already uses this time on {e.entry_date}. Choose a different slot.")
+
+
+
 @router.post("/change-slot")
 def change_slot(payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Teacher apne subject ka slot (time) change karta hai. Aaj se aage ki saari
-    incomplete classes naye time pe shift ho jaati hain. Us subject ke students
-    aur admins ko notification jaati hai. Completed/purani classes untouched."""
+    """Change upcoming class times in the reviewed scopes. Old forms stay in one batch."""
     tp = get_teacher_profile(current_user, db)
-    from models import TimetableEntry, StudentProfile, User, UserRole
+    from models import TimetableEntry, User, UserRole
     subject = (payload.get("subject") or "").strip()
     new_time = (payload.get("new_time") or "").strip()
     if not subject:
         raise HTTPException(status_code=400, detail="Subject is required")
     if not new_time or len(new_time) > 20:
         raise HTTPException(status_code=400, detail="Please enter a valid time, e.g. 9:30 AM")
-    if subject not in (tp.subjects or []):
-        owned = db.query(TimetableEntry).filter(
-            TimetableEntry.subject == subject, TimetableEntry.teacher_id == tp.id).first()
-        if not owned:
-            raise HTTPException(status_code=403, detail="This subject is not assigned to you")
     today = _ist_now().date()
-    _sc = _subj_scope_for(db, TimetableEntry, [subject])
-    entries = db.query(TimetableEntry).filter(
-        TimetableEntry.subject.in_(list(_sc)),
-        TimetableEntry.entry_date.isnot(None),
-        TimetableEntry.entry_date >= today,
-        TimetableEntry.completed == False
-    ).all()
+    bid = _tt_batch_id(payload.get("batch_id"))
+    cls = payload.get("class_name")
+    if "batch_selection" in payload:
+        groups = _et14_series_selected(db, tp, "slot", payload)
+        entries = [row for scope in groups for row in scope]
+        _et14_schedule_conflicts(db, tp, entries, new_time)
+    else:
+        q = _tt_subject_query(db, tp, subject, payload.get("batch_id"), cls)
+        rows = q.filter(TimetableEntry.entry_date >= today,
+                        TimetableEntry.completed.isnot(True)).with_for_update().all()
+        entries = [row for row in rows if _can_delete_schedule(tp, row)]
     if not entries:
         raise HTTPException(status_code=400, detail="No upcoming classes found for this subject")
     old_times = sorted({e.time_text for e in entries if e.time_text})
     for e in entries:
         e.time_text = new_time
-    db.commit()
-    # ---- notifications: subject ke students (fallback: sab students) + admins ----
     eff = today.strftime("%d %b")
     old_str = f" (earlier {', '.join(old_times)})" if old_times else ""
     s_title = "Class Timing Changed"
     s_msg = f"{subject} classes will now start at {new_time} effective {eff}{old_str}. Your timetable has been updated."
-    students = db.query(StudentProfile).join(User, StudentProfile.user_id == User.id).filter(User.is_active == True).all()
-    matched = [sp for sp in students if subject in (sp.subjects or [])]
-    targets = matched if matched else students
-    for sp in targets:
-        notify(db, sp.user_id, s_title, s_msg, "timetable")
+    dest = {e.batch_id for e in entries}
+    if "batch_selection" in payload:
+        s_msg = f"Your selected {subject} classes will start at {new_time}. Check your timetable for the updated dates."
+    recipients = {(e.batch_id, e.class_name) for e in entries}
+    targets = {uid for target, grade in recipients for uid in _tt_student_users(db, subject, target, grade)}
+    for uid in targets:
+        notify(db, uid, s_title, s_msg, "timetable")
     a_msg = f"{current_user.name} moved {subject} to {new_time}{old_str}. {len(entries)} upcoming classes updated from {eff}."
     for admin in db.query(User).filter(User.role == UserRole.admin, User.is_active == True).all():
         notify(db, admin.id, "Slot Changed - " + subject, a_msg, "timetable")
     db.commit()
-    return {"updated": len(entries), "students_notified": len(targets), "new_time": new_time}
+    return {"updated": len(entries), "batches": len(dest), "students_notified": len(targets), "new_time": new_time}
 
 
 # ---------- test editing / status flow (portal v2) ----------
@@ -11158,7 +11259,8 @@ def update_exam(exam_id: int, payload: dict = Body(...), db: Session = Depends(g
     _ensure_exam_columns(db)
     tp = get_teacher_profile(current_user, db)
     _see = _teacher_sees_students(tp, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.teacher_id == tp.id).first()
+    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.teacher_id == tp.id, Exam.archive_gen_id.is_(None)).with_for_update().first()
+    original_batch = ex.batch_id if ex else None
     if not ex:
         raise HTTPException(404, "Test not found")
     for f in ("title", "subject", "chapter", "medium", "test_type"):
@@ -11204,38 +11306,27 @@ def update_exam(exam_id: int, payload: dict = Body(...), db: Session = Depends(g
                    explanation=(q.get("explanation") or None),
                    explanation_hi=(q.get("explanation_hi") or None)))
         ex.total_marks = total
+    if "tt_connect" in payload or original_batch != ex.batch_id:
+        ids = payload.get("tt_slot_id") if payload.get("tt_connect") else []
+        _set_exam_slots(db, tp, {ex.batch_id: ex}, ids, editing=True, previous_batch=original_batch)
     db.commit()
-    # Edit pe bhi teacher apne test ko timetable slot se jod/hata sakta hai.
-    if "tt_connect" in payload:
-        try:
-            if payload.get("tt_connect") and payload.get("tt_slot_id"):
-                _connect_test_to_tt(db, tp, ex, payload.get("tt_slot_id"))
-            else:
-                _disconnect_test_from_tt(db, tp, ex.id)
-        except Exception:
-            try:
-                db.rollback()
-            except Exception:
-                pass
     return {"id": ex.id, "title": ex.title, "total_marks": ex.total_marks,
             "scheduled_at": ex.scheduled_at.isoformat() if getattr(ex, "scheduled_at", None) else None}
 
 
 @router.post("/exam/{exam_id}/link-timetable")
 def link_exam_timetable(exam_id: int, payload: dict = Body(...), db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Test ko timetable slot se jodo/hatao (edit card ka 'Connect to timetable').
-    connect=True + slot_id -> us slot ki saari batch-copies Done + linked.
-    connect=False          -> is test se jude saare slots wapas pending."""
+    """Link or unlink this test in its own batch only."""
     tp = get_teacher_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.teacher_id == tp.id).first()
+    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.teacher_id == tp.id,
+                               Exam.archive_gen_id.is_(None)).with_for_update().first()
     if not ex:
         raise HTTPException(404, "Test not found")
-    slot = payload.get("slot_id")
-    if payload.get("connect") and slot:
-        n = _connect_test_to_tt(db, tp, ex, slot)
-        return {"status": "linked", "entries": n}
-    n = _disconnect_test_from_tt(db, tp, ex.id)
-    return {"status": "unlinked", "entries": n}
+    connect = bool(payload.get("connect"))
+    n = _set_exam_slots(db, tp, {ex.batch_id: ex}, payload.get("slot_id") if connect else [],
+                        editing=True, previous_batch=ex.batch_id)
+    db.commit()
+    return {"status": "linked" if connect else "unlinked", "entries": n}
 
 
 @router.delete("/exam/{exam_id}")
@@ -11885,3 +11976,231 @@ def teacher_incentives(month: str = "", db: Session = Depends(get_db), current_u
         mk = _ist_now().strftime("%Y-%m")
     items = _incentive_breakdown(db, tp.id, mk)
     return {"month": mk, "total": _incentive_teacher_total(db, tp.id, mk), "items": items}
+
+
+# Batch actions are opt-in on the wire. A teacher reviews an exact list of
+# timetable IDs. No client-provided batch name or subject grants write access.
+def _et14_snapshot(action, entries, extra=None):
+    import hashlib
+    cols = ('id','teacher_id','batch_id','archive_gen_id','entry_type','status','entry_date',
+            'time_text','class_name','subject','chapter','part','youtube_link','completed',
+            'completed_at','topic_covered','mirror_of_id','linked_test_id','resched_by','created_at')
+    data = [[getattr(e, col, None) for col in cols] for e in sorted(entries, key=lambda e:e.id)]
+    return hashlib.sha256(json.dumps([action, data, extra], default=str, sort_keys=True,
+                                     separators=(',', ':')).encode()).hexdigest()
+
+
+def _et14_batch_rows(db, bids, lock=False):
+    from models import Batch as B
+    if not bids:
+        return {}
+    q = db.query(B.id,B.name,B.session,B.start_date,B.end_date,B.report_mode,B.class_level,B.status).filter(
+        B.id.in_(bids), B.active.is_(True), B.archived_at.is_(None),
+        func.lower(func.coalesce(B.status,'')).notin_(('completed','archived','inactive','draft'))).order_by(B.id)
+    return {b.id:b for b in (q.with_for_update() if lock else q).all()}
+
+
+def _et14_manual(db, tp, payload):
+    # As in manual Material / Test creation the teacher can choose any active
+    # course. Never silently convert an empty or stale choice to a global post.
+    ids = payload.get('audience_batches')
+    if (not isinstance(ids,list) or not ids or len(ids)>500 or
+            any(type(n) is not int or n<=0 for n in ids) or len(set(ids))!=len(ids)):
+        raise HTTPException(400, 'Select one or more distinct batches.')
+    valid = _et14_batch_rows(db, ids, True)
+    if len(valid)!=len(ids):
+        raise HTTPException(409, 'A selected batch has closed. Review your batches before saving.')
+    return [valid[i] for i in ids]
+
+
+def _et14_scope(db, tp, entry_id, action, lock=False):
+    from models import TimetableEntry as T
+    if action not in ('edit','reschedule','notes','report','lecture','material'):
+        raise HTTPException(400, 'Choose a valid timetable action.')
+    # Find the source without a lock, then read its whole slot in ID order.
+    # Two editors opening different members acquire locks in the same order.
+    source = db.query(T).options(defer(T.shift_plan)).filter(T.id==entry_id).first()
+    if not _can_delete_schedule(tp,source):
+        raise HTTPException(404, 'This class is unavailable. Refresh the timetable.')
+    single = not (source.batch_id and source.entry_date and source.subject and (source.time_text or '').strip())
+    q = db.query(T).options(defer(T.shift_plan)).filter(T.archive_gen_id.is_(None))
+    if single:
+        q = q.filter(T.id==entry_id)
+    else:
+        q = q.filter(T.teacher_id==source.teacher_id,T.subject==source.subject,
+                     T.entry_date==source.entry_date,T.time_text==source.time_text,T.batch_id.isnot(None))
+    q = q.order_by(T.id)
+    entries = (q.populate_existing().with_for_update() if lock else q).all()
+    origin = next((e for e in entries if e.id==entry_id),None)
+    if not _can_delete_schedule(tp,origin):
+        raise HTTPException(409,'This class has changed. Refresh the timetable.')
+    batches = _et14_batch_rows(db,{e.batch_id for e in entries if e.batch_id},lock)
+    def valid(e):
+        if e.status not in (None,'','approved') or not _can_delete_schedule(tp,e):
+            return False
+        if e.batch_id is None:
+            return True
+        b = batches.get(e.batch_id)
+        return bool(b and (not e.entry_date or ((not b.start_date or e.entry_date>=b.start_date)
+                       and (not b.end_date or e.entry_date<=b.end_date))))
+    def is_lesson(e):
+        return e.entry_type in ('chapter','lecture') and not e.linked_test_id and not _tt_is_test_entry(e)
+    if not valid(origin) or (action in ('report','lecture','notes','material') and not is_lesson(origin)):
+        raise HTTPException(409,'This class is no longer available in the active timetable.')
+    if action=='notes' and not origin.completed:
+        raise HTTPException(409,'Submit the class report first.')
+    if action=='reschedule' and origin.completed:
+        raise HTTPException(409,'Completed classes cannot be rescheduled.')
+    def norm(s):
+        return (s or '').strip().casefold()
+    def matches(e):
+        if single or e.batch_id==origin.batch_id or not valid(e):
+            return False
+        if not (is_lesson(e) and is_lesson(origin)):
+            return False  # edits of tests and events always stay with their own slot
+        if (norm(e.chapter),norm(e.part))!=(norm(origin.chapter),norm(origin.part)):
+            return False
+        mode = lambda row: norm(batches[row.batch_id].report_mode) or 'regular'
+        if mode(e)!=mode(origin):
+            return False
+        day = bool(re.fullmatch(r'day\s*\d+',norm(origin.part)))
+        if not norm(origin.chapter) and not day:
+            return False
+        if (day or mode(origin)=='crash') and e.class_name!=origin.class_name:
+            return False
+        if action in ('edit','reschedule') and bool(e.completed)!=bool(origin.completed):
+            return False
+        if action=='report' and not origin.completed and (e.completed or e.mirror_of_id):
+            return False
+        if action=='notes' or (action=='report' and origin.completed):
+            return bool(e.completed and (e.mirror_of_id or e.id)==(origin.mirror_of_id or origin.id))
+        return True
+
+    by_batch = {}
+    for row in entries:
+        if matches(row):
+            by_batch.setdefault(row.batch_id,[]).append(row)
+    # Never guess between two identical slots in one course.
+    chosen = [origin] + [v[0] for v in by_batch.values() if len(v)==1]
+    if action=='notes':
+        states = _today_material_states(db,chosen,[origin.subject])
+        if 'notes' in states[origin.id]:
+            raise HTTPException(409,'Notes already exist for this class. Refresh your timetable.')
+        chosen = [e for e in chosen if 'notes' not in states[e.id]]
+    items = []
+    meta = []
+    for e in chosen:
+        b = batches.get(e.batch_id)
+        items.append(dict(id=e.id,batch_id=e.batch_id,batch=(b.name or 'Batch') if b else 'Global timetable',
+                          session=b.session if b else '',class_name=e.class_name or '',is_this=e.id==entry_id))
+        meta.append(list(b) if b else None)
+    preview = dict(batches=items, snapshot=_et14_snapshot(action,chosen,[tp.id,entry_id,meta]),
+                   skipped=sum(len(v)>1 for v in by_batch.values()))
+    return preview,chosen
+
+
+@router.get('/timetable-entry/{entry_id}/targets')
+def _et14_preview(entry_id:int, action:str, db:Session=Depends(get_db), current_user=Depends(get_teacher)):
+    tp = get_teacher_profile(current_user,db)
+    return _et14_scope(db,tp,entry_id,action)[0]
+
+
+def _et14_select(db,tp,entry_id,action,payload):
+    sel = payload.get('batch_selection')
+    ids = sel.get('entry_ids') if isinstance(sel,dict) else None
+    if (not isinstance(ids,list) or not ids or len(ids)>500 or
+            any(type(n) is not int or n<=0 for n in ids) or entry_id not in ids or len(set(ids))!=len(ids)):
+        raise HTTPException(400,'Keep the current batch selected and review your selection.')
+    data,entries = _et14_scope(db,tp,entry_id,action,lock=True)
+    wanted = set(ids)
+    if sel.get('snapshot') != data['snapshot'] or not wanted.issubset(e.id for e in entries):
+        raise HTTPException(409,'The timetable or batch list changed. Reopen the form and review the batches.')
+    return [e for e in entries if e.id in wanted]
+
+
+
+
+@router.post('/material-batches')
+def _et14_material(background_tasks: BackgroundTasks, file: UploadFile = File(...),
+                   details: str = Form(...), db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    """Upload one PDF and commit one material per reviewed destination together."""
+    import r2_storage
+    try:
+        p = json.loads(details)
+        if not isinstance(p,dict):
+            raise ValueError
+        subject = str(p.get("subject") or "").strip()
+        grade = str(p.get("class_name") or "").strip()
+        chapter = str(p.get("chapter") or "").strip()
+        kind = p.get("material_type")
+        duration = int(p.get("duration_min") or 0) if kind=='test' else 0
+        if not subject or len(subject)>60 or len(grade)>40 or kind not in ('notes','other','test','dpp'):
+            raise ValueError
+        if kind=='test' and not 0 < duration <= 10080:
+            raise ValueError
+    except (ValueError,TypeError,OverflowError):
+        raise HTTPException(400,"Check the subject, class and material type.")
+    tp = get_teacher_profile(current_user,db)
+    raw = file.file.read(20*1024*1024+1)
+    if len(raw)>20*1024*1024 or b'%PDF-' not in raw[:1024]:
+        raise HTTPException(400,"Choose a valid PDF up to 20 MB.")
+    filename = (file.filename or 'Material.pdf')[:200]
+    title = (str(p.get('title') or '').strip() or filename)[:200]
+    category = str(p.get('category') or '').strip()[:60] or None
+    if kind=='other' and not category:
+        raise HTTPException(400,'Enter a category.')
+    try:
+        if 'batch_selection' in p:
+            eid = p.get('entry_id')
+            if type(eid) is not int or 'audience_batches' in p or kind!='notes':
+                raise HTTPException(400,'Choose the timetable class again.')
+            rows = _et14_select(db,tp,eid,'material',p)
+            source = rows[0]
+            if (not source.batch_id or not _subj_eq(source.subject,subject)
+                    or chapter!=(source.chapter or '').strip()):
+                raise HTTPException(409,'The timetable no longer matches this upload.')
+            subject = source.subject
+            targets = [(e.batch_id,e.class_name,e.chapter,e.part) for e in rows]
+        else:
+            batches = _et14_manual(db,tp,p)
+            if _SR is not None:
+                subject = _SR.canon_display(subject,grade)
+            fixed = _subj_class_digits(db,subject)
+            explicit = fixed or _cls_digits_t(grade)
+            targets = []
+            for b in batches:
+                level = _cls_digits_t(b.class_level or '')
+                if level and explicit and level!=explicit:
+                    raise HTTPException(400,'The selected class does not match the batch. Review the list.')
+                targets.append((b.id,'Class '+(explicit or level or '12'),chapter,None))
+        stored = r2_storage.store_file_value(r2_storage.new_key("materials",filename), raw, "application/pdf")
+        if not stored:
+            raise HTTPException(503,"Could not store the PDF. Please retry.")
+        for bid,level,ch,part in targets:
+            db.add(Material(teacher_id=tp.id,teacher_name=current_user.name,subject=subject,
+                class_name=level,chapter=ch,part=part,material_type=kind,title=title,
+                category=category,filename=filename,content_b64=stored,duration_min=duration or None,batch_id=bid))
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    label = {'notes':'Class Notes','dpp':'DPP','test':'Test'}.get(kind,category or 'Material')
+    background_tasks.add_task(_et14_material_alerts,[(bid,g) for bid,g,_,_ in targets],subject,label,title)
+    return {"uploaded":len(targets)}
+
+
+def _et14_material_alerts(targets,subject,label,title):
+    from database import SessionLocal
+    db = SessionLocal()
+    try:
+        audience = set()
+        for bid,level in targets:
+            audience.update(_tt_student_users(db,subject,bid,level))
+        for uid in audience:
+            notify(db,uid,("New "+label+" · "+subject)[:180],title[:200],"new_material")
+        db.commit()
+    except Exception:
+        db.rollback()
+    finally:
+        db.close()
+

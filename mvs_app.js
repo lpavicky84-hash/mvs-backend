@@ -854,6 +854,12 @@ function _etCloseLayer(){
 }
 window.addEventListener('popstate',e=>{
   const st=e.state, layer=_ethLayer, closing=_ethClosing;
+  // On a phone, Back dismisses the top picker first and keeps the editor's history entry.
+  const picker=document.querySelector('#ex-texpal[open]');
+  if(picker&&layer&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&!st.ethLayer&&
+      st.pg===layer.pg&&st.workspace===layer.workspace){
+    picker.close(); e.etKeepTeacherDialog=true; _etPushLayer(); return;
+  }
   if(ROLE==='student'&&document.getElementById('student-app')?._studentRail?.onBack(st))return;
   _ethLayer=null;_ethClosing=null;
   if(closing&&closing.epoch===_sessionEpoch&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&
@@ -1807,7 +1813,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -4890,6 +4896,7 @@ function ttbDelChip(i,ci){ if(_ttbRows[i]&&_ttbRows[i].chapters) _ttbRows[i].cha
 function _ttbDay(dstr){ try{ var d=new Date(dstr+'T00:00:00'); return ['Sunday','Monday','Tuesday','Wednesday','Thursday','Friday','Saturday'][d.getDay()]; }catch(e){ return ''; } }
 async function ttbCreate(){
   var _bids=[].slice.call(document.querySelectorAll('.mbf-chk:checked')).map(function(c){return parseInt(c.value,10);}).filter(Boolean);
+
   var batch_id=(document.getElementById('ttb-batch')||{}).value||'';   // fallback (no-batches case)
   var subject=(document.getElementById('ttb-subject')||{}).value||'';
   var cl=String((document.getElementById('ttb-class')||{}).value||'12').replace(/\D/g,'')||'12';
@@ -4899,9 +4906,14 @@ async function ttbCreate(){
   if(!entries.length){ toast('Add at least one class'); return; }
   var ep=window._ttbTeacher?'/api/teacher/tt-create':'/api/admin/timetable-create';
   var _pl={subject:subject,class_name:'Class '+cl,entries:entries}; if(_bids.length) _pl.batch_ids=_bids; else if(batch_id) _pl.batch_id=batch_id;
-  try{ var d=await api(ep,'POST',_pl);
-    if(window._ttbTeacher){ toast((d.added||0)+' classes submitted for admin approval.'); closeModal(); openTTBuilderT(); }
-    else { toast((d.added||0)+' class'+((d.added||0)!==1?'es':'')+' added to the timetable.'); closeModal(); }
+  if(window._ttbTeacher){
+    return _tt14Submit(document.getElementById('tt14-create-btn'),'tt14-create',ep,'POST',()=>{
+      const target=document.getElementById('tt14-create-scope')._read();
+      return target&&{subject,class_name:'Class '+cl,entries,...target};
+    },d=>{toast((d.added||0)+(d.added===1?' entry':' entries')+' sent for admin approval.');closeModal();openTTBuilderT();});
+  }
+  try{var d=await api(ep,'POST',_pl);
+    toast((d.added||0)+' class'+((d.added||0)!==1?'es':'')+' added to the timetable.');closeModal();
   }catch(e){ toast((e&&e.message)||'Could not create',true); }
 }
 // ===== Teacher variant — creates PENDING timetable (admin approves) =====
@@ -4912,11 +4924,15 @@ async function openTTBuilderT(){
   var batches=[], pending=[];
   try{ var r=await api('/api/teacher/tt-batches?compact=1'); batches=(r&&r.batches)||[]; }catch(e){}
   try{ var p=await api('/api/teacher/tt-pending'); pending=(p&&p.groups)||[]; }catch(e){}
-  var batOpts='<option value="">No batch (global)</option>'+batches.map(function(b){return '<option value="'+b.id+'">'+esc(b.name)+(b.session?' \u00b7 '+esc(b.session):'')+'</option>';}).join('');
-  var pendHtml=pending.length?('<div class="vtc-cap" style="margin-top:14px">Awaiting admin approval</div>'+pending.map(function(g){return '<div class="ttb-pend"><div><b>'+esc(g.subject)+'</b> \u00b7 '+esc(g.batch)+' \u00b7 '+esc(g.class_name||'')+' <span class="ttb-pill">'+g.count+' classes</span></div><button class="btn btn-ghost btn-sm" style="color:#c0392b" onclick="ttbTeacherDelPending(\''+esc((g.subject||'').replace(/'/g,''))+'\',\''+esc((g.class_name||'').replace(/'/g,''))+'\','+(g.batch_id||0)+')">'+ic('trash')+' Withdraw</button></div>';}).join('')):'';
+  const pendHtml=pending.length?'<div class="vtc-cap" style="margin-top:14px">Awaiting admin approval</div>'+pending.map(g=>{
+    const b=batches.find(b=>String(b.id)===String(g.batch_id));
+    const label=_et13BatchLabel(b?_ttBatchRef(b):{batch_id:g.batch_id,batch_name:g.batch});
+    return `<div class="ttb-pend"><div><b>${esc(g.subject)}</b> · ${esc(label)} · ${esc(g.class_name||'')} <span class="ttb-pill">${g.count} classes</span></div>
+      <button class="btn btn-ghost btn-sm" data-tt-withdraw="${g.batch_id||0}" data-sub="${esc(g.subject)}" data-cls="${esc(g.class_name||'')}" data-batch-label="${esc(label)}"
+      onclick="ttbTeacherDelPending(this.dataset.sub,this.dataset.cls,this.dataset.ttWithdraw,this.dataset.batchLabel)">${ic('trash')} Withdraw</button></div>`;
+  }).join(''):'';
   showModal('Create Timetable',
-    '<p class="vtc-help">Pick a <b>batch</b> and <b>subject</b>, then add each class below.</p>'
-    +_ttbBatchField(batches)
+    '<div class="tt14-intro"><strong>Create a teaching plan</strong>Choose a class and subject, add the lessons, then review the batches below.</div>'
     +'<div class="ttb-top">'
     +'<div class="form-group"><label>Class</label>'+classSelect('ttb-class')+'</div>'
     +'<div class="form-group"><label>Subject</label><select class="input" id="ttb-subject" onchange="_ttbLoadChapters()"></select></div>'
@@ -4924,16 +4940,19 @@ async function openTTBuilderT(){
     +'<div class="ttb-rows-h"><span>Date</span><span>Time</span><span>Chapter(s)</span><span>Type</span><span></span></div>'
     +'<div id="ttb-rows"></div>'
     +'<button class="btn btn-ghost btn-sm" onclick="ttbAddRow()" style="margin-top:10px">'+ic('plus')+' Add class</button>'
+    +_tt14NewField('tt14-create',batches)
     +pendHtml,
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="ttbCreate()">'+ic('check')+' Submit for approval</button>');
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="tt14-create-btn" onclick="ttbCreate()">'+ic('check')+' Submit for approval</button>');
+  _ttTargetDefaults(); _ttSetGrade('ttb-class');
   var cls=function(){ var c=document.getElementById('ttb-class'); return String((c&&c.value)||'').replace(/\D/g,'')||'12'; };
   try{ _ttbSubjOptions('ttb-subject', cls()); }catch(e){}
   var clsSel=document.getElementById('ttb-class');
   if(clsSel) clsSel.addEventListener('change', function(){ try{ _ttbSubjOptions('ttb-subject', cls()); }catch(e){} _ttbLoadChapters(); });
   _ttbRender(); _ttbLoadChapters();
+  return _tt14BindNew('tt14-create','add','ttb-subject','ttb-class');
 }
-async function ttbTeacherDelPending(subject,class_name,batch_id){
-  if(!confirm('Withdraw this pending timetable?')) return;
+async function ttbTeacherDelPending(subject,class_name,batch_id,label){
+  if(!confirm('Withdraw this pending timetable? '+[label,class_name,subject].filter(Boolean).join(' · '))) return;
   try{ await api('/api/teacher/tt-pending?subject='+encodeURIComponent(subject)+'&class_name='+encodeURIComponent(class_name)+'&batch_id='+(batch_id||0),'DELETE'); toast('Withdrawn.'); openTTBuilderT(); }
   catch(e){ toast((e&&e.message)||'Could not withdraw',true); }
 }
@@ -5088,59 +5107,205 @@ function renderTopicReminders(){
   banner.style.display='block';
   banner.className='reminder-banner';
   const html=`<h3> Topics Pending — please add before the class</h3>`+
- pending.map(e=>`<div class="reminder-item"><div class="ri-info">${esc(e.subject)} — ${esc(e.chapter)} (${esc(e.part)})<small>${e.time?' '+esc(e.time):''} ${e.day?'• '+esc(e.day):''}</small></div><button onclick="openEditTopic(${e.id},'${encodeURIComponent(e.part||'')}')"> Add Topic</button></div>`).join('');
+ pending.map(e=>`<div class="reminder-item"><div class="ri-info">${esc(e.subject)} — ${esc(e.chapter)} (${esc(e.part)})<small>${esc(_et13BatchLabel(e))} · ${e.time?' '+esc(e.time):''} ${e.day?'• '+esc(e.day):''}</small></div><button data-part="${esc(e.part)}" onclick="openEditTopic(${e.id},encodeURIComponent(this.dataset.part))"> Add Topic</button></div>`).join('');
   if(banner._topicHtml!==html||!banner.firstChild){banner.innerHTML=html;banner._topicHtml=html;}
   // one-time popup per pending class
   pending.forEach(e=>{ if(!_remNotified[e.id]){ _remNotified[e.id]=true; toast(' '+e.subject+' class is coming up — please add the topic!'); } });
 }
-function openEditTopic(id, currentPart){
-  const cur=decodeURIComponent(currentPart||'');
-  showModal('Topic / Part Name',
- `<div class="alert alert-info">Students will see this topic for the class.</div><div class="form-group"><label>Enter Topic</label><input class="form-control" id="et-part" value="${esc(cur)}" placeholder="e.g. Part 1 - Newton's Laws"></div>`,
- `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-ghost" onclick="openTTResched(${id})">${ic('calendar')} Reschedule</button><button class="btn btn-primary" onclick="submitEditTopic(${id})">Save</button>`);
+// Teacher timetable. Bind the reviewed selection to the exact dialog, action
+// and subject. A slow response from an earlier selection must never win.
+function _tt14Design(){
+  if(document.getElementById('tt14-style'))return;
+  const s=document.createElement('style');s.id='tt14-style';
+  s.textContent=`
+  #modal .modal:has(.tt14-form){width:min(100%,640px);max-width:min(100%,640px);max-height:min(94dvh,950px);display:flex;flex-direction:column;overflow:hidden}
+  #modal .modal:has(.tt14-form) :is(.modal-header,.modal-footer){flex:0 0 auto}
+  #modal .modal:has(.tt14-form) #modal-body{min-height:0;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;scroll-padding-block:12px}
+  #modal .modal:has(.tt14-form) #modal-footer{display:flex;gap:8px;flex-wrap:wrap}
+  #modal .modal:has(.tt14-form) #modal-footer button{min-width:0;white-space:normal;min-height:42px;line-height:1.35}
+  #modal .modal:has(.tt14-form) #modal-title{font-size:1.08rem;line-height:1.3}
+  #modal-body:has(.tt14-form) :is(.form-control,.input){min-width:0;max-width:100%;box-sizing:border-box}
+  #modal-body:has(.tt14-form) :is(.ttb-top,.ex-grid2){grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+  #modal-body:has(.tt14-form) .ttb-card input.input{background:var(--card);color:var(--text)}
+  #modal-body:has(.tt14-form) :is(.ttb-top,.ex-grid2)>*{min-width:0}
+  #modal-body:has(.tt14-form) .mbd-panel.on{position:relative;inset:auto;margin-top:6px;overflow-wrap:anywhere}
+  #modal-body:has(.tt14-form) :is(.mbd-btn,.mbd-row){white-space:normal;overflow-wrap:anywhere}
+  #modal-body .tt14-form{min-width:0;max-width:100%;margin-top:16px;scroll-margin-top:12px}
+  #modal-body .tt14-form [hidden],#modal-body .tt14-form[hidden]{display:none!important}
+  #modal-body .tt14-intro{margin-bottom:16px;padding:12px 14px;color:var(--text-muted);background:var(--bg);border:1px solid var(--border);border-radius:14px;line-height:1.55;font-size:.83rem}
+  #modal-body .tt14-intro strong{color:var(--text);display:block;font-size:.91rem}
+  #modal-body .tt14-meta{display:flex;align-items:center;gap:7px;color:var(--primary);font-size:.78rem;font-weight:700;margin-top:4px}
+  #modal-body .tt14-meta svg{flex-shrink:0;width:15px;height:15px}
+  #modal-body .tt14-help{font-size:.79rem;line-height:1.55;color:var(--text-muted);margin:8px 0 12px}
+  #modal-body .tt14-mode{font-size:.8rem;font-weight:700;display:flex;align-items:center;gap:8px;min-height:42px;margin:6px 0;cursor:pointer;color:var(--primary)}
+  #modal-body .tt14-mode input{margin:0;accent-color:var(--primary);width:17px;height:17px}
+  #modal-body .tt14-form .tt14-pick:empty{display:none}
+  #modal-body .tt14-commit{display:flex;justify-content:flex-end;margin-top:10px}
+  #modal-body .tc-drow .tt14-form{margin-top:0}
+  @media(max-width:540px){
+    #modal .modal:has(.tt14-form) :is(.modal-header,#modal-body,#modal-footer){padding-inline:14px}
+    #modal .modal:has(.tt14-form) #modal-footer button{flex:1 1 auto;padding:10px 11px;font-size:.85rem}
+    #modal-body:has(.tt14-form) .ttb-card{padding:12px}
+    #modal-body:has(.tt14-form) .ttb-chrow{display:flex;flex-direction:column;align-items:stretch}
+    #modal-body:has(.tt14-form) .ttb-chrow>*{flex:auto;max-width:100%}
+    #modal-body:has(.tt14-form) .ttb-pend{flex-wrap:wrap}
+    #modal-body:has(.tt14-form) :is(.ttb-top,.ex-grid2){grid-template-columns:minmax(0,1fr);gap:10px}
+  }`;
+  document.head.appendChild(s);
 }
+function _tt14Context(id){
+  const row=_ttEntryById(id)||{};
+  return `<div class="tt14-intro"><strong>${esc([row.subject,row.class_name].filter(Boolean).join(' · ')||'Class')}</strong>
+    ${esc([row.chapter,row.date&&fmtNice(row.date),row.time].filter(Boolean).join(' · '))}
+    <div class="tt14-meta">${ic('users')}<span>${esc(_et13BatchLabel(row))}</span></div></div>`;
+}
+function _tt14Dialog(){
+  _tt14Design();
+  const body=document.getElementById('modal-body');
+  body.scrollTop=0;body.closest('.modal').scrollTop=0;
+}
+function _tt14Series(id,body,onReady){
+  return window.et14Mount(id,0,body.action,{path:'/api/teacher/timetable-targets',body,onReady});
+}
+function _tt14NewField(id,batches){
+  return `<section class="tt14-form" id="${id}-scope">
+     <div id="${id}" class="tt14-pick"></div>
+     <label class="tt14-mode" hidden><input type="checkbox"> Choose batches manually</label>
+     <div class="tt14-manual" hidden>${_ttbBatchField(_ttTargetList(batches||[]))}</div>
+   </section>`;
+}
+// New schedules may not have a matching lesson yet. Keep the existing manual
+// batch chooser available for new classes without mixing its recipients into
+// an automatic selection.
+function _tt14BindNew(id,action,subjectID,classID){
+  _tt14Dialog();
+  const scope=document.getElementById(id+'-scope'),field=document.getElementById(id),
+        toggle=scope.querySelector('.tt14-mode'),box=toggle.querySelector('input'),
+        manual=scope.querySelector('.tt14-manual'),batch_id=Number(_ttBatch)||0;
+  const body=()=>({action,batch_id,subject:val(subjectID),class_name:val(classID)});
+  const display=()=>{
+    field.hidden=box.checked;
+    manual.hidden=!box.checked;
+  };
+  let custom=false;
+  box.onchange=()=>{custom=box.checked;display();};
+  manual.addEventListener('change',()=>{custom=true;});
+  const refresh=async()=>{
+    const req=body(), token=scope._request=Symbol();
+    scope._scope=JSON.stringify(req);
+    window.et14Clear(id);
+    box.checked=custom;toggle.hidden=true;display();
+    if(!req.subject||!req.batch_id||!req.class_name){
+      box.checked=true;display();return;
+    }
+    toggle.hidden=false;
+    return _tt14Series(id,req,result=>{
+      if(!scope.isConnected||scope._request!==token)return;
+      if(!result.batches.length){
+        toggle.hidden=true;box.checked=true;display();
+      }
+    });
+  };
+  scope._read=()=>{
+    if(JSON.stringify(body())!==scope._scope){
+      refresh();throw new Error('Review the batches for the new subject and class.');
+    }
+    if(!box.checked)return {batch_id,...window.et14Payload(id)};
+    const ids=_multiBatchIds();
+    if(!_ttCheckTargets(ids))return null;
+    return ids.length?{batch_ids:ids}:{batch_id:0};
+  };
+  for(const name of [subjectID,classID])document.getElementById(name).addEventListener('change',refresh);
+  return refresh();
+}
+// A submitted form owns its pending state. Closing it and opening a different
+// dialog while the request is in flight must not close or reset the new one.
+async function _tt14Submit(btn,id,path,method,build,done){
+  if(!btn||btn.disabled)return;
+  const owner=btn.closest('.tc-drow')||btn.closest('.modal'),epoch=_sessionEpoch;
+  const alive=()=>epoch===_sessionEpoch&&btn.isConnected&&btn.closest('#modal.open');
+  let payload;
+  try{payload=build();}catch(e){toast(e.message,true);return;}
+  if(!payload)return;
+  const label=btn.innerHTML,controls=[...owner.querySelectorAll('input,select,textarea,button')].filter(x=>!x.disabled&&!x.matches('.modal-close')&&!x.closest('#'+id));
+  controls.forEach(x=>x.disabled=true);
+  const picker=document.getElementById(id);
+  if(picker&&!picker.hidden)window.et14Freeze(id,true);
+  btn.textContent='Saving…';
+  let response;
+  try{
+    response=await api(path,method,payload);
+  }catch(e){
+    if(alive())toast(e.message||'Could not save. Please try again.',true);
+    return;
+  }finally{
+    if(picker&&picker.isConnected&&!picker.hidden)window.et14Freeze(id,false);
+    controls.forEach(x=>x.disabled=false);btn.innerHTML=label;
+  }
+  if(alive())done(response,payload);
+}
+
+function openEditTopic(id,currentPart){
+  const cur=decodeURIComponent(currentPart||'');
+  showModal('Edit topic',
+    `${_tt14Context(id)}
+     <div class="form-group"><label for="et-part">Topic or part</label>
+     <input class="form-control" id="et-part" value="${esc(cur)}" placeholder="e.g. Part 1 – Newton’s laws"></div>
+     <div class="tt14-form" id="tt14-topic"></div>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+     <button class="btn btn-ghost" onclick="openTTResched(${id})">${ic('calendar')} Reschedule</button>
+     <button class="btn btn-primary" id="et-save-topic" onclick="submitEditTopic(${id})">Save topic</button>`);
+  _tt14Dialog();
+  return window.et14Mount('tt14-topic',id,'edit');
+}
+
 function _ttEntryById(id){
   const pools=[_ttEntries||[],window._tClasses||[],_remEntries||[]];
   for(const p of pools){ const f=p.find(e=>e.id===id); if(f) return f; }
   return null;
 }
+
 function openTTResched(id){
-  const e=_ttEntryById(id)||{};
-  const today=istDateKey();
-  showModal('Reschedule Class',
- `<div class="alert alert-info"><b>${esc(e.subject||'Class')}</b>${e.class_name?' · '+esc(e.class_name):''}${e.chapter?' — '+esc(e.chapter):''}<br>Now: <b>${e.date?fmtNice(e.date):'—'}</b>${e.time?' · '+esc(e.time):''}. Ye request <b>admin approval</b> will apply only after that, and your <b>monthly reschedule count</b> will count toward it. (Approved leave or admin moves are not counted.)</div>
-  <div class="ex-grid2">
-   <div><label class="ex-lbl">New Date</label><input type="date" class="form-control" id="trs-date" min="${today}" value="${e.date&&e.date>=today?e.date:today}"></div>
-   <div><label class="ex-lbl">New Time</label><input type="time" class="form-control" id="trs-time" value="17:00"></div>
-  </div>
-  <div class="form-group" style="margin-top:10px"><label>Reason</label><textarea class="form-control" id="trs-reason" rows="2" placeholder="e.g. Centre pe urgent work tha / class miss ho gayi thi"></textarea></div>`,
- `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="trs-btn" onclick="submitTTResched(${id})">${ic('check')} Send for Approval</button>`);
+  const e=_ttEntryById(id)||{},today=istDateKey();
+  showModal('Reschedule class',
+    `${_tt14Context(id)}
+     <div class="ex-grid2">
+       <div><label for="trs-date" class="ex-lbl">New date</label><input type="date" class="form-control" id="trs-date" min="${today}" value="${e.date&&e.date>=today?esc(e.date):today}"></div>
+       <div><label for="trs-time" class="ex-lbl">New time</label><input type="time" class="form-control" id="trs-time" value="${esc(_to24h(e.time)||'17:00')}"></div>
+     </div>
+     <div class="form-group" style="margin-top:12px"><label for="trs-reason">Reason</label>
+       <textarea class="form-control" id="trs-reason" rows="2" placeholder="Why does this class need to move?"></textarea></div>
+     <div class="tt14-form" id="tt14-reschedule"></div>
+     <p class="tt14-help">Each selected batch needs separate admin approval. Each approved request counts toward your monthly reschedules.</p>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+     <button class="btn btn-primary" id="trs-btn" onclick="submitTTResched(${id})">${ic('check')} Send for approval</button>`);
+  _tt14Dialog();
+  return window.et14Mount('tt14-reschedule',id,'reschedule');
 }
-async function submitTTResched(id){
-  const date=val('trs-date'), t=val('trs-time'), reason=(val('trs-reason')||'').trim();
-  if(!date||!t){ toast('New date and time are required.',true); return; }
-  if(!reason){ toast('Please write a short reason.',true); return; }
-  const time=new Date('2000-01-01T'+t).toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit',hour12:true});
-  const btn=document.getElementById('trs-btn'); btn.disabled=true; btn.textContent='Sending...';
-  try{
-    const r=await api('/api/teacher/tt-reschedule','POST',{entry_id:id,new_date:date,new_time:time,reason});
-    closeModal(); toast(r.message||'Request sent to the admin.');
-    if(document.getElementById('t-page-timetable').classList.contains('active')) loadTTimetable();
-  }catch(e){ toast(e.message,true); btn.disabled=false; btn.textContent='Send for Approval'; }
+function submitTTResched(id){
+  const date=val('trs-date'),t=val('trs-time'),reason=(val('trs-reason')||'').trim();
+  if(!date||!t||date<istDateKey()){toast('Choose a valid date and time.',true);return;}
+  if(!reason){toast('Please write a short reason.',true);return;}
+  return _tt14Submit(document.getElementById('trs-btn'),'tt14-reschedule','/api/teacher/tt-reschedule','POST',
+    ()=>({entry_id:id,new_date:date,new_time:_to12h(t),reason,...window.et14Payload('tt14-reschedule',id)}),
+    r=>{
+      closeModal();toast(r.message||'Sent for admin approval.');
+      if(document.getElementById('t-page-timetable')?.classList.contains('active'))loadTTimetable();
+    });
 }
-async function submitEditTopic(id){
-  const part=val('et-part'); if(!part){ toast('Please enter a topic!',true); return; }
-  try{
- const _r=await api('/api/teacher/timetable-entry/'+id,'PATCH',{part});
- const _n=(_r&&_r.topic_synced)||0;
- closeModal(); toast(_n?('Topic saved — same time ki '+_n+' aur batch classes me bhi laga diya ✓'):'Topic saved.');
- _remEntries=await api('/api/teacher/my-timetable'); renderTopicReminders();
- // Dashboard "Today's Classes" bhi refresh karo -> "Topic Pending" turant hat jaaye (pehle sirf
- // reminders/timetable refresh hote the, dashboard stale reh jaata tha).
- try{ if(typeof loadTeacherToday==='function') loadTeacherToday(); }catch(_e){}
- if(document.getElementById('t-page-timetable').classList.contains('active')) loadTTimetable();
-  }catch(e){ toast(e.message,true); }
+function submitEditTopic(id){
+  const part=(val('et-part')||'').trim();if(!part){toast('Please enter a topic.',true);return;}
+  return _tt14Submit(document.getElementById('et-save-topic'),'tt14-topic','/api/teacher/timetable-entry/'+id,'PATCH',
+    ()=>({part,...window.et14Payload('tt14-topic',id)}),(r,body)=>{
+      closeModal();
+      const n=body.batch_selection.entry_ids.length;
+      toast(n===1?'Topic saved.':`Topic saved for ${n} batches.`);
+      api('/api/teacher/my-timetable').then(es=>{_remEntries=es;renderTopicReminders();}).catch(()=>{});
+      if(typeof loadTeacherToday==='function')loadTeacherToday();
+      if(document.getElementById('t-page-timetable')?.classList.contains('active'))loadTTimetable();
+    });
 }
+
 // ===== CLASS DATETIME + COUNTDOWN =====
 // ===== IST TIME HELPERS (permanent fix) =====
 // Portal ka calendar IST me chalta hai. Browser ki TZ galat ho ya UTC ho to bhi 'aaj'
@@ -6450,7 +6615,7 @@ function showModal(title,bodyHtml,footerHtml){
   const wrap=document.getElementById('modal'), panel=wrap.querySelector('.modal');
   const student=document.body.classList.contains('et-student-session');
   if(student && !wrap.classList.contains('open')) _etModalReturn=document.activeElement;
-  _thwStop(); panel.classList.remove('cx','modal-fs','et-report','et-wide','eth-hw-modal','eth-report');
+  _thwStop(); panel.querySelector('.ee-show')?.remove(); panel.classList.remove('ee12','ee12-files','cx','modal-fs','et-report','et-wide','eth-hw-modal','eth-report');
   panel.removeAttribute('tabindex');
   panel.__classOpener=null;
   const sub=document.querySelector('.cx-sub');if(sub) sub.remove();
@@ -6486,6 +6651,7 @@ function _thwStop(){
   }
 }
 function closeModal(){
+  document.querySelector('#ex-texpal[open]')?.close();
   _ac9StopModal();
   _thwStop();
   if(_etEl('sso-reg-status')){window._ssoToken=''; window._ssoProfile=null;}
@@ -7124,9 +7290,9 @@ const etTeach=window.etTeach=(()=>{
  }
  function lesson(e,right,weekly=false){
    const name=String(e.chapter||e.topic_covered||'').trim(),part=String(e.part||'').trim();
-   const sub=[/^\d+$/.test(e.class_name)?'Class '+e.class_name:e.class_name,e.batch_name].filter(Boolean).join(' · ');
+   const sub=[/^\d+$/.test(e.class_name)?'Class '+e.class_name:e.class_name,_et13BatchLabel(e)].filter(Boolean).join(' · ');
    const line=[name,part&&name!==part?part:''].filter(Boolean).join(' · ');
-   return `<article class="${weekly?'etw-card':'today-row eth-class'} etw-lesson">
+   return `<article class="${weekly?'etw-card':'today-row eth-class'} etw-lesson" data-entry-id="${Number(e.id)}" data-batch-id="${Number(e.batch_id)||0}">
      ${when(e)}
      <div class="etw-copy"><div><strong>${esc(e.subject||'Class')}</strong>${sub?'<small>'+esc(sub)+'</small>':''}</div>
      ${line?'<p>'+esc(line)+'</p>':''}</div>
@@ -7147,15 +7313,10 @@ const etTeach=window.etTeach=(()=>{
    });
  }
  function weekList(data,days){
-   const groups=new Map(days.map(d=>[d.key,new Map()]));
-   for(const e of data){
-     const slots=groups.get(e?.date);
-     if(!slots||e.status==='pending')continue;
-     const key=JSON.stringify([e.subject,e.class_name,e.type,e.time,e.chapter,e.part].map(x=>String(x||'').trim().toLowerCase()));
-     // A lesson may also be copied to a crash batch. Keep different chapters separate.
-     if(!slots.has(key)||(!e.completed&&slots.get(key).completed))slots.set(key,e);
-   }
-   return new Map([...groups].map(([day,g])=>[day,[...g.values()].sort((a,b)=>(+asSlot(a)||Infinity)-(+asSlot(b)||Infinity))]));
+   const byDate=new Map(days.map(d=>[d.key,[]]));
+   for(const e of data)if(e&&e.status!=='pending')byDate.get(e.date)?.push(e);
+   for(const rows of byDate.values())rows.sort((a,b)=>(+asSlot(a)||Infinity)-(+asSlot(b)||Infinity)||a.id-b.id);
+   return byDate;
  }
  function weekStatus(e,now){
    if(e.completed||e.linked_test_id)return '<span class="tstatus done">'+ic('check')+'Done</span>';
@@ -7712,49 +7873,181 @@ function statusTag(s){ const m={Completed:'tag-done',Pending:'tag-pending',Misse
 // Timetable entry TEST hai? entry_type 'event' ya chapter me test/mission/mock/pyq/subjective/assessment.
 function _isTestEntry(c){ try{ if(!c) return false; if(String(c.type||'').toLowerCase()==='event') return true; return (typeof _isTest==='function')?_isTest(c.chapter||''):/test|mission|mock|pyq|subjective|assessment/i.test(c.chapter||''); }catch(e){ return false; } }
 // TEST entry ka "Create Test" — Test section me le jao + subject yaad rakho (openCreateExam prefill).
-// Backend test create hote hi us din ki test timetable-entry ko auto 'Done' kar deta hai.
+// Complete only the timetable slots linked to the new test.
 function tTestFromTimetable(ttid){
   try{ var c=(window._tClasses||[]).find(function(x){return x&&x.id===ttid;})||{};
     window._ttTestPrefill={ttid:ttid, subject:c.subject||'', chapter:c.chapter||'', class_name:c.class_name||''};
   }catch(e){ window._ttTestPrefill={ttid:ttid}; }
   try{ navTo('teacher-app','tests'); }catch(e){}
-  try{ toast('Is din ka test yahin banao — test create hote hi timetable pe ye apne-aap “Done” ho jayega.'); }catch(e){}
+  try{ toast('Create a test and confirm this batch’s slot to mark it complete.'); }catch(e){}
 }
-function tClassRow(c){
-  const topic=c.completed?(c.topic_covered||c.chapter||'—'):(c.chapter||'—');
-  // v168: report/mark-completed sirf class ka time nikalne ke baad; pehle "Upcoming"
-  const _dt=parseClassDT(c.date?c.date+'T00:00:00':'',c.time); const _over=!_dt || istNow()>_dt;
-  // TEST entry: report ka system NAHI — "Create Test" dikhao jo Test section me le jaata hai.
-  // Test create hote hi backend us timetable test-entry ko auto 'Done' kar deta hai.
-  const btn=c.completed
-    ? '<span style="color:var(--success);font-size:.8rem;font-weight:600">Done ✓</span>'
-    : (_isTestEntry(c)
-        ? `<button class="btn btn-primary btn-sm" onclick="tTestFromTimetable(${c.id})">${ic('edit')} Create Test</button>`
-        : (_over
-            ? `<button class="btn btn-success btn-sm" onclick="openClassReport(${c.id})">Mark Completed</button>`
-            : '<span class="tstatus upcoming">Upcoming</span>'));
-  return `<tr><td data-label="Subject"><strong>${esc(c.subject)}</strong></td><td data-label="Batch">${esc(c.class_name||'—')}</td><td data-label="Time">${esc(etTeach.timing(c).filter(Boolean).join(" · "))}</td><td data-label="Topic">${esc(topic)}</td><td data-label="Status">${c.completed?'<span class="tag tag-done">Completed</span>':statusTag(c.live_status)}</td><td data-label="" class="rt-act" style="text-align:right">${btn}</td></tr>`;
+function et12ScheduleStyle(){if(document.getElementById("et12ScheduleStyle"))return;const s=document.createElement("style");s.id="et12ScheduleStyle";s.textContent="#teacher-app #t-timetable-content{\n --ink:var(--et-ink,#122b42);--txt:var(--et-muted,#52697b);--line:var(--et-line,#dce7eb);--surface:var(--et-card,#fff);\n --sub:var(--et-subtle,#f5f9fa);--tint:var(--et-soft,#def7f1);--teal:var(--et-accent,#007569);\n container:ets / inline-size;color:var(--ink);line-height:1.45;min-width:0\n}\n#t-timetable-content :is(button,summary,select):focus-visible{outline:3px solid var(--et-focus,#13ac96);outline-offset:2px}\n#t-timetable-content :is(.ets-bar,.ets-daily,.ets-tools,.ets-progress,.ets-switch,.ets-course) svg{width:18px;height:18px;flex:none;margin:0}\n#t-timetable-content :is(.ets-bar,.ets-daily,.ets-tools,.ets-progress,.ets-course) :is(button,summary),#t-timetable-content button.ets-course{cursor:pointer;font-family:inherit}\n#t-timetable-content summary{list-style:none}\n#t-timetable-content summary::-webkit-details-marker{display:none}\n#t-timetable-content .ets-bar,#t-timetable-content .ets-line,#t-timetable-content .ets-tools,#t-timetable-content .ets-switch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px}\n#t-timetable-content .ets-bar>div,#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle{display:inline-flex;align-items:stretch;background:var(--surface);border:1px solid var(--line);padding:4px;border-radius:15px;gap:3px;margin:0;max-width:100%;box-shadow:0 3px 10px #122b4205}\n#t-timetable-content .ets-bar button,#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle button{flex:1 0 auto;border:0;box-shadow:none;margin:0;padding:10px 16px;min-height:40px;border-radius:11px;color:var(--txt);font-size:14px;font-weight:720;background:transparent;display:inline-flex;gap:8px;align-items:center;justify-content:center}\n#t-timetable-content .ets-bar button[aria-pressed=true],#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle button.active{background:var(--et-btn,#00786c)!important;color:white!important;box-shadow:0 2px 4px #0039321c}\n#t-timetable-content .ets-bar>span,#t-timetable-content .ets-time span,#t-timetable-content .ets-line h3,#t-timetable-content .ets-tools h3,#t-timetable-content .ets-recent>summary span,#t-timetable-content .ets-recent>summary,#t-timetable-content .ets-topic>div{display:flex;align-items:center;gap:9px}\n#t-timetable-content .ets-bar>span{color:var(--txt);font-size:13px;font-weight:650}\n#t-timetable-content .ets-daily{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}\n#t-timetable-content .ets-surface,#t-timetable-content .ets-missed,#t-timetable-content button.ets-course{border-radius:18px;background:var(--surface);border:1px solid var(--line);box-shadow:0 4px 15px #0c364404}\n#t-timetable-content .ets-sum{display:grid;grid-template-columns:minmax(0,2fr) minmax(245px,1fr);gap:15px}\n#t-timetable-content .ets-banner{background:radial-gradient(ellipse at 90% 140%,#0b978788,transparent 56%),linear-gradient(114deg,#102840,#0a4053 53%,#006e68);color:white;display:flex;align-items:center;gap:19px;border-radius:18px;padding:24px 26px;position:relative;isolation:isolate;overflow:hidden}\n#t-timetable-content .ets-banner:after{content:\"\";position:absolute;z-index:-1;right:-22px;top:-125px;width:218px;height:218px;border-radius:50%;border:1px solid #c6f9fa21;box-shadow:0 0 0 26px #a6f3f008,0 0 0 52px #a6f3f008,0 0 0 78px #a6f3f008;pointer-events:none}\n#teacher-app #t-timetable-content .ets-banner h2{font-size:clamp(20px,3.1cqw,27px);margin:2px 0;color:white;line-height:1.25;letter-spacing:-.035em;font-weight:800}\n#teacher-app #t-timetable-content .ets-banner small{color:#8deedb;text-transform:uppercase;font-size:11px;letter-spacing:.09em;font-weight:750}\n#teacher-app #t-timetable-content .ets-banner p{font-size:13px;margin:4px 0 0;line-height:1.5;color:#d4e8f2}\n#t-timetable-content .ets-ring{display:grid;place-items:center;border-radius:50%;width:78px;height:78px;background:conic-gradient(#5ee4c4 var(--ets-progress),#d9f7ff2c 0);flex:none;padding:6px}\n#t-timetable-content .ets-ring b{background:#103348;display:grid;place-items:center;border-radius:50%;width:100%;height:100%;letter-spacing:-.04em;color:white;font-size:17px}\n#t-timetable-content .ets-missed,#t-timetable-content .ets-progress>button{display:flex;align-items:center;justify-content:space-between;text-align:left;gap:13px;padding:18px;color:var(--txt);font-size:13px;font-weight:600}\n#t-timetable-content .ets-missed>span,#t-timetable-content .ets-progress>button span{flex:1}\n#t-timetable-content .ets-missed b,#t-timetable-content .ets-progress>button b{display:block;font-size:16px;color:var(--ink);line-height:1.4;margin-top:4px}\n#t-timetable-content .ets-missed>svg,#t-timetable-content .ets-progress>button>svg:last-child,#t-timetable-content .ets-course span:first-child svg:last-child{transform:rotate(-90deg)}\n#t-timetable-content .ets-missed i,#t-timetable-content .ets-report>i{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:var(--tint);color:var(--teal);flex:none}\n#t-timetable-content .ets-missed.has-missed i{background:#fff1d8;color:#914909}\n#t-timetable-content .ets-missed:hover,#t-timetable-content button.ets-course:hover{border-color:var(--teal);box-shadow:0 4px 18px #006f6511}\n#t-timetable-content .ets-line,#t-timetable-content .ets-recent>summary{margin:0;padding:16px 21px;min-height:66px}\n#t-timetable-content :is(.ets-line,.ets-tools) h3,#t-timetable-content .ets-subheading,#t-timetable-content .ets-recent>summary span{margin:0;font-size:17px;letter-spacing:-.025em;font-weight:780;color:var(--ink);line-height:1.4}\n#t-timetable-content :is(.ets-line,.ets-tools) h3 svg,#t-timetable-content .ets-recent>summary span svg,#t-timetable-content .ets-time svg,#t-timetable-content .ets-course svg{color:var(--teal)}\n#t-timetable-content .ets-filters{display:flex;align-items:stretch;gap:4px}\n#t-timetable-content .ets-filters button{border:1px solid transparent;background:transparent;color:var(--txt);font-size:13px;border-radius:10px;padding:8px 10px;font-weight:660;line-height:1.4}\n#t-timetable-content .ets-filters span{margin-left:3px;font-variant-numeric:tabular-nums}\n#t-timetable-content .ets-filters button[aria-pressed=true],#t-timetable-content .ets-filters button:enabled:hover{background:var(--tint);color:var(--teal)}\n#t-timetable-content .ets-filters button:disabled{cursor:default}\n#t-timetable-content .ets-lesson{display:grid;grid-template-columns:minmax(135px,20%) minmax(0,1fr) auto;align-items:start;gap:16px;padding:21px;border-top:1px solid var(--line);overflow-wrap:anywhere}\n#t-timetable-content .ets-lesson[hidden]{display:none!important}\n#t-timetable-content .ets-time{font-size:14px;font-weight:700;line-height:1.6;font-variant-numeric:tabular-nums}\n#t-timetable-content .ets-time span{gap:6px;color:var(--txt);font-size:12px;margin:0 0 5px;font-weight:600}\n#t-timetable-content .ets-time svg,#t-timetable-content .ets-detail svg{width:15px;height:15px}\n#t-timetable-content .ets-topic{border-left:3px solid var(--teal);padding-left:15px;min-width:0}\n#t-timetable-content [data-progress=pending] .ets-topic{border-left-color:#d99424}\n#t-timetable-content .ets-topic>div{flex-wrap:wrap;gap:6px 10px}\n#t-timetable-content :is(.ets-topic,.ets-report) b{font-size:16px;letter-spacing:-.02em;font-weight:760;color:var(--ink)}\n#t-timetable-content .ets-topic>div>span,#t-timetable-content .ets-grade,#t-timetable-content .ets-recent>summary small{font-size:12px;border-radius:7px;color:var(--teal);background:var(--tint);font-weight:680;padding:3px 7px;display:inline-block}\n#t-timetable-content .ets-grade{margin-left:9px}\n#t-timetable-content :is(.ets-topic,.ets-report) p{font-size:14px;line-height:1.6;color:var(--txt);margin:4px 0 0}\n#t-timetable-content :is(.ets-topic,.ets-report) small{display:block;color:var(--txt);font-size:13px;line-height:1.6;margin:3px 0 0}\n#t-timetable-content .ets-action>span{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:10px;background:var(--tint);color:var(--teal);font-weight:700;font-size:13px}\n#t-timetable-content .ets-action .ets-up{background:var(--sub);color:var(--txt)}\n#t-timetable-content .ets-action button{font-size:13px;padding:10px 14px}\n#t-timetable-content .ets-recent>summary small{background:var(--sub);color:var(--txt);margin-left:auto;white-space:nowrap}\n#t-timetable-content .ets-recent>summary>svg{color:var(--txt)}\n#t-timetable-content .ets-recent:not([open])>summary>svg{transform:rotate(-90deg)}\n#t-timetable-content .ets-history{padding:0 21px 5px}\n#t-timetable-content .ets-history h4{margin:0 -21px;padding:9px 21px;font-weight:730;background:var(--sub);color:var(--txt);line-height:1.5;font-size:13px}\n#t-timetable-content .ets-report{display:flex;gap:14px;align-items:flex-start;padding:17px 0;overflow-wrap:anywhere}\n#t-timetable-content .ets-report+.ets-report{border-top:1px solid var(--line)}\n#t-timetable-content .ets-report>div{flex:1;min-width:0}\n#t-timetable-content .ets-remove{border:1px solid var(--line);border-radius:10px;color:var(--danger,#c93444);background:var(--surface);width:40px;height:40px;flex:none;display:grid;place-items:center}\n#t-timetable-content .ets-empty{padding:10px 0 18px;font-size:14px;color:var(--txt)}\n#t-timetable-content .ets-more{width:calc(100% - 42px);margin:0 21px 18px;font-size:14px}\n#t-timetable-content .ets-tools{padding:16px 18px}\n#t-timetable-content .ets-tools>div,#t-timetable-content .ets-tools label{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0;max-width:100%;margin:0}\n#t-timetable-content .ets-tools h3{margin-right:7px}\n#t-timetable-content .ets-tools label span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(100%)}\n#t-timetable-content .ets-tools .tt-batsel{width:min(220px,100%);max-width:100%!important;padding:9px 32px 9px 12px!important;min-height:42px;font-size:14px}\n#t-timetable-content .ets-tools button.btn,#t-timetable-content .ets-other summary{font-size:13px;min-height:42px;padding:9px 12px;display:flex;align-items:center;gap:7px}\n#t-timetable-content .ets-other{position:relative}\n#t-timetable-content .ets-other summary{font-weight:680;color:var(--teal);background:var(--tint);border:1px solid transparent;border-radius:11px}\n#t-timetable-content .ets-other>div{position:absolute;top:calc(100% + 6px);right:0;padding:6px;min-width:225px;z-index:12;border-radius:14px;background:var(--surface);box-shadow:0 12px 32px #0e253822;border:1px solid var(--line)}\n#t-timetable-content .ets-other button{display:flex;gap:10px;align-items:center;width:100%;border:0;font-size:14px;font-weight:610;text-align:left;background:none;color:var(--ink);padding:12px;border-radius:9px}\n#t-timetable-content .ets-other button:last-child{color:var(--danger,#bf3852);border-top:1px solid var(--line)}\n#t-timetable-content .ets-other button:hover{background:var(--sub)}\n#t-timetable-content #t-tline-wrap .ets-switch .fbar{display:grid;grid-template-columns:auto minmax(95px,130px) auto minmax(120px,210px);align-items:center;gap:9px;border:0;box-shadow:none;margin:0;padding:0;max-width:100%;width:auto;background:none}\n#t-timetable-content .ets-switch .fbar .fbar-sel{margin:0;padding:8px 30px 8px 12px!important;min-width:0;width:100%;max-width:100%;font-size:13px;background-color:var(--surface);height:44px;flex:initial!important}\n#t-timetable-content .ets-switch .fbar .fbar-l{font-weight:660;font-size:13px;letter-spacing:normal;text-transform:none;color:var(--txt)}\n#t-timetable-content .ets-progress{margin-bottom:20px}\n#t-timetable-content .ets-progress>button{background:#ffffff10;border:1px solid #ffffff32;color:#d4fdf6;border-radius:14px;margin-left:auto;gap:16px;padding:13px 18px}\n#t-timetable-content .ets-progress>button b{font-size:20px;color:white;margin-top:2px}\n#t-timetable-content .ets-subheading{margin-bottom:13px}\n#t-timetable-content .ets-courses{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}\n#t-timetable-content button.ets-course{display:grid;gap:15px;padding:19px;text-align:left;align-content:space-between;color:var(--ink);min-width:0}\n#t-timetable-content .ets-course span{display:flex;gap:9px;align-items:center;justify-content:space-between;font-size:13px;color:var(--txt)}\n#t-timetable-content .ets-course b{flex:1;min-width:0;color:var(--ink);font-size:16px;overflow-wrap:anywhere;letter-spacing:-.025em}\n#t-timetable-content .ets-course strong{color:var(--teal)}\n#t-timetable-content .ets-course i{display:block;height:6px;background:var(--line);border-radius:9px}\n#t-timetable-content .ets-course i i{background:var(--teal)}\n@container ets (max-width:850px){\n #t-timetable-content .ets-tools>div,#t-timetable-content .ets-switch>*{width:100%!important;justify-content:space-between}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar{grid-template-columns:auto minmax(0,1fr) auto minmax(0,1.4fr)}\n #t-timetable-content .ets-tools-actions>*{flex:1 1 auto;justify-content:center}\n #t-timetable-content .ets-other summary{justify-content:center}\n}\n@container ets (max-width:675px){\n #t-timetable-content .ets-sum{grid-template-columns:1fr;gap:10px}\n #t-timetable-content .ets-missed{padding:10px 14px}\n #t-timetable-content .ets-missed b{display:inline;margin:0 0 0 9px;font-size:14px}\n #t-timetable-content .ets-missed i{width:33px;height:33px;border-radius:10px}\n #t-timetable-content .ets-lesson{grid-template-columns:minmax(0,1fr) auto;padding:16px;gap:10px;align-items:center}\n #t-timetable-content .ets-time{font-size:13px}\n #t-timetable-content .ets-time span{margin-bottom:0}\n #t-timetable-content .ets-topic{grid-area:2/1/3/-1;padding-left:12px}\n #t-timetable-content .ets-action>span{font-size:12px;padding:6px 8px}\n #t-timetable-content .ets-line,#t-timetable-content .ets-recent>summary{padding:14px 15px}\n #t-timetable-content .ets-line h3,#t-timetable-content .ets-recent>summary span{font-size:16px}\n #t-timetable-content .ets-recent>summary{gap:6px}\n #t-timetable-content .ets-history{padding:0 15px 6px}\n #t-timetable-content .ets-history h4{margin:0 -15px;padding:10px 15px}\n #t-timetable-content .ets-filters{width:100%;justify-content:space-between}\n #t-timetable-content .ets-filters button{padding:9px 5px;flex:1 0 auto;font-size:12px}\n #t-timetable-content .ets-bar>div{width:100%}\n #t-timetable-content .ets-bar>span{display:none}\n #t-timetable-content .ets-bar button,#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle button{padding:10px 5px;font-size:13px;gap:6px;flex:1 1 0}\n #t-timetable-content .ets-progress{flex-wrap:wrap}\n #t-timetable-content .ets-progress>button{width:100%;padding:10px 13px}\n #t-timetable-content .ets-banner{gap:15px;padding:18px}\n #t-timetable-content .ets-ring{width:66px;height:66px;font-size:15px}\n #t-timetable-content .ets-tools>div{gap:7px}\n #t-timetable-content .ets-tools .tt-batsel{width:100%;max-width:none!important}\n #t-timetable-content .ets-tools label{width:100%}\n #t-timetable-content .ets-tools{padding:13px}\n #t-timetable-content .ets-tools button.btn{padding:8px;font-size:12px}\n #t-timetable-content .ets-tools button.btn svg{display:none}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar-l{grid-row:1;display:flex}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar-sel{grid-row:2}\n #t-timetable-content .ets-other{flex-basis:100%}\n #t-timetable-content .ets-other>div{position:static;width:100%;margin-top:6px;min-width:0;box-shadow:none}\n}\n@container ets (max-width:430px){\n #t-timetable-content .ets-report>i,#t-timetable-content .ets-bar button svg{display:none}\n #t-timetable-content .ets-missed{gap:7px;font-size:12px}\n #t-timetable-content .ets-action button{max-width:128px;white-space:normal}\n #t-timetable-content .ets-recent>summary small{font-size:11px}\n #t-timetable-content .ets-ring b{font-size:14px}\n #t-timetable-content .ets-filters button{font-size:clamp(11px,3.5cqw,13px);padding-inline:3px}\n #t-timetable-content .ets-grade{margin:3px 5px 0 0}\n}\n\n#t-timetable-content .ets-action:has(.btn){display:flex;flex-direction:column;align-items:flex-start;gap:6px}\n#t-timetable-content .ets-action .btn+.tstatus{display:none}\n@container ets (max-width:360px){#t-timetable-content .ets-missed b{display:block;margin:1px 0 0}}\n\n#t-timetable-content :is(.ets-topic,.ets-report) small.ets-batch{display:flex;align-items:flex-start;gap:7px;font-weight:720;color:var(--teal);margin-top:6px;overflow-wrap:anywhere}\n#t-timetable-content .ets-batch svg{height:16px;width:16px;flex:none;margin-top:2px}\n#t-timetable-content .ets-remove:hover{color:var(--danger);border-color:currentColor}\n#t-timetable-content .ets-lesson .ets-action{display:flex;flex-direction:column;align-items:flex-end;gap:5px}\n#t-timetable-content .ets-lesson .ets-action .tstatus{display:none}\n@media(max-width:540px){#t-timetable-content .ets-lesson:has(.ets-action button) .ets-action{grid-column:1/-1;grid-row:3;align-items:stretch}#t-timetable-content .ets-action .ets-done{align-self:flex-start}}\n";document.head.appendChild(s);}
+// The entry ID is the action target. The batch ID distinguishes equal course names and sessions.
+function _et13BatchLabel(c){
+  const id=Number(c?.batch_id);
+  if(!Number.isSafeInteger(id)||id<1)return 'General schedule';
+  const fallback=window._ttBatchList?.find(b=>Number(b.id)===id);
+  const name=String(c.batch_name||fallback?.name||c.batch_code||fallback?.code||'Batch').trim();
+  const session=String(c.batch_session||fallback?.session||'').trim();
+  return [name,session&&!name.toLowerCase().includes(session.toLowerCase())?session:'','#'+id].filter(Boolean).join(' · ');
 }
-const _tCompletedRow=c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.topic_covered||c.chapter||'')}</div><div class="qb-meta"><span class="tag tag-done">Completed</span><span>${esc(c.class_name||'')}</span><span>\u00b7 ${esc(c.date||'')}</span>${c.homework?'<span>\u00b7 HW: '+esc(c.homework)+'</span>':''}${c.dpp_given?'<span>\u00b7 DPP</span>':''}</div></div><div class="qb-act"><button class="btn btn-ghost btn-sm" title="Is galat/duplicate entry ko timetable se hatao" onclick="_delReportEntry(${c.id})">${ic('trash')}</button></div></div>`;
+function _et13Cohort(c){
+  return `<small class="ets-batch">${ic('users')}<span>${esc(_et13BatchLabel(c))}</span></small>`;
+}
+function _et12Grade(e){
+  const level=String(e.class_name||'').trim();
+  return /^\d+$/.test(level)?'Class '+level:level;
+}
+function _et12Topic(r){
+  const main=r.topic_covered||r.chapter||'';
+  return [...new Set([main,r.part].filter(Boolean))].join(' · ');
+}
+function _et12Date(date,options){
+  if(!date)return '';
+  const d=new Date(date+'T12:00:00');
+  return isNaN(+d)?String(date):d.toLocaleDateString('en-GB', options||{day:'numeric',month:'short',year:'numeric'});
+}
+function _et12Lesson(c){
+  const [label,time]=etTeach.timing(c);
+  const slot=etTeach.asSlot(c),past=!slot||slot<=istNow();
+  const grade=_et12Grade(c),test=_isTestEntry(c);
+  const upload=c.completed&&c.notes===false&&!test?_teacherLessonControls(c,istNow()):'';
+  const action=c.completed?`<span class="ets-done">${ic('check')} Completed</span>${upload}`:
+    test?`<button type="button" class="btn btn-primary" onclick="tTestFromTimetable(${Number(c.id)})">${ic('edit')} Create test</button>`:
+    past?`<button type="button" class="btn btn-primary" onclick="openClassReport(${Number(c.id)})">${ic('clipboard')} Submit report</button>`:
+    `<span class="ets-up">${ic('clock')} Upcoming</span>`;
+  return `<article class="ets-lesson" data-entry-id="${Number(c.id)}" data-batch-id="${Number(c.batch_id)||0}" data-progress="${c.completed?'done':'pending'}">
+    <div class="ets-time"><span>${ic('clock')} ${esc(label||'Time')}</span>${esc(time)}</div>
+    <div class="ets-topic"><div><b>${esc(c.subject||'Class')}</b>${grade?'<span>'+esc(grade)+'</span>':''}</div>
+      ${_et13Cohort(c)}<p>${esc(_et12Topic(c))}</p></div>
+    <div class="ets-action">${action}</div></article>`;
+}
+function _et12History(items){
+  let previous=null;
+  return items.map(c=>{
+    const [,time]=etTeach.timing(c);
+    const date=c.date!==previous?`<h4>${esc(_et12Date(c.date)||'Date unavailable')}</h4>`:'';
+    previous=c.date;
+    return `${date}<article class="ets-report" data-entry-id="${Number(c.id)}" data-batch-id="${Number(c.batch_id)||0}">
+       <i>${ic(_isTestEntry(c)?'clipboard':'book')}</i>
+       <div><b>${esc(c.subject)}</b> <span class="ets-grade">${esc(_et12Grade(c))}</span>
+       ${_et13Cohort(c)}<p>${esc(_et12Topic(c))}</p>
+       <small>${esc([time,c.homework?'Homework · '+c.homework:'',c.dpp_given?'DPP assigned':''].filter(Boolean).join('  •  '))}</small></div>
+       <button type="button" class="ets-remove" aria-label="Remove timetable entry ${Number(c.id)}" title="Remove only this entry" onclick="_delReportEntry(${Number(c.id)})">${ic('trash')}</button></article>`;
+  }).join('');
+}
 async function _tMoreReports(btn){
-  if(!btn || btn.disabled) return;
+  if(!btn||btn.disabled)return;
   const owner=_sessionEpoch, list=btn.closest('#t-done-body');
-  if(!list) return;
+  if(!list)return;
   btn.disabled=true;
   try{
-    const reports=list._reports||await api('/api/teacher/my-classes');
-    if(owner!==_sessionEpoch||!btn.isConnected) return;
-    const done=list._reports||(list._reports=reports.filter(r=>r.completed).reverse());
-    // Reconcile a new snapshot once, then append only one page.
-    const box=list.querySelector('.mat-scroll');
-    if(!list._filled){ box.innerHTML=''; list._filled=0; }
-    const end=Math.min((list._filled||24)+24,done.length);
-    box.insertAdjacentHTML('beforeend',done.slice(list._filled,end).map(_tCompletedRow).join(''));
+    if(!list._reports){
+      const reports=await api('/api/teacher/my-classes');
+      if(owner!==_sessionEpoch||!btn.isConnected)return;
+      list._reports=reports.filter(r=>r.completed).reverse();
+    }
+    const done=list._reports, end=Math.min((list._filled||24)+24,done.length);
+    const box=list.querySelector('.ets-history');
+    box.innerHTML=_et12History(done.slice(0,end));
     list._filled=end;
-    list.closest('.card').querySelector('h3').textContent='Recently Completed ('+done.length+')';
-    if(end>=done.length) btn.remove();
-  }catch(e){ if(btn.isConnected) toast('Could not load older reports. Retry.',true); }
-  finally{ if(btn.isConnected) btn.disabled=false; }
+    list.closest('.ets-recent').querySelector('[data-ets-total]').textContent=done.length+' '+(done.length===1?'entry':'entries');
+    if(end>=done.length)btn.remove();
+    else btn.textContent='Show older reports ('+(done.length-end)+' entries left)';
+  }catch(e){if(btn.isConnected)toast('Could not load older reports. Retry.',true);}
+  finally{if(btn.isConnected)btn.disabled=false;}
+}
+function _et12Filter(btn){
+  const wrap=btn.closest('.ets-daily');
+  for(const b of wrap.querySelectorAll('[data-ets-show]'))b.setAttribute('aria-pressed',String(b===btn));
+  for(const card of wrap.querySelectorAll('[data-progress]'))card.hidden=btn.dataset.etsShow!=='all'&&btn.dataset.etsShow!==card.dataset.progress;
+}
+function _et12Ring(pct){
+  return `<div class="ets-ring" style="--ets-progress:${pct}%"><b>${pct}%</b></div>`;
+}
+function _et12Today(snapshot){
+  const lessons=snapshot.today.slice();
+  lessons.sort((a,b)=>{
+    const t=r=>etTeach.asSlot(r)?.getTime()||Infinity;
+    return t(a)-t(b)||a.id-b.id;
+  });
+  const n=lessons.length, done=lessons.filter(c=>c.completed).length;
+  const missed=Number(snapshot.missed)||0;
+  const total=Number(snapshot.completed)||0;
+  const progress=n?Math.round(100*done/n):0;
+  const filter=(key,text,num)=>`<button type="button" data-ets-show="${key}" aria-pressed="${key==='all'}" onclick="_et12Filter(this)" ${num?'':'disabled'}>${text} <span>${num}</span></button>`;
+  return `<div class="ets-daily">
+    <section class="ets-sum"><div class="ets-banner">
+       ${_et12Ring(progress)}<div><small>Today's progress</small><h2>${n?done+' of '+n+' complete':'No classes today'}</h2>
+       <p>${n-done? (n-done)+' pending':n?'All classes complete':'Your schedule is clear'}${n?' · Batch-wise view':''}</p></div>
+    </div>
+    <button class="ets-missed ${missed?'has-missed':''}" type="button" onclick="openMissedClasses()"><i>${ic('history')}</i><span>Previous days<b>${missed} missed ${missed===1?'class':'classes'}</b></span>${ic('chev-down')}</button></section>
+    ${n?`<section class="ets-surface"><div class="ets-line"><h3>${ic('calendar')} Today's classes</h3>
+       <div class="ets-filters" role="group" aria-label="Filter today's classes">${filter('all','All',n)}${filter('pending','Pending',n-done)}${filter('done','Completed',done)}</div></div>
+       ${lessons.map(_et12Lesson).join('')}</section>`:''}
+    <details class="ets-surface ets-recent" open><summary><span>${ic('history')} Recently completed</span><small data-ets-total>${total} ${total===1?'entry':'entries'}</small>${ic('chev-down')}</summary>
+      <div id="t-done-body"><div class="ets-history">${snapshot.recent.length?_et12History(snapshot.recent):'<p class="ets-empty">No completed reports yet.</p>'}</div>
+      ${total>snapshot.recent.length?'<button class="btn btn-ghost ets-more" onclick="_tMoreReports(this)">Show older reports</button>':''}</div>
+    </details>
+  </div>`;
+}
+function _et12Tabs(){
+  return `<div class="ets-bar"><div role="group" aria-label="Timetable section">
+    <button type="button" aria-pressed="${_ttTab==='today'}" onclick="ttSwitchTab('today')">${ic('clock')} Today's classes</button>
+    <button type="button" aria-pressed="${_ttTab==='plan'}" onclick="ttSwitchTab('plan')">${ic('calendar')} Full timetable</button>
+  </div><span>${ic('calendar')} ${esc(_et12Date(istDateKey(),{weekday:'short',day:'numeric',month:'long',year:'numeric'}))}</span></div>`;
+}
+function _et12Tools(batches){
+  return `<section class="ets-tools ets-surface">
+    <div><h3>${ic('calendar')} Teaching plan</h3>
+    ${batches?'<label><span>Batch</span>'+batches+'</label>':''}</div>
+    <div class="ets-tools-actions">
+      <button class="btn btn-primary" onclick="openTTBuilderT()">${ic('edit')} Create timetable</button>
+      <button class="btn btn-ghost" onclick="openRequestClass()">${ic('calendar')} Add extra class</button>
+      <details class="ets-other" onkeydown="if(event.key==='Escape'){this.open=false;this.querySelector('summary').focus()}" onfocusout="if(event.relatedTarget&&!this.contains(event.relatedTarget))this.open=false">
+        <summary>More tools ${ic('chev-down')}</summary>
+        <div onclick="if(event.target.closest('button'))this.parentElement.open=false">
+          <button onclick="openTTPdf()">${ic('upload')} Upload PDF or Excel</button>
+          <button onclick="ttDownloadTimetable()">${ic('download')} Download</button>
+          <button onclick="openSlotChange()">${ic('clock')} Change slot</button>
+          <button onclick="openTeacherCrash()">${ic('play')} Crash chapters</button>
+          <button onclick="openTTTDelete()">${ic('trash')} Delete subject</button>
+        </div>
+      </details>
+    </div>
+  </section><div id="t-tline-wrap"></div>`;
+}
+function _et12Plan(el,p){
+  const {isWeek,active,tabs,toggle,overall,body,subjects,tl,count,total,done,pct,ch,finished}=p;
+  const summary=!isWeek&&!active;
+  const hero=summary?`<div class="ets-banner ets-progress">${_et12Ring(pct)}
+    <div><small>Class progress</small><h2>${done} of ${total} complete</h2><p>${subjects.length} ${subjects.length===1?'subject':'subjects'} · ${total-done} remaining</p></div>
+    <button type="button" onclick="ttChapters('t-tline-wrap','all')">${ic('book')}<span>Chapters completed<b>${finished} / ${ch}</b></span>${ic('chev-down')}</button>
+  </div>`:overall;
+  const courseCards=summary?subjects.map(sub=>{
+    const [n,d]=count(tl[sub]);
+    const proportion=n?Math.round(100*d/n):0;
+    return `<button class="ets-course" type="button" data-subject="${esc(sub)}" onclick="if(!_ttClass)_ttClass='all';tSetSubj(encodeURIComponent(this.dataset.subject))">
+      <span>${ic('book')} <b>${esc(sub)}</b> ${ic('chev-down')}</span>
+      <span>${d} of ${n} classes <strong>${proportion}%</strong></span>
+      <i><i style="width:${proportion}%"></i></i></button>`;
+  }).join(''):'';
+  const heading=_et13BatchLabel(_ttPlanBatches().get(_ttBatch)||{});
+  el.innerHTML=`<div class="ets-switch">${toggle}${tabs}</div><p style="margin:0 0 12px;color:var(--txt);font-size:14px;overflow-wrap:anywhere" aria-live="polite">Batch <strong style="color:var(--ink)">${esc(heading)}</strong></p>${hero}${summary?
+    `<h3 class="ets-subheading">Subjects</h3><div class="ets-courses">${courseCards}</div>`:body}`;
+  el.querySelectorAll('.ets-switch select').forEach((n,i)=>n.setAttribute('aria-label',i?'Subject':'Class'));
+  const gradePicker=el.querySelector('.ets-switch select');
+  const grades=new Set(_ttBatchRows().map(_ttPlanGrade));
+  if(gradePicker) for(const option of [...gradePicker.options]){
+    if(!option.value||option.value!=='all'&&!grades.has(option.value)) option.remove();
+  }
+  el.querySelectorAll('.tt-toggle button').forEach(n=>n.setAttribute('aria-pressed',String(n.classList.contains('active'))));
+  for(const n of el.querySelectorAll('.ov2-tile:not(.static),.ov-live[onclick],.stl-card.chapter > .stl-chead,.ov-chip[onclick],.wk-day-head')){
+    if(n.tagName==='BUTTON'||n.tagName==='SUMMARY')continue;
+    n.tabIndex=0;n.setAttribute('role','button');
+    n.onkeydown=e=>{if(e.target===n&&(e.key==='Enter'||e.key===' ')){e.preventDefault();n.click();}};
+  }
+  _etPlanPortraits(window._myPhotoUrl);
 }
 async function _renderTodayClasses(targetId){
   const el=document.getElementById(targetId||'t-today-inner');
@@ -7762,8 +8055,8 @@ async function _renderTodayClasses(targetId){
   const owner=_sessionEpoch, token=el._request=Symbol();
   const current=()=>el.isConnected && owner===_sessionEpoch && token===el._request;
   try{
-    _ensureTBatches();
-    let snapshot=await api('/api/teacher/my-classes?overview=1');
+    const [raw,batches]=await Promise.all([api('/api/teacher/my-classes?overview=1'),_ensureTBatches()]);
+    let snapshot=raw;
     if(!current()) return;
     if(Array.isArray(snapshot)){
       // Compatible with earlier servers which return an unfiltered list.
@@ -7773,29 +8066,18 @@ async function _renderTodayClasses(targetId){
     }
     const cls=snapshot.today;
     window._tClasses=cls.concat(snapshot.recent.filter(c=>!cls.some(t=>c.id===t.id)));
-    // cards ab list ke SAME data se (pehle compliance.stats se alag count aata tha)
-    const _tN=cls.length, _cN=cls.filter(c=>c.completed).length, _pN=cls.filter(c=>!c.completed).length;
-    // Tests are NOT "missed classes" — a test is tracked by the test system (upload/connect), not
-    // by a class report. (Backend admin compliance already counts only entry_type=='chapter'.)
-    const _mN=snapshot.missed;
-    const cards=`<div class="stats-grid">${statCard("Today's Classes",_tN,'calendar','indigo',"navTo('teacher-app','today')")}${statCard('Completed',_cN,'check','green',"navTo('teacher-app','today')")}${statCard('Pending',_pN,'clipboard','amber',"navTo('teacher-app','today')")}${statCard('Missed',_mN,'help','red',"openMissedClasses()",_mN>0)}</div>`;
-    const rows=cls.length?cls.map(tClassRow).join(''):`<tr><td colspan="6" style="text-align:center;color:var(--text-muted)">No classes scheduled today.</td></tr>`;
-    const doneAll=snapshot.recent;
-    const doneRows=doneAll.map(_tCompletedRow).join('');
-    const older=snapshot.completed>doneAll.length?'<button class="btn btn-ghost btn-sm" onclick="_tMoreReports(this)">Show older reports</button>':'';
-    const doneCard=`<div class="card"><div class="card-header" style="cursor:pointer;display:flex;align-items:center;justify-content:space-between" onclick="_tToggleDone()"><h3 style="margin:0">Recently Completed (${snapshot.completed})</h3><span id="t-done-chev" style="opacity:.6">\u25be</span></div><div class="card-body" id="t-done-body">${doneAll.length?`<div class="mat-scroll" style="max-height:330px;overflow:auto">${doneRows}</div>${older}`:'<div class="empty-state"><p>No completed reports yet.</p></div>'}</div></div>`;
-    el.innerHTML=`${cards}<div class="card"><div class="card-header"><h3>Today's Classes</h3></div><div class="card-body"><div class="table-wrap"><table class="rtable"><thead><tr><th>Subject</th><th>Batch</th><th>Time</th><th>Topic</th><th>Status</th><th></th></tr></thead><tbody>${rows}</tbody></table></div></div></div>${doneCard}`;
+    const names=new Map(batches.map(b=>[String(b.id),b.name]));
+    el.innerHTML=_et12Today({...snapshot,today:cls.map(c=>({...c,batch_name:c.batch_name||names.get(String(c.batch_id))}))});
   }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 
-function _tToggleDone(){ var b=document.getElementById('t-done-body'), c=document.getElementById('t-done-chev'); if(b){ var h=b.style.display==='none'; b.style.display=h?'':'none'; if(c) c.textContent=h?'\u25be':'\u25b8'; } }
 async function loadTCompletion(){
   const el=document.getElementById('t-completion-content');
   try{
     const cls=await api('/api/teacher/my-classes'); window._tClasses=cls;
     const pending=cls.filter(c=>!c.completed), done=cls.filter(c=>c.completed).reverse();
-    const pendList=pending.length?pending.map(c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.chapter||'')}</div><div class="qb-meta">${statusTag(c.live_status)}<span>${esc(c.class_name||'')}</span><span>· ${esc(c.date||'')}</span></div></div><div class="qb-act">${_isTestEntry(c)?`<button class="btn btn-primary btn-sm" onclick="tTestFromTimetable(${c.id})">${ic('edit')} Create Test</button>`:`<button class="btn btn-success btn-sm" onclick="openClassReport(${c.id})">Submit Report</button>`}</div></div>`).join(''):'<div class="empty-state"><p>No pending classes. All caught up!</p></div>';
-    const doneList=done.length?done.slice(0,15).map(c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.topic_covered||c.chapter||'')}</div><div class="qb-meta"><span class="tag tag-done">Completed</span><span>${esc(c.class_name||'')}</span><span>· ${esc(c.date||'')}</span>${c.homework?'<span>· HW: '+esc(c.homework)+'</span>':''}${c.dpp_given?'<span>· DPP ✓</span>':''}</div></div><div class="qb-act"><button class="btn btn-ghost btn-sm" title="Is galat/duplicate entry ko timetable se hatao" onclick="_delReportEntry(${c.id})">${ic('trash')}</button></div></div>`).join(''):'<div class="empty-state"><p>No completed reports yet.</p></div>';
+    const pendList=pending.length?pending.map(c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.chapter||'')}</div><div class="qb-meta">${statusTag(c.live_status)}<span>${esc([_et12Grade(c),_et13BatchLabel(c)].filter(Boolean).join(' · '))}</span><span>· ${esc(c.date||'')}</span></div></div><div class="qb-act">${_isTestEntry(c)?`<button class="btn btn-primary btn-sm" onclick="tTestFromTimetable(${c.id})">${ic('edit')} Create Test</button>`:`<button class="btn btn-success btn-sm" onclick="openClassReport(${c.id})">Submit Report</button>`}</div></div>`).join(''):'<div class="empty-state"><p>No pending classes. All caught up!</p></div>';
+    const doneList=done.length?done.slice(0,15).map(c=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(c.subject)} — ${esc(c.topic_covered||c.chapter||'')}</div><div class="qb-meta"><span class="tag tag-done">Completed</span><span>${esc([_et12Grade(c),_et13BatchLabel(c)].filter(Boolean).join(' · '))}</span><span>· ${esc(c.date||'')}</span>${c.homework?'<span>· HW: '+esc(c.homework)+'</span>':''}${c.dpp_given?'<span>· DPP ✓</span>':''}</div></div><div class="qb-act"><button class="btn btn-ghost btn-sm" title="Is galat/duplicate entry ko timetable se hatao" onclick="_delReportEntry(${c.id})">${ic('trash')}</button></div></div>`).join(''):'<div class="empty-state"><p>No completed reports yet.</p></div>';
     el.innerHTML=`<div class="alert alert-info">Submit a class completion report. The class status becomes <strong>Completed</strong> and counts toward your compliance score.</div><div class="card"><div class="card-header"><h3>Pending Classes (${pending.length})</h3></div><div class="card-body">${pendList}</div></div><div class="card"><div class="card-header"><h3>Recently Completed</h3></div><div class="card-body">${doneList}</div></div>`;
   }catch(e){ el.innerHTML=errHtml(e); }
 }
@@ -7825,6 +8107,7 @@ function _missedCard(c){
     : '<button class="btn btn-success btn-sm" onclick="_missedReport('+c.id+')">Submit Report</button>';
   return '<div class="mc-item"><div class="mc-when">'+esc(dnice)+(c.time?('<span>'+esc(c.time)+'</span>'):'')+(over>0?('<span>'+over+'d ago</span>'):'')+'</div>'
     +'<div class="mc-mid"><div class="mc-sub">'+esc(c.subject||'')+(c.class_name?('<span class="mc-cls">'+esc(c.class_name)+'</span>'):'')+'</div>'
+    +'<div style="font-size:13px;color:var(--et-accent);overflow-wrap:anywhere">'+esc(_et13BatchLabel(c))+'</div>'
     +(c.chapter?('<div class="mc-ch">'+esc(c.chapter)+(c.part?(' - '+esc(c.part)):'')+'</div>'):'')+'</div>'
     +actBtn+'</div>';
 }
@@ -7846,13 +8129,249 @@ async function openMissedClasses(){
 }
 function _missedReport(id){ window._fromMissed=true; openClassReport(id); }
 function _closeMissed(){ window._fromMissed=false; closeModal(); }
+
+// One reviewed selection per form. Bind async responses to the element, not
+// just its ID, as modal IDs are reused across different lessons and users.
+(function(){
+  const states=new WeakMap();
+  function install(){
+    if(document.getElementById('et14-style'))return;
+    const style=document.createElement('style');style.id='et14-style';
+    style.textContent=`
+    #modal .modal:has(.b14-shell):not(:has(.tt14-form)):not(.eth-report){
+      width:min(100%,680px);max-width:min(100%,680px);display:flex;flex-direction:column;
+      max-height:92vh;max-height:94dvh;overflow:hidden}
+    #modal .modal:has(.b14-shell) :is(.modal-header,.modal-footer){flex-shrink:0}
+    #modal .modal:has(.b14-shell) #modal-body{overflow-y:auto;min-height:0;scroll-padding-block:14px;overflow-wrap:anywhere;overscroll-behavior:contain}
+    #modal #modal-body .b14-shell{
+      --ba:#006f65;--bb:#e6f6f1;--bc:#91cfc2;--bs:var(--card,#fff);
+      --bi:var(--text,#102b40);--bm:var(--text-muted,#526b79);--be:var(--border,#dce7eb);
+      color:var(--bi);background:var(--bs);border:1px solid var(--be);border-radius:17px;
+      margin:16px 0 3px;padding:14px;min-width:0;max-width:100%;box-sizing:border-box;line-height:1.42;
+      text-align:left;letter-spacing:normal;position:relative;scroll-margin-top:12px}
+    body.dark #modal #modal-body .b14-shell,[data-theme=dark] #modal #modal-body .b14-shell{
+      --ba:#83ead6;--bb:#113d3b;--bc:#34786f;--bs:var(--card,#112532)}
+    #modal .b14-shell *{box-sizing:border-box}
+    #modal .b14-shell [hidden]{display:none!important}
+    #modal .b14-top,#modal .b14-bar,#modal .b14-title{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+    #modal .b14-top{justify-content:space-between}
+    #modal .b14-title{font-size:15px;font-weight:800;letter-spacing:-.02em}
+    #modal .b14-title svg{width:19px;height:19px;flex:none;color:var(--ba)}
+    #modal .b14-total{background:var(--bb);font-size:12px;font-weight:800;color:var(--ba);padding:5px 10px;border-radius:20px;font-variant-numeric:tabular-nums}
+    #modal .b14-hint{font-size:12.5px;color:var(--bm);margin:6px 0 10px;line-height:1.5}
+    #modal .b14-shell .b14-button{display:inline-flex;align-items:center;justify-content:center;
+      background:var(--bs);border:1px solid var(--be);border-radius:10px;min-height:36px;
+      padding:7px 12px;font:inherit;font-size:13px;font-weight:750;color:var(--ba);cursor:pointer;
+      transition:background .15s ease;white-space:normal;box-shadow:none;letter-spacing:normal}
+    #modal .b14-shell .b14-button[aria-pressed=true],#modal .b14-shell .b14-button:hover{background:var(--bb);border-color:var(--bc)}
+    #modal .b14-shell .b14-bar{gap:7px;margin:0 0 11px}
+    #modal .b14-shell input.b14-search{flex:1 1 135px;min-width:0;border-radius:10px;border:1px solid var(--be);
+      min-height:37px;padding:7px 11px;background:var(--bs);color:var(--bi);font:inherit;font-size:14px;width:100%;margin:0}
+    #modal .b14-list{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(235px,100%),1fr));gap:7px;
+       max-height:clamp(170px,34vh,320px);overflow:auto;align-items:stretch;scroll-padding:4px;padding:1px 4px 1px 1px;
+       scrollbar-width:thin;scrollbar-color:var(--bc) transparent}
+    #modal #modal-body .b14-list .b14-row{display:flex;align-items:center;gap:10px;
+      margin:0;border-radius:12px;padding:10px 11px;cursor:pointer;min-width:0;line-height:1.4;
+      background:var(--bs);border:1px solid var(--be);color:var(--bi);
+      font-size:14px;letter-spacing:normal;text-transform:none;min-height:60px;text-align:left;
+      transition:border-color .15s ease,background .15s ease;overflow-wrap:anywhere}
+    #modal #modal-body .b14-list .b14-row.b14-on{background:color-mix(in srgb,var(--bb) 55%,var(--bs));border-color:var(--bc)}
+    #modal .b14-shell .b14-row.b14-locked{cursor:default}
+    #modal #modal-body .b14-row input[type=checkbox]{display:block;appearance:auto;-webkit-appearance:checkbox;
+      flex:none;width:18px;height:18px;min-width:18px;min-height:18px;margin:0;padding:0;accent-color:#08796b;cursor:pointer;box-shadow:none}
+    #modal .b14-row input:disabled{cursor:default;opacity:1}
+    #modal .b14-body{display:block;min-width:0;flex:1}
+    #modal .b14-body b{display:block;font-weight:750;font-size:13.5px;color:var(--bi);white-space:normal}
+    #modal .b14-body small{display:block;color:var(--bm);font-size:12px;margin:2px 0 0;font-weight:500;white-space:normal}
+    #modal .b14-body em{font-style:normal;display:inline-block;color:var(--ba);font-size:11px;font-weight:800;margin-left:7px}
+    #modal .b14-shell :is(button,input):focus-visible,#modal #modal-body .b14-row:focus-within{outline:2px solid var(--ba);outline-offset:-2px}
+    #modal .b14-empty,#modal .b14-alert{color:var(--bm);font-size:13px;padding:6px 0;line-height:1.5}
+    #modal .b14-shell .b14-alert{color:var(--bi);margin:0 0 6px}
+    #modal .b14-prompt{font-size:13px;line-height:1.55;color:var(--bm);margin:10px 0}
+    #modal .b14-prompt label{font-size:13px;display:flex;gap:9px;align-items:center;cursor:pointer;color:var(--bi)}
+    #modal .b14-prompt input[type=checkbox]{flex:none;width:18px;height:18px;accent-color:#08796b}
+    #modal .b14-shell[aria-busy=true]{opacity:.82}
+    #modal .b14-shell .b14-search::placeholder{color:var(--bm);opacity:1}
+    #modal .modal:has(.b14-shell) #modal-footer :is(#cr-btn,#lec-save,#et13-publish,#uh-btn){
+      white-space:normal!important;overflow-wrap:anywhere;min-width:0;line-height:1.3!important;height:auto!important;
+      text-align:center;max-width:100%;min-height:44px}
+    @media(max-width:580px){
+     #modal #modal-body .b14-shell{margin-top:13px;border-radius:14px;padding:11px}
+     #modal .b14-shell input.b14-search{flex-basis:100%;font-size:16px}
+     #modal .b14-shell .b14-button{flex:auto;min-height:40px;padding:7px 9px}
+     #modal .modal:has(.b14-shell) :is(.modal-header,#modal-body,#modal-footer){padding-inline:13px}
+     #modal .modal:has(.b14-shell) #modal-footer button{min-width:0;white-space:normal;line-height:1.3;padding:10px 12px;flex:1 1 auto}
+     #modal .modal:has(.b14-shell) #modal-footer :is(#cr-btn,#lec-save,#et13-publish,#uh-btn){
+       padding:9px 8px!important;font-size:13px!important}
+     #modal .modal:has(.b14-shell) .ex-grid2{grid-template-columns:minmax(0,1fr);gap:10px}
+     #modal .modal:has(.b14-shell) .ex-grid2>*{min-width:0}
+    }
+    `;
+    document.head.appendChild(style);
+  }
+  const copy={
+    edit:['Apply changes to','Each batch keeps its own timetable entry.'],
+    reschedule:['Request a new slot for','An approval request will be sent for each selected batch.'],
+    report:['Share report & notes','Only selected batches will be marked complete and receive these notes.'],
+    lecture:['Publish lecture to','The lecture and attached notes go to the selected batches.'],
+    notes:['Share notes with','Only batches missing notes are shown. Existing PDFs stay unchanged.'],
+    slot:['Change time for','Check the number of matching classes in each batch.'],
+    extra:['Add class to','One class request will be created per selected batch.'],
+    add:['Add timetable to','Each batch will have its own schedule for approval.'],
+    crash:['Add a teaching day to','Each selected batch will have a separate entry.'],
+    import:['Append timetable to','New classes will be added to the selected batches.'],
+    material:['Share material with','Choose who should receive this file.'],
+    manual:['Publish lecture to','Select the batches that should receive this lecture.']
+  };
+  const icon='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>';
+  function render(el,s,data){
+    const rows=data.batches, base=rows.find(b=>b.is_this);
+    s.data=data;
+    if(!rows.length){el.replaceChildren();return;}
+    const [title,desc]=copy[s.action]||['Apply to batches','Only the selected batches will be updated.'];
+    s.ids=new Set(rows.filter(b=>b.is_this||b.selected!==false).map(b=>b.id));
+    const tools=rows.length>1;
+    const search=rows.length>6;
+    el.innerHTML=`<section class="b14-shell" role="group" aria-label="Batch selection">
+       <div class="b14-top"><div class="b14-title">${icon}${title}</div><span class="b14-total" role="status"></span></div>
+       <p class="b14-hint">${base&&base.batch_id==null?'This is a global timetable entry.':desc}${data.skipped?' Multiple copies found in '+Number(data.skipped)+' other batch(es). Review those separately.':''}</p>
+       ${tools?`<div class="b14-bar"><button type="button" class="b14-button" data-pick="all">Select all</button>
+        <button type="button" class="b14-button" data-pick="one">${base?'Only this batch':'Clear all'}</button>
+        ${search?'<input type="search" class="b14-search" placeholder="Find batch or session" aria-label="Find batch or session">':''}</div>`:''}
+       <div class="b14-list">${rows.map((b,i)=>{
+         const detail=[b.class_name,b.session,b.batch_id?'#'+b.batch_id:'', s.action==='slot'&&b.count?b.count+(b.count===1?' class':' classes'):''].filter(Boolean).join(' · ');
+         return `<label class="b14-row${b.is_this?' b14-locked':''}"><input type="checkbox" value="${Number(b.id)}" ${b.is_this?'disabled':''} />
+           <span class="b14-body"><b>${esc(String(b.batch||'Batch'))}${b.is_this?'<em>Current</em>':''}</b>
+           <small>${esc(detail||'Global timetable')}</small></span></label>`;
+       }).join('')}</div><div class="b14-empty" hidden>No matching batches</div>
+     </section>`;
+    const box=el.firstElementChild,labels=[...box.querySelectorAll('label.b14-row')],filter=box.querySelector('input.b14-search');
+    const sync=()=>{
+      labels.forEach((label,i)=>{
+        const yes=s.ids.has(rows[i].id);
+        label.classList.toggle('b14-on',yes);label.firstElementChild.checked=yes;
+      });
+      box.querySelector('.b14-total').textContent=s.ids.size+' of '+rows.length+' selected';
+      box.querySelector('[data-pick=all]')?.setAttribute('aria-pressed',String(s.ids.size===rows.length));
+      box.querySelector('[data-pick=one]')?.setAttribute('aria-pressed',String(s.ids.size===(base?1:0)));
+      el.dispatchEvent(new CustomEvent('et14change',{bubbles:true,detail:{count:s.ids.size,total:rows.length}}));
+    };
+    const applyFilter=()=>{
+      let shown=0;
+      const term=(filter?.value||'').trim().toLowerCase();
+      labels.forEach(label=>{label.hidden=!!term&&!label.textContent.toLowerCase().includes(term);if(!label.hidden)shown++;});
+      box.querySelector('.b14-empty').hidden=shown>0;
+    };
+    if(filter)filter.oninput=applyFilter;
+    labels.forEach((label,i)=>label.firstElementChild.onchange=event=>{
+      if(!s.frozen&&!rows[i].is_this){
+        if(event.target.checked)s.ids.add(rows[i].id);else s.ids.delete(rows[i].id);
+      }
+      sync();
+    });
+    box.querySelectorAll('[data-pick]').forEach(b=>b.onclick=()=>{
+      if(s.frozen)return;
+      s.ids=new Set(rows.filter(v=>v.is_this||b.dataset.pick==='all').map(v=>v.id));
+      if(filter){filter.value='';applyFilter();}
+      sync();box.querySelector('.b14-list').scrollTop=0;
+    });
+    sync();
+  }
+  window.et14Mount=async function(id,entryId,action,opts={}){
+    const el=document.getElementById(id);if(!el)return null;
+    install();
+    const s={owner:_sessionEpoch,action,entryId:Number(entryId),opts};
+    states.set(el,s);
+    const current=()=>el.isConnected&&el===document.getElementById(id)&&states.get(el)===s&&s.owner===_sessionEpoch;
+    el.innerHTML='<div class="b14-shell" role="status" aria-busy="true">Checking matching batches…</div>';
+    try{
+      const data=opts.data||await api(opts.path||('/api/teacher/timetable-entry/'+s.entryId+'/targets?action='+encodeURIComponent(action)),opts.body?'POST':'GET',opts.body||null,true);
+      if(!current())return null;
+      const rows=data?.batches;
+      if(!Array.isArray(rows)||(!opts.data&&!data.snapshot&&rows.length)||
+         rows.some(b=>!Number.isSafeInteger(b.id))||new Set(rows.map(b=>b.id)).size!==rows.length||
+         (s.entryId&&!rows.some(b=>b.is_this&&b.id===s.entryId)))throw Error('Reopen the form to refresh the batch list.');
+      render(el,s,data);opts.onReady?.(data);
+      return data;
+    }catch(err){
+      if(current()){
+        s.data=null;s.ids=null;
+        el.innerHTML=`<div class="b14-shell"><div class="b14-alert" role="alert">${esc(err.message||'Could not load batches.')}</div><button type="button" class="b14-button">Retry</button></div>`;
+        el.querySelector('button').onclick=()=>window.et14Mount(id,entryId,action,opts);
+      }
+      return null;
+    }
+  };
+  window.et14Clear=id=>{const el=document.getElementById(id);if(el){states.delete(el);el.replaceChildren();}};
+  window.et14Payload=(id,expectedId)=>{
+    const el=document.getElementById(id),s=states.get(el);
+    if(!s?.data||s.owner!==_sessionEpoch||(expectedId!=null&&s.entryId!==Number(expectedId))){
+      el?.scrollIntoView({block:'nearest'});throw Error('Review the batches once the list has loaded.');
+    }
+    if(!s.ids?.size){
+      el.scrollIntoView({block:'nearest'});throw Error('Select at least one batch.');
+    }
+    const entry_ids=s.data.batches.filter(b=>s.ids.has(b.id)).map(b=>b.id);
+    return s.opts.data?{audience_batches:entry_ids}:{batch_selection:{snapshot:s.data.snapshot,entry_ids}};
+  };
+  window.et14Freeze=(id,frozen=true)=>{
+    const el=document.getElementById(id),s=states.get(el);
+    if(!s?.data)return;
+    s.frozen=!!frozen;
+    el.querySelectorAll('.b14-shell input,.b14-shell button').forEach(n=>{n.disabled=!!frozen||!!n.closest('.b14-locked');});
+    el.querySelector('.b14-shell')?.setAttribute('aria-busy',String(!!frozen));
+  };
+})();
+
+
+
+function _b14Watch(host,buttonId,caption){
+  const el=document.getElementById(host),btn=document.getElementById(buttonId);
+  if(!el||!btn)return;
+  el.addEventListener('et14change',evt=>{
+    if(btn.disabled||btn!==document.getElementById(buttonId))return;
+    const n=evt.detail.count;
+    btn.textContent=caption+(n>1?' · '+n+' batches':'');
+  });
+}
+async function _b14Manual(host,action,selected=[],level=''){
+  const el=document.getElementById(host);
+  if(!el)return;
+  const tag=el.__request=Symbol(),owner=_sessionEpoch;
+  window.et14Clear(host);
+  el.innerHTML='<div class="b14-prompt" role="status">Loading active batches…</div>';
+  const batches=await _ensureTBatches();
+  if(!el.isConnected||el.__request!==tag||owner!==_sessionEpoch)return;
+  const rows=batches.filter(b=>b.can_share!==false).filter(b=>!level||!b.class_level||String(b.class_level).match(/\d+/)?.[0]===level).map(b=>({
+      id:Number(b.id),batch_id:Number(b.id),batch:b.name||'Batch',session:b.session,
+      class_name:b.class_level?('Class '+String(b.class_level).replace(/^Class\s*/i,'')):'',
+      selected:selected.includes(Number(b.id))
+  }));
+  if(!rows.length){
+    el.innerHTML='<div class="b14-prompt" role="alert">No active batches available for this class. <button type="button" class="btn btn-ghost btn-sm">Reload</button></div>';
+    el.querySelector('button').onclick=()=>_b14Manual(host,action,selected,level);return;
+  }
+  return window.et14Mount(host,0,action,{data:{batches:rows}});
+}
+function _b14LockForm(el,lock){
+  if(!el)return;
+  if(lock){
+    el.__lock=[...el.querySelectorAll('input,select,textarea,button')].filter(n=>!n.disabled);
+    el.__lock.forEach(n=>n.disabled=true);
+  }else{
+    (el.__lock||[]).forEach(n=>n.disabled=false);
+    el.__lock=null;
+  }
+}
+
+
 function openClassReport(id){
   const c=((window._tClasses||[]).concat(typeof _ttEntries!=='undefined'?_ttEntries:[])).find(x=>x.id===id)||{};
   // One form = class report + lecture report (class notes only — v98: no DPP, no verification question).
   _lecFiles={pdf:null};
   const sched=esc(c.time||c.time_text||'');
   const section=String(c.class_name||'').trim();
-  const cohort=[/^\d+$/.test(section)?'Class '+section:section,c.batch_name].filter(Boolean).join(' · ');
+  const cohort=[/^\d+$/.test(section)?'Class '+section:section,_et13BatchLabel(c)].filter(Boolean).join(' · ');
   const lesson=[c.chapter,c.part!==c.chapter?c.part:''].filter(Boolean).join(' · ');
   const opener=document.activeElement;
   showModal('Class Report',
@@ -7881,10 +8400,12 @@ function openClassReport(id){
        <span class="dz-ic">${ic('upload')}</span><span class="dz-t" id="lec-pdf-name">Choose or drop a PDF</span><span class="dz-s">Large files are compressed automatically.</span>
      </button>
      <input type="file" id="lec-pdf" accept="application/pdf" style="display:none" onchange="_lecPickFile(this,'pdf')">
-     <div id="cr-status" role="alert"></div>`,
+     <div id="b14-report"></div><div id="cr-status" role="alert"></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="cr-btn" onclick="submitClassReport(${id})">Submit &amp; Mark Done</button>`);
   const panel=document.querySelector('#modal .modal');
   panel.classList.add('eth-report');
+  _b14Watch('b14-report','cr-btn','Submit report');
+  window.et14Mount('b14-report',id,'report');
   panel.__classOpener=opener;
   panel.setAttribute('role','dialog');
   panel.setAttribute('aria-modal','true');
@@ -7964,6 +8485,8 @@ async function submitClassReport(id){
     var _crPl={topic_covered:val('cr-topic'),start_time:val('cr-start'),end_time:val('cr-end'),homework:val('cr-hw'),dpp_given:false,remarks:val('cr-remarks')};
     var _selChaps=[];
     if(_isCrashEntry(c)){ _selChaps=[].slice.call(document.querySelectorAll('.cr-chdone-chk:checked')).map(function(x){return x.value;}); if(_selChaps.length) _crPl.chapters_done=_selChaps; }
+    Object.assign(_crPl,window.et14Payload('b14-report',id));
+    _b14LockForm(document.getElementById('modal-body'),true);
     _crPl.pdf_b64=await _fileB64(file);
     if(!current()) return;
     _crPl.pdf_filename=file.name;
@@ -7977,7 +8500,7 @@ async function submitClassReport(id){
     else if(_compRes.recovered) toast('Notes published. The earlier class report was kept.');
     else toast(_ab>0 ? ('Class completed. Notes were also shared with '+_ab+' other batch'+(_ab>1?'es':'')+' in this time slot.') : 'Class marked Done. Students can now see this report.');
     closeModal();
-    if(window._fromMissed){ window._fromMissed=false; setTimeout(openMissedClasses, 250); return; }
+    if(window._fromMissed){ window._fromMissed=false; setTimeout(openMissedClasses, 250); }
     const active=document.querySelector('#teacher-app .page.active');
     if(active&&active.id==='t-page-timetable') loadTTimetable();
     else loadTDashboard();
@@ -7985,6 +8508,8 @@ async function submitClassReport(id){
     if(!current()) return;
     const status=document.getElementById('cr-status');
     if(status) status.innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not read the notes. Select the PDF again.')+'</div>';
+    _b14LockForm(document.getElementById('modal-body'),false);
+    status?.scrollIntoView({block:'nearest'});
     btn.disabled=false; btn.textContent='Retry & Mark Done';
   }
 }
@@ -9419,13 +9944,64 @@ function trkCompare(tid){
      ${gapRows}${suggest}`,
     `<button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
 }
+function _et13OpenNotes(id){
+  const byId=new Map((window._tClasses||[]).map(e=>[Number(e.id),e]));
+  const c=byId.get(id);
+  if(!c){toast('Refresh the timetable to check this class.',true);return;}
+  const owner=_sessionEpoch;
+  showModal('Upload notes',
+    `<div style="margin-bottom:16px;line-height:1.5;overflow-wrap:anywhere">
+      <strong>${esc(c.subject)}</strong>
+      <div style="color:var(--text-muted);font-size:14px">${esc([c.chapter,c.part].filter(Boolean).join(' · '))}</div></div>
+      <div class="b14-prompt">${esc(_et13BatchLabel(c))}</div>
+      <label class="ex-lbl" for="et13-title">Title (optional)</label><input class="form-control" maxlength="190" id="et13-title" placeholder="Class notes">
+      <label class="ex-lbl" for="et13-file">Notes PDF · up to 20 MB</label>${fileDropHTML('et13-file','et13-file-label')}
+      <div id="et13-destinations"></div><div id="et13-status" role="status"></div>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button type="button" class="btn btn-primary" id="et13-publish">Upload notes</button>`);
+  const btn=document.getElementById('et13-publish');
+  _b14Watch('et13-destinations','et13-publish','Upload notes');
+  window.et14Mount('et13-destinations',id,'notes');
+  const current=()=>owner===_sessionEpoch&&btn===document.getElementById('et13-publish')&&document.getElementById('modal')?.classList.contains('open');
+  btn.onclick=async()=>{
+    if(btn.disabled)return;
+    const file=document.getElementById('et13-file').files[0];
+    if(!file||file.size>20*1024*1024||!file.size){toast('Choose a PDF up to 20 MB.',true);return;}
+    btn.disabled=true;btn.textContent='Preparing PDF…';
+    const label=val('et13-title'), status=document.getElementById('et13-status');
+    status.replaceChildren();
+    try{
+      const scope=window.et14Payload('et13-destinations',id);
+      _b14LockForm(document.getElementById('modal-body'),true);
+      const pdf=await _fileB64(file);
+      if(!current())return;
+      const result=await _xhrJson('/api/teacher/class/'+id+'/notes',{
+        pdf_b64:pdf,pdf_filename:file.name,title:label,chapter:c.chapter||'',part:c.part||'',date:c.date,
+        ...scope
+      },pc=>{if(current())btn.textContent=pc===100?'Saving notes…':'Uploading '+pc+'%';});
+      if(owner!==_sessionEpoch)return;
+      if(!result.uploaded&&!result.already_saved)throw Error('Please refresh the timetable to check your upload.');
+      if(current())closeModal();
+      toast(result.already_saved?'Notes are already available.':result.uploaded>1?'Notes added to '+result.uploaded+' batches.':'Notes uploaded.');
+      const page=document.querySelector('#teacher-app .page.active')?.id;
+      if(page==='t-page-timetable')loadTTimetable();
+      if(page==='t-page-dashboard')loadTDashboard();
+    }catch(e){
+      if(!current())return;
+      status.textContent=e.message||'Could not save the notes. Try again.';
+      _b14LockForm(document.getElementById('modal-body'),false);
+      btn.disabled=false;btn.textContent='Retry upload';
+    }
+  };
+}
+
+
 function _teacherLessonControls(e,now){
  const dt=etTeach.asSlot(e);
  const over=dt && now>=dt;
  const isEvent=e.type==='event';
  const isTest=(typeof _isTestEntry==='function')?_isTestEntry(e):isEvent;
  const bareTopic=!isEvent && /^part\s*\d+$/i.test((e.part||'').trim());
- const enc=x=>encodeURIComponent(x||'').replace(/'/g,'%27'); const ch=enc(e.chapter); const sub=enc(e.subject); const cln=enc(e.class_name);
+ const enc=x=>encodeURIComponent(x||'').replace(/'/g,'%27');
  // status / actions
  let right='';
  if(bareTopic && !e.completed){
@@ -9437,7 +10013,7 @@ function _teacherLessonControls(e,now){
    ? `<span class="tstatus done">${(typeof ic==='function'?ic('check'):'')} Completed</span>`
    : `<span class="tstatus upcoming">Upcoming</span>`;
  } else if(e.notes && e.completed){
- right=`<span class="tstatus done"> Completed</span>`;
+ right=`<span class="tstatus done">${ic('check')} Completed</span><span class="ets-notes-ready" style="display:inline-flex;gap:5px;align-items:center;font-size:12px;font-weight:650;color:var(--et-muted)">${ic('book')} Notes uploaded</span>`;
  } else {
  // v168: Submit Report ab SIRF class ka time nikalne ke BAAD dikhta hai (over=true).
  // Class se pehle (Upcoming) report ka button nahi aayega — sirf "Upcoming" chip.
@@ -9447,7 +10023,7 @@ function _teacherLessonControls(e,now){
  if(!e.completed && (over || !dt)){
    _b+=`<button class="btn btn-success btn-sm" onclick="openClassReport(${e.id})"> Submit Report</button>`;
  } else if(e.completed && !e.notes){
-   _b+=`<button class="btn btn-primary btn-sm" onclick="openUploadHub({type:'notes',chapter:decodeURIComponent('${ch}'),subject:decodeURIComponent('${sub}'),class_name:decodeURIComponent('${cln}')})"> Upload Notes</button>`;
+   _b+=`<button type="button" class="btn btn-primary btn-sm" onclick="_et13OpenNotes(${Number(e.id)})">Upload Notes</button>`;
  }
  if(over || e.completed || !dt){
  _b+=`<span class="tstatus" style="background:rgba(245,158,11,.15);color:var(--warning)">${!e.completed?'Report Pending':'Material Pending'}</span>`;
@@ -9474,7 +10050,7 @@ async function loadTeacherToday(wrapId,loadedClasses){
  const isEvent=e.type==='event',bareTopic=needsTopic(e);
  if(!wrapId)return etTeach.lesson(e,right);
  const redStyle=bareTopic?'border-color:var(--danger);background:rgba(239,68,68,.04)':'';
- return `<div class="today-row" style="${redStyle}"><div><div class="tr-sub">${isEvent?'':''} ${esc(e.subject)}</div><div class="tr-topic">${esc(e.part||e.chapter||'')}</div></div><div class="tmeta">${e.date?`<span class="tchip date"> ${fmtNice(e.date)}</span>`:''}${e.day?`<span class="tchip">${esc(e.day)}</span>`:''}${e.time?`<span class="tchip"> ${esc(e.time)}</span>`:''}${right}</div></div>`;
+ return `<div class="today-row" style="${redStyle}"><div><div class="tr-sub">${isEvent?'':''} ${esc(e.subject)}</div><div class="tr-topic">${esc(_et13BatchLabel(e))} · ${esc(e.part||e.chapter||'')}</div></div><div class="tmeta">${e.date?`<span class="tchip date"> ${fmtNice(e.date)}</span>`:''}${e.day?`<span class="tchip">${esc(e.day)}</span>`:''}${e.time?`<span class="tchip"> ${esc(e.time)}</span>`:''}${right}</div></div>`;
  }).join('');
  if(!wrapId)etTeach.updateAgenda(cls);
   }catch(e){ wrap.innerHTML=errHtml(e); }
@@ -9499,9 +10075,9 @@ async function openRequestClass(){
   }catch(e){}
   if(subs.length===0){ try{ const p=await api('/api/teacher/profile'); subs=p.subjects||[]; }catch(e){} }
   await _ensureTBatches();
-  const today=new Date().toISOString().slice(0,10);
-  showModal('Add Extra Class',
-    `<div class="alert alert-info" style="font-size:.78rem">Missed class ya absent day ki compensation — extra class <b>alag slot / alag timing</b> is added. Other classes stay in place, <b>no auto-shifting</b> hoti.</div>
+  const today=istDateKey();
+  showModal('Add extra class',
+    `<div class="tt14-intro"><strong>One extra session</strong>Choose a free time. Your existing classes stay in place while the admin reviews this request.</div>
     <div class="ex-grid2">
        <div><label class="ex-lbl">Subject</label><select class="form-control" id="rc-sub" onchange="rcFillCls();rcFillCh()">${subs.map(s=>`<option>${esc(s)}</option>`).join('')}</select></div>
        <div><label class="ex-lbl">Class</label><select class="form-control" id="rc-cls" onchange="rcFillCh()"></select></div>
@@ -9514,10 +10090,13 @@ async function openRequestClass(){
        <div><label class="ex-lbl">Date</label><input type="date" class="form-control" id="rc-date" min="${today}" value="${today}"></div>
        <div><label class="ex-lbl">Time <span style="font-weight:600;color:var(--text-muted)">(regular slot se alag)</span></label><input type="time" class="form-control" id="rc-time" value="17:00"></div>
      </div>
-     <div style="margin-top:10px">${_multiBatchField('Batch / Course')}</div>
-     <div id="rc-status"></div>`,
+     ${_tt14NewField('tt14-extra',window._ttBatchList)}
+     <div id="rc-status" aria-live="polite"></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="rc-btn" onclick="submitRequestClass()">Send for Approval</button>`);
-  rcFillCls(); rcFillCh();
+  _ttTargetDefaults();
+  if(subs.includes(_ttActiveSub))document.getElementById('rc-sub').value=_ttActiveSub;
+  rcFillCls(); _ttSetGrade('rc-cls'); rcFillCh();
+  return _tt14BindNew('tt14-extra','extra','rc-sub','rc-cls');
 }
 function rcFillCls(){
   const sel=document.getElementById('rc-cls'); if(!sel) return;
@@ -9546,17 +10125,18 @@ async function submitRequestClass(){
   const chSel=val('rc-ch');
   const chapter=(chSel&&chSel!=='__new')?chSel:(val('rc-newch-in')||val('rc-topic')||'Extra Class');
   const topic=val('rc-topic');
-  if(!subject||!date||!time){ toast('Subject, date and time are required.',true); return; }
+  if(!subject||!date||!time||date<istDateKey()){ toast('Choose a subject, date and time for your new class.',true); return; }
   if(chSel==='__new'&&!val('rc-newch-in')){ toast('Please enter the new chapter/topic name.',true); return; }
   // Same date + same time pe pehle se class hai to rok do — extra class alag slot pe honi chahiye
   const sameTm=(window._rcEntries||[]).find(e=>e.date===date&&e.time&&e.status!=='pending'&&((e.time||'').toLowerCase().replace(/\s/g,'')===time.replace(/\s/g,'')));
   if(sameTm){ document.getElementById('rc-status').innerHTML=`<div class="alert alert-danger">Is date/time pe aapki <b>${esc(sameTm.subject)}</b> class already exists (${esc(sameTm.time)}). Choose a different time for the extra class.</div>`; return; }
-  const btn=document.getElementById('rc-btn'); btn.disabled=true; btn.textContent='Sending...';
-  try{
-    const r=await api('/api/teacher/extra-class','POST',{subject,topic,date,time,chapter,class_name:(document.getElementById('rc-cls')||{}).value||'',batch_ids:_multiBatchIds()});
-    document.getElementById('rc-status').innerHTML=`<div class="alert alert-success">${esc(r.message)}</div>`;
-    toast('Request sent to the admin.'); btn.textContent='Sent'; btn.setAttribute('onclick','closeModal()'); btn.disabled=false;
-  }catch(e){ document.getElementById('rc-status').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Send for Approval'; }
+  document.getElementById('rc-status').textContent='';
+  return _tt14Submit(document.getElementById('rc-btn'),'tt14-extra','/api/teacher/extra-class','POST',()=>{
+    const target=document.getElementById('tt14-extra-scope')._read();
+    return target&&{subject,topic,date,time,chapter,class_name:val('rc-cls'),...target,shift:false};
+  },r=>{
+    closeModal();toast(r.message||'Sent for admin approval.');
+  });
 }
 // ===== TEACHER: MY STUDENTS (subject-wise counts) =====
 // ===== AVATARS / PHOTOS =====
@@ -10400,34 +10980,43 @@ async function loadTStudents(){
 
 let _ttTab='today';
 function ttSwitchTab(t){ _ttTab=t; loadTTimetable(); }
-function _crashAddDay(bid, subject, cls){
-  showModal('Add Day \u2014 '+esc(subject),
-    '<div class="alert alert-info" style="font-size:.82rem">Agar koi Day PDF se add nahi hui, yahan manually add karo. Chapter baad me set kar lena.</div>'
-    +'<div class="ex-grid2"><div class="form-group"><label>Day number</label><input type="number" class="form-control" id="cad-day" placeholder="e.g. 11"></div>'
-    +'<div class="form-group"><label>Date</label><input type="date" class="form-control" id="cad-date"></div></div>'
-    +'<div class="form-group"><label>Time</label><input class="form-control" id="cad-time" placeholder="e.g. 5:00 pm"></div>',
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="cad-btn" onclick="_crashAddDaySubmit('+bid+',\''+esc(subject).replace(/'/g,"\\'")+'\',\''+esc(cls).replace(/'/g,"\\'")+'\')">'+ic('plus')+' Add Day</button>');
+
+function _crashAddDay(bid,subject,cls){
+  showModal('Add day',
+    `<div class="tt14-intro"><strong>${esc(subject)} · ${esc(cls)}</strong>Add a missing crash course day. You can set its chapters later.</div>
+     <div class="ex-grid2">
+       <div class="form-group"><label for="cad-day">Day number</label><input type="number" min="1" class="form-control" id="cad-day" placeholder="e.g. 11"></div>
+       <div class="form-group"><label for="cad-date">Date</label><input type="date" class="form-control" id="cad-date"></div>
+     </div>
+     <div class="form-group"><label for="cad-time">Time</label><input class="form-control" id="cad-time" placeholder="e.g. 5:00 PM"></div>
+     <div id="tt14-crash-add" class="tt14-form"></div>`,
+    `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+     <button class="btn btn-primary" id="cad-btn">${ic('plus')} Add day</button>`);
+  _tt14Dialog();
+  document.getElementById('cad-btn').onclick=()=>_crashAddDaySubmit(bid,subject,cls);
+  return _tt14Series('tt14-crash-add',{action:'crash',batch_id:bid,subject,class_name:cls});
 }
-async function _crashAddDaySubmit(bid, subject, cls){
-  var day=(val('cad-day')||'').trim(), date=(val('cad-date')||'').trim(), time=(val('cad-time')||'').trim();
-  if(!day){ toast('Enter the Day number.',true); return; }
-  var btn=document.getElementById('cad-btn'); if(btn){ btn.disabled=true; btn.textContent='Adding\u2026'; }
-  try{
-    await api('/api/teacher/crash-add-day','POST',{batch_id:bid,subject:subject,class_name:cls,day:parseInt(day,10),date:date,time:time});
-    closeModal(); toast('Day added.'); openTeacherCrash();
-  }catch(e){ toast((e&&e.message)||'Could not add',true); if(btn){ btn.disabled=false; btn.innerHTML=ic('plus')+' Add Day'; } }
+function _crashAddDaySubmit(bid,subject,cls){
+  const day=Number(val('cad-day')),date=val('cad-date'),time=val('cad-time');
+  if(!Number.isSafeInteger(day)||day<1){toast('Enter a valid day number.',true);return;}
+  return _tt14Submit(document.getElementById('cad-btn'),'tt14-crash-add','/api/teacher/crash-add-day','POST',
+    ()=>({batch_id:bid,subject,class_name:cls,day,date,time,...window.et14Payload('tt14-crash-add')}),
+    ()=>{closeModal();toast('Day added.');loadTTimetable();openTeacherCrash();});
 }
+
 async function openTeacherCrash(){
   showModal('Crash Course \u2014 Chapters & YouTube','<div class="spinner" style="margin:26px auto"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  var ents=[];
-  try{ ents=await api('/api/teacher/my-timetable'); }catch(e){ document.getElementById('modal-body').innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load')+'</div>'; return; }
+  var ents=[],wait=document.querySelector('#modal-body .spinner');
+  try{ ents=await api('/api/teacher/my-timetable?permissions=1'); }catch(e){ if(wait?.isConnected)wait.outerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load')+'</div>'; return; }
   await _ensureTBatches();
-  var crash=(ents||[]).filter(function(e){ return /^day\s*\d+$/i.test((e.part||'').trim()); });
+  if(!wait?.isConnected)return;
+  _tt14Dialog();
+  var crash=(ents||[]).filter(function(e){ return e.can_delete!==false && String(e.batch_id||'__none__')===_ttBatch && /^day\s*\d+$/i.test((e.part||'').trim()); });
   if(!crash.length){ document.getElementById('modal-body').innerHTML='<div class="ws-empty" style="padding:30px"><p>Koi crash-course class aapko assign nahi hui.</p><small>Admin ke crash course upload ke baad aapki Day-wise classes yahan aayengi.</small></div>'; return; }
   // group by batch + subject + class
   var groups={};
   crash.forEach(function(e){
-    var bn=(function(){ var b=(window._ttBatchList||[]).filter(function(x){return String(x.id)===String(e.batch_id);})[0]; return b?b.name:'Batch'; })();
+    var bn=_et13BatchLabel(e);
     var key=(e.batch_id||0)+'||'+e.subject+'||'+(e.class_name||'');
     (groups[key]=groups[key]||{batch:bn,subject:e.subject,cls:e.class_name||'',rows:[]}).rows.push(e);
   });
@@ -10442,10 +11031,11 @@ async function openTeacherCrash(){
         +'<span class="tc-dmeta">'+esc(e.date||'')+(e.time?(' \u00b7 '+esc(e.time)):'')+'</span></div>'
         +'<div class="tc-chwrap" data-eid="'+e.id+'" data-cur="'+esc(e.chapter||'').replace(/"/g,'&quot;')+'"><button type="button" class="form-control tc-chbtn" onclick="_tcTogglePanel(event,'+e.id+')"><span class="tc-chlabel" id="tc-chlabel-'+e.id+'">'+(e.chapter?esc(e.chapter):'Loading chapters\u2026')+'</span><span style="opacity:.55;flex-shrink:0">\u25be</span></button><div class="tc-chpanel" id="tc-chpanel-'+e.id+'"></div></div>'
         +'<div class="tc-drow-bot"><input class="form-control tc-yt" data-eid="'+e.id+'" placeholder="YouTube link (optional)" value="'+yt+'">'
-        +'<button class="btn btn-primary btn-sm tc-save" onclick="tcSaveDay('+e.id+')">'+ic('check')+' Save</button></div>'
+        +'</div><div id="tt14-day-'+e.id+'" class="tt14-form" hidden></div>'
+        +'<div class="tt14-commit"><button class="btn btn-primary btn-sm tc-save" onclick="tcSaveDay('+e.id+')">'+ic('users')+' Review batches</button></div>'
         +'</div>';
     }).join('');
-    return '<div class="tc-group"><div class="tc-ghead">'+esc(g.subject)+' <span class="tc-gsub">'+esc(g.batch)+(g.cls?(' \u00b7 '+esc(g.cls)):'')+' \u00b7 '+g.rows.length+' days</span><span class="tc-prog" data-bid="'+(g.rows[0].batch_id||0)+'" data-sub="'+esc(g.subject).replace(/"/g,'&quot;')+'" data-cls="'+esc(g.cls).replace(/"/g,'&quot;')+'"></span><button class="btn btn-ghost btn-sm" style="margin-left:6px" onclick="_crashAddDay('+(g.rows[0].batch_id||0)+',\''+esc(g.subject).replace(/'/g,"\\'")+'\',\''+esc(g.cls).replace(/'/g,"\\'")+'\')">'+ic('plus')+' Add Day</button></div>'+rows+'</div>';
+    return '<div class="tc-group"><div class="tc-ghead">'+esc(g.subject)+' <span class="tc-gsub">'+esc(g.batch)+(g.cls?(' \u00b7 '+esc(g.cls)):'')+' \u00b7 '+g.rows.length+' days</span><span class="tc-prog" data-bid="'+(g.rows[0].batch_id||0)+'" data-sub="'+esc(g.subject).replace(/"/g,'&quot;')+'" data-cls="'+esc(g.cls).replace(/"/g,'&quot;')+'"></span><button class="btn btn-ghost btn-sm" style="margin-left:6px" data-subject="'+esc(g.subject)+'" data-grade="'+esc(g.cls)+'" onclick="_crashAddDay('+(g.rows[0].batch_id||0)+',this.dataset.subject,this.dataset.grade)">'+ic('plus')+' Add Day</button></div>'+rows+'</div>';
   }).join('');
   if(!document.getElementById('tc-css')){ var st=document.createElement('style'); st.id='tc-css';
     st.textContent='.tc-group{margin-bottom:22px}.tc-ghead{font-weight:800;font-size:1rem;margin:6px 0 12px;display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;line-height:1.35}.tc-gsub{font-weight:600;font-size:.75rem;color:var(--text-muted)}'
@@ -10472,6 +11062,10 @@ async function openTeacherCrash(){
       +'}';
     document.head.appendChild(st); }
   document.getElementById('modal-body').innerHTML='<div class="alert alert-info" style="font-size:.82rem">Har Day ke liye chapter (syllabus se) chuno aur, agar wo class YouTube pe hai to link lagao. Save dabao. <b>Progress</b> upar dikhta hai \u2014 wo class report (Mark Done) ke time complete kiye chapters se banti hai (distinct, subject total tak).</div>'+html;
+  for(const line of document.querySelectorAll('#modal-body .tc-drow')){
+    line.querySelector('.tc-chbtn').addEventListener('click',()=>_tt14CrashEdit(line));
+    line.querySelector('.tc-yt').addEventListener('input',()=>_tt14CrashEdit(line));
+  }
   if(!document.getElementById('tcprog-css')){ var pst=document.createElement('style'); pst.id='tcprog-css';
     pst.textContent='.tc-prog{margin-left:auto;font-size:.72rem;font-weight:800;background:rgba(5,150,105,.14);color:#047857;padding:3px 11px;border-radius:999px;white-space:nowrap}';
     document.head.appendChild(pst); }
@@ -10503,20 +11097,41 @@ async function openTeacherCrash(){
 function _tcTogglePanel(ev, eid){ if(ev){ ev.stopPropagation(); ev.preventDefault(); } var p=document.getElementById('tc-chpanel-'+eid); if(!p) return; var open=p.classList.contains('open'); document.querySelectorAll('.tc-chpanel.open').forEach(function(x){x.classList.remove('open');}); if(!open) p.classList.add('open'); }
 function _tcSyncLabel(eid){ var boxes=[].slice.call(document.querySelectorAll('.tc-chk[data-eid="'+eid+'"]:checked')).map(function(x){return x.value;}); var lbl=document.getElementById('tc-chlabel-'+eid); if(!lbl) return; if(!boxes.length){ lbl.textContent='\u2014 Select chapters \u2014'; lbl.style.opacity='.6'; } else { lbl.style.opacity='1'; lbl.textContent=boxes.length===1?boxes[0]:(boxes.length+' chapters selected'); } }
 if(!window._tcOutsideBound){ window._tcOutsideBound=1; document.addEventListener('click', function(ev){ if(ev.target.closest && ev.target.closest('.tc-chwrap')) return; document.querySelectorAll('.tc-chpanel.open').forEach(function(x){x.classList.remove('open');}); }); }
-async function tcSaveDay(eid){
-  var boxes=[].slice.call(document.querySelectorAll('.tc-chk[data-eid="'+eid+'"]:checked')).map(function(x){return x.value;});
-  var yt=document.querySelector('.tc-yt[data-eid="'+eid+'"]');
-  var chapter=boxes.join(' | '); var link=(yt&&yt.value||'').trim();
-  var body={youtube_link:link}; if(chapter) body.chapter=chapter;
-  try{ await api('/api/teacher/timetable-entry/'+eid,'PATCH',body); toast(boxes.length>1?(boxes.length+' chapters saved.'):'Saved.'); }
-  catch(e){ toast((e&&e.message)||'Could not save',true); }
+
+function _tt14CrashEdit(line){
+  const field=line.querySelector('.tt14-form');
+  if(!field.hidden)return;
+  field.hidden=false;
+  line.querySelector('.tc-save').innerHTML=ic('check')+' Save changes';
+  return window.et14Mount(field.id,Number(line.dataset.eid),'edit');
 }
+function tcSaveDay(eid){
+  const field=document.getElementById('tt14-day-'+eid),line=field.closest('.tc-drow');
+  if(field.hidden)return _tt14CrashEdit(line);
+  const chapter=[...line.querySelectorAll('.tc-chk:checked')].map(x=>x.value).join(' | ');
+  const yt=line.querySelector('.tc-yt'),link=yt.value.trim(),btn=line.querySelector('.tc-save');
+  const body={};
+  if(chapter)body.chapter=chapter;
+  if(link!==yt.defaultValue.trim())body.youtube_link=link;
+  if(!chapter&&!('youtube_link' in body)){toast('Choose chapters or edit the YouTube link.',true);return;}
+  return _tt14Submit(btn,field.id,'/api/teacher/timetable-entry/'+eid,'PATCH',
+    ()=>({...body,...window.et14Payload(field.id,eid)}),
+    ()=>{
+      yt.defaultValue=link;
+      field.hidden=true;window.et14Clear(field.id);
+      btn.innerHTML=ic('users')+' Review batches';
+      toast('Crash course updated.');loadTTimetable();
+    });
+}
+
 async function loadTTimetable(){
   const el=document.getElementById('t-timetable-content');
   const request=el._ttRequest=Symbol(), owner=_sessionEpoch;
   const current=()=>el._ttRequest===request && owner===_sessionEpoch;
   try{
-    const tabs=`<div class="tt-tabs"><button class="tt-tab ${_ttTab==='today'?'active':''}" onclick="ttSwitchTab('today')">Today's Classes</button><button class="tt-tab ${_ttTab==='plan'?'active':''}" onclick="ttSwitchTab('plan')">Full Timetable</button></div>`;
+    et12ScheduleStyle();
+    const tabs=_et12Tabs();
+    el.onclick=e=>{for(const panel of el.querySelectorAll('.ets-other[open]'))if(!panel.contains(e.target))panel.open=false;};
     if(_ttTab==='today'){
       el.innerHTML=`${tabs}<div id="t-today-inner"><div class="spinner"></div></div>`;
       await _renderTodayClasses('t-today-inner');
@@ -10526,101 +11141,196 @@ async function loadTTimetable(){
     const [entries]=await Promise.all([api('/api/teacher/my-timetable?permissions=1'),_ensureTBatches()]);
     if(!current()) return;
     _ttEntries=entries;
-    var _bIds={}; (_ttEntries||[]).forEach(function(e){ if(e.batch_id) _bIds[e.batch_id]=1; });
-    var _bList=(window._ttBatchList||[]).filter(function(b){ return _bIds[b.id]; });
-    var _hasGlobal=(_ttEntries||[]).some(function(e){ return !e.batch_id; });
-    if(_ttBatch && (_ttBatch==='__none__' ? !_hasGlobal : !_bList.some(b=>String(b.id)===String(_ttBatch)))){
-      _ttBatch=''; _ttClass=''; _ttActiveSub='';
+    const batches=_ttPlanBatches();
+    if(!batches.has(_ttBatch)){
+      _ttBatch=batches.keys().next().value||''; _ttClass=''; _ttActiveSub='';
     }
-    // batch select karte hi us batch ki class auto-pick (single-class batch -> wahi class niche select)
-    if(_ttBatch && _ttBatch!=='__none__' && !_ttClass){
-      var _bc={};
-      (_ttEntries||[]).forEach(function(e){ if(String(e.batch_id||'')===String(_ttBatch)){ var c=String(e.class_name||''); if(/(^|[^0-9])10([^0-9]|$)/.test(c)) _bc['10']=1; else if(/12/.test(c)) _bc['12']=1; } });
-      var _bck=Object.keys(_bc);
-      if(_bck.length===1) _ttClass=_bck[0];
-    }
-    var _batSelHtml='';
-    if(_bList.length+(_hasGlobal?1:0)>1){
-      _batSelHtml='<select class="input tt-batsel" onchange="tSetTTBatch(this.value)" style="max-width:230px;font-weight:700"><option value="">All courses</option>'
-        +_bList.map(function(b){return '<option value="'+b.id+'"'+(String(_ttBatch)===String(b.id)?' selected':'')+'>'+esc(b.name)+(b.session?(' \u00b7 '+esc(b.session)):'')+'</option>';}).join('')
-        +(_hasGlobal?'<option value="__none__"'+(_ttBatch==='__none__'?' selected':'')+'>No course (global)</option>':'')+'</select>';
-    }
-    el.innerHTML=`${tabs}<div class="card"><div class="card-header"><h3>My Time Table</h3><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">${_batSelHtml}<button class="btn btn-primary btn-sm" onclick="openTTBuilderT()">${ic('plus')} Create Timetable</button><button class="btn btn-secondary btn-sm" onclick="openTTPdf()">${ic('clipboard')} Upload (PDF/Excel)</button><button class="btn btn-ghost btn-sm" onclick="ttDownloadTimetable()">${ic('download')} Download</button><button class="btn btn-ghost btn-sm" onclick="openSlotChange()">${ic('clock')} Change Slot</button><button class="btn btn-danger btn-sm" onclick="openTTTDelete()">${ic('trash')} Delete Subject</button><button class="btn btn-secondary btn-sm" onclick="openTeacherCrash()">${ic('play')} Crash Chapters</button><button class="btn btn-primary btn-sm" onclick="openRequestClass()">${ic('calendar')} Add Extra Class</button></div></div><div class="card-body"><div id="t-tline-wrap"></div></div></div>`;
+    // The timeline builder groups chapters by subject. Only feed it one batch,
+    // including when a restarted course has exactly the same name and dates.
+    const selector=batches.size?`<select class="input tt-batsel" aria-label="Batch" onchange="tSetTTBatch(this.value)" style="width:min(100%,330px);font-weight:700">
+      ${[...batches].map(([key,b])=>`<option value="${esc(key)}"${_ttBatch===key?' selected':''}>${esc(_et13BatchLabel(b))}</option>`).join('')}
+    </select>`:'';
+    el.innerHTML=tabs+_et12Tools(selector);
     _ttActiveSub=_ttActiveSub||'';
-    // Reuse the signed-in teacher's avatar. No extra profile or photo round trips.
-    window._ttTeacherMap=Object.create(null);
-    for(const e of _ttEntries) window._ttTeacherMap[e.subject]={name:NAME,url:window._myPhotoUrl||null};
-    renderStudentTimetable(tFilteredTT(),'t-tline-wrap',{onEdit:true,onDelete:'deleteTTEntry',onClassFilter:'tClassFilter',activeClass:_ttClass,tipTeacherMap:window._ttTeacherMap||{},onLecture:true,onComplete:'openClassReport',emptyMsg:'No timetable for your subjects yet.',onTab:'tSetSubj',activeSubject:_ttActiveSub,tipTeacher:{url:window._myPhotoUrl||null,name:NAME},heading:'',scopeLabel:'Your subjects'});
+    _ttRenderBatch();
   }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
-function tSetSubj(s){ _ttActiveSub=decodeURIComponent(s); renderStudentTimetable(tFilteredTT(),'t-tline-wrap',{tipTeacherMap:window._ttTeacherMap||{},onEdit:true,onDelete:'deleteTTEntry',onClassFilter:'tClassFilter',activeClass:_ttClass,onLecture:true,onComplete:'openClassReport',emptyMsg:'No entries.',onTab:'tSetSubj',activeSubject:_ttActiveSub,tipTeacher:{url:window._myPhotoUrl||null,name:NAME},heading:'',scopeLabel:'Your subjects'}); }
 let _ttClass='';
 let _ttBatch='';
-function tSetTTBatch(v){
-  _ttBatch=v; _ttClass=''; _ttActiveSub='';
-  const classes=new Set();
-  if(v && v!=='__none__') for(const row of tFilteredTT()){
-    const match=/(?:^|\D)(10|12)(?:\D|$)/.exec(row.class_name||'');
-    if(match) classes.add(match[1]);
-  }
-  tClassFilter(classes.size===1?[...classes][0]:'');
+function _ttPlanBatches(){
+  const choices=new Map(), attached=new Map();
+  for(const e of _ttEntries||[]) attached.set(String(e.batch_id||'__none__'),e);
+  const available=window._ttBatchList||[];
+  // Keep existing schedules accessible even when the active catalogue omits
+  // a retired batch. Also let teachers open an empty, newly started batch.
+  for(const b of available) if(attached.has(String(b.id))) choices.set(String(b.id),_ttBatchRef(b));
+  for(const [id,e] of attached) if(!choices.has(id)) choices.set(id,e);
+  for(const b of available) if(!choices.has(String(b.id))) choices.set(String(b.id),_ttBatchRef(b));
+  return choices;
+}
+function _ttBatchRef(b){
+  return {batch_id:b.id,batch_name:b.name,batch_session:b.session,batch_code:b.code};
+}
+function _ttBatchRows(){
+  return (_ttEntries||[]).filter(e=>String(e.batch_id||'__none__')===_ttBatch);
 }
 function tFilteredTT(){
-  return (_ttEntries||[]).filter(e=>{
-    if(_ttBatch==='__none__'){ if(e.batch_id) return false; }
-    else if(_ttBatch){ if(String(e.batch_id||'')!==String(_ttBatch)) return false; }
-    if(_ttClass==='10') return /(^|[^0-9])10([^0-9]|$)/.test(e.class_name||'');
-    if(_ttClass==='12') return /12/.test(e.class_name||'');
-    return true;
+  return _ttBatchRows().filter(e=>!_ttClass||_ttClass==='all'||_ttClass===_ttPlanGrade(e));
+}
+function _ttPlanGrade(e){
+  const match=/(?:^|\D)(10|12)(?:\D|$)/.exec(e.class_name||'');
+  return match?match[1]:'';
+}
+function _ttRenderBatch(){
+  const batch=_ttPlanBatches().get(_ttBatch);
+  const rows=_ttBatchRows();
+  const target=document.getElementById('t-tline-wrap');
+  if(!target)return;
+  const sel=document.querySelector('#t-timetable-content .tt-batsel');
+  if(sel){sel.value=_ttBatch; sel.title=_et13BatchLabel(batch||{});}
+  if(!rows.length){
+    _ttClass="";_ttActiveSub="";window._ttLast=null;
+    target.innerHTML=`<div class="ets-surface" style="padding:24px;overflow-wrap:anywhere"><b>${batch?esc(_et13BatchLabel(batch)):'Teaching plan'}</b><p>No classes scheduled yet. Create a timetable or upload a PDF or Excel file.</p></div>`;
+    return;
+  }
+  const grades=new Set(rows.map(_ttPlanGrade));
+  if(!_ttClass||(_ttClass!=='all'&&!grades.has(_ttClass))) _ttClass=grades.size===1&&grades.values().next().value||'all';
+  window._ttTeacherMap=Object.create(null);
+  for(const e of rows) window._ttTeacherMap[e.subject]={name:NAME,url:window._myPhotoUrl||null};
+  renderStudentTimetable(tFilteredTT(),'t-tline-wrap',{
+    onEdit:true,onDelete:'deleteTTEntry',onClassFilter:'tClassFilter',activeClass:_ttClass,
+    tipTeacherMap:window._ttTeacherMap,onLecture:true,onComplete:'openClassReport',
+    onTab:'tSetSubj',activeSubject:_ttActiveSub,tipTeacher:{url:window._myPhotoUrl||null,name:NAME},
+    teacherBatch:true,heading:'',scopeLabel:'Your subjects'
   });
 }
+function tSetSubj(s){ _ttActiveSub=decodeURIComponent(s); _ttRenderBatch(); }
+function tSetTTBatch(v){
+  if(!_ttPlanBatches().has(String(v))) return;
+  _ttBatch=String(v); _ttClass=''; _ttActiveSub='';
+  _ttRenderBatch();
+}
 function tClassFilter(v){
-  _ttClass=v; _ttActiveSub='';
-  renderStudentTimetable(tFilteredTT(),'t-tline-wrap',{onEdit:true,onDelete:'deleteTTEntry',onClassFilter:'tClassFilter',activeClass:_ttClass,tipTeacherMap:window._ttTeacherMap||{},onLecture:true,onComplete:'openClassReport',emptyMsg:'No entries for this class.',onTab:'tSetSubj',activeSubject:_ttActiveSub,tipTeacher:{url:window._myPhotoUrl||null,name:NAME},heading:'',scopeLabel:'Your subjects'});
+  _ttClass=v||'all'; _ttActiveSub='';
+  _ttRenderBatch();
 }
-// ===== TEACHER: CHANGE SLOT (subject time — aage ki saari classes shift) =====
+// Freeze each choice on the dialog. Never reconstruct the target from a
+// subject's display name or a later change in the underlying list.
+function _ttScopeChoices(){
+  const scopes=new Map();
+  for(const row of tFilteredTT()){
+    if(!row.subject||row.can_delete===false) continue;
+    const {subject}=row, class_name=row.class_name||'', batch_id=Number(row.batch_id||0);
+    const key=JSON.stringify([batch_id,class_name,subject]);
+    if(!scopes.has(key)) scopes.set(key,{subject,class_name,batch_id,ids:[]});
+    scopes.get(key).ids.push(row.id);
+  }
+  return [...scopes.values()].sort((a,b)=>a.subject.localeCompare(b.subject)||a.class_name.localeCompare(b.class_name));
+}
+function _ttScopeField(id,choices){
+  const batch=_ttPlanBatches().get(_ttBatch);
+  return `<div class="form-group"><label for="${id}">Subject and class</label>
+    <select class="form-control" id="${id}">${choices.map(({subject,class_name,ids},i)=>{
+      const count=ids.length;
+      const active=subject===_ttActiveSub||subject+' ('+class_name+')'===_ttActiveSub;
+      return `<option value="${i}"${active?' selected':''}>${esc(subject)} · ${esc(class_name||'No class assigned')} · ${count} ${count===1?'entry':'entries'}</option>`;
+    }).join('')}</select>
+    <div style="margin-top:8px;overflow-wrap:anywhere">Batch <strong>${esc(_et13BatchLabel(batch))}</strong></div></div>`;
+}
+
 function openSlotChange(){
-  const list=_ttEntries||[];
-  if(!list.length){ toast('No timetable entries found.',true); return; }
-  const subs=[...new Set(list.map(x=>x.subject).filter(Boolean))].sort();
-  const subOpts=subs.map(s=>{
-    const times=[...new Set(list.filter(e=>e.subject===s&&e.time).map(e=>e.time))].join(', ');
-    return `<option value="${esc(s)}">${esc(s)}${times?' - currently '+esc(times):''}</option>`;
-  }).join('');
-  showModal('Change Class Slot',
- `<div class="alert alert-info">All upcoming classes of the selected subject (from today onwards) will move to the new time. Completed and past classes are not touched. Students of this subject and the admin get a notification automatically.</div>
-  <div class="form-group"><label>Subject</label><select class="form-control" id="cs-sub">${subOpts}</select></div>
-  <div class="form-group"><label>New Time</label><input class="form-control" id="cs-time" placeholder="e.g. 9:30 AM" autocomplete="off"></div>`,
- `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="cs-btn" onclick="submitSlotChange()">Change Slot</button>`);
+  const choices=_ttScopeChoices();
+  if(!choices.length){toast('No editable timetable entries in this batch.',true);return;}
+  showModal('Change class slot',
+   `<div class="tt14-intro"><strong>Upcoming classes</strong>Choose a new time for this subject. Only matching classes move in the other selected batches. Completed classes and tests stay in place.</div>
+    ${_ttScopeField('cs-sub',choices)}
+    <div class="form-group"><label for="cs-time">New time</label><input class="form-control" id="cs-time" placeholder="e.g. 9:30 AM" autocomplete="off"></div>
+    <div class="tt14-form" id="tt14-slot"></div>`,
+   `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>
+    <button class="btn btn-primary" id="cs-btn" onclick="submitSlotChange()">Change slot</button>`);
+  _tt14Dialog();
+  const picker=document.getElementById('cs-sub');
+  picker._choices=choices;
+  const preview=()=>{
+    const {subject,class_name,batch_id}=picker._scope=choices[picker.value];
+    return _tt14Series('tt14-slot',{action:'slot',subject,class_name,batch_id});
+  };
+  picker.addEventListener('change',preview);
+  return preview();
 }
-async function submitSlotChange(){
-  const sub=val('cs-sub'), t=(val('cs-time')||'').trim();
-  if(!/^\d{1,2}([:.]\d{2})?\s*(am|pm)$/i.test(t)){ toast('Please enter time like 9:30 AM',true); return; }
-  const btn=document.getElementById('cs-btn'); btn.disabled=true; btn.textContent='Updating...';
-  try{
-    const r=await api('/api/teacher/change-slot','POST',{subject:sub,new_time:t.replace('.',':').toUpperCase()});
-    closeModal(); toast(r.updated+' upcoming classes moved to '+r.new_time+'. Students have been notified.');
-    loadTTimetable();
-  }catch(e){ toast(e.message,true); btn.disabled=false; btn.textContent='Change Slot'; }
+function submitSlotChange(){
+  const picker=document.getElementById('cs-sub');
+  if(picker._scope!==picker._choices[picker.value]){toast('Review your selected subject.',true);return;}
+  const {subject,class_name,batch_id}=picker._scope;
+  const t=(val('cs-time')||'').trim();
+  if(!/^(?:0?[1-9]|1[012])([:.][0-5]\d)?\s*(am|pm)$/i.test(t)){toast('Please enter a time like 9:30 AM.',true);return;}
+  return _tt14Submit(document.getElementById('cs-btn'),'tt14-slot','/api/teacher/change-slot','POST',
+    ()=>({subject,class_name,batch_id,new_time:t.replace('.',':').toUpperCase(),...window.et14Payload('tt14-slot')}),
+    r=>{
+      closeModal();toast(`${r.updated} upcoming ${r.updated===1?'class':'classes'} moved to ${r.new_time}.`);
+      loadTTimetable();
+    });
 }
+
 function _ttUploadBatchField(selId,cur){
-  var list=window._ttBatchList||[];
-  if(!list.length) return '';
-  var _c=(cur&&cur!=='__none__')?String(cur):'';
-  var opts='<option value="">No course (global) — sabhi ko</option>'+list.map(function(b){return '<option value="'+b.id+'"'+(_c===String(b.id)?' selected':'')+'>'+esc(b.name)+(b.session?(' · '+esc(b.session)):'')+'</option>';}).join('');
-  return '<div class="form-group"><label>Course / Batch <span style="color:var(--text-muted);font-weight:400;text-transform:none">(kis batch ke liye? naye 2027 batch ka apna timetable yahin chuno)</span></label><select class="form-control" id="'+selId+'">'+opts+'</select></div>';
+  const list=window._ttBatchList||[];
+  const selected=String(cur||'');
+  const general='__none__';
+  const options=list.map(b=>`<option value="${b.id}"${selected===String(b.id)?' selected':''}>${esc(_et13BatchLabel(_ttBatchRef(b)))}</option>`).join('');
+  return `<div class="form-group"><label for="${selId}">Batch</label><select class="form-control" id="${selId}">
+    <option value="" disabled>Select a batch</option>${options}
+    <option value="${general}"${selected===general?' selected':''}>General schedule (visible to all batches)</option>
+  </select></div>`;
+}
+function _ttSetGrade(id){
+  const el=document.getElementById(id);
+  if(!el||!['10','12'].includes(_ttClass)) return;
+  const match=[...el.options].find(o=>_ttPlanGrade({class_name:o.value})===_ttClass);
+  if(match) el.value=match.value;
+}
+function _ttTargetList(batches){
+  return batches.map(b=>({...b,name:_et13BatchLabel(_ttBatchRef(b)),session:'',_ttLabelled:true}));
+}
+function _ttTargetDefaults(){
+  const chosen=[...document.querySelectorAll('#modal-body .mbf-chk')].find(box=>box.value===_ttBatch);
+  if(chosen){chosen.checked=true;_mbdSync();}
+}
+function _ttCheckTargets(ids){
+  if(ids.length)return true;
+  if(window._REQUIRE_BATCH||_ttBatch&&_ttBatch!=='__none__'){
+    toast('Select the batch for this timetable.',true);return false;
+  }
+  return confirm('Create a general timetable entry visible to all batches?');
+}
+function _ttSingleTarget(id){
+  const value=document.getElementById(id)?.value;
+  if(value==='__none__')return '';
+  if(!value||!Number.isSafeInteger(Number(value))||Number(value)<=0){
+    toast('Select a batch before continuing.',true); return null;
+  }
+  return value;
+}
+function _ttRowInfo(id){
+  const e=_ttEntryById(id);
+  if(!e)return '';
+  return [_et13BatchLabel(e),e.class_name,e.subject,e.date&&fmtNice(e.date),e.time].filter(Boolean).join(' · ');
 }
 function openTTPdf(){
   showModal('Upload Timetable — PDF or Excel',
- `<div class="alert alert-info"><strong>PDF ya Excel timetable upload karo</strong> — columns auto-detect ho jaate hain (Chapter, Part, Date, Day, Time). <b>Tip:</b> "Download" button se maujooda timetable Excel me le lo, usme sirf <b>dates badlo</b>, aur neeche batch chun ke yahin wapas upload kar do.<div style="margin-top:6px"><a href="javascript:downloadDemoTT()" style="font-weight:700;color:var(--primary)">PDF demo format (All Subjects, Word)</a></div></div><div class="form-group"><label>Class</label>${classSelect('pdf-class')}</div>${_ttUploadBatchField('pdf-batch',_ttBatch)}<div class="form-group"><label>Subject (optional — blank = file se auto-detect)</label><input class="form-control" id="pdf-subject" placeholder="Blank = auto-detect" oninput="pdfReplaceWarn(this.value,(typeof _ttEntries!=='undefined'?_ttEntries:[]),'pdf-warn','pdf-replace',val('pdf-class'),val('pdf-batch'))"></div><div class="form-group"><label>File (PDF or Excel)</label><div class="file-drop" onclick="document.getElementById('pdf-file').click()" ondragover="fdOver(event,this)" ondragleave="fdLeave(event,this)" ondrop="fdDrop(event,this,'pdf-file','pdf-label')"><div class="fd-icon"></div><div id="pdf-label" style="font-size:.85rem">Click to choose a PDF or Excel (.xlsx) file, or drag and drop it here</div><input type="file" id="pdf-file" accept=".pdf,.xlsx,.csv" style="display:none" onchange="document.getElementById('pdf-label').textContent=this.files[0]?.name||''"></div></div><div id="pdf-warn"></div><div class="form-group"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="pdf-replace"> Replace existing entries for the same subject (same course)</label></div><div id="pdf-status"></div>`,
+ `<div class="alert alert-info"><strong>PDF ya Excel timetable upload karo</strong> — columns auto-detect ho jaate hain (Chapter, Part, Date, Day, Time). <b>Tip:</b> "Download" button se maujooda timetable Excel me le lo, usme sirf <b>dates badlo</b>, aur neeche batch chun ke yahin wapas upload kar do.<div style="margin-top:6px"><a href="javascript:downloadDemoTT()" style="font-weight:700;color:var(--primary)">PDF demo format (All Subjects, Word)</a></div></div><div class="form-group"><label>Class</label>${classSelect('pdf-class')}</div>${_ttUploadBatchField('pdf-batch',_ttBatch)}<div class="form-group"><label>Subject (optional — blank = file se auto-detect)</label><input class="form-control" id="pdf-subject" placeholder="Blank = auto-detect" oninput="pdfReplaceWarn(this.value,(typeof _ttEntries!=='undefined'?_ttEntries:[]),'pdf-warn','pdf-replace',val('pdf-class'),val('pdf-batch'))"></div><div class="form-group"><label>File (PDF or Excel)</label><div class="file-drop" onclick="document.getElementById('pdf-file').click()" ondragover="fdOver(event,this)" ondragleave="fdLeave(event,this)" ondrop="fdDrop(event,this,'pdf-file','pdf-label')"><div class="fd-icon"></div><div id="pdf-label" style="font-size:.85rem">Click to choose a PDF or Excel (.xlsx) file, or drag and drop it here</div><input type="file" id="pdf-file" accept=".pdf,.xlsx,.csv" style="display:none" onchange="document.getElementById('pdf-label').textContent=this.files[0]?.name||''"></div></div><div id="pdf-warn"></div><div class="form-group"><label style="display:flex;align-items:center;gap:8px"><input type="checkbox" id="pdf-replace"> Replace matching subjects and classes in this batch only</label></div><div id="pdf-status"></div>`,
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="pdf-btn" onclick="uploadTTPdf()">Upload & Parse</button>`);
-  const _clsC=document.getElementById('pdf-class');
-  if(_clsC) _clsC.addEventListener('change',()=>pdfReplaceWarn(val('pdf-subject'),(typeof _ttEntries!=='undefined'?_ttEntries:[]),'pdf-warn','pdf-replace',val('pdf-class'),val('pdf-batch')));
-  const _pdfBat=document.getElementById('pdf-batch');
-  if(_pdfBat) _pdfBat.addEventListener('change',()=>pdfReplaceWarn(val('pdf-subject'),(typeof _ttEntries!=='undefined'?_ttEntries:[]),'pdf-warn','pdf-replace',val('pdf-class'),val('pdf-batch')));
+  _ttSetGrade('pdf-class');
+  for(const id of ['pdf-class','pdf-batch']){
+    document.getElementById(id).addEventListener('change',()=>{
+      document.getElementById('pdf-replace').checked=false;
+      pdfReplaceWarn(val('pdf-subject'),_ttEntries,'pdf-warn','pdf-replace',val('pdf-class'),val('pdf-batch'));
+    });
+  }
 }
 async function uploadTTPdf(){
   const fi=document.getElementById('pdf-file');
+  const _bid=_ttSingleTarget('pdf-batch'); if(_bid===null) return;
+  const _cls=val('pdf-class'), _rep=document.getElementById('pdf-replace').checked;
   if(!fi.files.length){ toast('Please select a PDF or Excel file.',true); return; }
   const file=fi.files[0];
   const isXlsx=/\.(xlsx|csv)$/i.test(file.name||'');
@@ -10629,6 +11339,7 @@ async function uploadTTPdf(){
   st.innerHTML=`<div class="alert alert-info">Parsing the ${isXlsx?'Excel':'PDF'}, please wait... </div>`;
   const fd=new FormData();
   fd.append('file',file);
+  fd.append('batch_id',_bid);
   if(!isXlsx){
     fd.append('class_name',val('pdf-class'));
     fd.append('subject',val('pdf-subject')||''); fd.append('replace',document.getElementById('pdf-replace').checked?'true':'false');
@@ -10638,8 +11349,7 @@ async function uploadTTPdf(){
  const _ep=isXlsx?'/api/teacher/timetable-xlsx':'/api/teacher/timetable-pdf';
  const r=await fetch(API+_ep,{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
  const d=await r.json(); if(!r.ok) throw new Error(d.detail||'Error');
- const _cls=val('pdf-class'), _rep=document.getElementById('pdf-replace')&&document.getElementById('pdf-replace').checked;
- const _bid=(document.getElementById('pdf-batch')||{}).value||'';
+ if(document.getElementById('pdf-btn')!==btn) return;
  closeModal();
  openPdfPreview(d.preview||[],{isAdmin:false,class_name:_cls,replace:_rep,batch_id:_bid});
  return;
@@ -10663,7 +11373,7 @@ async function ttDownloadTimetable(){
 }
 function openManualTT(){
   showModal(' Chapter/Part Add',
- `<div class="form-group"><label>Subject</label><input class="form-control" id="tt-subject" placeholder="Physics"></div><div class="form-group"><label>Class</label>${classSelect('tt-class')}</div><div class="form-group"><label>Chapter</label><input class="form-control" id="tt-chapter" placeholder="Laws of Motion"></div><div class="form-group"><label>Part / Topic</label><input class="form-control" id="tt-part" placeholder="Part 1 - Newton's Laws"></div><div class="form-group"><label>Date</label><input type="date" class="form-control" id="tt-date" onchange="autoDay()"></div><div class="form-group"><label>Day</label><input class="form-control" id="tt-day" placeholder="Monday" readonly></div>`,
+ `<div class="form-group"><label>Subject</label><input class="form-control" id="tt-subject" placeholder="Physics"></div><div class="form-group"><label>Class</label>${classSelect('tt-class')}${_ttUploadBatchField('tt-batch',_ttBatch)}</div><div class="form-group"><label>Chapter</label><input class="form-control" id="tt-chapter" placeholder="Laws of Motion"></div><div class="form-group"><label>Part / Topic</label><input class="form-control" id="tt-part" placeholder="Part 1 - Newton's Laws"></div><div class="form-group"><label>Date</label><input type="date" class="form-control" id="tt-date" onchange="autoDay()"></div><div class="form-group"><label>Day</label><input class="form-control" id="tt-day" placeholder="Monday" readonly></div>`,
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="submitManualTT()">Add</button>`);
 }
 function autoDay(){
@@ -10672,13 +11382,14 @@ function autoDay(){
   document.getElementById('tt-day').value=days[new Date(d).getDay()];
 }
 async function submitManualTT(){
-  const body={subject:val('tt-subject'),class_name:val('tt-class'),chapter:val('tt-chapter'),part:val('tt-part'),entry_date:val('tt-date'),day:val('tt-day')};
+  const batch_id=_ttSingleTarget('tt-batch'); if(batch_id===null)return;
+  const body={batch_id,subject:val('tt-subject'),class_name:val('tt-class'),chapter:val('tt-chapter'),part:val('tt-part'),entry_date:val('tt-date'),day:val('tt-day')};
   if(!body.subject||!body.chapter){ toast('Subject and chapter are required.',true); return; }
   try{ await api('/api/teacher/timetable-entry','POST',body); closeModal(); toast('Added successfully. '); loadTTimetable(); }catch(e){ toast(e.message,true); }
 }
 function openTTExcel(){
   showModal(' Time Table Excel Upload',
- `<div class="alert alert-info">Upload your <strong>existing timetable Excel</strong> as-is — no format change needed. Just <strong>Subject + Class</strong> select. The portal automatically <strong>Date, Days, Topics</strong> to build the chapters and parts.</div><div class="form-group"><label>Subject</label><input class="form-control" id="ttx-subject" placeholder="Physics"></div><div class="form-group"><label>Class</label>${classSelect('ttx-class')}</div><div class="form-group"><label>Excel/CSV File</label><input type="file" class="form-control" id="tt-excel-file" accept=".xlsx,.xls,.csv" onchange="ttPickSheet()"></div><div class="form-group" id="ttx-sheet-wrap" style="display:none"><label>Choose a sheet</label><select class="form-control" id="ttx-sheet"></select></div><div id="tt-excel-status"></div>`,
+ `<div class="alert alert-info">Upload your <strong>existing timetable Excel</strong> as-is — no format change needed. Just <strong>Subject + Class</strong> select. The portal automatically <strong>Date, Days, Topics</strong> to build the chapters and parts.</div><div class="form-group"><label>Subject</label><input class="form-control" id="ttx-subject" placeholder="Physics"></div><div class="form-group"><label>Class</label>${classSelect('ttx-class')}${_ttUploadBatchField('ttx-batch',_ttBatch)}</div><div class="form-group"><label>Excel/CSV File</label><input type="file" class="form-control" id="tt-excel-file" accept=".xlsx,.xls,.csv" onchange="ttPickSheet()"></div><div class="form-group" id="ttx-sheet-wrap" style="display:none"><label>Choose a sheet</label><select class="form-control" id="ttx-sheet"></select></div><div id="tt-excel-status"></div>`,
  `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="tt-excel-btn" onclick="processTTExcel()">Upload</button>`);
 }
 let _ttWorkbook=null;
@@ -10718,6 +11429,7 @@ function fmtDateCell(d){
   return fmtDate(d);
 }
 async function processTTExcel(){
+  const batch_id=_ttSingleTarget('ttx-batch'); if(batch_id===null)return;
   const subject=val('ttx-subject'); const cls=val('ttx-class');
   if(!subject){ toast('Please enter a subject.',true); return; }
   const fi=document.getElementById('tt-excel-file');
@@ -10742,7 +11454,7 @@ async function processTTExcel(){
  const row=grid[i]||[]; const topic=row[tCol];
  if(!topic||!String(topic).trim()) continue;
  const {chapter,part}=parseTopic(topic,state);
- const body={subject,class_name:cls,chapter,part,entry_date:fmtDateCell(row[dCol]),day:dayCol!=null?String(row[dayCol]||'').trim():''};
+ const body={subject,batch_id,class_name:cls,chapter,part,entry_date:fmtDateCell(row[dCol]),day:dayCol!=null?String(row[dayCol]||'').trim():''};
  try{ await api('/api/teacher/timetable-entry','POST',body); ok++; }catch(e){ fail++; }
  if(i%5===0) status.innerHTML=`<div class="alert alert-info">Processing...  ${ok} |  ${fail}</div>`;
  }
@@ -10774,8 +11486,13 @@ async function _ttBatchAwareDelete(cfg){
   try{ await api(cfg.base+'/timetable-entry/'+cfg.id,'DELETE'); toast('Class deleted.'); if(cfg.onDone)cfg.onDone(); }catch(e){ toast((e&&e.message)||'Delete failed',true); }
 }
 async function deleteTTEntry(id){
-  // Teacher portal — batch-aware delete (edit jaisa).
-  return _ttBatchAwareDelete({base:'/api/teacher', id:id, onDone:function(){ try{ loadTTimetable(); }catch(e){} }});
+  const row=_ttEntryById(id);
+  if(!row||row.can_delete===false){toast('You cannot edit this entry.',true);return;}
+  if(!confirm(`Delete only this class?\n${_ttRowInfo(id)}\n${row.chapter||''}${row.part?' · '+row.part:''}`))return;
+  try{
+    await api('/api/teacher/timetable-entry/'+id+'?scope=one','DELETE');
+    toast('Class deleted.'); loadTTimetable();
+  }catch(e){toast(e.message||'Delete failed',true);}
 }
 function _ttDelBatchCss(){
   if(document.getElementById('ttdb-css')) return;
@@ -10826,46 +11543,66 @@ async function _ttDelDo(scope){
 // Recently Completed / report list se seedha delete — jo galat ya duplicate (dusri class ka,
 // orphan) entry editable timetable me nahi dikhti, usko yahin se hata sako.
 async function _delReportEntry(id){
-  if(!confirm('Is class entry ko hata dein? Galat/duplicate entry timetable aur report se delete ho jaayegi.')) return;
+  const list=document.getElementById('t-done-body');
+  const row=[...(list?._reports||[]),...(window._tClasses||[])].find(r=>r.id===id);
+  if(!row){ toast('Refresh the timetable and try again.',true);return; }
+  if(!confirm(['Remove only this timetable entry?',_et13BatchLabel(row),[row.subject,row.date,row.time].filter(Boolean).join(' · '),'This also removes its report from this batch.'].join('\n')))return;
   try{
-    await api('/api/teacher/timetable-entry/'+id,'DELETE');
-    toast('Entry hata di gayi.');
+    await api('/api/teacher/timetable-entry/'+id+'?scope=one','DELETE');
+    _apiForget('today-classes');
+    toast('Timetable entry removed.');
     try{ _apiForget('my-classes'); }catch(e){}
     try{ _apiForget('my-timetable'); }catch(e){}
-    try{ if(document.getElementById('t-completion-content')) loadTCompletion(); }catch(e){}
+    if(document.getElementById('t-completion-content')?.getClientRects().length)loadTCompletion();
     try{ if(document.getElementById('t-done-body')||document.getElementById('t-today-inner')) _renderTodayClasses(); }catch(e){}
   }catch(e){ toast((e&&e.message)||'Delete nahi hua',true); }
 }
 // ===== TEACHER: DELETE OWN SUBJECT TIMETABLE (one click, type-to-confirm) =====
 function openTTTDelete(){
-  const list=_ttEntries||[];
-  if(!list.length){ toast('There are no timetable entries to delete.',true); return; }
-  const subs=[...new Set(list.map(x=>x.subject).filter(Boolean))].sort();
-  const subOpts=subs.map(s=>{ const n=list.filter(e=>e.subject===s).length; return `<option value="${esc(s)}">${esc(s)} - ${n} entries</option>`; }).join('');
-  showModal('Delete Subject Timetable',
- `<div class="alert alert-danger">This action is permanent and cannot be undone. The full timetable of the selected subject will be deleted.</div>
-  <div class="form-group"><label>Subject</label><select class="form-control" id="ttt-sub" onchange="tttRefresh()">${subOpts}</select></div>
-  <div class="alert alert-warning" id="ttt-impact"></div>
-  <div class="form-group"><label>Type DELETE to confirm</label><input class="form-control" id="ttt-confirm" autocomplete="off" placeholder="DELETE" oninput="tttRefresh()"></div>`,
- `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-danger" id="ttt-btn" onclick="submitTTTDelete()" disabled>Delete Permanently</button>`);
+  const choices=_ttScopeChoices();
+  if(!choices.length){ toast('There are no timetable entries in this batch.',true); return; }
+  showModal('Delete subject timetable',
+ `${_ttScopeField('ttt-sub',choices)}
+  <div class="alert alert-warning" id="ttt-impact" role="status"></div>
+  <div class="form-group"><label for="ttt-confirm">Type DELETE to confirm</label><input class="form-control" id="ttt-confirm" autocomplete="off" placeholder="DELETE" oninput="tttRefresh()"></div>`,
+ `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-danger" id="ttt-btn" onclick="submitTTTDelete()" disabled>Delete permanently</button>`);
+  const picker=document.getElementById('ttt-sub');
+  picker._choices=choices;
+  picker.onchange=()=>{ document.getElementById('ttt-confirm').value=''; tttRefresh(); };
   tttRefresh();
 }
 function tttRefresh(){
-  const sub=val('ttt-sub');
-  const n=(_ttEntries||[]).filter(e=>e.subject===sub).length;
-  document.getElementById('ttt-impact').textContent='This will permanently delete '+n+' timetable entr'+(n===1?'y':'ies')+' for '+sub+'.';
-  document.getElementById('ttt-btn').disabled=!(val('ttt-confirm')==='DELETE'&&n>0);
+  const picker=document.getElementById('ttt-sub');
+  const {subject,class_name,ids}=picker._choices[picker.value];
+  const count=ids.length;
+  document.getElementById('ttt-impact').textContent=`Permanently delete ${count} ${count===1?'entry':'entries'} for ${subject}${class_name?' · '+class_name:''} in this batch only? This cannot be undone.`;
+  document.getElementById('ttt-btn').disabled=val('ttt-confirm')!=='DELETE';
 }
 async function submitTTTDelete(){
-  const sub=val('ttt-sub');
-  const btn=document.getElementById('ttt-btn'); btn.disabled=true; btn.textContent='Deleting...';
+  const picker=document.getElementById('ttt-sub');
+  const btn=document.getElementById('ttt-btn');
+  if(btn.disabled||val('ttt-confirm')!=='DELETE') return;
+  const {subject,class_name,batch_id,ids}=picker._choices[picker.value];
+  const query=new URLSearchParams({subject,class_name,batch_id});
+  picker.disabled=true; document.getElementById('ttt-confirm').disabled=true;
+  btn.disabled=true; btn.textContent='Deleting...';
   try{
-    const r=await api('/api/teacher/timetable-subject?subject='+encodeURIComponent(sub),'DELETE');
+    const r=await api('/api/teacher/timetable-subject?'+query,'DELETE',ids);
     closeModal(); toast((r.deleted||0)+' entries deleted.');
     _ttActiveSub=''; loadTTimetable();
-  }catch(e){ toast(e.message,true); btn.disabled=false; btn.textContent='Delete Permanently'; }
+  }catch(e){
+    toast(e.message,true); picker.disabled=false; document.getElementById('ttt-confirm').disabled=false;
+    btn.disabled=false; btn.textContent='Delete permanently';
+  }
 }
-async function clearTT(){ if(!confirm('Delete all timetable entries?'))return; try{ await api('/api/teacher/timetable-entries/all','DELETE'); toast('Clear '); loadTTimetable(); }catch(e){ toast(e.message,true); } }
+async function clearTT(){
+  const batch=_ttPlanBatches().get(_ttBatch);
+  if(!batch||!_ttBatchRows().length||!confirm('Delete all timetable entries for '+_et13BatchLabel(batch)+' only?'))return;
+  try{
+    await api('/api/teacher/timetable-entries/all?batch_id='+encodeURIComponent(batch.batch_id||0),'DELETE');
+    toast('Batch timetable cleared.'); loadTTimetable();
+  }catch(e){ toast(e.message,true); }
+}
 
 // ===== DRAG & DROP FILE HELPER =====
 function fileDropHTML(inputId,labelId,accept){
@@ -10931,24 +11668,19 @@ const UPLOAD_TYPES={
 let _uhMap={};   // subject -> [chapters]
 
 async function openUploadHub(prefill){
-  prefill=prefill||{};
+  prefill=prefill||{};let slots=[];
   try{
-    const es=await api('/api/teacher/my-timetable');
+    const es=await api('/api/teacher/my-timetable?permissions=true');slots=es;
     _uhMap={}; window._uhClsMap={};
     es.forEach(e=>{ if(e.type!=='event'&&e.chapter){ (_uhMap[e.subject]=_uhMap[e.subject]||[]); if(!_uhMap[e.subject].includes(e.chapter)) _uhMap[e.subject].push(e.chapter); }
       const _cd=((String(e.class_name||'').match(/\d+/)||[''])[0]); if(_cd){ (window._uhClsMap[e.subject]=window._uhClsMap[e.subject]||[]); if(!window._uhClsMap[e.subject].includes(_cd)) window._uhClsMap[e.subject].push(_cd); } });
   }catch(e){ _uhMap={}; window._uhClsMap={}; }
   let subs=Object.keys(_uhMap);
-  if(!subs.length&&prefill.subject) subs=[prefill.subject];
+  if(prefill.subject&&!subs.includes(prefill.subject))subs.unshift(prefill.subject);
   if(!subs.length) subs=['General'];
   const preLabel=prefill.typeLabel||Object.keys(UPLOAD_TYPES).find(k=>UPLOAD_TYPES[k].mt===prefill.type&&!UPLOAD_TYPES[k].cat)||'Class Notes';
   const typeOpts=Object.keys(UPLOAD_TYPES).map(t=>`<option ${t===preLabel?'selected':''}>${t}</option>`).join('');
   const subOpts=subs.map(s=>`<option ${prefill.subject===s?'selected':''}>${esc(s)}</option>`).join('');
-  const _uhBL=(window._mtBatchList||[]);
-  const _uhReq=(window._REQUIRE_BATCH!==false);
-  // Multi-select batch dropdown (session ke saath) — ek saath kai batches me upload (_multiBatchDD
-  // har option me name + session dikhata hai, jisse same-naam wale batches alag pehchaane jaayein).
-  const _uhBatOpts=_uhBL.length?_multiBatchDD('Course / Batch', _uhBL):'';
   showModal('Upload Material',
     `<div class="alert alert-info">One place for every upload. Students get a bell notification as soon as you publish.</div>
      <div class="ex-grid2">
@@ -10956,19 +11688,69 @@ async function openUploadHub(prefill){
        <div><label class="ex-lbl">Subject</label><select class="form-control" id="uh-sub" onchange="uhFillCh()">${subOpts}</select></div>
      </div>
      <div style="max-width:240px"><label class="ex-lbl">Class</label><select class="form-control" id="uh-cls"><option value="">Auto (from subject)</option><option value="10" ${prefill&&String(prefill.class_name||'').includes('10')?'selected':''}>Class 10</option><option value="12" ${prefill&&String(prefill.class_name||'').includes('12')?'selected':''}>Class 12</option></select></div>
-     ${_uhBatOpts}
      <div id="uh-cat-wrap" style="display:none"><label class="ex-lbl">Category</label><input class="form-control" id="uh-cat" placeholder="e.g. Formula Sheet / PYQ / Reference"></div>
      <div class="ex-grid2">
        <div><label class="ex-lbl">Chapter</label><input class="form-control" id="uh-ch" list="uh-ch-list" placeholder="Chapter (optional)" value="${esc(prefill.chapter||'')}"><datalist id="uh-ch-list"></datalist></div>
        <div><label class="ex-lbl">Title (optional)</label><input class="form-control" id="uh-title" placeholder="e.g. Chapter 5 Notes"></div>
      </div>
      <div id="uh-dur-wrap" style="display:none"><label class="ex-lbl">Test Duration (minutes)</label><input type="number" class="form-control" id="uh-dur" value="60"></div>
+     <div hidden><label class="ex-lbl" for="uh-class-slot">Timetable class</label><select class="form-control" id="uh-class-slot"></select></div>
      <label class="ex-lbl">PDF File</label>${fileDropHTML('uh-file','uh-label')}
-     <div id="uh-status"></div>`,
+     ${window._REQUIRE_BATCH===false?'<div class="b14-prompt"><label><input type="checkbox" id="uh-global"> Share globally instead of choosing batches</label></div>':''}
+     <div id="b14-material"></div><div id="uh-status" role="status"></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="uh-btn" onclick="submitUploadHub()">Upload</button>`);
-  // current batch pehle se tick (jab teacher kisi batch ke andar se upload kar raha ho)
-  if(window._mtBatch){ var _pc=document.querySelector('.mbf-chk[value="'+window._mtBatch+'"]'); if(_pc){ _pc.checked=true; if(typeof _mbdSync==='function') _mbdSync(); } }
-  uhFillCh(); uhTypeChange();
+
+  const cohort=Number(window._mtBatch)||0;
+  const linked=document.getElementById('uh-class-slot'),targetBox=document.getElementById('b14-material');
+  const globalBox=document.getElementById('uh-global');
+  const chapterField=document.getElementById('uh-ch');
+  _b14Watch('b14-material','uh-btn','Upload');
+  uhFillCh();uhTypeChange();
+  function review(){
+    const eid=Number(linked.value);
+    targetBox.__request=null;
+    if(globalBox){
+      globalBox.closest('label').hidden=!!eid;
+      if(eid)globalBox.checked=false;
+    }
+    if(globalBox?.checked){
+      window.et14Clear('b14-material');document.getElementById('uh-btn').textContent='Upload globally';return;
+    }
+    const row=slots.find(r=>r.id===eid);
+    if(row){
+      chapterField.value=row.chapter||'';
+      window.et14Mount('b14-material',eid,'material');
+    }else{
+      _b14Manual('b14-material','material',prefill.notesFor||[cohort],val('uh-cls'));
+    }
+  }
+  function linkOptions(){
+    const cls=val('uh-cls'),sub=val('uh-sub'),isNotes=val('uh-type')==='Class Notes';
+    const rows=slots.filter(r=>r.batch_id&&r.can_delete!==false&&r.subject===sub&&!r.linked_test_id&&!_isTestEntry(r)
+              &&(!cls||cls===_clsDigS(r.class_name))&&(!cohort||r.batch_id===cohort))
+       .sort((a,b)=>String(b.date||'').localeCompare(String(a.date||'')));
+    linked.replaceChildren(new Option('Choose batches manually',''));
+    for(const row of rows)linked.add(new Option([row.date,row.time,row.chapter,row.part,_et13BatchLabel(row)].filter(Boolean).join(' · '),row.id));
+    linked.parentNode.hidden=!isNotes||!rows.length;
+    if(isNotes&&prefill.entry_id&&rows.some(r=>r.id===Number(prefill.entry_id)))linked.value=String(prefill.entry_id);
+    else if(isNotes&&chapterField.value.trim()){
+      const matches=rows.filter(r=>r.chapter===chapterField.value.trim());
+      if(matches.length===1)linked.value=String(matches[0].id);
+    }
+    review();
+  }
+  linked.onchange=review;
+  if(globalBox)globalBox.onchange=review;
+  for(const id of ['uh-type','uh-sub','uh-cls'])document.getElementById(id).addEventListener('change',linkOptions);
+  chapterField.addEventListener('input',()=>{
+    if(linked.value){linked.value='';review();}
+  });
+  chapterField.addEventListener('change',()=>{
+    if(linked.parentNode.hidden||linked.value)return;
+    const opts=slots.filter(r=>r.chapter&&r.chapter===chapterField.value.trim()&&[...linked.options].some(o=>Number(o.value)===r.id));
+    if(opts.length===1){linked.value=String(opts[0].id);review();}
+  });
+  linkOptions();
 }
 function uhFillCh(){
   const sub=val('uh-sub'); const dl=document.getElementById('uh-ch-list'); if(!dl) return;
@@ -10986,53 +11768,56 @@ function uhTypeChange(){
   if(dw) dw.style.display=(t.mt==='test')?'block':'none';
 }
 async function submitUploadHub(){
-  const fi=document.getElementById('uh-file');
-  if(!fi.files.length){ toast('Please select a PDF.',true); return; }
-  // ab multi-batch: ek ya kai batches select ho sakte hain
-  var _ids=(typeof _multiBatchIds==='function')?_multiBatchIds():[];
-  if(window._REQUIRE_BATCH!==false && !_ids.length){ toast('Please select at least one batch to continue.',true); return; }
+  const fi=document.getElementById('uh-file'),btn=document.getElementById('uh-btn');
+  if(!btn||btn.disabled)return;
+  if(!fi.files.length){toast('Please select a PDF.',true);return;}
   const t=UPLOAD_TYPES[val('uh-type')]||{mt:'notes'};
-  if(t.mt==='other'&&!val('uh-cat').trim()){ toast('Please enter a category.',true); return; }
-  let f=fi.files[0];
-  if(f.size>MAXB||(f.type&&f.type.startsWith('image/'))){ toast('Compressing the file, please wait...'); const r=await smartCompress(f,m=>toast(m)); f=r.file; if(!r.ok){ toast('The file is still too large after compression. Please try a smaller file.',true); return; } }
-  const btn=document.getElementById('uh-btn'); btn.disabled=true; btn.textContent='Uploading...';
-  const st=document.getElementById('uh-status');
-  const _uhClsV=val('uh-cls');
-  // har selected batch ke liye ek FormData (file reuse). Koi batch nahi + global allowed -> ek global upload.
-  var targets=_ids.length?_ids.slice():[''];
-  function _uhMkFd(bid){
-    const fd=new FormData();
-    fd.append('file',f); fd.append('subject',val('uh-sub')); fd.append('chapter',val('uh-ch'));
-    fd.append('material_type',t.mt); fd.append('title',val('uh-title'));
-    fd.append('category',t.mt==='other'?val('uh-cat'):'');
-    if(_uhClsV) fd.append('class_name','Class '+_uhClsV);
-    if(bid) fd.append('batch_id',bid);
-    if(t.mt==='test') fd.append('duration_min',val('uh-dur')||60);
-    return fd;
-  }
-  function _uhPost(fd,label){ return new Promise((resolve,reject)=>{
-      const x=new XMLHttpRequest();
-      x.open('POST',API+'/api/teacher/material');
-      x.setRequestHeader('Authorization','Bearer '+TOKEN);
-      x.upload.onprogress=e=>{ if(e.lengthComputable){ const p=Math.round(e.loaded/e.total*100); btn.textContent=label+' '+p+'%'; if(st) st.innerHTML=`<div class="ex-prog on"><div class="ex-prog-track"><div class="ex-prog-fill" style="width:${p}%"></div></div></div>`; } };
-      x.onload=()=>{ let j=null; try{ j=JSON.parse(x.responseText); }catch{} if(x.status>=200&&x.status<300) resolve(j); else reject(new Error((j&&j.detail)||('Error '+x.status))); };
-      x.onerror=()=>reject(new Error('Network error')); x.timeout=180000; x.ontimeout=()=>reject(new Error('Upload timed out'));
-      x.send(fd);
-  }); }
+  if(t.mt==='other'&&!val('uh-cat').trim()){toast('Please enter a category.',true);return;}
+  const status=document.getElementById('uh-status'),body=document.getElementById('modal-body'),owner=_sessionEpoch;
+  const current=()=>owner===_sessionEpoch&&btn.isConnected&&document.getElementById('modal')?.classList.contains('open');
+  let locked=false;
+  const caption=btn.textContent;
   try{
-    var okN=0;
-    for(var i=0;i<targets.length;i++){
-      var lab=(targets.length>1)?('Batch '+(i+1)+'/'+targets.length):'Uploading';
-      await _uhPost(_uhMkFd(targets[i]), lab);
-      okN++;
+    const eid=Number(val('uh-class-slot'))||0,global=!eid&&!!document.getElementById('uh-global')?.checked;
+    const spec=global?{}:window.et14Payload('b14-material',eid);
+    const details={...spec,entry_id:eid,subject:val('uh-sub'),class_name:val('uh-cls')?'Class '+val('uh-cls'):'',
+        chapter:val('uh-ch'),material_type:t.mt,title:val('uh-title'),category:t.mt==='other'?val('uh-cat'):'',
+        duration_min:t.mt==='test'?Number(val('uh-dur')||60):0};
+    let f=fi.files[0];
+    _b14LockForm(body,true);locked=true;btn.disabled=true;btn.textContent='Preparing file…';status.replaceChildren();
+    if(f.size>MAXB||(f.type&&f.type.startsWith('image/'))){
+      const r=await smartCompress(f,m=>{if(current())toast(m);});if(!current())return;
+      if(!r.ok)throw Error('Choose a smaller PDF.');
+      f=r.file;
     }
-    st.innerHTML=`<div class="alert alert-success">Uploaded to <b>${okN}</b> ${okN===1?'batch':'batches'}. Students have been notified.</div>`;
-    toast('Uploaded to '+okN+' '+(okN===1?'batch':'batches')+'.');
-    btn.textContent='Done'; btn.setAttribute('onclick','closeModal()'); btn.disabled=false;
-    const act=document.querySelector('#teacher-app .page.active');
-    if(act){ if(act.id==='t-page-material') loadTMaterial(); else if(act.id==='t-page-dpp') loadTDpp(); else if(act.id==='t-page-dashboard') loadTDashboard(); }
-  }catch(e){ st.innerHTML=`<div class="alert alert-danger">${esc(e.message)} (${okN} uploaded)</div>`; btn.disabled=false; btn.textContent='Upload'; }
+    const fd=new FormData();fd.append('file',f);
+    if(global){
+      for(const k of ['subject','class_name','chapter','material_type','title','category','duration_min'])fd.append(k,details[k]);
+    }else fd.append('details',JSON.stringify(details));
+    const result=await new Promise((resolve,reject)=>{
+      const x=new XMLHttpRequest();
+      x.open('POST',API+(global?'/api/teacher/material':'/api/teacher/material-batches'));
+      x.setRequestHeader('Authorization','Bearer '+TOKEN);
+      x.upload.onprogress=e=>{if(current()&&e.lengthComputable){const pct=Math.round(100*e.loaded/e.total);btn.textContent=pct===100?'Saving…':'Uploading '+pct+'%';}};
+      x.onload=()=>{let j=null;try{j=JSON.parse(x.responseText);}catch{}
+        if(x.status>=200&&x.status<300&&j)resolve(j);else reject(Error(j?.detail||'Could not confirm the upload. Check your materials.'));};
+      x.onerror=x.onabort=x.ontimeout=()=>reject(Error('Connection lost. Check your materials before retrying.'));
+      x.timeout=180000;x.send(fd);
+    });
+    if(owner!==_sessionEpoch)return;_apiBust();if(!current())return;
+    const n=Number(result.uploaded||1);
+    const success=global?'Material uploaded to the global schedule.':'Uploaded to '+n+(n===1?' batch.':' batches.');
+    status.textContent=success;toast(success);btn.textContent='Done';btn.onclick=()=>closeModal();btn.disabled=false;
+    const active=document.querySelector('#teacher-app .page.active')?.id;
+    if(active==='t-page-material')loadTMaterial();else if(active==='t-page-dpp')loadTDpp();
+    else if(active==='t-page-dashboard')loadTDashboard();else if(active==='t-page-timetable')loadTTimetable();
+  }catch(e){
+    if(!current())return;
+    if(locked)_b14LockForm(body,false);
+    status.textContent=e.message||'Check your upload and try again.';toast(status.textContent,true);btn.disabled=false;btn.textContent=caption;
+  }
 }
+
 function matAnalyticsCardHTML(types){
   let a=_matAnalytics||[];
   if(types) a=a.filter(m=>types.includes(m.type));
@@ -12416,8 +13201,8 @@ async function dppAllowResubmit(pid,aid,allow){
   }catch(e){ toast(e.message||'Failed',true); }
 }
 // ---------- CREATE DPP (test-style editor, timetable-connected) ----------
-async function _dppTtData(){
-  if(!window._dppTt){ try{ window._dppTt=await api('/api/teacher/my-timetable'); }catch(e){ window._dppTt=[]; } }
+async function _dppTtData(refresh=false){
+  if(refresh||!window._dppTt){ try{ window._dppTt=await api('/api/teacher/my-timetable'); }catch(e){ window._dppTt=[]; } }
   if(!window._tProfile){ try{ window._tProfile=await api('/api/teacher/profile'); }catch(e){ window._tProfile={}; } }
   return window._dppTt;
 }
@@ -12493,6 +13278,7 @@ async function openCreateDpp(){
   _dppFillChapters(true);
   // DPP mode me test-wala class select chhupao (chapter row me apna class select hai)
   const _ctw=document.getElementById('ex-cls-test-wrap'); if(_ctw) _ctw.style.display='none';
+  _examStudio12('ex',true,false);
 }
 async function openEditDpp(id){
   let d;
@@ -12537,6 +13323,7 @@ async function openEditDpp(id){
   if(mapped.length){ _examQs=mapped; renderExamQs(); }
   const _ctw=document.getElementById('ex-cls-test-wrap'); if(_ctw) _ctw.style.display='none';
   var _mbs=document.getElementById('mbf-sel'); if(_mbs && d.batch_id!=null) _mbs.value=String(d.batch_id);   // DPP ka current batch pre-select
+  _examStudio12('ex',true,true);
 }
 // ---------- UPLOAD DPP (2 PDFs mandatory) ----------
 async function openUploadDpp(){
@@ -12573,6 +13360,7 @@ async function openUploadDpp(){
     _udFillParts(); };
   window._udFillFn=fill;
   document.getElementById('ud-sub').addEventListener('change',()=>fill(true)); fill(true);
+  _examStudio12('ud',true,false);
 }
 function _udFillParts(){
   const sub=val('ud-sub'); const ch=val('ud-ch');
@@ -12595,12 +13383,11 @@ async function submitUploadDpp(){
   try{
     const r=await fetch(API+'/api/teacher/dpp-packs/upload',{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
     if(!r.ok){ const j=await r.json().catch(()=>({})); throw new Error(j.detail||'Upload failed'); }
-    closeModal(); toast('DPP uploaded — students ko dikhega.'); loadTDpp();
+    closeModal(); toast('DPP uploaded and available to students.'); loadTDpp();
   }catch(e){ toast(e.message,true); }
 }
 async function openUploadMission75Pdf(){
-  await _dppTtData(); await _ensureTBatches();
-  _m75TtcReset('m75u');
+  await _dppTtData(true); await _ensureTBatches();
   const subs=_dppAllSubjects();
   showModal('Upload Mission 75 PDF',
     `<div class="alert alert-info">Upload a ready-made Mission 75 test — <b>Question PDF</b> and <b>Answer PDF</b> are both required. Students see the question paper first; the answer paper unlocks automatically when the time ends.</div>
@@ -12611,14 +13398,22 @@ async function openUploadMission75Pdf(){
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Medium</label><select class="form-control" id="m75-medium"><option>English</option><option>Hindi</option><option>Bilingual</option></select></div><div class="form-group"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="m75-sched"></div></div>
      <div class="form-group"><label>Title</label><input class="form-control" id="m75-title" placeholder="e.g. Mission 75 — Laws of Motion"></div>
      ${_multiBatchField()}
-     ${_m75TtcHtml('m75u')}
+     ${_testLinkHtml('m75u')}
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Question PDF *</label><input type="file" class="form-control" id="m75-qpdf" accept="application/pdf"></div><div class="form-group"><label>Answer PDF *</label><input type="file" class="form-control" id="m75-spdf" accept="application/pdf"></div></div>
      <div class="ex-prog" id="m75-prog"><div class="ex-prog-top"><span class="ex-prog-label" id="m75-plabel">Uploading\u2026</span><span class="ex-prog-pct" id="m75-ppct">0%</span></div><div class="ex-prog-track"><div class="ex-prog-fill" id="m75-pfill"></div></div></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="m75-btn" onclick="submitUploadMission75Pdf()">Create Test</button>`);
-  const fill=()=>{ const sub=val('m75-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option>${esc(c)}</option>`).join(''); if(cls.length===1)cs.value=cls[0]; } _m75TtcBind('m75u','m75-sub','m75-cls'); };
+  const fill=()=>{ const sub=val('m75-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option>${esc(c)}</option>`).join(''); if(cls.length===1)cs.value=cls[0]; } _testLinkSlots('m75u','m75-sub','m75-cls'); };
   const se=document.getElementById('m75-sub'); if(se) se.addEventListener('change',fill);
-  const ce=document.getElementById('m75-cls'); if(ce) ce.addEventListener('change',function(){ _m75TtcBind('m75u','m75-sub','m75-cls'); });
+  const ce=document.getElementById('m75-cls'); if(ce) ce.addEventListener('change',function(){ _testLinkSlots('m75u','m75-sub','m75-cls'); });
+  const chosen=_prefillTestRow(); window._ttTestPrefill=null;
+  _bindTestBatches(()=>_testLinkSlots('m75u','m75-sub','m75-cls'),chosen);
+  if(chosen&&subs.includes(chosen.subject)) se.value=chosen.subject;
   fill();
+  if(chosen){
+    if(ce&&[...ce.options].some(o=>o.value===chosen.class_name)) ce.value=chosen.class_name;
+    _testLinkSlots('m75u','m75-sub','m75-cls',null,chosen.id);
+  }
+  _examStudio12('m75',false,false);
 }
 async function submitUploadMission75Pdf(){
   const qf=(document.getElementById('m75-qpdf')||{}).files||[]; const sf=(document.getElementById('m75-spdf')||{}).files||[];
@@ -12631,7 +13426,7 @@ async function submitUploadMission75Pdf(){
   fd.append('title',title); fd.append('medium',val('m75-medium')||'English');
   fd.append('duration_min',val('m75-dur')||'0'); fd.append('scheduled_at',val('m75-sched')||''); fd.append('marks',val('m75-marks')||'100'); fd.append('total_questions',val('m75-qcount')||'0');
   fd.append('batch_ids',_multiBatchIds().join(','));
-  var _tt=_m75TtcRead('m75u'); fd.append('tt_connect',_tt.connect?'1':'0'); if(_tt.connect) fd.append('tt_slot_id',String(_tt.slot));
+  if(!_appendTestLinks(fd,'m75u',false)) return;
   fd.append('q_pdf',qf[0]); fd.append('s_pdf',sf[0]);
   const btn=document.getElementById('m75-btn'); if(btn){btn.disabled=true;btn.textContent='Uploading...';}
   const prog=document.getElementById('m75-prog'); if(prog)prog.classList.add('show');
@@ -12646,13 +13441,13 @@ async function submitUploadMission75Pdf(){
       xhr.onerror=function(){ rej(new Error('Network error')); };
       xhr.send(fd);
     });
+    _apiBust(); window._dppTt=null;
     _p(100,'Done'); toast('Mission 75 PDF test created \u2705');
     setTimeout(function(){ closeModal(); if(typeof loadTTests==='function') loadTTests(); },800);
   }catch(e){ toast((e&&e.message)||'Upload failed',true); if(btn){btn.disabled=false;btn.textContent='Create Test';} if(prog)prog.classList.remove('show'); }
 }
 async function openEditMission75Pdf(id, ex){
-  await _dppTtData(); await _ensureTBatches();
-  _m75TtcReset('m75e');
+  await _dppTtData(true); await _ensureTBatches();
   const subs=_dppAllSubjects();
   const _subOpts=(subs.length?subs:[ex.subject||'General']).map(x=>`<option ${x===ex.subject?'selected':''}>${esc(x)}</option>`).join('');
   let _schedLocal=''; try{ if(ex.scheduled_at) _schedLocal=spSchedLocal(new Date(ex.scheduled_at)); }catch(e){}
@@ -12665,15 +13460,17 @@ async function openEditMission75Pdf(id, ex){
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Medium</label><select class="form-control" id="m75e-medium"><option ${ex.medium==='English'?'selected':''}>English</option><option ${ex.medium==='Hindi'?'selected':''}>Hindi</option><option ${ex.medium==='Bilingual'?'selected':''}>Bilingual</option></select></div><div class="form-group"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="m75e-sched" value="${_schedLocal}"></div></div>
      <div class="form-group"><label>Title</label><input class="form-control" id="m75e-title" value="${esc(ex.title||'')}"></div>
      ${_singleBatchField(ex.batch_id)}
-     ${_m75TtcHtml('m75e')}
+     ${_testLinkHtml('m75e')}
      <div style="background:rgba(184,148,31,.06);border:1px solid var(--border,#e8e0cf);border-radius:12px;padding:11px 13px;margin-bottom:10px;font-size:.82rem"><b>Current files:</b> <a href="#" onclick="_m75View(${id},'teacher','q');return false" style="color:#2563eb;font-weight:700">View Question PDF</a> &nbsp;·&nbsp; <a href="#" onclick="_m75View(${id},'teacher','a');return false" style="color:#2563eb;font-weight:700">View Answer PDF</a><div style="color:var(--text-muted);margin-top:4px">These stay as-is. Only choose a file below if you want to replace one.</div></div>
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Replace Question PDF (optional)</label><input type="file" class="form-control" id="m75e-qpdf" accept="application/pdf"></div><div class="form-group"><label>Replace Answer PDF (optional)</label><input type="file" class="form-control" id="m75e-spdf" accept="application/pdf"></div></div>
      <div class="ex-prog" id="m75e-prog"><div class="ex-prog-top"><span class="ex-prog-label" id="m75e-plabel">Saving\u2026</span><span class="ex-prog-pct" id="m75e-ppct">0%</span></div><div class="ex-prog-track"><div class="ex-prog-fill" id="m75e-pfill"></div></div></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="m75e-btn" onclick="submitEditMission75Pdf(${id})">Save Changes</button>`);
-  const fill=()=>{ const sub=val('m75e-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75e-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option ${c===ex.class_name?'selected':''}>${esc(c)}</option>`).join(''); if(ex.class_name && cls.includes(ex.class_name)) cs.value=ex.class_name; else if(cls.length===1) cs.value=cls[0]; } _m75TtcBind('m75e','m75e-sub','m75e-cls',id); };
+  const fill=()=>{ const sub=val('m75e-sub'); const cls=_dppClsOptions(sub); const cs=document.getElementById('m75e-cls'); if(cs){ cs.innerHTML='<option value="">All Classes</option>'+cls.map(c=>`<option ${c===ex.class_name?'selected':''}>${esc(c)}</option>`).join(''); if(ex.class_name && cls.includes(ex.class_name)) cs.value=ex.class_name; else if(cls.length===1) cs.value=cls[0]; } _testLinkSlots('m75e','m75e-sub','m75e-cls',id); };
   const se=document.getElementById('m75e-sub'); if(se) se.addEventListener('change',fill);
-  const ce=document.getElementById('m75e-cls'); if(ce) ce.addEventListener('change',function(){ _m75TtcBind('m75e','m75e-sub','m75e-cls',id); });
+  const ce=document.getElementById('m75e-cls'); if(ce) ce.addEventListener('change',function(){ _testLinkSlots('m75e','m75e-sub','m75e-cls',id); });
+  _bindTestBatches(()=>_testLinkSlots('m75e','m75e-sub','m75e-cls',id));
   fill();
+  _examStudio12('m75e',false,true);
 }
 async function submitEditMission75Pdf(id){
   const title=(val('m75e-title')||'').trim(); if(!title){ toast('Please enter a title.',true); return; }
@@ -12682,7 +13479,7 @@ async function submitEditMission75Pdf(id){
   fd.append('title',title); fd.append('medium',val('m75e-medium')||'English');
   fd.append('duration_min',val('m75e-dur')||'0'); fd.append('scheduled_at',val('m75e-sched')||'');
   fd.append('marks',val('m75e-marks')||'100'); fd.append('total_questions',val('m75e-qcount')||'0');
-  var _tt=_m75TtcRead('m75e'); fd.append('tt_connect',_tt.connect?'1':'0'); if(_tt.connect) fd.append('tt_slot_id',String(_tt.slot));
+  if(!_appendTestLinks(fd,'m75e',true)) return;
   var _sb=(typeof _singleBatchId==='function')?_singleBatchId():undefined;
   fd.append('batch_id',(_sb!==undefined&&_sb!==null)?String(_sb):'');
   const qf=(document.getElementById('m75e-qpdf')||{}).files||[]; const sf=(document.getElementById('m75e-spdf')||{}).files||[];
@@ -12700,6 +13497,7 @@ async function submitEditMission75Pdf(id){
       xhr.onerror=function(){ rej(new Error('Network error')); };
       xhr.send(fd);
     });
+    _apiBust(); window._dppTt=null;
     _p(100); toast('Test updated \u2705');
     setTimeout(function(){ closeModal(); if(typeof loadTTests==='function') loadTTests(); },700);
   }catch(e){ toast((e&&e.message)||'Update failed',true); if(btn){btn.disabled=false;btn.textContent='Save Changes';} if(prog)prog.classList.remove('show'); }
@@ -12763,7 +13561,7 @@ function buildPdfDoc(ex,body,withSol,isM,lang,logo,opts){
   +'.ins{font-size:11px;background:#fff7ed;border:1px solid #fed7aa;border-radius:9px;padding:8px 12px;margin-bottom:14px}'
   +'.q-or,.rt-or{display:block;text-align:center;font-weight:800;letter-spacing:.14em;margin:7px 0;color:#6b5d33;font-size:11.5px}'
   +'.math-block{display:block;margin:5px 0;overflow-x:auto;max-width:100%;font-size:1.08em}.math-block .katex-display{margin:0}.rt-m{font-size:1.07em}'
-  +'.rt-ul,.rt-ol{margin:3px 0 5px;padding-left:20px}.rt-ul li,.rt-ol li{margin:1px 0;line-height:1.45}.rt-h{font-weight:800;font-size:1.02em;margin:6px 0 3px}.rt-bq{border-left:3px solid #b8941f;padding:2px 10px;margin:4px 0;color:#6b5d33}.rt-tw{overflow-x:auto;margin:6px 0;max-width:100%}.rt-t{border-collapse:collapse;font-size:.88em}.rt-t th,.rt-t td{border:1px solid #e8e3d3;padding:4px 9px;text-align:left}.rt-t th{background:#f4f1e8}'
+  +'.rt-ul,.rt-ol{margin:3px 0 5px;padding-left:20px}.rt-ul li,.rt-ol li{margin:1px 0;line-height:1.45}.rt-h{font-weight:800;font-size:1.02em;margin:6px 0 3px}.rt-bq{border-left:3px solid #b8941f;padding:2px 10px;margin:4px 0;color:#6b5d33}.rt-tw{overflow-x:auto;margin:6px 0;max-width:100%}.rt-t{border-collapse:collapse;font-size:.88em}.rt-t th,.rt-t td{border:1px solid #e8e3d3;padding:4px 9px;text-align:left}.rt-t th{background:#f4f1e8}body .rt-tw .rt-t th{text-transform:none!important;letter-spacing:normal!important}'
   +'.q-t b,.q-hi b,.sol-t b{font-weight:800}.q-t u,.q-hi u,.sol-t u{text-decoration:underline}'
   +'.q{border:1px solid #e6ebf4;border-left:4px solid #b8941f;border-radius:10px;padding:11px 13px;margin-bottom:10px;page-break-inside:avoid;background:#fff}'
   +'.q-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;border-bottom:1px dashed #e8e3d3;padding-bottom:5px}'
@@ -12970,7 +13768,10 @@ async function openLectureForm(prefill){
   try{ _lecTT=await api('/api/teacher/timetable-entries-lite'); }catch(e){}
   let subs=[]; try{ const p=await api('/api/teacher/profile'); subs=p.subjects||[]; }catch(e){}
   const subOpts=subs.length?subs.map(s=>`<option ${prefill&&prefill.subject===s?'selected':''}>${esc(s)}</option>`).join(''):'<option>Physics</option><option>Chemistry</option><option>Mathematics</option><option>Biology</option>';
-  const ttOpts='<option value="">Not linked (standalone)</option>'+_lecTT.map(e=>`<option value="${e.id}" ${prefill&&prefill.id===e.id?'selected':''}>${esc(e.subject)} \u00b7 ${esc(e.chapter||'')}${e.part?' \u00b7 '+esc(e.part):''}${e.date?' \u00b7 '+esc(e.date):''}</option>`).join('');
+  const ttOpts='<option value="">Not linked (standalone)</option>'+_lecTT.map(e=>{
+    const label=[_et13BatchLabel(e),e.class_name,e.date,e.time,e.subject,e.chapter,e.part,'#'+e.id].filter(Boolean).join(' · ');
+    return `<option value="${e.id}" ${String(prefill?.id)===String(e.id)?'selected':''}>${esc(label)}</option>`;
+  }).join('');
   const today=(prefill&&prefill.date)||new Date().toISOString().slice(0,10);
   const body=`
     <div class="ex-grid2">
@@ -12990,7 +13791,31 @@ async function openLectureForm(prefill){
     <textarea class="form-control" id="lec-hw" rows="2" placeholder="Homework / practice for students"></textarea>
     <div><label class="ex-lbl">Class Notes <span class="req">*</span></label><div class="dz" id="dz-lec-pdf" onclick="document.getElementById('lec-pdf').click()"><span class="dz-ic">${ic('upload')}</span><span class="dz-t" id="lec-pdf-name">Drag &amp; drop the class notes PDF here</span><span class="dz-s">or click to browse \u00b7 PDF only \u2014 large files auto-compress</span></div><input type="file" id="lec-pdf" accept="application/pdf" style="display:none" onchange="_lecPickFile(this,'pdf')"></div>
   `;
-  showModal('New Lecture Report',body,`<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="lec-save" onclick="submitLecture()">Publish Report</button>`);
+  showModal('New Lecture Report',body+'<div id="b14-lecture"></div><div id="b14-lecture-status" role="alert"></div>',`<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="lec-save" onclick="submitLecture()">Publish Report</button>`);
+  const picker=document.getElementById('lec-tt');
+  const host=document.getElementById('b14-lecture');
+  _b14Watch('b14-lecture','lec-save','Publish report');
+  document.getElementById('lec-cls').addEventListener('change',()=>{
+    if(!picker.value)_b14Manual('b14-lecture','manual',[],val('lec-cls'));
+  });
+  const syncEntry=()=>{
+    const row=_lecTT.find(e=>String(e.id)===picker.value);
+    host.__request=null;
+    document.getElementById('lec-save').textContent='Publish report';
+    document.getElementById('lec-sub').disabled=!!row;
+    document.getElementById('lec-cls').disabled=!!row;
+    if(!row){_b14Manual('b14-lecture','manual',[],val('lec-cls'));return;}
+    window.et14Mount('b14-lecture',row.id,'lecture');
+    const sub=document.getElementById('lec-sub');
+    if(![...sub.options].some(o=>o.value===row.subject))sub.add(new Option(row.subject,row.subject));
+    sub.value=row.subject;
+    document.getElementById('lec-cls').value=_clsDigS(row.class_name);
+    document.getElementById('lec-ch').value=row.chapter||'';
+    document.getElementById('lec-part').value=row.part||'';
+    if(row.date)document.getElementById('lec-date').value=row.date;
+  };
+  picker.addEventListener('change',syncEntry);
+  syncEntry();
   _dzInit('lec-pdf');
 }
 
@@ -13007,25 +13832,41 @@ function _lecSetFile(f,kind){
 
 
 async function submitLecture(){
-  const subject=val('lec-sub'); if(!subject){ toast('Select a subject',true); return; }
-  if(!_lecFiles.pdf){ toast('Notes PDF is required.',true); return; }
-  const btn=document.getElementById('lec-save'); if(btn){ btn.disabled=true; btn.textContent='Publishing...'; }
+  const subject=val('lec-sub');
+  if(!subject){toast('Select a subject.',true);return;}
+  const btn=document.getElementById('lec-save'),file=_lecFiles.pdf;
+  if(!file){toast('Notes PDF is required.',true);return;}
+  if(!btn||btn.disabled)return;
+  const container=document.getElementById('modal-body'),owner=_sessionEpoch;
+  const current=()=>owner===_sessionEpoch&&btn.isConnected&&document.getElementById('modal')?.classList.contains('open');
+  const eid=Number(val('lec-tt'))||0;
+  const msg=document.getElementById('b14-lecture-status');
+  const caption=btn.textContent;
+  let frozen=false;
   try{
-    let pdf_b64=null;
-    if(_lecFiles.pdf) pdf_b64=await _fileB64(_lecFiles.pdf);
-    const payload={subject, class_level:val('lec-cls')||null, chapter:val('lec-ch')||null, part:val('lec-part')||null,
-      title:val('lec-title')||null, lecture_date:val('lec-date')||null,
-      timetable_entry_id:(document.getElementById('lec-tt').value||null),
-      homework:val('lec-hw')||null,
-      pdf_b64, pdf_filename:_lecFiles.pdf?_lecFiles.pdf.name:null,
-      questions:[]};
-    await _xhrJson('/api/teacher/lecture',payload,pc=>{ if(btn) btn.textContent='Uploading… '+pc+'%'; });
-    closeModal(); toast('Lecture report published! Students are notified.');
+    const scope=window.et14Payload('b14-lecture',eid);
+    const payload={...scope,subject,class_level:val('lec-cls')||null,chapter:val('lec-ch')||null,part:val('lec-part')||null,
+      title:val('lec-title')||null,lecture_date:val('lec-date')||null,timetable_entry_id:eid||null,
+      homework:val('lec-hw')||null,pdf_filename:file.name,questions:[]};
+    const n=(scope.audience_batches||scope.batch_selection.entry_ids).length;
+    msg.replaceChildren();btn.disabled=true;btn.textContent='Preparing notes…';
+    _b14LockForm(container,true);frozen=true;
+    payload.pdf_b64=await _fileB64(file);
+    if(!current())return;
+    const result=await _xhrJson('/api/teacher/lecture',payload,pc=>{if(current())btn.textContent=pc===100?'Publishing…':'Uploading '+pc+'%';});
+    if(!current())return;
+    if(!result?.id)throw Error('Check your lectures to confirm the upload.');
+    closeModal();toast(n>1?'Lecture published to '+n+' batches.':'Lecture report published.');
     const active=document.querySelector('#teacher-app .page.active');
-    if(active&&active.id==='t-page-timetable') loadTTimetable();
-    else loadTLectures();
-  }catch(e){ toast(e.message,true); if(btn){ btn.disabled=false; btn.textContent='Publish Report'; } }
+    if(active&&active.id==='t-page-timetable')loadTTimetable();else loadTLectures();
+  }catch(e){
+    if(!current())return;
+    msg.textContent=e.message||'Could not publish this lecture.';
+    toast(msg.textContent,true);btn.disabled=false;btn.textContent=caption;
+    if(frozen)_b14LockForm(container,false);
+  }
 }
+
 
 function _batName(bid){ if(!bid) return ''; var b=(window._ttBatchList||[]).filter(function(x){return String(x.id)===String(bid);})[0]; return b?b.name:''; }
 // Full batch label WITH session, e.g. "Lakshya Commerce — April 2027" (avoids repeating the
@@ -13114,11 +13955,15 @@ function _batchGateOK(){
   }catch(e){}
   return true;
 }
+function _et13PickerLabel(b){
+  if(b._ttLabelled)return b.name;
+  return ROLE==='teacher'?_et13BatchLabel(_ttBatchRef(b)):[b.name,b.session].filter(Boolean).join(' · ');
+}
 function _multiBatchDD(label, list){
   list=list||window._ttBatchList||[]; if(!list.length) return '';
   window._mbdList=list; _mbdCSS();
   var chk=list.map(function(b){
-    return '<label class="mbd-row"><input type="checkbox" class="mbf-chk" value="'+b.id+'" onchange="_mbdSync()"> '+esc(b.name)+(b.session?(' \u00b7 '+esc(b.session)):'')+'</label>';
+    return '<label class="mbd-row"><input type="checkbox" class="mbf-chk" value="'+b.id+'" onchange="_mbdSync()"> '+esc(_et13PickerLabel(b))+'</label>';
   }).join('');
   var _hint = window._REQUIRE_BATCH ? 'Select at least one batch' : 'one or more \u2014 leave empty for all batches';
   return '<div class="form-group" id="mbf-wrap"><label class="ex-lbl">'+(label||'Batch / Course')+' <span style="color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0">('+_hint+')</span></label>'
@@ -13129,7 +13974,7 @@ function _mbdToggle(e){ if(e){e.stopPropagation();} var p=document.getElementByI
   if(!window._mbdDocBound){ window._mbdDocBound=true; document.addEventListener('click',function(ev){ var box=document.querySelector('.mbd-box'); var pan=document.getElementById('mbf-panel'); if(pan&&box&&!box.contains(ev.target)) pan.classList.remove('on'); }); } }
 function _mbdSync(){ var lbl=document.getElementById('mbf-lbl'); if(!lbl) return; var ids=_multiBatchIds(); var list=window._mbdList||window._ttBatchList||[];
   if(!ids.length){ lbl.textContent=_batchEmptyLabel(); return; }
-  if(ids.length===1){ var b=list.filter(function(x){return String(x.id)===String(ids[0]);})[0]; lbl.textContent=b?b.name:'1 batch'; return; }
+  if(ids.length===1){ var b=list.filter(function(x){return String(x.id)===String(ids[0]);})[0]; lbl.textContent=b?_et13PickerLabel(b):'1 batch'; return; }
   lbl.textContent=ids.length+' batches selected'; }
 function _multiBatchField(label){
   return _multiBatchDD(label);
@@ -13146,7 +13991,7 @@ function _singleBatchField(curBid){
   var _showGlobal = (!window._REQUIRE_BATCH) || _isGlobalNow;
   var globalOpt = _showGlobal ? ('<option value=""'+(_isGlobalNow?' selected':'')+'>All batches (global)</option>') : '';
   var opts=globalOpt+list.map(function(b){
-    return '<option value="'+b.id+'"'+(String(curBid||'')===String(b.id)?' selected':'')+'>'+esc(b.name)+(b.session?(' \u00b7 '+esc(b.session)):'')+'</option>';
+    return '<option value="'+b.id+'"'+(String(curBid||'')===String(b.id)?' selected':'')+'>'+esc(_et13PickerLabel(b))+'</option>';
   }).join('');
   return '<div class="form-group"><label class="ex-lbl">Batch / Course <span style="color:var(--text-muted);font-weight:400;text-transform:none;letter-spacing:0">(keep or move this item to a batch)</span></label><select class="form-control" id="mbf-sel">'+opts+'</select></div>';
 }
@@ -13716,7 +14561,8 @@ function _stashPlain(s, stash){
   // Real multi-line math (\begin{array}, $$..$$, \[..\]) is already stashed as single-token
   // placeholders before this runs, so nothing math is broken.
   return String(s).split('\n').map(function(line){
-    const parts=line.split(/(\u0001\d+\u0002)/);
+    // Keep Markdown cell boundaries outside math/chemistry segments.
+    const parts=line.split(/^\s*\|.+\|\s*$/.test(line)?/(\u0001\d+\u0002|\|)/:/(\u0001\d+\u0002)/);
     for(let i=0;i<parts.length;i++){
       const part=parts[i];
       if(!part||/^\u0001\d+\u0002$/.test(part)) continue;
@@ -13779,10 +14625,11 @@ function _fmtTable(rows){
   }
   if(head===null) return rows.join('\n');
   const ncol=Math.max(head.length, ...body.map(b=>b.length));
-  const cell=(c,tag)=>'<'+tag+'>'+(c||'')+'</'+tag+'>';
+  if(ncol>80||ncol*(body.length+1)>12000) return rows.join('\n');
+  const cell=(c,tag)=>'<'+tag+(tag==='th'?' scope="col"':'')+'>'+(c||'')+'</'+tag+'>';
   const th=head.concat(Array(ncol).fill('')).slice(0,ncol).map(c=>cell(c,'th')).join('');
   const trs=body.map(r=>'<tr>'+r.concat(Array(ncol).fill('')).slice(0,ncol).map(c=>cell(c,'td')).join('')+'</tr>').join('');
-  return '<div class="rt-tw"><table class="rt-t"><thead><tr>'+th+'</tr></thead><tbody>'+trs+'</tbody></table></div>';
+  return '<div class="rt-tw" style="max-width:100%;overflow-x:auto"><table class="rt-t" style="width:100%;font-variant-numeric:tabular-nums"><thead><tr>'+th+'</tr></thead><tbody>'+trs+'</tbody></table></div>';
 }
 // ===== v116: bulletproof math healing — OCR/typed galtiyon ka universal repair
 // pass. _fmtRich ke stash phase se PEHLE chalta hai (render-time), isliye DPP,
@@ -13857,7 +14704,7 @@ const _ZONE_RE=/(\$\$[^$\n]*\$\$|\$[^$\n]+\$|\\\([^()\n]*\\\)|\\\[[^\]\n]*\\\])/
 const _ZONE_FULL=/^(\$\$[^$\n]*\$\$|\$[^$\n]+\$|\\\([^()\n]*\\\)|\\\[[^\]\n]*\\\])$/;
 function _mathHeal(t){
   return String(t==null?'':t).split('\n').map(ln=>{
-    if(!ln.trim()) return ln;
+    if(!ln.trim()||/^\s*\|.+\|\s*$/.test(ln)) return ln;
     const parts=ln.split(_ZONE_RE);
     for(let i=0;i<parts.length;i++){
       const p=parts[i];
@@ -13896,88 +14743,160 @@ function _offlineFmt(s){
   }
   return h;
 }
-// ---- MCQ Smart Paste: ek block (question + saare options + optional answer) ko todo ----
-function _mcqLabelType(l, hasRoman){
-  l=String(l).toLowerCase();
-  if(/^\d{1,2}$/.test(l)) return 'num';
-  if(/^(i|ii|iii|iv|v|vi|vii|viii|ix|x)$/.test(l)) return (hasRoman||l.length>1)?'roman':'alpha';
-  return 'alpha';
+// Smart Paste. Keep tables as editable text in the existing question and answer fields.
+// The same pipe rows are rendered by _fmtRich in the editor, player, results and print.
+function _spRow(cells){
+  return '| '+cells.map(x=>String(x).replace(/\s+/g,' ').trim().replace(/\\?\|/g,'∣')).join(' | ')+' |';
 }
+function _spArray(body){
+  const clean=body.replace(/\\(?:hline|toprule|midrule|bottomrule)\b/g,'')
+    .replace(/\\(?:rowcolor|columncolor|cellcolor|arrayrulecolor|cline)(?:\[[^\]]*\])?\s*\{[^{}]*\}/g,'');
+  const rows=clean.split(/\\\\(?:\s*\[[\d.]+(?:em|pt|mm)\])?/).filter(r=>r.trim()).map(r=>_splitCells(r));
+  if(!rows.length||rows.every(r=>r.length<2)) return '';
+  return rows.map(row=>_spRow(row.map(v=>{
+    let t=v.trim();
+    for(let i=0;i<8;i++){
+      const before=t;
+      t=t.replace(/\\(?:textbf|text|textrm|textit|mathrm|mathbf|mbox)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,'$1')
+         .replace(/\\(?:colorbox|textcolor)(?:\[[^\]]*\])?\s*\{[^{}]*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,'$1')
+         .replace(/\\fcolorbox\s*\{[^{}]*\}\s*\{[^{}]*\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,'$1');
+      if(t===before) break;
+    }
+    t=t.replace(/\\([%#&_])/g,'$1').trim();
+    return !t.includes('$')&&/\\[a-z]+|[_^]\{/.test(t)?'$'+t+'$':t;
+  }))).join('\n');
+}
+function _spReadable(raw){
+  let text=String(raw||'').replace(/\r\n?|\u2028|\u2029/g,'\n').replace(/[\u00a0\u202f]/g,' ')
+    .replace(/[\u200b\ufeff]/g,'').replace(/^\x60\x60\x60(?:latex|md|text|markdown)?[ \t]*$/gim,'');
+  text=text.replace(/(?:(?:\${1,2}|\\[[(])\s*)?\\begin\s*\{(array|tabular)\}\s*(?:\{[|lcr ]+\})?([\s\S]*?)\\end\s*\{\1\}(?:[ \t]*(?:\${1,2}|\\[\])]))?/g,
+    (m,k,body)=>{const rows=_spArray(body);return rows?'\n'+rows+'\n':m;});
+  // Cropped OCR or clipboard fragments may be missing the outer array environment.
+  if(/\\(?:f?colorbox|hline)\b/.test(text)&&!text.includes('\\begin')){
+    text=text.replace(/&[ \t]*\n\s*/g,'& ').replace(/\\\\\s*\\hline\b[ \t]*/g,'\\\\\n');
+    text=text.split('\n').map(line=>/\\(?:f?colorbox|hline|textbf|text)\b/.test(line)&&line.includes('&')
+      ?_spArray(line)||line:line).join('\n');
+  }
+  // Accept Markdown, spreadsheet tabs and aligned numerical series. Require adjacent
+  // rows of matching width before interpreting ordinary spaced text as a table.
+  const lines=text.split('\n');
+  const cells=lines.map(line=>{
+    const s=line.trim();
+    if(!s||/^(?:[([]?\s*(?:[a-z]|\d{1,2}|i{2,3}|iv)\s*(?:[)\]]|[.:](?=\s))|(?:Q|Question)\s*\.?\s*\d+[.):])/i.test(s)) return null;
+    let parts;
+    if(s.includes('\t')) parts=s.split('\t');
+    else if(s.includes('|')&&!s.includes('\\begin{')){
+      const p=s.replace(/^\||\|$/g,'').split(/(?<!\\)\|/);
+      if(p.length>=2) parts=p;
+    } else {
+      const series=s.match(/^([^0-9]{1,64}?)\s+([+\-−]?\d[\d.,%]*(?:\s+[+\-−]?\d[\d.,%]*){1,})$/);
+      if(series) parts=[series[1], ...series[2].split(/\s+/)];
+      else if(/ {2,}/.test(s)) parts=s.split(/ {2,}/);
+    }
+    return parts&&parts.length>1&&parts.length<=80?parts.map(t=>t.trim()):null;
+  });
+  for(let i=0;i<lines.length;i++){
+    const row=cells[i]; if(!row) continue;
+    const adjacent=[cells[i-1],cells[i+1]].some(r=>r&&r.length===row.length);
+    if(adjacent&&row.every(cell=>/^:?-{2,}:?$/.test(cell))) lines[i]=null;
+    else if(adjacent||/^\s*\|.+\|\s*$/.test(lines[i])) lines[i]=_spRow(row);
+  }
+  return lines.filter(line=>line!==null).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+function _spHasTable(text){ return /^[ \t]*\|.+\|[ \t]*$/m.test(text); }
 function _parseMCQBlock(raw){
-  const text=String(raw==null?'':raw).replace(/\r/g,'');
-  const rawLines=text.split('\n');
-  const OPT=/^\s*[\(\[]?\s*([A-Za-z]|\d{1,2}|(?:i{1,3}|iv|v|vi{0,3}|ix|x))\s*[\)\].:\-]\s+(.*\S)?\s*$/;
-  const ANS=/^\s*(?:\**\s*)?(?:answer|ans|correct(?:\s*answer|\s*option)?|\u0909\u0924\u094d\u0924\u0930|\u0938\u0939\u0940)\s*(?:option)?\s*[:\-=]?\s*[\(\[]?\s*([A-Za-z]|\d{1,2}|(?:i{1,3}|iv|v))\b/i;
-  const QNUM=/^\s*(?:Q(?:uestion)?\s*[\.\)]?\s*)?\d{0,3}\s*[\.\)]\s+/i;
-  let answerToken=null;
-  const cand=[]; const pre=[]; let started=false;
-  for(let idx=0; idx<rawLines.length; idx++){
-    const ln=rawLines[idx];
-    if(!ln.trim()) continue;
-    const am=ln.match(ANS), om=ln.match(OPT);
-    if(am && !om){ answerToken=am[1]; continue; }
-    if(om){
-      let body=(om[2]||'').trim(); let correctInline=false;
-      if(/[\u2713\u2714\u2611]|\(\s*correct\s*\)|\[\s*ans(?:wer)?\s*\]/i.test(body) || /\*\s*$/.test(body)){
-        correctInline=true;
-        body=body.replace(/[\u2713\u2714\u2611]/g,'').replace(/\(\s*correct\s*\)/ig,'').replace(/\[\s*ans(?:wer)?\s*\]/ig,'').replace(/\*+\s*$/,'').trim();
+  let s=String(raw||'').trim().replace(/^[ \t]*#{1,5}[ \t]+/gm,'').replace(/\*\*([^*\n]+)\*\*/g,'$1')
+    .replace(/^(?:Q(?:uestion)?\.?\s*|प्रश्न\s*)?\d{1,4}\s*[.):]\s+(?=\S)/i,'');
+  // Find the answer and solution only AFTER options have started. A stem like
+  // "Choose the correct answer" must survive. Either order of the two is valid.
+  const fields=[];
+  const tail=/(^|[ \t])(?:(?:correct[ \t]+)?answer|ans\.?|correct(?:[ \t]+option)?|(?:सही[ \t]*)?उत्तर|सही[ \t]*विकल्प|solution|explanation|working|व्याख्या|हल)(?=[ \t.:=\-–—(]|$)[ \t]*(?:is[ \t]+)?[.:=\-–—]?[ \t]*(?:option[ \t]*)?/ig;
+  const labels=[];
+  const marker=/(^|[ \t])(?:[-•*]\s+)?(?:[([]\s*([a-z]|\d{1,2}|ii|iii|iv|vi{1,3}|ix)\s*[)\]]|([a-z]|\d{1,2}|ii|iii|iv|vi{1,3}|ix)\s*(?:[)\]]|[.:\-](?=\s)))[ \t]*/ig;
+  let pos=0;
+  for(const ln of s.split('\n')){
+    if(!/^\s*\|/.test(ln)){
+      for(const m of ln.matchAll(marker)) labels.push({label:(m[2]||m[3]).toLowerCase(),start:pos+m.index,end:pos+m.index+m[0].length});
+      for(const m of ln.matchAll(tail)){
+        const start=pos+m.index;
+        if(labels.length<2||labels[1].start>=start) continue;
+        if(ln.slice(0,m.index).trim()&&!/[.:=\-–—]/.test(m[0])) continue;
+        fields.push({start,end:start+m[0].length,solution:/solution|explanation|working|व्याख्या|हल/i.test(m[0])});
       }
-      cand.push({label:String(om[1]), text:body, correctInline, endsQ:/\?\s*$/.test(body)});
-      started=true; continue;
     }
-    if(!started){ pre.push(ln); }
-    else if(cand.length){ cand[cand.length-1].text=(cand[cand.length-1].text+' '+ln.trim()).trim(); }
-    else pre.push(ln);
+    pos+=ln.length+1;
   }
-  if(cand.length<2) return null;
-  const hasRoman=cand.some(c=>/^(ii|iii|iv|vi|vii|viii|ix)$/i.test(c.label));
-  const winning=_mcqLabelType(cand[cand.length-1].label, hasRoman);
-  const opts=[], extraQ=[];
-  for(const c of cand){
-    const ty=_mcqLabelType(c.label, hasRoman);
-    if(ty===winning && !(opts.length===0 && c.endsQ && ty!==winning)) opts.push(c);
-    else extraQ.push(c.label+') '+c.text);
-  }
-  if(opts.length<2) return null;
-  let q=(pre.join('\n').trim()+(extraQ.length?('\n'+extraQ.join('\n')):'')).trim().replace(QNUM,'').trim();
-  const optTexts=opts.map(o=>o.text);
-  let correct=null;
-  const inlineIdx=opts.findIndex(o=>o.correctInline);
-  if(inlineIdx>=0) correct=inlineIdx;
-  else if(answerToken){
-    const tok=String(answerToken).trim().toLowerCase();
-    let li=opts.findIndex(o=>o.label.toLowerCase()===tok);
-    if(li<0){
-      const order=['a','b','c','d','e','f'], rom=['i','ii','iii','iv','v','vi'];
-      if(order.includes(tok)) li=order.indexOf(tok);
-      else if(rom.includes(tok)) li=rom.indexOf(tok);
-      else if(/^\d+$/.test(tok)) li=parseInt(tok,10)-1;
+  let key='',expl='';
+  const keyAt=fields.find(f=>!f.solution),solutionAt=fields.find(f=>f.solution);
+  if(keyAt) key=s.slice(keyAt.end,solutionAt&&solutionAt.start>keyAt.start?solutionAt.start:undefined).trim();
+  if(solutionAt) expl=s.slice(solutionAt.end,keyAt&&keyAt.start>solutionAt.start?keyAt.start:undefined).trim();
+  if(fields.length) s=s.slice(0,fields[0].start);
+  const seqs=['abcdefghij'.split(''),['1','2','3','4','5','6','7','8','9','10'],['i','ii','iii','iv','v','vi','vii','viii','ix','x']];
+  let selected=[];
+  for(const order of seqs){
+    let seq=[];
+    for(const l of labels){
+      if(l.start>=s.length) break;
+      if(l.label===order[0]) seq=[l];
+      else if(seq.length&&l.label===order[seq.length]) seq.push(l);
+      if(seq.length>=2&&(seq.length>selected.length||(seq.length===selected.length&&seq[1].start>selected[1].start))) selected=seq;
     }
-    if(li>=0 && li<optTexts.length) correct=li;
   }
-  return {q, opts:optTexts, correct};
+  if(!selected.length) return null;
+  if(labels.some(l=>l.start>selected[0].start&&l.start<s.length&&!selected.includes(l)&&
+    /^[a-d1-4]$/.test(l.label)&&s[l.start-1]==='\n')) return null;
+  const q=s.slice(0,selected[0].start).trim();
+  if(!q||/(?:^|\n)\s*Q(?:uestion)?\.?\s*\d+[.):]/i.test(q)) return null;
+  const marked=[];
+  const opts=selected.map((l,i)=>{
+    let txt=s.slice(l.end,selected[i+1]?.start).trim();
+    const mark=/[✓✔☑]|\(\s*correct\s*\)|\[\s*ans(?:wer)?\s*\]|\s*\*$/ig;
+    if(mark.test(txt)){marked.push(i);txt=txt.replace(mark,'').trim();}
+    return txt.replace(/\s+/g,' ');
+  });
+  if(opts.some(x=>!x)) return null;
+  let correct=marked.length===1?marked[0]:null;
+  if(key){
+    const label=key.match(/^(?:\(\s*([\w]+)\s*\)|\[\s*(\w+)\s*\]|([a-z]|\d{1,2}|ii|iii|iv|vi{1,3}|ix)(?:[.):])?(?=\s|$))/i);
+    const token=label?(label[1]||label[2]||label[3]).toLowerCase():'';
+    const same=opts.findIndex(x=>x.toLowerCase()===key.toLowerCase());
+    let idx=selected.findIndex(o=>o.label===token);
+    if(idx<0) idx=same>=0?same:seqs.map(seq=>seq.indexOf(token)).find(n=>n>=0);
+    correct=idx>=0&&idx<opts.length&&(!marked.length||marked.includes(idx))?idx:null;
+  }
+  return {q,opts,correct,expl};
 }
 function _mcqSmartPasteBox(i){
-  return `<div class="ex-sp"><div class="ex-sp-lbl">Smart Paste: paste the question with its options, we split it</div>`
-    +`<textarea id="mcq-sp-${i}" class="form-control ex-sp-ta" rows="3" placeholder="Paste question + all options, e.g. A) ... B) ... C) ... Answer: A" onpaste="setTimeout(function(){mcqSmartPasteApply(${i},true)},50)"></textarea>`
-    +`<button type="button" class="btn btn-primary btn-sm ex-sp-btn" onclick="mcqSmartPasteApply(${i})">Split into question &amp; options</button></div>`;
+  return '<div class="ex-sp"><label class="ex-sp-lbl" for="mcq-sp-'+i+'">Smart Paste</label>'
+    +'<textarea id="mcq-sp-'+i+'" class="form-control ex-sp-ta" rows="3" placeholder="Paste a question, table and options A–D. Include Answer and Solution if available."></textarea>'
+    +'<button type="button" class="btn btn-primary btn-sm ex-sp-btn" onclick="mcqSmartPasteApply('+i+')">Split into question &amp; options</button></div>';
 }
-function mcqSmartPasteApply(i, silentIfEmpty){
-  const ta=document.getElementById('mcq-sp-'+i);
-  const raw=ta?ta.value:'';
-  if(!raw||!raw.trim()){ if(!silentIfEmpty) toast('Paste the full question with its options first.',true); return; }
-  const r=_parseMCQBlock(raw);
-  if(!r||!r.opts||r.opts.length<2){ toast('Could not detect the options. Put each option on its own line, like A) then B) then C).',true); return; }
-  const q=_examQs[i]; if(!q) return;
-  q.q=_offlineFmt(r.q||'');
-  q.opts=r.opts.map(o=>_offlineFmt(o));
-  q.opts_hi=q.opts.map(()=> '');
-  if(typeof r.correct==='number' && r.correct>=0 && r.correct<q.opts.length) q.correct=r.correct;
-  else if((q.correct||0)>=q.opts.length) q.correct=0;
-  renderExamQs();
-  toast(r.correct==null
-    ? ('Split done. '+r.opts.length+' options filled. Now tap the circle next to the correct one.')
-    : ('Split done. '+r.opts.length+' options filled; correct answer set to '+String.fromCharCode(65+r.correct)+'.'));
+function mcqSmartPasteApply(i,auto){
+  const ta=document.getElementById('mcq-sp-'+i), q=_examQs[i];
+  if(!ta||!q) return;
+  const raw=_spReadable(ta.value);
+  if(!raw){if(!auto) toast('Paste the question with its options first.',true);return;}
+  const chunks=raw.split(/\n(?=[ \t]*(?:#{1,5}\s*)?(?:\*\*)?(?:Q(?:uestion)?\.?|प्रश्न)\s*\d+[.):])/i);
+  const blocks=chunks.map(_parseMCQBlock);
+  if(blocks.some(r=>!r)){
+    if(!auto||_spHasTable(raw)) toast('Check the question and label each option A), B), C) or D). Your text is still here.',true);
+    return;
+  }
+  const filled=[q.q,q.q_hi,q.expl,q.expl_hi,...q.opts,...(q.opts_hi||[])].some(x=>String(x||'').trim());
+  if(auto&&(filled||blocks.length>1)){
+    toast(blocks.length>1?blocks.length+' questions detected. Tap Split to import them.':'Tap Split to replace this question.');
+    return;
+  }
+  if(filled&&!window.confirm('Replace the question, options, explanation and translations? Marks and attached images will stay.')) return;
+  const questions=blocks.map((r,j)=>Object.assign(j?_blankExamQ():q,{
+    q:r.q,q_hi:'',opts:r.opts,opts_hi:r.opts.map(()=>''),correct:r.correct==null?-1:r.correct,expl:r.expl,expl_hi:''
+  }));
+  if(questions.length===1) _examReplaceCard(i);
+  else{_examQs.splice(i,1,...questions); renderExamQs();}
+  _saveQDraft();
+  const missing=blocks.filter(b=>b.correct==null).length;
+  toast((questions.length===1?blocks[0].opts.length+' options added.':questions.length+' questions added.')+
+    (missing?' Select the correct answer for '+missing+' question'+(missing>1?'s.':'.'):' Check the answer key before publishing.'));
 }
 // ---- fx Fix: field ke text ko heal + (plain ho to) structure + best-effort AI ----
 async function _autoFixField(id){
@@ -14071,7 +14990,7 @@ const _autoFmtBusy={};
 async function _autoFmtField(t, viaPaste){
   if(!t||!t.id||_autoFmtBusy[t.id]) return;
   const before=t.value||'';
-  if(!before.trim()) return;
+  if(!before.trim()||_spHasTable(before)) return;
   let healed=_mathHeal(before);
   if(!/\$|\\[a-zA-Z]+/.test(healed)){
     try{ const sf=(spFormatMatch(healed,null)||spSmartFormat(healed)); if(sf) healed=sf; }catch(e){}
@@ -14092,15 +15011,61 @@ async function _autoFmtField(t, viaPaste){
     }catch(e){ if((e&&e.status)||/timeout|503|404|unavailable/i.test(String(e&&e.message||e))) sessionStorage.setItem('mvs_fmtai','0'); }
     finally{ delete _autoFmtBusy[t.id]; t.classList.remove('ai-busy'); }
   }
-  if(healed!==before){
+  if(healed!==before&&t.isConnected&&t.value===before&&!document.querySelector('#ex-texpal[open]')){
     t.value=healed;
     t.dispatchEvent(new Event('input',{bubbles:true}));
     if(aiUsed) toast('Auto-formatted with AI — review the preview.');
   }
 }
+// Prefer clipboard structure (HTML/MathML) to a simultaneously offered screenshot.
+// Only plain text is copied from an inert template. Never import a pasted DOM node.
+function _spPaste(e,t){
+  const cd=e.clipboardData;
+  const smart=/^mcq-sp-(\d+)$/.exec(t.id), field=/^(exq|exa|exe)-(\d+)$/.exec(t.id);
+  if(!cd||(!smart&&!field)||!t.closest('#ex-qs'))return false;
+  const plain=cd.getData('text/plain')||'', html=cd.getData('text/html')||'';
+  let text=_spReadable(plain);
+  if(html&&(!plain||/<(?:table|math|mjx-container|sup|sub|ol)\b/i.test(html))){
+    try{
+      const rich=_spReadable(spFromClipboardHTML(html,true));
+      // Some spreadsheets and editors offer only the selected table as HTML.
+      if(rich&&(!(smart&&text)||_parseMCQBlock(rich)||!_parseMCQBlock(text)))text=rich;
+    }catch(_){}
+  }
+  const sp=smart?t:field[1]==='exq'&&document.getElementById('mcq-sp-'+field[2]);
+  if(!text){
+    if(smart){
+      const image=Array.from(cd.items||[]).find(it=>it.type.startsWith('image/'))?.getAsFile();
+      if(image){e.preventDefault();_ocrTo(t.id,image,+smart[1]);}
+    }
+    return !!smart;
+  }
+  const answer=/\n[ \t]*(?:\*\*)?(?:answer|ans\.?|solution|model answer|explanation|उत्तर|हल|व्याख्या)\s*[:=\-–—]/i.exec(text);
+  const emptyQuestion=field?.[1]==='exq'&&!t.value.trim();
+  const split=sp&&emptyQuestion&&!sp.value.trim()&&(answer||_parseMCQBlock(text));
+  const model=answer&&emptyQuestion&&_examType!=='mcq'&&document.getElementById('exa-'+field[2]);
+  if(!smart&&!split&&!model&&!_spHasTable(text)&&!Array.from(cd.items||[]).some(it=>it.type.startsWith('image/')))return false;
+  e.preventDefault();
+  if(model&&answer.index>0){
+    if(model.value.trim()){
+      toast('The model answer already has text. Paste the question and answer separately.',true);
+      return true;
+    }
+    model.value=text.slice(answer.index).trim();
+    text=text.slice(0,answer.index).trim();
+    model.dispatchEvent(new Event('input',{bubbles:true}));
+    toast('Answer moved to Model Answer. Check both previews.');
+  }
+  const target=split?sp:t;
+  target.setRangeText(text,target.selectionStart,target.selectionEnd,'end');
+  target.dispatchEvent(new Event('input',{bubbles:true}));
+  if(smart||split) mcqSmartPasteApply(+(smart?smart[1]:field[2]),true);
+  return true;
+}
 document.addEventListener('paste',e=>{
   const t=e.target;
   if(!t||(t.tagName!=='TEXTAREA'&&t.tagName!=='INPUT')) return;
+  if(e.defaultPrevented||_spPaste(e,t)) return;
   const of=t.getAttribute&&t.getAttribute('onfocus');
   if(!(of&&of.indexOf('_lastField')>=0)) return;
   // clipboard me image ho -> seedha AI OCR (PYQ screenshot paste karo, koi button nahi)
@@ -14108,7 +15073,7 @@ document.addEventListener('paste',e=>{
   for(let k=0;k<items.length;k++){
     if(items[k].type&&items[k].type.indexOf('image')===0){
       const f=items[k].getAsFile();
-      if(f){ e.preventDefault(); if(t.id) _ocrTo(t.id, f, null); else toast('Click inside the box first, then paste the screenshot.',true); return; }
+      if(f){ e.preventDefault(); if(t.id) _ocrTo(t.id, f, /^exq-\d+$/.test(t.id)?+t.id.slice(4):null); else toast('Click inside the box first, then paste the screenshot.',true); return; }
     }
   }
   setTimeout(()=>_autoFmtField(t,true),60);
@@ -14118,6 +15083,7 @@ document.addEventListener('focusout',e=>{
   if(!t||(t.tagName!=='TEXTAREA'&&t.tagName!=='INPUT')) return;
   const of=t.getAttribute&&t.getAttribute('onfocus');
   if(!(of&&of.indexOf('_lastField')>=0)) return;
+  if(document.querySelector('#ex-texpal[open]')||e.relatedTarget?.closest?.('[onclick^="_texPalOpen"]'))return;
   _autoFmtField(t,false);
 },true);
 // ---- ∑ Maths palette: ready-made LaTeX, cursor pe insert (koi LaTeX seekhna na pade) ----
@@ -14133,26 +15099,56 @@ const _TEXPAL=[
 ];
 let _TEXPAL_SNIPS=[];
 function _texPalOpen(id){
-  const fid=id||(_lastField&&_lastField.id)||null;
-  if(!fid||!document.getElementById(fid)){ toast('Click inside a question or answer box first, then open the maths tools.',true); return; }
+  const target=id?document.getElementById(id):_lastField;
+  if(!target?.isConnected||!target.closest('#ex-qs')){toast('Choose a question, option or answer field first.',true);return;}
+  if(document.querySelector('#ex-texpal[open]'))return;
+  // A second native dialog keeps the editor, unsaved state and selection mounted.
+  const dlg=document.createElement('dialog');
+  dlg.id='ex-texpal';dlg.setAttribute('aria-labelledby','ex-texpal-title');
   _TEXPAL_SNIPS=[];
-  let h='<div style="font-size:.78rem;color:var(--text-muted);margin-bottom:4px;line-height:1.55">Tap any symbol to insert it at the cursor as ready-made maths — then just replace the letters with your own values. The preview below the box updates instantly.</div>';
+  let h='';
   for(const [cat,items] of _TEXPAL){
-    h+='<div class="txp-cat">'+cat+'</div><div class="txp-grid">';
+    h+='<div class="txp-cat">'+esc(cat)+'</div><div class="txp-grid">';
     for(const [lb,ins,tip] of items){
-      const si=_TEXPAL_SNIPS.length; _TEXPAL_SNIPS.push(ins);
-      h+='<button type="button" title="'+esc(tip||ins)+'" onclick="_texPalIns(\''+fid+'\','+si+')">'+lb+'</button>';
+      const si=_TEXPAL_SNIPS.push(ins)-1;
+      h+='<button type="button" title="'+esc(tip||ins)+'" data-symbol="'+si+'">'+lb+'</button>';
     }
     h+='</div>';
   }
-  h+='<div class="txp-note">Click tiles to insert at the cursor — the palette stays open so you can combine several in one go. Select text first, then click a fraction or root tile to wrap the selection. To repair text pasted from a PDF, click <b>fx Fix</b> on that box.</div>';
-  showModal('Maths & Symbols',h,'');
+  dlg.innerHTML=`<style>
+#ex-texpal{margin:auto;width:min(560px,calc(100vw - 22px));max-width:none;padding:0;border:1px solid var(--border);border-radius:18px;overflow:hidden;background:var(--paper,var(--card));color:var(--text);box-shadow:0 18px 62px #061b3452}
+#ex-texpal::backdrop{background:rgba(5,20,36,.5)}
+#ex-texpal>section{display:flex;flex-direction:column;max-height:84vh;max-height:84dvh}
+#ex-texpal header{flex:none;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;background:linear-gradient(110deg,#10283e,#124b56);color:white;font-size:17px}
+#ex-texpal header button{background:#08786d;color:white;padding:0 16px;min-height:40px;border:1px solid #ffffff52;border-radius:10px;font-weight:700;cursor:pointer}
+#ex-texpal output{padding:10px 16px;border-bottom:1px solid var(--border);font-size:13px;color:var(--text-muted);overflow-wrap:anywhere;flex:none}
+#ex-texpal .txp-scroll{min-height:0;padding:0 16px 18px;overflow:auto;overscroll-behavior:contain}
+#ex-texpal .txp-grid button{background:var(--wash,var(--bg));color:var(--text);min-width:42px;min-height:42px;border-radius:10px}
+#ex-texpal .txp-grid button:is(:hover,:focus-visible){background:var(--mint,var(--card));color:var(--sea,var(--text));border-color:currentColor;box-shadow:none}
+</style><section><header><strong id="ex-texpal-title">Maths &amp; Symbols</strong><button type="button" data-done>Done</button></header>
+<output aria-live="polite">Select symbols to insert at the cursor. Choose Done to return.</output><div class="txp-scroll">${h}</div></section>
+`;
+  const preview=dlg.querySelector('output');
+  dlg.onclick=e=>{
+    if(e.target===dlg||e.target.closest('[data-done]')){dlg.close();return;}
+    const tile=e.target.closest('[data-symbol]'); if(!tile)return;
+    if(!target.isConnected){dlg.close();return;}
+    _texPalIns(target.id,+tile.dataset.symbol);
+    preview.textContent='Inserted '+tile.textContent+'  ·  '+tile.title;
+  };
+  dlg.onclose=()=>{
+    dlg.remove();
+    if(target.isConnected&&target.closest('#modal.open')) target.focus({preventScroll:true});
+  };
+  document.getElementById('modal-body').append(dlg);
+  dlg.showModal();
 }
-function _texPalIns(fid,si){ _rtIns(fid,'$'+_TEXPAL_SNIPS[si]+'$'); } // v117: palette khuli rahe — ek session me kai symbols insert karo
+function _texPalIns(fid,si){ _rtIns(fid,'$'+_TEXPAL_SNIPS[si]+'$'); }
 function _rtIns(id,snip){
   const t=document.getElementById(id); if(!t) return;
   const s=(t.selectionStart!=null)?t.selectionStart:t.value.length, e=(t.selectionEnd!=null)?t.selectionEnd:s;
   const sel=t.value.slice(s,e);
+  const inside=(t.value.slice(0,s).match(/(?<!\\)\$/g)||[]).length%2===1 && t.value.slice(e).includes('$');
   let ins=snip, cur=-1;
   // v117: text select karke fraction/root/vector tile dabao to selection pehli {} me wrap ho
   if(sel && /^\$(\\(?:d?frac|sqrt|text|boxed|vec|hat|overline|underline|bar|ce|binom|mathbb|mathbf|mathrm))/.test(snip)){
@@ -14161,8 +15157,10 @@ function _rtIns(id,snip){
     if(/^\$\\(?:d?frac|binom)/.test(snip)) ins=ins.replace(/\{[^{}]*\}(?![^{}]*\{)/,'{}');
     const empty=ins.indexOf('{}'); if(empty>=0) cur=empty+1;
   }
+  // A second insertion in a fraction or root is already inside a math expression.
+  if(inside&&ins.startsWith('$')&&ins.endsWith('$')){ins=ins.slice(1,-1);if(cur>=0)cur--;}
   t.value=t.value.slice(0,s)+ins+t.value.slice(e);
-  const p=(cur>=0)?s+cur:s+ins.length; t.selectionStart=t.selectionEnd=p; t.focus();
+  const p=(cur>=0)?s+cur:s+ins.length; t.selectionStart=t.selectionEnd=p;
   t.dispatchEvent(new Event('input',{bubbles:true}));
 }
 // v160: LaTeX array/tabular (match-the-following / difference tables) ko robust HTML
@@ -14504,9 +15502,393 @@ async function examImgFile(inp,i){ const f=inp.files[0]; if(f&&f.type.indexOf('i
 function examImgDrop(e,i){ e.preventDefault(); const f=(e.dataTransfer.files||[])[0]; if(f&&f.type.indexOf('image')===0) _examReadImg(f).then(d=>_setExamImg(i,d)); }
 function examImgPaste(e,i){ const items=(e.clipboardData||{}).items||[]; for(let k=0;k<items.length;k++){ if(items[k].type&&items[k].type.indexOf('image')===0){ const f=items[k].getAsFile(); if(f){ _examReadImg(f).then(d=>_setExamImg(i,d)); e.preventDefault(); } break; } } }
 function examImgRemove(i,ev){ if(ev)ev.stopPropagation(); _examQs[i].image_b64=null; _syncImgSec(i); }
+// Teacher assessment editor. Reuse the original, bound fields and lazy question list.
+function _examStudio12(prefix,dpp,editing){
+  if(ROLE!=='teacher') return;
+  const get=id=>document.getElementById(id), field=k=>get(prefix+'-'+k);
+  const panel=document.querySelector('#modal .modal'), body=get('modal-body'), foot=get('modal-footer');
+  if(!field('title')||!panel||panel.classList.contains('ee12')) return;
+  if(!get('et-assessments-12')){
+    const style=document.createElement('style');
+    style.id='et-assessments-12';style.textContent=`/* Teacher-only assessment dialogs */
+body:has(#modal.open .modal.ee12){overflow:hidden}
+body #modal.open:has(>.ee12){z-index:1500!important;display:flex!important;align-items:center!important;justify-content:center!important;padding:16px!important;background:rgba(10,25,45,.56)!important;backdrop-filter:blur(5px);overflow:hidden!important}
+body #modal .modal.ee12{--ink:#112c43;--mute:#51697d;--line:#d4dfe7;--paper:#fff;--wash:#f2f6f9;--mint:#e5f6f2;--sea:#066f64;--cta:#06766b;--red:#ae3643;--ring:#15988e;--text:var(--ink);--text-muted:var(--mute);--primary:var(--sea);--border:var(--line);color-scheme:light;display:flex!important;flex-direction:column;width:min(1140px,100%)!important;height:min(910px,calc(100dvh - 40px))!important;max-width:none!important;max-height:100%!important;border-radius:21px!important;box-shadow:0 24px 72px -12px #06162870!important;border:1px solid #8aa1b65e!important;overflow:hidden!important;margin:0!important;background:var(--paper)!important;color:var(--ink);font-size:14px}
+body.dark #modal .modal.ee12{--ink:#edf5ff;--mute:#adc0d1;--line:#33485c;--paper:#112339;--wash:#0c192b;--mint:#153c40;--sea:#76e3d4;--ring:#50d3c2;--red:#ff99a5;color-scheme:dark}
+body #modal .modal.ee12.ee12-files{width:min(940px,100%)!important;height:auto!important;max-height:calc(100dvh - 40px)!important}
+body #modal .modal.ee12 .modal-header{flex:none!important;display:flex;align-items:center;background:linear-gradient(109deg,#10283e,#163b52 72%,#124b56)!important;color:#fff!important;padding:13px 22px!important;border:none!important;gap:12px}
+body #modal .modal.ee12 #modal-title{color:white!important;display:flex;gap:12px;align-items:center;font-size:19px!important;font-weight:750;line-height:1.27;letter-spacing:-.025em}
+body #modal .modal.ee12 .ee-icon{flex:none;display:inline-flex;align-items:center;justify-content:center;color:var(--sea)}
+body #modal .modal.ee12 .nav-ic{flex:none;width:17px;height:17px;margin:0;stroke-width:1.9;color:inherit!important}
+body #modal .modal.ee12 #modal-title .ee-icon{border-radius:11px;width:38px;height:38px;background:#89fff21c;color:#9ef5e6}
+body #modal .modal.ee12 #modal-title .nav-ic{width:21px;height:21px}
+body #modal .modal.ee12 .modal-close{background:#ffffff12!important;display:grid;place-items:center;color:#fff!important;border:none;width:38px;height:38px;border-radius:11px;flex:none;min-width:38px;line-height:1;font-size:24px}
+body #modal .modal.ee12 .modal-close:hover{background:#ffffff30!important}
+body #modal .modal.ee12 #modal-body{display:flex;flex-direction:column;padding:0!important;margin:0!important;flex:1 1 auto!important;overflow:hidden!important;min-height:0;max-height:none!important;background:var(--wash)!important}
+body #modal .modal.ee12 .ee-layout{display:grid;grid-template-columns:minmax(320px,31.5%) minmax(0,1fr);min-height:0;flex:1;grid-template-rows:minmax(0,1fr)}
+body #modal .modal.ee12.ee12-files .ee-layout{grid-template-columns:1.14fr 1fr}
+body #modal .modal.ee12 :is(.ee-main,.ee-side){min-height:0;min-width:0;overflow:auto;overscroll-behavior:contain;padding:20px 22px;scrollbar-width:thin;scrollbar-color:var(--line) transparent;scroll-padding:14px}
+body #modal .modal.ee12 .ee-side{background:var(--paper);border-right:1px solid var(--line)}
+body #modal .modal.ee12 h4{display:flex;align-items:center;gap:9px;font-size:16px;color:var(--ink)!important;font-weight:760;letter-spacing:-.025em;line-height:1.4;margin:0}
+body #modal .modal.ee12 .ee-side h4{margin:5px 0 18px}
+body #modal .modal.ee12 .ee-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px 11px}
+body #modal .modal.ee12 .ee-fields>*{grid-column:1/-1;min-width:0}
+body #modal .modal.ee12 .ee-fields>.ee-half{grid-column:span 1}
+body #modal .modal.ee12 .ee-fields .form-group{width:100%!important;margin:0!important;min-width:0!important}
+body #modal .modal.ee12 .form-group>label,body #modal .modal.ee12 .ex-ttc-lbl,body #modal .modal.ee12 .ex-marks label{font-size:12.5px!important;display:block;font-weight:650;line-height:1.45;letter-spacing:0;text-transform:none;color:var(--ink)!important;margin:0 0 5px}
+body #modal .modal.ee12 .form-group>label span{font-weight:450;color:var(--mute)}
+body #modal .modal.ee12 :is(.form-control,.mbd-btn,.ee-jump){width:100%;max-width:100%!important;min-width:0!important;min-height:41px;background:var(--paper)!important;color:var(--ink)!important;border:1px solid var(--line)!important;border-radius:9px!important;padding:8px 10px!important;font:inherit;font-size:14px!important;line-height:1.45;box-shadow:0 1px 2px #06162806!important;accent-color:var(--cta);overflow-wrap:anywhere}
+body #modal .modal.ee12 select.form-control{padding-right:4px!important;appearance:auto!important}
+body #modal .modal.ee12 .form-control::placeholder{color:var(--mute)!important;opacity:.87}
+body #modal .modal.ee12 .form-control:disabled{background:var(--wash)!important;color:var(--mute)!important}
+body #modal .modal.ee12 :is(.form-control,.mbd-btn,.ee-jump):focus{border-color:var(--ring)!important;box-shadow:0 0 0 3px #1fa69428!important;outline:none!important}
+body #modal .modal.ee12 :is(button,summary,.ex-img,label):focus-visible,body #modal .modal.ee12 .ee-upload:focus-within{outline:2px solid var(--ring)!important;outline-offset:2px}
+body #modal .modal.ee12 .mbd-panel{position:static;margin-top:6px;background:var(--paper)!important;border-color:var(--line);box-shadow:none;max-height:176px}
+body #modal .modal.ee12 .mbd-row{color:var(--ink)!important;min-height:39px;overflow-wrap:anywhere}
+body #modal .modal.ee12 .mbd-row:hover{background:var(--mint)}
+body #modal .modal.ee12 input{accent-color:var(--cta)!important}
+body #modal .modal.ee12 .ex-ttc{position:relative;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;margin:17px 0 0;padding:14px 0 0;border:none;border-top:1px solid var(--line);background:none;box-shadow:none;border-radius:0}
+body #modal .modal.ee12 :is(.ex-ttc-head,.ex-ttc-txt){display:contents}
+body #modal .modal.ee12 .ex-ttc-ic{display:none}
+body #modal .modal.ee12 .ex-ttc-t{grid-area:1/1;font-size:13px;color:var(--ink)}
+body #modal .modal.ee12 .ex-ttc-s{grid-column:1/-1;line-height:1.45;color:var(--mute);font-size:12.5px}
+body #modal .modal.ee12 .ex-ttc-seg{grid-area:1/2;margin:0;display:flex;padding:3px;border:1px solid var(--line);background:var(--wash);border-radius:10px}
+body #modal .modal.ee12 .ex-ttc-opt{background:none!important;padding:7px 11px!important;min-height:31px;border:0;border-radius:7px;line-height:1.15;color:var(--mute)!important;font-size:13px}
+body #modal .modal.ee12 .ex-ttc-opt.on{background:var(--cta)!important;color:#fff!important}
+body #modal .modal.ee12 .ex-ttc-body{grid-column:1/-1;min-width:0;margin-top:5px}
+body #modal .modal.ee12 .ex-ttc-body:has(select:empty) :is(label,select){display:none}
+body #modal .modal.ee12 .ex-ttc-empty{display:block;background:var(--wash);color:var(--mute);font-size:13px;line-height:1.5;margin-top:0}
+body #modal .modal.ee12 #modal-footer{flex:none!important;display:flex!important;flex-wrap:wrap;align-items:center;justify-content:flex-end;gap:10px;border-top:1px solid var(--line)!important;background:var(--paper)!important;box-shadow:none!important;padding:12px 22px calc(12px + env(safe-area-inset-bottom))!important;max-height:none!important;min-width:0}
+body #modal .modal.ee12 .ex-prog{flex:1 0 100%;padding:0;margin:0}
+body #modal .modal.ee12 .ex-prog-fill{background:var(--cta)}
+body #modal .modal.ee12 .ee-jump{width:auto;min-width:110px!important;font-weight:650;font-size:13px!important}
+body #modal .modal.ee12 :is(.btn,.ex-tools button,.ex-lang-tab,.ex-ipart-tab,.ee-controls summary,#qdraft-banner button){display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:normal!important;line-height:1.3!important;color:var(--ink)!important;background:var(--paper)!important;border:1px solid var(--line)!important;box-shadow:none!important;border-radius:9px!important;padding:7px 11px!important;font-size:13px!important;letter-spacing:0!important;font-weight:650!important;text-transform:none!important;cursor:pointer;min-height:36px;min-width:0;width:auto!important;max-width:100%!important;transform:none!important}
+body #modal .modal.ee12 :is(.btn-primary,#qdraft-banner #qdraft-cont,.ex-lang-tab.active,.ex-ipart-tab.on){color:white!important;background:var(--cta)!important;border-color:transparent!important}
+body #modal .modal.ee12 #modal-footer button{min-height:43px!important;padding:9px 18px!important;font-size:14px!important}
+body #modal .modal.ee12 #modal-footer .ee-add{margin:0 auto 0 0!important}
+body #modal .modal.ee12 .ee-controls,body #modal .modal.ee12 .ee-controls>div{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+body #modal .modal.ee12 .ee-controls{margin-bottom:14px}
+body #modal .modal.ee12 summary::-webkit-details-marker{display:none}
+body #modal .modal.ee12 .ee-controls summary .nav-ic{width:15px;height:15px}
+body #modal .modal.ee12 details[open] summary>.nav-ic{transform:rotate(180deg)}
+body #modal .modal.ee12 .ee-main>[hidden]{display:none!important}
+body #modal .modal.ee12 :is(.ex-bulk,.ex-tools,.alert,.ex-sp){padding:13px 15px;background:var(--mint)!important;border-radius:12px!important;border:1px solid var(--line)!important;box-shadow:none;margin:0 0 14px!important;color:var(--ink)!important;line-height:1.5;font-size:13px}
+body #modal .modal.ee12 .ex-bulk::before{display:none}
+body #modal .modal.ee12 #qdraft-banner>div{min-width:min(100%,205px)!important}
+body #modal .modal.ee12 #qdraft-banner>span{flex-wrap:wrap;max-width:100%}
+body #modal .modal.ee12 :is(.ex-bulk-h,.ex-tools-lbl,.ex-bulk-p){color:var(--ink)!important}
+body #modal .modal.ee12 .ex-tools button{min-width:34px!important}
+body #modal .modal.ee12 .ex-tools .ex-reset,body #modal .modal.ee12 .ex-del{color:var(--red)!important}
+body #modal .modal.ee12 .ex-qcard{border:1px solid var(--line);background:var(--paper);padding:17px 19px;border-radius:15px;box-shadow:0 3px 8px #132b4205;margin-bottom:16px;min-width:0;scroll-margin-top:2px}
+body #modal .modal.ee12 .ex-qhead{padding-bottom:13px;margin-bottom:16px;border-bottom:1px solid var(--line)}
+body #modal .modal.ee12 .ex-qnum{font-size:15px;letter-spacing:-.01em;color:var(--ink)!important;display:flex;align-items:center;gap:9px}
+body #modal .modal.ee12 .ex-qnum::before{content:'';height:17px;width:4px;background:var(--ring);border-radius:9px}
+body #modal .modal.ee12 .ex-qhead-actions{max-width:100%}
+body #modal .modal.ee12 .ex-qhead-actions .btn{flex-shrink:1}
+body #modal .modal.ee12 .ex-sp{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+body #modal .modal.ee12 .ex-sp .ex-sp-lbl{color:var(--sea)!important;white-space:normal;overflow:visible;overflow-wrap:anywhere;font-weight:650;font-size:13px;letter-spacing:0;width:100%;margin:0}
+body #modal .modal.ee12 .ex-sp .ex-sp-ta{flex:1 0 min(100%,268px);min-height:65px;height:68px;margin:0}
+body #modal .modal.ee12 .ex-sp .ex-sp-btn{max-width:180px!important;flex:1;min-width:min(100%,150px);min-height:42px}
+body #modal .modal.ee12 .ex-sec{background:none;border:none;padding:0;margin:0;min-width:0;display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+body #modal .modal.ee12 .ex-sec+.ex-sec{border-top:1px solid var(--line);padding-top:16px;margin-top:17px}
+body #modal .modal.ee12 .ex-sec>*{min-width:0;max-width:100%}
+body #modal .modal.ee12 .ex-sec .ex-sec-lbl{margin:0 auto 0 0;color:var(--ink)!important;font-size:14px;font-weight:700;text-transform:none;letter-spacing:-.01em}
+body #modal .modal.ee12 .ex-sec :is(.ex-prev,textarea,[id^="ex-imgsec"],[id^="ex-ansimgsec"],.ex-opts){flex:1 0 100%}
+body #modal .modal.ee12 .ex-sec textarea{line-height:1.58!important;resize:vertical;min-height:94px!important;height:auto;margin:0;font-size:15px!important;padding:11px 13px!important}
+body #modal .modal.ee12 .rt-bar{align-items:center;gap:3px;margin:0}
+body #modal .modal.ee12 .rt-bar button{padding:0 7px!important;height:33px!important;width:auto!important;min-width:32px;line-height:1;border:1px solid transparent!important;background:var(--wash)!important;color:var(--ink)!important;font-size:14px!important;border-radius:7px!important;box-shadow:none!important}
+body #modal .modal.ee12 .rt-bar :is(.rt-fix-btn,.rt-or-btn){font-weight:650;font-size:12px!important}
+body #modal .modal.ee12 :is(.rt-bar .rt-fix-btn,.rt-bar .rt-math-btn,.ex-ins,.ex-img:not(.has)){background:var(--mint)!important;color:var(--sea)!important;border-color:transparent!important}
+body #modal .modal.ee12 .ex-img{max-width:100%;margin:0;min-height:38px;padding:9px 11px;display:flex;align-items:center;justify-content:center;gap:8px;font-size:13px;font-weight:600;border:1px dashed var(--line)!important;border-radius:9px}
+body #modal .modal.ee12 .ex-img:not(.has)::before{content:'';width:16px;height:16px;flex:none;background:currentColor;mask:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Crect x='3' y='3' width='18' height='18' rx='3'/%3E%3Ccircle cx='8' cy='8' r='1'/%3E%3Cpath d='M3 17l5-5 3 3 5-5 5 5'/%3E%3C/svg%3E")}
+body #modal .modal.ee12 .ex-img-x{width:34px;height:34px}
+body #modal .modal.ee12 .ex-prev:empty{display:none}
+body #modal .modal.ee12 .ex-prev:not(:empty){font-size:15px;line-height:1.65;background:var(--wash)!important;color:var(--ink);border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere;padding:11px 13px;margin:0;text-align:start}
+body #modal .modal.ee12 .ex-prev:not(:empty):not(.ex-prev-o)::before{display:block;content:'Preview';font-size:11px;letter-spacing:.065em;text-transform:uppercase;font-weight:750;color:var(--sea);margin-bottom:4px}
+body #modal .modal.ee12 .ex-prev .rt-tw{max-width:100%;overflow:auto;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+body #modal .modal.ee12 .ex-prev .rt-t{border-collapse:collapse;white-space:normal;width:100%;margin:0;color:var(--ink)}
+body #modal .modal.ee12 .ex-prev .rt-t :is(th,td){background:transparent;color:var(--ink);padding:8px 11px;min-width:5em;border:1px solid var(--line);line-height:1.45}
+body #modal .modal.ee12 .ex-prev .rt-t th{background:var(--mint);color:var(--sea)}
+body #modal .modal.ee12 .ex-opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:2px 0}
+body #modal .modal.ee12 .ex-opt{min-width:0;align-content:start;gap:7px}
+body #modal .modal.ee12 .ex-opt .form-control{flex:1}
+body #modal .modal.ee12 .ex-opt:has(:checked) .form-control{border-color:var(--ring)!important;background:var(--mint)!important}
+body #modal .modal.ee12 .ex-opt-letter{background:var(--cta)}
+body #modal .modal.ee12 .ex-sec-o:has(input[type=radio]) .ex-sec-lbl::after{content:'Select the correct answer';font-size:12px;letter-spacing:0;font-weight:450;color:var(--mute);margin-left:8px;display:inline-block}
+body #modal .modal.ee12 .ex-marks{margin-left:auto}
+body #modal .modal.ee12 .ex-marks label{margin:0}
+body #modal .modal.ee12 .ex-marks .form-control{width:70px!important}
+body #modal .modal.ee12 .ex-lang-tabs{display:flex;flex-wrap:wrap;background:none;border:none;padding:0;gap:6px}
+body #modal .modal.ee12 :is(.ee-controls details[open] summary,.btn:hover,.rt-bar button:hover,.ee-controls summary:hover,.ex-img:hover,.ex-tools button:hover,.ex-lang-tab:hover){border-color:var(--ring)!important;box-shadow:0 0 0 2px #13837714!important}
+body #modal .modal.ee12 .btn-primary:hover{background:#075f57!important}
+body #modal .modal.ee12 .ee-caption{color:var(--mute);font-size:14px;margin:6px 0 16px;line-height:1.55}
+body #modal .modal.ee12 .ee-current{font-size:13px;line-height:1.5;margin-bottom:14px}
+body #modal .modal.ee12 .ee-current a{color:var(--sea)!important}
+body #modal .modal.ee12 .ee-upload{border:1.5px dashed var(--line);background:var(--paper);border-radius:14px;margin:13px 0;padding:0;display:flex;flex-direction:column;align-items:center}
+body #modal .modal.ee12 .ee-upload label{position:relative;text-align:center;cursor:pointer;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:6px;padding:22px 12px;width:100%;font-size:15px;line-height:1.5;overflow-wrap:anywhere;color:var(--ink)}
+body #modal .modal.ee12 .ee-upload .ee-icon{width:40px;height:40px;border-radius:12px;background:var(--mint);margin-bottom:3px}
+body #modal .modal.ee12 .ee-upload .ee-icon svg{width:21px;height:21px}
+body #modal .modal.ee12 .ee-filename{color:var(--mute);font-size:13px;max-width:100%}
+body #modal .modal.ee12 .ee-upload input[type=file]{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+body #modal .modal.ee12 .ee-upload button{font:inherit;color:var(--red);font-weight:650;cursor:pointer;padding:5px 14px;margin:-12px 0 10px;border:none;background:none;z-index:1}
+body #modal .modal.ee12 .ee-upload:hover,body #modal .modal.ee12 .ee-upload.ee-picked{border-color:var(--ring);background:var(--mint)}
+body #modal .modal.ee12 .ee-picked{border-style:solid}
+body #modal .modal.ee12 .ee-info{display:flex;align-items:flex-start;gap:10px;font-size:13px;color:var(--mute);line-height:1.6;margin-top:16px}
+body #modal .modal.ee12 .ee-info .ee-icon{padding-top:2px}
+@media(max-width:860px),(max-height:490px){
+ body #modal.open:has(>.ee12){padding:0!important}
+ body #modal .modal.ee12,body #modal .modal.ee12.ee12-files{width:100%!important;max-height:100dvh!important;height:100dvh!important;max-width:100vw!important;border-radius:0!important;border:0!important}
+ body #modal .modal.ee12 .ee-layout,body #modal .modal.ee12.ee12-files .ee-layout{display:block;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain;scroll-padding:12px}
+ body #modal .modal.ee12 :is(.ee-side,.ee-main){padding:16px 18px;overflow:visible;border:none;max-width:100%}
+ body #modal .modal.ee12 .ee-side{border-bottom:1px solid var(--line)}
+ body #modal .modal.ee12 .ee-side h4{margin:0 0 12px}
+ body #modal .modal.ee12 .ee-fields{gap:11px}
+ body #modal .modal.ee12 .ee-fields>*{grid-column:span 1}
+ body #modal .modal.ee12 .modal-header{padding:calc(10px + env(safe-area-inset-top)) 16px 10px!important}
+ body #modal .modal.ee12 #modal-title{font-size:17px!important;gap:9px}
+ body #modal .modal.ee12 #modal-footer{padding:10px 15px calc(10px + env(safe-area-inset-bottom))!important}
+ body #modal .modal.ee12 .ee-upload label{padding:15px 12px}
+ body #modal .modal.ee12 :is(.ex-tools button,.rt-bar button){min-height:38px;min-width:37px}
+ body #modal .modal.ee12 :is(.btn,.ee-controls summary,.ex-lang-tab){min-height:39px!important}
+}
+@media(max-width:600px){
+ body #modal .modal.ee12 .ee-fields>*:not(.ee-half){grid-column:1/-1}
+ body #modal .modal.ee12 :is(.ee-main,.ee-side){padding:14px}
+ body #modal .modal.ee12 .ee-main{padding-inline:10px}
+ body #modal .modal.ee12.ee12-files .ee-main{padding:17px}
+ body #modal .modal.ee12 .ee-fields{gap:11px 8px}
+ body #modal .modal.ee12 :is(.form-control,.mbd-btn,.ex-sec textarea){font-size:16px!important;padding:9px 8px!important;min-height:43px}
+ body #modal .modal.ee12 .ee-fields select.form-control{font-size:14px!important}
+ body #modal .modal.ee12 .ex-qcard{padding:13px 12px}
+ body #modal .modal.ee12 .ex-qhead-actions{width:auto;margin-top:0;justify-content:flex-start}
+ body #modal .modal.ee12 .ex-qhead .ex-qhead-actions .ex-ocr,body #modal .modal.ee12 .ex-sec .ex-ocr{font-size:12px!important;padding:6px 8px!important}
+ body #modal .modal.ee12 .ex-qhead-actions .ex-ins-tx{display:inline}
+ body #modal .modal.ee12 .ex-qhead-actions .btn{padding:7px 9px!important}
+ body #modal .modal.ee12 .ee-controls{margin:0 4px 12px}
+ body #modal .modal.ee12 .ee-controls h4{font-size:15px}
+ body #modal .modal.ee12 .ee-controls summary{font-size:12px!important;padding:7px 8px!important;gap:4px}
+ body #modal .modal.ee12 .ee-controls summary .ee-icon{display:none}
+ body #modal .modal.ee12 .ex-sec{gap:7px}
+ body #modal .modal.ee12 .ex-sec .ex-sec-lbl{width:100%}
+ body #modal .modal.ee12 .ex-sec .rt-bar{order:1;width:100%;gap:4px}
+ body #modal .modal.ee12 .ex-sec :is(.ex-prev,textarea,[id^="ex-imgsec"],[id^="ex-ansimgsec"],.ex-marks){order:2}
+ body #modal .modal.ee12 .ex-sec-a:has(.ex-ocr) .ex-sec-lbl{width:auto}
+ body #modal .modal.ee12 .ex-sec-a .ex-ocr{min-height:36px!important}
+ body #modal .modal.ee12 .ex-opts{grid-template-columns:1fr}
+ body #modal .modal.ee12 .ex-sp{padding:11px}
+ body #modal .modal.ee12 .ex-sp .ex-sp-ta{min-height:104px}
+ body #modal .modal.ee12 .ex-sp .ex-sp-btn{max-width:100%!important}
+ body #modal .modal.ee12 #modal-footer{gap:7px;padding:9px 10px calc(9px + env(safe-area-inset-bottom))!important}
+ body #modal .modal.ee12 #modal-footer button{padding:8px 12px!important;font-size:13px!important;gap:4px}
+ body #modal .modal.ee12 .ee-add span{display:none}
+ body #modal .modal.ee12 .ee-jump{font-size:13px!important;padding-inline:5px!important;min-width:0!important;min-height:43px}
+}
+@media(max-width:370px){
+ body #modal .modal.ee12 #modal-footer button{padding-inline:9px!important}
+ body #modal .modal.ee12 #modal-footer .btn-primary svg,body #modal .modal.ee12 #modal-title .ee-icon{display:none}
+ body #modal .modal.ee12 .ex-sec .rt-bar button{min-width:33px!important}
+ body #modal .modal.ee12 .ex-qhead-actions .btn{padding-inline:6px!important}
+}
+@media(max-height:490px){
+ body #modal .modal.ee12 .modal-header{padding-block:4px!important}
+ body #modal .modal.ee12 #modal-footer{padding-block:5px!important}
+}
+body #modal .modal.ee12 #modal-footer .btn{flex:none!important}
+body #modal .modal.ee12 .ex-sp .ex-sp-btn{flex:1 1 165px!important}
+body #modal .modal.ee12 .ex-sec-lbl::before{display:none}
+body #modal .modal.ee12 .ee-show{display:none}
+body #modal .modal.ee12 .ee-layout{position:relative}
+body #modal .modal.ee12 .ex-sec .ex-ocr{min-height:33px!important}
+body #modal .modal.ee12 .ee-picked button{min-height:36px}
+body #modal .modal.ee12 .ee-upload button[hidden]{display:none!important}
+@media(max-width:860px),(max-height:490px){
+ body #modal .modal.ee12 .ee-show{display:inline-flex;gap:5px;align-items:center;justify-content:center;margin-left:auto;padding:8px 10px;min-height:36px;font-weight:650;font-size:12px;line-height:1.2;border:1px solid #77dcc259;color:#dbfff6;background:#73dbca1a;border-radius:9px;cursor:pointer}
+ body #modal .modal.ee12 .ee-show svg{height:14px;width:14px}
+ body #modal .modal.ee12 .ee-show.ee-back svg{transform:rotate(180deg)}
+ body #modal .modal.ee12 .modal-header{gap:7px}
+}
+@media(max-width:600px){
+ body #modal .modal.ee12 #modal-title .ee-icon{display:none}
+ body #modal .modal.ee12 .modal-header{padding-inline:12px!important}
+ body #modal .modal.ee12 .ex-sp .ex-sp-btn{flex-basis:100%!important}
+ body #modal .modal.ee12 .ex-sp .ex-sp-ta{flex-basis:100%!important}
+ body #modal .modal.ee12 #modal-footer .btn .nav-ic{display:inline-flex}
+ body #modal .modal.ee12 .ex-sec .ex-sec-lbl{min-height:22px}
+ body #modal .modal.ee12 .ee-show{padding-inline:8px}
+}
+@media(max-width:370px){
+ body #modal .modal.ee12 #modal-footer .btn-primary .nav-ic{display:none}
+ body #modal .modal.ee12 .ee-show .nav-ic{display:none}
+ body #modal .modal.ee12 #modal-title{font-size:16px!important}
+ body #modal .modal.ee12 .ex-img{padding:10px}
+}
+`;document.head.appendChild(style);
+  }
+  const files=prefix!=='ex', mcq=!files&&_examType==='mcq';
+  panel.classList.remove('cx');panel.classList.add('ee12');panel.classList.toggle('ee12-files',files);
+  panel.setAttribute('role','dialog');panel.setAttribute('aria-modal','true');panel.setAttribute('aria-labelledby','modal-title');
+  panel.querySelector('.modal-close').setAttribute('aria-label','Close dialog');
+  const icon=k=>'<span class="ee-icon" aria-hidden="true">'+ic(k)+'</span>';
+  get('modal-title').insertAdjacentHTML('afterbegin',icon(files?'upload':dpp?'book':'clipboard'));
+  const layout=document.createElement('div'), side=document.createElement('section'), main=document.createElement('section');layout.className='ee-layout';
+  side.className='ee-side'; main.className='ee-main';
+  side.innerHTML='<h4>'+icon('edit')+(dpp?'DPP':'Test')+' details</h4><div class="ee-fields"></div>';
+  const grid=side.lastElementChild;
+  function place(node,name,half){
+    if(!node) return;
+    const box=document.createElement('div'), label=document.createElement('label');
+    box.className='form-group'+(half?' ee-half':'');
+    label.htmlFor=node.id; label.textContent=name; box.append(label,node);grid.append(box);
+  }
+  place(field('title'),dpp?'DPP title':'Test title');
+  place(field('sub'),'Subject',true);
+  const title=grid.querySelector('input');
+  title.placeholder=dpp?'e.g. Tenses, Part 2':mcq?'e.g. Electricity quiz':'e.g. Laws of motion';
+  const cls=field(files?'cls':dpp?'cls-sel':'cls-test');
+  if(!dpp&&!files){
+    const wrap=get('ex-cls-test-wrap');wrap.classList.add('ee-half');
+    wrap.querySelector('label').htmlFor=cls.id;cls.title='Only students in this class will see the test';
+    grid.append(wrap);
+  }else place(cls,'Class',true);
+  place(field(dpp&&!files?'ch-sel':'ch'),dpp?'Chapter from timetable':'Chapter (optional)');
+  if(dpp) place(field(files?'part':'part-sel'),'Part');
+  place(field('medium'),'Medium',!dpp);
+  if(!dpp){
+    place(field('dur'),'Duration (min)',true);
+    if(files){place(field('marks'),'Total marks',true);place(field('qcount'),'Total questions',true);}
+    place(field('sched'),'Schedule (optional)');
+  }
+  const batch=get('mbf-slot')||get('mbf-wrap')||get('mbf-sel')?.closest('.form-group');
+  if(batch&&batch.children.length){
+    grid.append(batch);
+    const lbl=batch.querySelector('label');
+    if(lbl){
+      lbl.htmlFor=batch.querySelector('#mbf-btn')?'mbf-btn':'mbf-sel';
+      lbl.textContent='Batch / course';
+      if(batch.querySelector('#mbf-btn')) lbl.insertAdjacentHTML('beforeend',' <span>'+(window._REQUIRE_BATCH?'(at least one)':'(empty for all)')+'</span>');
+    }
+    // Opening the menu near the bottom of a scroll pane should reveal its choices.
+    batch.querySelector('#mbf-btn')?.addEventListener('click',()=>{
+      const menu=get('mbf-panel');if(menu?.classList.contains('on')) menu.scrollIntoView({block:'nearest'});
+    });
+  }
+  const tt=body.querySelector('.ex-ttc');
+  if(tt) side.append(tt);
+  const prog=body.querySelector('.ex-prog');
+  if(prog)foot.prepend(prog);
+  if(files){
+    main.innerHTML='<h4>'+icon('folder')+'PDF files</h4><p class="ee-caption">'+(editing?'Choose a new PDF only if you want to replace a file.':'Both PDFs are required.')+'</p>';
+    if(editing){
+      const links=body.querySelector('a[onclick*="_m75View"]')?.parentElement;
+      if(links){links.removeAttribute('style');links.className='ee-current';links.querySelector('div')?.remove();main.append(links);}
+    }
+    for(const k of ['qpdf','spdf']){
+      const input=field(k), label=k==='qpdf'?'Questions PDF':dpp?'Solutions PDF':'Answers PDF';
+      const zone=document.createElement('div');
+      zone.className='ee-upload';
+      zone.innerHTML='<label for="'+input.id+'">'+icon('upload')+'<strong>'+label+'</strong><span class="ee-filename" aria-live="polite"></span></label><button type="button" hidden>Remove</button>';
+      const info=zone.querySelector('.ee-filename'),rm=zone.querySelector('button');
+      const sync=()=>{
+        let f=input.files[0];
+        if(f&&(!/\.pdf$/i.test(f.name)&&f.type!=='application/pdf')){input.value=''; f=null; toast('Choose a PDF file.',true);}
+        zone.classList.toggle('ee-picked',!!f);rm.hidden=!f;
+        info.textContent=f?f.name+' · '+Math.max(1,Math.round(f.size/1024))+' KB':'Choose a PDF or drop it here';
+      };
+      input.setAttribute('aria-label',label);rm.setAttribute('aria-label','Remove '+label);
+      input.addEventListener('change',sync);
+      rm.onclick=()=>{input.value='';sync();input.focus();};
+      zone.querySelector('label').append(input);main.append(zone);sync();
+    }
+    main.insertAdjacentHTML('beforeend','<p class="ee-info">'+icon('clock')+(dpp?'Students see solutions after they submit their answers.':'Students see the questions first. Answers unlock when the test ends.')+'</p>');
+    if(tt) main.append(tt);
+  }else{
+    const bar=document.createElement('div');bar.className='ee-controls';
+    bar.innerHTML='<h4>'+icon('clipboard')+'Questions</h4><div></div>';
+    main.append(bar);
+    function disclosure(node,txt,key){
+      if(!node)return;
+      const section=document.createElement('details');
+      section.innerHTML='<summary>'+icon(key)+txt+ic('chev-down')+'</summary>';
+      bar.lastElementChild.append(section);main.append(node);node.hidden=true;
+      section.addEventListener('toggle',()=>{node.hidden=!section.open;});
+    }
+    const excel=body.querySelector('.ex-bulk'), tools=body.querySelector('.ex-tools');
+    if(excel){
+      excel.querySelector('.ex-bulk-h').textContent='Import questions from Excel';
+      excel.querySelector('.ex-bulk-p').textContent='Use one row per question. Include '+(mcq?'four options and a correct answer':'a model answer')+'. Hindi text and embedded images are optional. Review the imported questions here before saving.';
+      disclosure(excel,'Import Excel','grid');
+      const label=excel.querySelector('label');label.tabIndex=0;
+      label.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();label.click();}};
+    }
+    tools.querySelector('.ex-tools-lbl').textContent='Maths & chemistry';
+    disclosure(tools,'Tools','edit');
+    const list=get('ex-qs'),draft=get('qdraft-banner'),alert=body.querySelector('.alert:not(#qdraft-banner)');
+    if(alert)main.append(alert);
+    if(draft)main.append(draft);
+    const add=list.nextElementSibling;
+    main.append(list);
+    const jump=document.createElement('select');
+    jump.className='ee-jump';jump.setAttribute('aria-label','Go to question');
+    let count=0;
+    function renumber(){
+      const size=list.children.length;
+      if(count===size)return;
+      const active=Math.max(0,jump.selectedIndex);
+      count=size;
+      jump.innerHTML=Array.from({length:count},(_,i)=>'<option>Q'+(i+1)+' / '+count+'</option>').join('');
+      jump.selectedIndex=Math.min(count-1,active);
+    }
+    new MutationObserver(renumber).observe(list,{childList:true});renumber();
+    jump.onchange=()=>{
+      const card=list.children[jump.selectedIndex];if(!card)return;
+      _examMountCard(card);card.scrollIntoView({block:'start',behavior:'instant'});
+      card.querySelector('textarea')?.focus({preventScroll:true});
+    };
+    let frame=0;
+    function track(){
+      if(frame||jump===document.activeElement)return;
+      frame=requestAnimationFrame(()=>{
+        frame=0;
+        const r=main.getBoundingClientRect(), view=body.getBoundingClientRect();
+        const y=Math.max(r.top,view.top)+Math.min(110,view.height/3);
+        const card=document.elementFromPoint(r.left+r.width/2,y)?.closest('.ex-qcard');
+        if(card&&list.contains(card)&&jump!==document.activeElement)jump.selectedIndex=Number(card.dataset.qi);
+      });
+    }
+    main.addEventListener('scroll',track,{passive:true});
+    // On narrow screens the outer modal body scrolls, including the settings.
+    layout.addEventListener('scroll',track,{passive:true});
+    add.classList.add('ee-add');add.innerHTML=ic('plus')+' Add<span>question</span>';
+    foot.prepend(jump,add);
+    const submit=foot.querySelector('.ex-create-btn');
+    submit.innerHTML=ic('check')+(editing?'Save changes':dpp?'Create DPP':'Create test');
+    main.addEventListener('keydown',e=>{
+      if(e.target.matches('.ex-img')&&['Enter',' '].includes(e.key)){e.preventDefault();e.target.click();}
+    });
+  }
+  layout.append(side,main);body.replaceChildren(layout);
+  // A single jump button avoids forcing a long scroll past the details on a phone.
+  const show=document.createElement('button');
+  show.type='button';show.className='ee-show';
+  show.innerHTML='<span></span>'+ic('chev-down');
+  const reveal=()=>{
+    const back=main.getBoundingClientRect().top<=layout.getBoundingClientRect().top+40;
+    show.firstElementChild.textContent=back?'Details':files?'PDF files':'Questions';
+    show.classList.toggle('ee-back',back);
+  };
+  show.onclick=()=>{
+    const up=show.classList.contains('ee-back');
+    layout.scrollTop=up?0:main.offsetTop;
+    reveal();
+  };
+  panel.querySelector('.modal-close').before(show);
+  body.scrollTop=panel.scrollTop=0;
+  layout.addEventListener('scroll',reveal,{passive:true});reveal();
+}
+
 async function openCreateExam(type,editData){
   window._dppMode=(window._dppMode==='pending');
-  _examType=type; _examQs=[]; _lastField=null; _examMedium='English'; window._examTtOn=null;
+  _examType=type; _examQs=[]; _lastField=null; _examMedium='English'; window._dppTt=null;
   _loadAiFmtCfg(true); // v122: subject-wise AI config prefetch — paste karte tak ready rahe
   window._editExamId=editData?editData.id:null;
   let subs=[];
@@ -14531,7 +15913,7 @@ async function openCreateExam(type,editData){
     +(editData&&editData.attempts>0?'<div class="alert alert-info">This test is live — <b>'+editData.attempts+' submission(s)</b> have already been received. You may add new questions; previous submissions and their marks will remain safe.</div>':'')+`<div style="display:flex;gap:12px;flex-wrap:wrap"><div class="form-group" style="flex:1;min-width:160px"><label>Subject</label><select class="form-control" id="ex-sub" onchange="examSubjectChange()">${subOpts}</select></div><div class="form-group" style="width:128px" id="ex-cls-test-wrap"><label>Class</label><select class="form-control" id="ex-cls-test" title="Sirf is class ke students ko test dikhega" onchange="_examRefreshTtSlots()"></select></div><div class="form-group" style="width:150px"><label>Duration (min)</label><input type="number" min="0" class="form-control" id="ex-dur" placeholder="No limit" title="Blank or 0 = no time limit. The student can take the test anytime; once they press Start, they must complete it."></div><div class="form-group" style="width:140px"><label>Medium</label><select class="form-control" id="ex-medium" onchange="examMediumChange()"><option>English</option><option>Hindi</option><option>Bilingual</option></select></div><div class="form-group" style="min-width:210px;flex:1"><label>Schedule (optional)</label><input type="datetime-local" class="form-control" id="ex-sched" title="Students can start only after this date & time"></div></div>`
     +`<div class="form-group"><label>${window._dppMode?'DPP Title':'Test Title'}</label><input class="form-control" id="ex-title" placeholder="e.g. Physics Chapter Test - Electric Charges"></div>`
     +`<div class="form-group"><label>Chapter (optional)</label><input class="form-control" id="ex-ch" placeholder="e.g. Electric Charges"></div>`
-    +(window._dppMode?'':`<div class="ex-ttc" id="ex-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${(typeof ic==='function'?ic('calendar'):'📅')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Link to timetable</div><div class="ex-ttc-s">Are you giving this test as per your timetable? Choose <b>Yes</b> and that day's slot is marked <b>Done</b> automatically across all batches — no need to submit a report — and students see it as an <b>Open Test</b>.</div></div></div><div class="ex-ttc-seg"><button type="button" class="ex-ttc-opt" id="ex-ttc-yes" onclick="examTtToggle(true)">Yes</button><button type="button" class="ex-ttc-opt" id="ex-ttc-no" onclick="examTtToggle(false)">No</button></div><div class="ex-ttc-body" id="ex-ttc-body"><label class="ex-ttc-lbl">Which timetable slot?</label><select class="form-control" id="ex-ttslot"></select><div class="ex-ttc-empty" id="ex-ttc-empty">No pending test slot was found in the timetable for this subject/class — you can still create the test without linking it.</div></div></div>`)
+    +(window._dppMode?'':_testLinkHtml('ex'))
     +`<div id="mbf-slot"></div>`
     +`<div class="ex-prog" id="ex-prog"><div class="ex-prog-top"><span class="ex-prog-label" id="ex-prog-label">Uploading\u2026</span><span class="ex-prog-pct" id="ex-prog-pct">0%</span></div><div class="ex-prog-track"><div class="ex-prog-fill" id="ex-prog-fill"></div></div></div>`
     +((type==='mcq'&&!editData)?`<div class="ex-bulk"><div class="ex-bulk-h">Bulk upload from Excel</div><div class="ex-bulk-p">Fill the template (one row per question — English, with optional Hindi) and upload. <b>Images too:</b> insert a picture on a question's row in the <b>Question Image</b> column and it uploads automatically. Every question loads into the editor below, where you can review &amp; edit each one before pressing <b>Create Test</b>.</div><div class="ex-bulk-row"><button type="button" class="btn btn-ghost btn-sm" onclick="_mcqBulkTemplate()">${(typeof ic==='function'?ic('download'):'')} Download template</button><label class="btn btn-ghost btn-sm" style="cursor:pointer;margin:0">${(typeof ic==='function'?ic('folder'):'')} Choose Excel<input type="file" id="ex-bulk-file" accept=".xlsx,.xls,.csv" style="display:none" onchange="_mcqBulkPick()"></label><button type="button" class="btn btn-primary btn-sm" id="ex-bulk-import" onclick="_mcqBulkImport()" style="display:none">Load into editor</button></div><div id="ex-bulk-out" style="margin-top:8px"></div></div>`:'')
@@ -14550,14 +15932,18 @@ async function openCreateExam(type,editData){
   // Class select (test targeting): subject ki classes timetable + assignment se
   const _subEl=document.getElementById('ex-sub');
   if(_subEl) _subEl.addEventListener('change',()=>_examFillTestCls(true));
-  // Timetable ke "Create Test" se aaye -> us test entry ka subject pehle se select (one-time prefill).
-  try{ if(!editData && window._ttTestPrefill && window._ttTestPrefill.subject && _subEl){
-    var _pw=window._ttTestPrefill.subject;
-    var _ok=Array.prototype.some.call(_subEl.options,function(o){ return o.value===_pw; });
-    if(_ok) _subEl.value=_pw;
-  } }catch(e){}
-  window._ttTestPrefill=null;   // prefill ek hi baar use ho
+  const chosen=!editData&&!window._dppMode&&_prefillTestRow();
+  if(!window._dppMode){
+    _bindTestBatches(_examRefreshTtSlots,chosen);
+    if(chosen&&_subEl) _subEl.value=chosen.subject;
+    window._ttTestPrefill=null;
+  }
   _examFillTestCls(true);
+  if(chosen){
+    const cls=document.getElementById('ex-cls-test');
+    if(cls&&[...cls.options].some(o=>o.value===chosen.class_name)) cls.value=chosen.class_name;
+    _testLinkSlots('ex','ex-sub','ex-cls-test',null,chosen.id);
+  }
   addExamQ();
   // AUTO-DRAFT: har 2.5s me draft save (hang/close pe questions na udein). Edit pe nahi.
   try{ if(window._qDraftTimer) clearInterval(window._qDraftTimer); }catch(e){}
@@ -14587,9 +15973,10 @@ async function openCreateExam(type,editData){
     const mapped=_examFormQs(editData.questions||[],_examType==='mcq');
     if(mapped.length){ _examQs=mapped; renderExamQs(); }
   } else {
-    _maybeShowQDraft();   // pichla adhoora draft mila to "Continue" ka option dikhao
+    if(!(window._dppMode && window._dppEditId)) _maybeShowQDraft();   // pichla adhoora draft mila to "Continue" ka option dikhao
   }
   try{ examSubjectChange(); }catch(e){}   // language subject -> medium turant lock
+  if(!window._dppMode) _examStudio12('ex',false,!!editData);
 }
 function _examFillTestCls(auto){
   // Test class targeting — DPP mode me chapter row ka apna class select hota hai
@@ -15165,7 +16552,7 @@ function _showQDraftBanner(dr, fromServer){
     var when=new Date(dr.ts||Date.now()).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',hour12:true});
     var bn=document.createElement('div'); bn.id='qdraft-banner'; bn.className='alert alert-info';
     bn.style.cssText='display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:10px';
-    bn.innerHTML='<div style="flex:1;min-width:200px;line-height:1.5">An unsaved '+(window._dppMode?'DPP':'test')+' draft was found'+(fromServer?' (backed up on the server)':'')+' &mdash; <b>'+n+' question'+(n>1?'s':'')+'</b> <span style="opacity:.75">('+esc(when)+')</span>'+(dr.noimg?'<br><small style="opacity:.75">Images will not be restored.</small>':'')+'</div>'
+    bn.innerHTML='<div style="flex:1;min-width:200px;line-height:1.5"><b>Resume draft · '+n+' question'+(n>1?'s':'')+'</b><br><span>'+esc(when)+(fromServer?' · Server backup':'')+(dr.noimg?' · Reattach images after restoring.':'')+'</span></div>'
       +'<span style="display:flex;gap:10px;flex:none">'
       +'<button id="qdraft-cont" style="white-space:nowrap;background:#b8941f;color:#fff;border:none;padding:9px 20px;border-radius:9px;font-weight:700;font-size:.86rem;cursor:pointer">Continue</button>'
       +'<button id="qdraft-new" style="white-space:nowrap;background:#fff;color:#5a4a20;border:1px solid #ddc98f;padding:9px 20px;border-radius:9px;font-weight:600;font-size:.86rem;cursor:pointer">Start fresh</button>'
@@ -15175,27 +16562,26 @@ function _showQDraftBanner(dr, fromServer){
     document.getElementById('qdraft-new').onclick=function(){ _clearQDraft(); try{ if(dr.__key) localStorage.removeItem(dr.__key); }catch(e){} bn.remove(); };
   }catch(e){}
 }
+function _examDraftFits12(dr){
+  return !!dr && Array.isArray(dr.qs) && !!dr.dpp===!!window._dppMode
+    && (!dr.type||dr.type===_examType)
+    && dr.qs.every(q=>q && (Array.isArray(q.opts)===(_examType==='mcq')));
+}
 function _maybeShowQDraft(){
   try{
     var cont=document.getElementById('ex-qs'); if(!cont) return;
     // 1) exact current key
     var dr=null;
-    try{ var raw=localStorage.getItem(_qDraftKey()); if(raw){ var d0=JSON.parse(raw); if(d0&&_qCount(d0.qs)>=1){ dr=d0; } } }catch(e){}
-    // 2) fallback: browser me koi bhi draft (same mode preferred) — RECOVERY
-    if(!dr){
-      var all=_allQDrafts();
-      var wantDpp=!!window._dppMode;
-      var pick=null;
-      for(var j=0;j<all.length;j++){ if(!!all[j].dpp===wantDpp){ pick=all[j]; break; } }
-      dr=pick||all[0]||null;
-    }
+    try{ var raw=localStorage.getItem(_qDraftKey()); if(raw){ var d0=JSON.parse(raw); if(_examDraftFits12(d0)&&_qCount(d0.qs)>=1){ dr=d0; } } }catch(e){}
+    if(!dr) dr=_allQDrafts().find(_examDraftFits12);
     if(dr){ _showQDraftBanner(dr,false); return; }
     // 3) LOCAL khali -> SERVER backup se laane ki koshish (cache clear / dusra device).
     try{
       api('/api/teacher/exam-draft?kind='+encodeURIComponent(_qDraftKind())).then(function(r){
         if(!r||!r.data) return;
         var sd=null; try{ sd=JSON.parse(r.data); }catch(e){ return; }
-        if(sd&&_qCount(sd.qs)>=1 && !document.getElementById('qdraft-banner')){
+        if(cont!==document.getElementById('ex-qs')||!document.getElementById('modal')?.classList.contains('open')||_qCount(_examQs)) return;
+        if(_examDraftFits12(sd)&&_qCount(sd.qs)>=1 && !document.getElementById('qdraft-banner')){
           try{ localStorage.setItem(_qDraftKey(), r.data); }catch(e){}   // local cache dobara bhar do
           _showQDraftBanner(sd,true);
         }
@@ -18295,8 +19681,11 @@ function spMathToTex(m){
   return spSanitizeMath(t);
 }
 /* ---- clipboard HTML -> text with $..$ LaTeX (MathJax v2/v3 + KaTeX + MathML safe) ---- */
-function spFromClipboardHTML(html){
-  const doc=new DOMParser().parseFromString(html,'text/html');
+function spFromClipboardHTML(html,structured=false){
+  const doc=document.implementation.createHTMLDocument('');
+  const tpl=doc.createElement('template'); tpl.innerHTML=html;
+  doc.body.append(tpl.content);
+  doc.querySelectorAll('style,script:not([type^="math/tex"]),iframe,object,svg,link,noscript').forEach(el=>el.remove());
   const T=(el,t)=>{ const sp=doc.createElement('span'); sp.textContent=t; el.replaceWith(sp); };
   // KaTeX display + inline (site render + our own copies) — keep annotation LaTeX, drop rendered twin
   doc.querySelectorAll('.katex-display').forEach(k=>{
@@ -18328,6 +19717,22 @@ function spFromClipboardHTML(html){
   doc.querySelectorAll('math').forEach(m=>{
     T(m,' $'+spMathToTex(m).replace(/\s+/g,' ').trim()+'$ ');
   });
+  if(structured){
+    doc.querySelectorAll('sub,sup').forEach(el=>T(el,(el.tagName==='SUP'?'^':'_')+'{'+el.textContent+'}'));
+    doc.querySelectorAll('table').forEach(table=>{
+      const rows=Array.from(table.rows,tr=>_spRow(Array.from(tr.cells,cell=>cell.textContent)));
+      if(rows.length) T(table,'\n'+rows.join('\n')+'\n');
+    });
+    doc.querySelectorAll('ol').forEach(el=>{
+      el.prepend('\n');
+      const alpha=/^[aA]$/.test(el.type);
+      Array.from(el.children).forEach((li,k)=>{
+        if(li.tagName!=='LI'||/^\s*[(\[]?[a-z0-9][.)\]]\s+/i.test(li.textContent))return;
+        const n=el.start+k;
+        li.prepend((alpha?String.fromCharCode(64+n):n)+') ');
+      });
+    });
+  }
   // preserve line breaks from block structure
   doc.querySelectorAll('br').forEach(b=>b.replaceWith(doc.createTextNode('\n')));
   doc.querySelectorAll('p,div,li,tr,h1,h2,h3,h4,h5,h6,section,article,blockquote,table,ul,ol').forEach(el=>{ el.appendChild(doc.createTextNode('\n')); });
@@ -18590,7 +19995,7 @@ const spTrig=/[°-³¹×÷Ͱ-Ͽ⁰-ₓ←-⇿∀-⋿]|\^|->|[A-Za-z]\d(?!\d)|\d\
 document.addEventListener('paste',function(e){
   const t=e.target;
   if(!t||!(t.tagName==='TEXTAREA'||t.tagName==='INPUT')) return;
-  if(!t.closest||!t.closest('#ex-qs')) return;
+  if(e.defaultPrevented||!t.closest||!t.closest('#ex-qs')||/^mcq-sp-/.test(t.id)) return;
   const cd=e.clipboardData; if(!cd) return;
   let text=null;
   const html=cd.getData('text/html');
@@ -18656,22 +20061,32 @@ async function _ocrTo(fid, file, imgIdx){
   if(!file) return;
   if(file.size>15*1024*1024){ toast('Image too large (max 15MB)',true); return; }
   const ta=document.getElementById(fid); if(!ta) return;
-  const b64=await _examReadImg(file);
+  const before=ta.value;
+  let b64;
+  try{b64=await _examReadImg(file);}catch(_){toast('Could not open this image. Try a different screenshot.',true);return;}
   toast('Reading the screenshot with AI\u2026'); ta.classList.add('ai-busy');
   try{
     const r=await Promise.race([
       api('/api/teacher/ocr-question-ai','POST',{image_b64:b64, mime_type:(file.type||'image/jpeg')}),
       new Promise((_,rj)=>setTimeout(()=>rj(new Error('timeout')),45000))
     ]);
-    if(r&&r.text&&String(r.text).trim()){
-      const cur=(ta.value||'').trim();
-      ta.value = cur ? (cur+'\n'+String(r.text).trim()) : String(r.text).trim();
-      ta.dispatchEvent(new Event('input',{bubbles:true}));
-      toast('Read from the screenshot \u2014 review the preview below.');
-    } else throw new Error('empty');
+    if(!r||!r.text||!String(r.text).trim()) throw new Error('empty');
+    if(!ta.isConnected||ta.value!==before){toast('The field changed. Read the screenshot again to avoid overwriting edits.',true);return;}
+    const text=_spReadable(r.text);
+    const sp=imgIdx!=null&&document.getElementById('mcq-sp-'+imgIdx);
+    if(sp&&(ta===sp||(!sp.value.trim()&&!before.trim()&&_parseMCQBlock(text)))){
+      sp.value=sp.value.trim()?sp.value+'\n'+text:text;
+      mcqSmartPasteApply(imgIdx,true);
+      return;
+    }
+    ta.value=before.trim()?before+'\n'+text:text;
+    ta.dispatchEvent(new Event('input',{bubbles:true}));
+    toast('Screenshot read. Check the preview.');
   }catch(e){
-    if(imgIdx!=null){ _setExamImg(imgIdx,b64); toast('Could not read as text \u2014 attached as an image instead. Check GEMINI_API_KEY or try a clearer crop.',true); }
-    else toast('Could not read as text. Check GEMINI_API_KEY or try a clearer/tighter crop.',true);
+    if(!ta.isConnected) return;
+    if(imgIdx!=null&&ta.value===before&&!_examQs[imgIdx]?.image_b64&&confirm('Could not read the screenshot. Attach it as a student-visible image? Check it contains no answers or solutions first.')){
+      _setExamImg(imgIdx,b64); toast('Image attached. Check it before publishing.');
+    } else toast('Could not read the screenshot. Paste text or try a clearer crop.',true);
   }finally{ ta.classList.remove('ai-busy'); }
 }
 async function ocrFillQuestion(inp,i){ const f=inp.files[0]; inp.value=''; await _ocrTo('exq-'+i, f, i); }
@@ -18836,135 +20251,103 @@ function _examTtCss(){
 function _ttNormS(x){ return String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,''); }
 function _clsDigS(x){ var m=String(x||'').match(/\d+/); return m?m[0]:''; }
 function _ttIsTestE(e){ return ((e.type||'')==='event')||/test|mission|mock|pyq|subjective|assessment/i.test(e.chapter||''); }
-function _ttDateLabel(d){
-  if(!d) return '';
-  try{ var p=String(d).split('-'); var dt=new Date(+p[0],(+p[1]-1),+p[2]);
-    var mon=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][dt.getMonth()];
-    return dt.getDate()+' '+mon;
-  }catch(e){ return String(d); }
+// An exam copy can link to one explicit timetable entry in its own batch.
+function _testLinkHtml(pfx){
+  return `<div class="ex-ttc" id="${pfx}-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${ic('calendar')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Link to timetable</div><div class="ex-ttc-s">Only the slots you select will be marked done.</div></div></div>
+    <div class="ex-ttc-seg">${['Yes','No'].map((text,i)=>`<button type="button" class="ex-ttc-opt" aria-pressed="false" onclick="_testLinkToggle('${pfx}',${!i},true)">${text}</button>`).join('')}</div>
+    <div class="ex-ttc-body" id="${pfx}-ttc-body"></div></div>`;
 }
-// subject+class ke matching PENDING test slots (batch-copies collapse karke)
-function _examTtSlots(){
-  var tt=window._dppTt||[]; var subN=_ttNormS(val('ex-sub')); var clsD=_clsDigS(val('ex-cls-test'));
-  var editId=window._editExamId||null;
-  var byKey={}, order=[];
-  for(var i=0;i<tt.length;i++){ var e=tt[i];
-    if(_ttNormS(e.subject||'')!==subN) continue;
-    if(clsD && _clsDigS(e.class_name||'') && _clsDigS(e.class_name||'')!==clsD) continue;
-    if(!_ttIsTestE(e)) continue;
-    var linkedHere=!!(editId && e.linked_test_id && String(e.linked_test_id)===String(editId));
-    if(e.completed && !linkedHere) continue;   // already done (kisi aur test se) -> chhipao
-    var key=(e.date||'')+'|'+(e.time||'')+'|'+_ttNormS(e.chapter||'');
-    if(byKey[key]){ byKey[key].batches++; if(linkedHere) byKey[key]._linked=true; continue; }
-    byKey[key]={id:e.id,date:e.date||'',time:e.time||'',chapter:e.chapter||'',batches:1,_linked:linkedHere,key:key};
-    order.push(key);
-  }
-  var arr=order.map(function(k){ return byKey[k]; });
-  arr.sort(function(a,b){ return (b.date||'').localeCompare(a.date||''); });  // recent pehle
-  return arr;
+function _testLinkToggle(pfx,on,manual){
+  const panel=document.getElementById(pfx+'-ttc');
+  if(!panel) return;
+  panel.classList.toggle('on',on);
+  if(manual) panel.dataset.edited='1';
+  panel.querySelectorAll('.ex-ttc-opt').forEach((b,i)=>{
+    b.classList.toggle('on',on===!i);
+    b.setAttribute('aria-pressed',String(on===!i));
+  });
 }
 function _examRefreshTtSlots(){
-  try{ _examTtCss(); }catch(e){}
-  var box=document.getElementById('ex-ttc'); if(!box) return;
-  if(window._dppMode){ box.style.display='none'; return; }
-  box.style.display='';
-  var sel=document.getElementById('ex-ttslot'); var empty=document.getElementById('ex-ttc-empty');
-  var slots=_examTtSlots();
-  window._examTtSlotData=slots;
-  if(sel){
-    sel.innerHTML=slots.map(function(s){
-      var lbl=_ttDateLabel(s.date)+(s.time?(' · '+s.time):'')+' · '+(s.chapter||'Test')+(s.batches>1?(' ('+s.batches+' batches)'):'');
-      return '<option value="'+s.id+'">'+esc(lbl)+'</option>';
-    }).join('');
-  }
-  if(empty) empty.style.display=slots.length?'none':'';
-  // pehli baar: edit me linked slot auto-select; create me slot mile to default Yes + recent slot.
-  if(window._examTtOn==null){
-    var linked=null; for(var i=0;i<slots.length;i++){ if(slots[i]._linked){ linked=slots[i]; break; } }
-    if(window._editExamId){
-      if(linked){ if(sel) sel.value=linked.id; examTtToggle(true,true); }
-      else if(slots.length){ if(sel) sel.value=slots[0].id; examTtToggle(true,true); }  // already-bana test ko ek-click connect
-      else { examTtToggle(false,true); }
+  _testLinkSlots('ex','ex-sub','ex-cls-test',window._editExamId);
+}
+function _testLinkSlots(pfx,subId,clsId,editId,prefill){
+  const panel=document.getElementById(pfx+'-ttc');
+  if(!panel) return;
+  _examTtCss();
+  const body=document.getElementById(pfx+'-ttc-body');
+  const slotChoices=new Map([...body.querySelectorAll('select')].map(s=>[Number(s.dataset.batch),Number(s.value)]));
+  const bids=editId?[Number(_singleBatchId()||0)]:_multiBatchIds();
+  if(!bids.length&&window._REQUIRE_BATCH===false) bids.push(0);
+  const slots=new Map(bids.map(b=>[b,[]]));
+  const subject=_ttNormS(val(subId)), grade=_clsDigS(val(clsId));
+  for(const e of window._dppTt||[]){
+    const group=slots.get(Number(e.batch_id||0));
+    if(!group||!_ttIsTestE(e)||_ttNormS(e.subject)!==subject||e.can_delete===false) continue;
+    if(grade&&_clsDigS(e.class_name)&&grade!==_clsDigS(e.class_name)) continue;
+    const linked=editId&&Number(editId)===Number(e.linked_test_id);
+    if((e.completed||e.linked_test_id)&&!linked) continue;
+    group.push(e);
+    if(linked||Number(prefill)===Number(e.id)){
+      if(!slotChoices.has(Number(e.batch_id||0))||prefill)slotChoices.set(Number(e.batch_id||0),Number(e.id));
     }
-    else if(slots.length){ if(sel) sel.value=slots[0].id; examTtToggle(true,true); }
-  } else {
-    // state fixed hai -> agar Yes tha par ab slot nahi, to body empty dikhegi (toggle waisa hi)
-    _examTtPaint();
+  }
+  body.replaceChildren();
+  let hasChoice=false;
+  for(const [bid,rows] of slots){
+    if(!rows.length) continue;
+    const label=document.createElement('label'), sel=document.createElement('select');
+    label.className='ex-ttc-lbl';
+    label.textContent=_et13BatchLabel(rows[0]);
+    label.style.cssText='overflow-wrap:anywhere;margin-top:8px';
+    sel.className='form-control';
+    sel.id=pfx+'-ttslot'+(body.children.length?'-'+bid:'');
+    sel.dataset.batch=String(bid); label.htmlFor=sel.id;
+    sel.add(new Option('Leave unlinked',''));
+    rows.sort((a,b)=>(b.date||'').localeCompare(a.date||'')||b.id-a.id);
+    for(const e of rows){
+      const text=[e.date,e.time,e.class_name,e.chapter||'Test',e.part,'#'+e.id].filter(Boolean).join(' · ');
+      sel.add(new Option(text,e.id));
+    }
+    if(rows.some(e=>Number(e.id)===slotChoices.get(bid))){
+      sel.value=String(slotChoices.get(bid));
+      hasChoice=true;
+    }
+    sel.addEventListener('change',()=>{panel.dataset.edited='1';});
+    body.append(label,sel);
+  }
+  if(!body.children.length){
+    const empty=document.createElement('div');
+    empty.className='ex-ttc-empty';
+    empty.textContent=bids.length?'No pending test slots for this class and batch. Choose No to publish without linking.':'Select a batch first.';
+    empty.style.display='block'; body.append(empty);
+  }
+  if(!panel.dataset.edited||prefill) _testLinkToggle(pfx,hasChoice);
+}
+function _readTestLinks(pfx,editing){
+  const panel=document.getElementById(pfx+'-ttc');
+  const on=panel?.classList.contains('on');
+  if(!on) return editing&&!panel?.dataset.edited ? {} : {tt_connect:false};
+  const ids=[...panel.querySelectorAll('select')].map(s=>Number(s.value)).filter(Boolean);
+  if(!ids.length){toast('Choose a timetable slot or select No to continue.',true);return null;}
+  return {tt_connect:true,tt_slot_id:ids[0],...(!editing?{tt_slot_ids:ids}:{})};
+}
+function _appendTestLinks(fd,pfx,editing){
+  const fields=_readTestLinks(pfx,editing);
+  if(!fields) return false;
+  for(const [key,value] of Object.entries(fields)) fd.append(key,String(value));
+  return true;
+}
+function _bindTestBatches(refresh,prefill){
+  const control=document.getElementById('mbf-wrap')||document.getElementById('mbf-sel');
+  control?.addEventListener('change',refresh);
+  if(prefill?.batch_id&&control){
+    const match=[...control.querySelectorAll('.mbf-chk')].find(c=>Number(c.value)===Number(prefill.batch_id));
+    if(match){ match.checked=true; _mbdSync(); }
   }
 }
-function _examTtPaint(){
-  var box=document.getElementById('ex-ttc'); if(!box) return;
-  var yes=document.getElementById('ex-ttc-yes'); var no=document.getElementById('ex-ttc-no');
-  var on=(window._examTtOn===true);
-  box.classList.toggle('on',on);
-  if(yes) yes.classList.toggle('on',on);
-  if(no) no.classList.toggle('on',window._examTtOn===false);
-}
-function examTtToggle(on,_silent){
-  window._examTtOn=!!on;
-  _examTtPaint();
-  if(on){ var slots=window._examTtSlotData||[]; var empty=document.getElementById('ex-ttc-empty');
-    if(empty) empty.style.display=slots.length?'none':''; }
-}
-// ===== Mission 75 PDF forms (upload + edit): timetable-connect =====
-// Parallel to the exam-create ex-ttc component. Own prefixed IDs so both can coexist safely;
-// reuses the same CSS (_examTtCss) and the same window._dppTt slot data. pfx = 'm75u' | 'm75e'.
-function _m75TtcHtml(pfx){
-  return `<div class="ex-ttc" id="${pfx}-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${(typeof ic==='function'?ic('calendar'):'📅')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Link to timetable</div><div class="ex-ttc-s">Are you giving this test as per your timetable? Choose <b>Yes</b> and that day's slot is marked <b>Done</b> automatically across all batches — no need to submit a report — and students see it as an <b>Open Test</b>.</div></div></div><div class="ex-ttc-seg"><button type="button" class="ex-ttc-opt" id="${pfx}-ttc-yes" onclick="_m75TtcToggle('${pfx}',true)">Yes</button><button type="button" class="ex-ttc-opt" id="${pfx}-ttc-no" onclick="_m75TtcToggle('${pfx}',false)">No</button></div><div class="ex-ttc-body" id="${pfx}-ttc-body"><label class="ex-ttc-lbl">Which timetable slot?</label><select class="form-control" id="${pfx}-ttslot"></select><div class="ex-ttc-empty" id="${pfx}-ttc-empty">No pending test slot was found in the timetable for this subject/class — you can still create the test without linking it.</div></div></div>`;
-}
-function _m75TtcSlots(subV, clsV, editId){
-  var tt=window._dppTt||[]; var subN=_ttNormS(subV||''); var clsD=_clsDigS(clsV||'');
-  var byKey={}, order=[];
-  for(var i=0;i<tt.length;i++){ var e=tt[i];
-    if(_ttNormS(e.subject||'')!==subN) continue;
-    if(clsD && _clsDigS(e.class_name||'') && _clsDigS(e.class_name||'')!==clsD) continue;
-    if(!_ttIsTestE(e)) continue;
-    var linkedHere=!!(editId && e.linked_test_id && String(e.linked_test_id)===String(editId));
-    if(e.completed && !linkedHere) continue;   // already done -> chhipao (apne linked ko chhod ke)
-    var key=(e.date||'')+'|'+(e.time||'')+'|'+_ttNormS(e.chapter||'');
-    if(byKey[key]){ byKey[key].batches++; if(linkedHere) byKey[key]._linked=true; continue; }
-    byKey[key]={id:e.id,date:e.date||'',time:e.time||'',chapter:e.chapter||'',batches:1,_linked:linkedHere,key:key};
-    order.push(key);
-  }
-  var arr=order.map(function(k){ return byKey[k]; });
-  arr.sort(function(a,b){ return (b.date||'').localeCompare(a.date||''); });  // recent pehle
-  return arr;
-}
-function _m75TtcPaint(pfx){
-  var box=document.getElementById(pfx+'-ttc'); if(!box) return;
-  var yes=document.getElementById(pfx+'-ttc-yes'); var no=document.getElementById(pfx+'-ttc-no');
-  var on=(window['_m75TtcOn_'+pfx]===true);
-  box.classList.toggle('on',on);
-  if(yes) yes.classList.toggle('on',on);
-  if(no) no.classList.toggle('on',window['_m75TtcOn_'+pfx]===false);
-}
-function _m75TtcToggle(pfx,on,_silent){
-  window['_m75TtcOn_'+pfx]=!!on; _m75TtcPaint(pfx);
-  if(on){ var slots=window['_m75TtcData_'+pfx]||[]; var empty=document.getElementById(pfx+'-ttc-empty');
-    if(empty) empty.style.display=slots.length?'none':''; }
-}
-function _m75TtcBind(pfx, subId, clsId, editId){
-  try{ _examTtCss(); }catch(e){}
-  var box=document.getElementById(pfx+'-ttc'); if(!box) return;
-  var sel=document.getElementById(pfx+'-ttslot'); var empty=document.getElementById(pfx+'-ttc-empty');
-  var slots=_m75TtcSlots(val(subId), val(clsId), editId||null);
-  window['_m75TtcData_'+pfx]=slots;
-  if(sel){ sel.innerHTML=slots.map(function(s){
-      var lbl=_ttDateLabel(s.date)+(s.time?(' · '+s.time):'')+' · '+(s.chapter||'Test')+(s.batches>1?(' ('+s.batches+' batches)'):'');
-      return '<option value="'+s.id+'">'+esc(lbl)+'</option>'; }).join(''); }
-  if(empty) empty.style.display=slots.length?'none':'';
-  if(window['_m75TtcOn_'+pfx]==null){
-    var linked=null; for(var i=0;i<slots.length;i++){ if(slots[i]._linked){ linked=slots[i]; break; } }
-    if(linked){ if(sel) sel.value=linked.id; _m75TtcToggle(pfx,true,true); }
-    else if(slots.length){ if(sel) sel.value=slots[0].id; _m75TtcToggle(pfx,true,true); }
-    else { _m75TtcToggle(pfx,false,true); }
-  } else { _m75TtcPaint(pfx); }
-}
-function _m75TtcReset(pfx){ window['_m75TtcOn_'+pfx]=null; window['_m75TtcData_'+pfx]=null; }
-function _m75TtcRead(pfx){
-  if(window['_m75TtcOn_'+pfx]!==true) return {connect:false, slot:0};
-  var id=parseInt((val(pfx+'-ttslot')||'').trim())||0;
-  return id?{connect:true, slot:id}:{connect:false, slot:0};
+function _prefillTestRow(){
+  const id=window._ttTestPrefill?.ttid;
+  return id&&(window._dppTt||[]).find(e=>Number(e.id)===Number(id));
 }
 async function submitExam(){
   // ---- DPP mode: editor se DPP banao (answers already mandatory) ----
@@ -18973,7 +20356,7 @@ async function submitExam(){
     if(!_examQs.length){ toast('Add at least one question',true); return; }
     for(let i=0;i<_examQs.length;i++){ const q=_examQs[i];
       if(!(q.q||'').trim()&&!q.image_b64){ toast('Question '+(i+1)+': please fill the question',true); return; }
-      if(!(q.model||'').trim()&&!q.model_answer_image){ toast('Question '+(i+1)+': model answer MANDATORY hai — answer bharo',true); return; } }
+      if(!(q.model||'').trim()&&!q.model_answer_image){ toast('Question '+(i+1)+': add a model answer or an answer image.',true); return; } }
     if(!window._dppEditId && !_batchGateOK()) return;   // naya DPP -> kam-se-kam 1 batch zaroori
     // Naya DPP: submit par premium popup se arrangement poochho. Default = auto-arrange by type.
     // Edit mode me nahi poochte (teacher ka maujooda order waise hi rehta hai).
@@ -19020,7 +20403,8 @@ async function submitExam(){
   const biling=(_examMedium==='Bilingual');
   for(let i=0;i<_examQs.length;i++){ const q=_examQs[i];
     if(!(q.q||'').trim()){ toast('Question '+(i+1)+': please fill the English question'+(biling?' (Hindi can stay blank \u2014 it auto-translates)':''),true); return; }
-    if(_examType==='mcq'){ if(q.opts.some(o=>!(o||'').trim())){ toast('Question '+(i+1)+': fill all 4 English options',true); return; } }
+    if(_examType==='mcq'){ if(q.opts.some(o=>!(o||'').trim())){ toast('Question '+(i+1)+': fill all English options',true); return; }
+      if(!q.opts[q.correct]){ toast('Select the correct answer for question '+(i+1)+'.',true); return; } }
     else { if(!(q.model||'').trim()){ toast('Question '+(i+1)+': add the English model answer',true); return; } } }
   const hiFilled=(arr)=>arr.some(o=>(o||'').trim());
   const questions=_examQs.map(q=>{
@@ -19039,16 +20423,16 @@ async function submitExam(){
   const _sched=(val('ex-sched')||'').trim(); const _chRaw=(val('ex-ch')||'').trim();
   if(!window._editExamId && !_batchGateOK()) return;   // naya test -> kam-se-kam 1 batch zaroori
   const body={subject:val('ex-sub'),class_name:(val('ex-cls-test')||''),title:title,chapter:(_sched?(_chRaw+' \u27E6S:'+_sched+'\u27E7'):_chRaw),test_type:_examType,medium:_examMedium,duration_min:(parseInt(val('ex-dur'))||0),scheduled_at:_sched||null,questions:questions};
-  // Timetable connection (explicit): Yes -> chosen slot ko jodo; No -> timetable ko haath mat lagao.
-  if(window._examTtOn===true){ var _slotV=(val('ex-ttslot')||'').trim(); if(_slotV){ body.tt_connect=true; body.tt_slot_id=parseInt(_slotV)||0; } else { body.tt_connect=false; } }
-  else if(window._examTtOn===false){ body.tt_connect=false; }
+  const linkFields=_readTestLinks('ex',!!window._editExamId);
+  if(!linkFields)return;
+  Object.assign(body,linkFields);
   if(!window._editExamId) body.batch_ids=_multiBatchIds();
   else { var _sb=_singleBatchId(); if(_sb!==undefined) body.batch_id=_sb; }
   try{
     const _editId=window._editExamId;
     if(_editId){ await api('/api/teacher/exam/'+_editId,'PATCH',body); }
     else{ await api('/api/teacher/exam','POST',body); }
-    window._editExamId=null;
+    window._editExamId=null; window._dppTt=null;
     _clearQDraft(); _examQs=[];   // safal submit -> draft clear (closeModal ka save skip)
     closeModal();
     toast(_editId?'Test updated successfully!':(biling?'Test created! Any blank Hindi fields are being auto-filled now.':'Test created successfully!'));
@@ -24115,7 +25499,7 @@ let _vtTeachers=[], _vtChannels=[], _vtTypes=[], _vtF={teacher_id:0,status:'',ch
 function _vtScopeOk(t,stream){ const sc=(t&&t.streaming_scope)||'both'; return !stream||sc==='both'||sc===stream; }
 function _vtTypeOptsHtml(types,streamVal,selectedName,placeholder){
   return `<option value="">${placeholder||'— Select type —'}</option>`+
-    (types||[]).filter(t=>_vtScopeOk(t,streamVal)).map(c=>`<option value="${esc(c.name)}" ${selectedName===c.name?'selected':''}>${esc(c.name)}</option>`).join('');
+    (types||[]).filter(t=>(t.active!==false||t.name===selectedName)&&_vtScopeOk(t,streamVal)).map(c=>`<option value="${esc(c.name)}" ${selectedName===c.name?'selected':''}>${esc(c.name)}</option>`).join('');
 }
 function _vtFilterTypes(streamSelId,typeSelId,types){
   const s=(document.getElementById(streamSelId)||{}).value||'';
@@ -26989,35 +28373,139 @@ async function vtAddChannel(){
   try{ await api('/api/admin/video-channels','POST',{name}); closeModal(); toast('Channel added.'); loadAVTasks(); setTimeout(openVTChannels,400); }
   catch(e){ toast(e.message||'Could not add'); }
 }
+function et12TypeStyle(){if(document.getElementById("et12TypeStyle"))return;const s=document.createElement("style");s.id="et12TypeStyle";s.textContent="#modal.open .modal:has(#vt12){\n --v-ink:#1a1c37;--v-txt:#5e647c;--v-line:#e1e3ef;--v-soft:#f5f6fc;--v-bg:#fff;--v-tint:#edecff;--v-ac:#5042c6;--v-hot:#ac304c;\n width:min(746px,calc(100vw - 36px))!important;max-width:none!important;max-height:min(92dvh,930px)!important;display:flex!important;flex-direction:column;overflow:hidden!important;background:var(--v-bg)!important;border-radius:22px!important\n}\nbody.dark #modal .modal:has(#vt12){--v-ink:#f4f5ff;--v-txt:#b8c0d7;--v-line:#333c59;--v-soft:#1d243e;--v-bg:#161b32;--v-tint:#302c57;--v-ac:#b8b0ff;--v-hot:#ff94af;color-scheme:dark}\n#modal .modal:has(#vt12) .modal-header{flex:none!important;padding:17px 24px!important;border-bottom:1px solid var(--v-line)!important}\n#modal #modal-body:has(#vt12){padding:0!important;min-height:0;overflow:auto!important;overscroll-behavior:contain;scrollbar-width:thin;flex:1 1 auto!important}\n#modal #modal-footer:has(#v12-add){padding:16px 24px 20px!important;flex:none;display:block!important;border-top:1px solid var(--v-line)!important;background:var(--v-soft)!important}\n#modal #vt12{padding:17px 24px 8px;line-height:1.45;color:var(--v-ink)}\n#modal :is(#vt12,#v12-add) *{box-sizing:border-box;min-width:0}\n#modal :is(#vt12,#v12-add) :is(button,select,input){font-family:inherit;line-height:1.35;transition:background-color .16s,border-color .16s}\n#modal :is(#vt12,#v12-add) :is(button,select){cursor:pointer}\n#modal :is(#vt12,#v12-add) :is(button,select,input):focus-visible{outline:3px solid #9185eb!important;outline-offset:1px;box-shadow:none!important}\n#modal :is(#vt12,#v12-add) :is(button,select,input):disabled{opacity:.62;cursor:wait}\n#modal :is(#vt12,#v12-add) button{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:none;color:var(--v-txt);font-size:13px;min-height:40px;padding:7px 10px;font-weight:700;border:1px solid transparent;border-radius:11px;box-shadow:none}\n#modal :is(#vt12,#v12-add) button:hover{background:var(--v-soft);color:var(--v-ac)}\n#modal :is(#vt12,#v12-add) svg{width:17px;height:17px;flex:none}\n#modal #vt12 .v12-intro{font-size:14px;line-height:1.55;color:var(--v-txt);text-wrap:pretty}\n#modal #vt12 .v12-tabs{display:flex;gap:3px;padding:4px;background:var(--v-soft);border-radius:14px;width:fit-content;max-width:100%;margin:16px 0 15px}\n#modal #vt12 .v12-tabs button{padding:6px 15px;min-height:35px;gap:9px;border-radius:10px}\n#modal #vt12 .v12-tabs button[aria-pressed=true]{color:var(--v-ac);background:var(--v-bg);box-shadow:0 1px 5px #32305c18}\n#modal #vt12 .v12-tabs span{font-size:12px;border-radius:8px;padding:2px 7px;background:var(--v-tint);color:var(--v-ac)}\n#modal #vt12 .v12-tabs button[aria-pressed=false] span{background:var(--v-bg);color:var(--v-txt)}\n#modal #vt12 :is(.v12-line,.v12-head),#modal #v12-add{display:grid;grid-template-columns:minmax(0,1fr) 180px 133px;gap:16px;align-items:center}\n#modal #vt12 .v12-head{padding:9px 0;font-size:11px;letter-spacing:.07em;text-transform:uppercase;font-weight:750;color:var(--v-txt);background:var(--v-soft);border-radius:9px}\n#modal #vt12 .v12-head span:first-child{padding-left:12px}\n#modal #vt12 .v12-head span:last-child{text-align:center}\n#modal #vt12 .v12-line{padding:12px 0;min-height:73px}\n#modal #vt12 .v12-line+.v12-line{border-top:1px solid var(--v-line)}\n#modal #vt12 .v12-empty{padding:50px 10px;font-size:14px;text-align:center;color:var(--v-txt)}\n#modal #vt12 .v12-name{display:flex;align-items:center;gap:13px}\n#modal #vt12 .v12-name i{display:grid;place-items:center;background:var(--v-tint);border-radius:13px;width:42px;height:42px;flex:none;color:var(--v-ac)}\n#modal #vt12 .v12-name i svg{width:21px;height:21px}\n#modal #vt12 .v12-edit{padding:0;min-height:23px;max-width:100%;text-align:left;color:var(--v-ink);font-size:15px;overflow-wrap:anywhere;white-space:normal;border:0}\n#modal #vt12 .v12-edit svg{width:14px;height:14px;color:var(--v-txt)}\n#modal #vt12 .v12-edit:hover,#modal #vt12 .v12-edit:hover svg{color:var(--v-ac);background:none}\n#modal #vt12 small{display:block;font-weight:550;font-size:12.5px;color:var(--v-txt);margin-top:2px}\n#modal #vt12 .v12-state{border-color:var(--v-line)}\n#modal #vt12 [data-view=on] .v12-state:hover{color:var(--v-hot);border-color:currentColor}\n#modal #vt12 [data-view=off] .v12-state{color:var(--v-ac)}\n#modal :is(#vt12,#v12-add) .v12-select{display:block;position:relative}\n#modal :is(#vt12,#v12-add) .v12-select svg{position:absolute;pointer-events:none;right:12px;top:50%;transform:translateY(-50%);color:var(--v-txt)}\n#modal :is(#vt12,#v12-add) :is(select,input){appearance:none!important;width:100%!important;height:42px!important;min-height:42px!important;padding:0 13px!important;box-shadow:none!important;font-size:14px!important;font-weight:550!important;background:var(--v-bg)!important;color:var(--v-ink)!important;border:1px solid var(--v-line)!important;border-radius:11px!important;margin:0!important}\n#modal #vt12 select{background:var(--v-soft)!important}\n#modal :is(#vt12,#v12-add) select{padding-right:35px!important}\n#modal #vt12 .v12-line:has(.v12-rename)>:not(.v12-rename){display:none}\n#modal #vt12 .v12-rename{grid-column:1/-1;display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:10px}\n#modal #v12-add{row-gap:8px;width:100%;margin:0;text-align:left}\n#modal #v12-add label{display:block;color:var(--v-ink);font-size:13px;font-weight:700;margin:0}\n#modal #v12-add input{grid-column:1}\n#modal :is(#vt12,#v12-add) .v12-primary{background:#5144ca;color:white;min-height:42px}\n#modal :is(#vt12,#v12-add) .v12-primary:hover{background:#4135a5;color:white}\n@media(max-width:700px){\n #modal.open .modal:has(#vt12){width:calc(100vw - 20px)!important;max-height:calc(100dvh - 24px - env(safe-area-inset-top) - env(safe-area-inset-bottom))!important;border-radius:18px!important}\n #modal .modal:has(#vt12) .modal-header{padding:11px 16px!important}\n #modal #modal-footer:has(#v12-add){padding:12px 15px 15px!important}\n #modal #vt12{padding:12px 15px 0}\n #modal #vt12 .v12-tabs{margin:12px 0 2px}\n #modal #vt12 .v12-intro{font-size:13px}\n #modal #vt12 .v12-head,#modal #v12-add label:nth-child(2){display:none}\n #modal #vt12 .v12-line,#modal #v12-add{grid-template-columns:minmax(0,1fr) minmax(108px,35%);gap:9px}\n #modal #v12-add input,#modal #v12-add label,#modal #vt12 .v12-name{grid-column:1/-1}\n #modal :is(#vt12,#v12-add) input{font-size:16px!important}\n #modal #vt12 .v12-state{font-size:12px;gap:5px;padding:7px 5px;min-height:42px}\n #modal #vt12 .v12-rename{grid-template-columns:1fr 1fr}\n #modal #vt12 .v12-rename input{grid-column:1/-1}\n}\n@media(max-width:366px){\n #modal :is(#vt12,#v12-add) select{font-size:13px!important;padding:0 24px 0 8px!important}\n #modal :is(#vt12,#v12-add) .v12-select svg{right:6px}\n #modal #vt12 .v12-tabs button{padding:6px 11px}\n}\n@media(max-height:550px){\n #modal.open .modal:has(#vt12){overflow:auto!important;display:block!important}\n #modal #modal-body:has(#vt12){overflow:visible!important;max-height:none!important}\n #modal #modal-footer:has(#v12-add){position:static!important}\n}\n@media(min-width:701px) and (max-height:900px){\n #modal.open .modal:has(#vt12){max-height:calc(100dvh - 32px)!important}\n #modal .modal:has(#vt12) .modal-header{padding:12px 24px!important}\n #modal #vt12{padding-top:11px}\n #modal #vt12 .v12-line{min-height:64px;padding:9px 0}\n #modal #vt12 .v12-tabs{margin:10px 0 12px}\n #modal #modal-footer:has(#v12-add){padding:12px 24px 14px!important}\n}\n";document.head.appendChild(s);}
 async function openVTTypes(){
-  _vtcInjectCSS();
-  var list=[];
-  try{ var r=await api('/api/admin/video-types'); list=(r&&r.types)||[]; }catch(e){ list=(_vtTypes||[]); }
-  window._vtTypesMng=list;
-  const scLbl={both:'Both',live:'Live only',recorded:'Recorded only'};
-  const active=list.filter(function(c){return c.active!==false;});
-  const inactive=list.filter(function(c){return c.active===false;});
-  const rowHTML=function(c){
-    const sc=c.streaming_scope||'both';
-    const used=c.usage||0;
-    const usageChip=used>0?('<span class="vtc-use">'+used+' video'+(used>1?'s':'')+'</span>'):'<span class="vtc-use vtc-use-0">unused</span>';
-    return '<div class="vtc-row'+(c.active===false?' vtc-off':'')+'">'
-      +'<span class="sbb-av">'+ic('play')+'</span>'
-      +'<div class="vtc-main"><input class="vtc-nm" value="'+esc(c.name)+'" onchange="vtRenameType('+c.id+',this.value)" title="Click to rename"><div class="vtc-sub">Available in: '+scLbl[sc]+' \u00b7 '+usageChip+'</div></div>'
-      +'<select class="input vtc-sc" onchange="vtSetTypeScope('+c.id+',this.value)"><option value="both"'+(sc==='both'?' selected':'')+'>Both</option><option value="recorded"'+(sc==='recorded'?' selected':'')+'>Recorded only</option><option value="live"'+(sc==='live'?' selected':'')+'>Live only</option></select>'
-      +(c.active===false
-        ? '<button class="btn btn-ghost btn-sm" onclick="vtToggleTypeActive('+c.id+',true,0)">'+ic('refresh')+' Reactivate</button>'
-        : '<button class="btn btn-ghost btn-sm vtc-del" onclick="vtToggleTypeActive('+c.id+',false,'+used+')">'+ic('trash')+' '+(used>0?'Deactivate':'Remove')+'</button>')
-      +'</div>';
+  et12TypeStyle();
+  const url='/api/admin/video-types', owner=_sessionEpoch;
+  const select=(scope,label,id='')=>`<span class="v12-select"><select ${id?'id="'+id+'"':''} aria-label="${esc(label)}">${[['both','Both'],['recorded','Recorded only'],['live','Live only']].map(([v,t])=>`<option value="${v}" ${v===scope?'selected':''}>${t}</option>`).join('')}</select>${ic('chev-down')}</span>`;
+  const pause='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 9v6m4-6v6"/></svg>';
+  showModal('Video Types',`<section id="vt12">
+    <div class="v12-intro">Set availability for tasks and teacher proposals. Existing videos stay intact when you deactivate a type.</div>
+    <div class="v12-tabs" role="group" aria-label="Filter video types"></div>
+    <div class="v12-items" aria-live="polite">Loading video types…</div>
+    </section>`,
+    `<form id="v12-add"><label for="vt-ty-new">New video type</label><label for="vt-ty-scope">Available in</label>
+    <input type="text" id="vt-ty-new" placeholder="Enter a name" required autocomplete="off">${select('both','Available in','vt-ty-scope')}
+    <button type="submit" class="v12-primary">${ic('plus')} Add type</button></form>`);
+  const root=document.getElementById('vt12'), form=document.getElementById('v12-add');
+  const current=()=>owner===_sessionEpoch && !!root.closest('#modal.open');
+  const list=root.querySelector('.v12-items'), tabs=root.querySelector('.v12-tabs');
+  let rows=[],active=true,busy=false;
+  function lock(status){
+    busy=status;
+    for(const ctl of root.closest('.modal').querySelectorAll('#vt12 :is(button,input,select),#v12-add :is(input,select,button)')) ctl.disabled=status;
+    root.setAttribute('aria-busy',String(status));
+  }
+  function render(){
+    const shown=rows.filter(t=>(t.active!==false)===active);
+    tabs.innerHTML=[true,false].map(live=>`<button type="button" aria-pressed="${live===active}" data-on="${live}">${live?'Active':'Inactive'} <span>${rows.filter(t=>(t.active!==false)===live).length}</span></button>`).join('');
+    list.innerHTML=shown.length?`<div class="v12-head"><span>Type & usage</span><span>Available in</span><span>Action</span></div>`+shown.map(t=>{
+      const id=Number(t.id),name=esc(t.name),count=Number(t.usage)||0;
+      return `<div class="v12-line" data-id="${id}">
+        <div class="v12-name"><i>${ic('play')}</i><div>
+        <button type="button" class="v12-edit" title="Rename video type" aria-label="Rename ${name}"><b>${name}</b>${ic('edit')}</button>
+        <small>${count.toLocaleString('en-IN')} ${count===1?'video':'videos'}</small></div></div>
+        ${select(t.streaming_scope||'both','Availability for '+t.name)}
+        <button type="button" class="v12-state" aria-label="${active?'Deactivate':'Reactivate'} ${name}">${active?pause+' Deactivate':ic('refresh')+' Reactivate'}</button>
+      </div>`;
+    }).join(''):`<div class="v12-empty">No ${active?'active':'inactive'} video types.</div>`;
+    list.dataset.view=active?'on':'off';
+  }
+  async function save(t,data,success){
+    if(busy||!current())return;
+    lock(true);
+    try{
+      const r=await api(url+(t?'/'+t.id:''),'POST',data);
+      if(owner!==_sessionEpoch)return;
+      window._vtTypesT=null;
+      if(t)Object.assign(t,data);
+      else rows.push({id:r.id,...data,usage:0,active:true});
+      _vtTypes=rows.slice();
+      if(current()){
+        if(!t){form.reset();active=true;}
+        if(!t||'active' in data)render();
+        else if(data.name){
+          const row=list.querySelector('[data-id="'+Number(t.id)+'"]');
+          row.querySelector('.v12-name>div').innerHTML=`<button type="button" class="v12-edit" title="Rename video type" aria-label="Rename ${esc(t.name)}"><b>${esc(t.name)}</b>${ic('edit')}</button><small>Updating usage…</small>`;
+          row.querySelector('select').setAttribute('aria-label','Availability for '+t.name);
+          row.querySelector('.v12-state').setAttribute('aria-label',(active?'Deactivate ':'Reactivate ')+t.name);
+          try{
+            const fresh=(await api(url)).types?.find(x=>x.id===t.id);
+            if(fresh)t.usage=fresh.usage;
+            row.querySelector('small').textContent=fresh?(t.usage+' video'+(t.usage===1?'':'s')):'Usage unavailable';
+          }catch{row.querySelector('small').textContent='Usage unavailable';}
+        }
+        if(!t)list.lastElementChild?.scrollIntoView({block:'nearest'});
+        if(current())toast(success);
+      }
+      if(owner===_sessionEpoch&&document.getElementById('avt-type-count')){
+        const ty={types:rows.slice()};
+        if(_avtActive(window._avtCache))window._avtCache.ty=ty;
+        _avtPopulate('ty',{ty});
+      }
+    }catch(e){
+      if(current()){
+        if(t&&data.streaming_scope)list.querySelector('[data-id="'+Number(t.id)+'"] select').value=t.streaming_scope||'both';
+        toast(e.message||'Could not save changes.',true);
+      }
+    }finally{if(current())lock(false);}
+  }
+  form.onsubmit=e=>{
+    e.preventDefault();
+    const name=form.querySelector('input').value.trim();
+    if(!name){toast('Enter a type name.',true);return;}
+    save(null,{name,streaming_scope:form.querySelector('select').value},'Type added.');
   };
-  showModal('Video Types',
-    '<p class="vtc-help">These appear in the type dropdown when assigning a task and in the teacher\u2019s proposal form. \u201CAvailable in\u201D decides which Streaming mode (Live / Recorded) shows the type. A type used by existing videos can be <b>deactivated</b> (hidden from new dropdowns) but not deleted \u2014 so history stays intact.</p>'
-    +(active.length?'<div class="vtc-cap">Active</div>':'')
-    +'<div class="vtc-list">'+(active.map(rowHTML).join('')||'<div class="vtc-empty">No active types yet</div>')+'</div>'
-    +(inactive.length?'<div class="vtc-cap">Inactive</div><div class="vtc-list">'+inactive.map(rowHTML).join('')+'</div>':'')
-    +'<div class="vtc-add"><input id="vt-ty-new" class="input" placeholder="New type name" style="flex:1;min-width:140px"><select id="vt-ty-scope" class="input" style="width:135px"><option value="both">Both</option><option value="recorded">Recorded only</option><option value="live">Live only</option></select><button class="btn btn-primary btn-sm" onclick="vtAddType()">'+ic('plus')+' Add</button></div>',
-    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  tabs.onclick=e=>{
+    const btn=e.target.closest('button');
+    if(!btn||busy||active===(btn.dataset.on==='true'))return;
+    active=!active;render();tabs.querySelector('[aria-pressed=true]').focus({preventScroll:true});
+  };
+  const entry=node=>rows.find(t=>Number(t.id)===Number(node.closest('[data-id]')?.dataset.id));
+  list.onchange=e=>{
+    if(e.target.matches('select'))save(entry(e.target),{streaming_scope:e.target.value},'Availability updated.');
+  };
+  list.onclick=e=>{
+    const b=e.target.closest('button'), t=b&&entry(b);
+    if(!t||busy)return;
+    if(b.matches('.v12-state')){
+      if(active&&t.usage>0&&!confirm('Deactivate “'+t.name+'”? Existing videos will stay unchanged.'))return;
+      save(t,{active:!active},active?'Deactivated.':'Reactivated.');
+    }else if(b.matches('.v12-edit')){
+      const row=b.closest('.v12-line'), box=document.createElement('form');
+      box.className='v12-rename';
+      box.innerHTML=`<input aria-label="Type name" value="${esc(t.name)}" required><button type="submit" class="v12-primary">Save</button><button type="button">Cancel</button>`;
+      row.appendChild(box);
+      const field=box.querySelector('input');
+      field.select();field.focus();
+      const cancel=()=>{box.remove();b.focus();};
+      box.lastElementChild.onclick=cancel;
+      box.onkeydown=e=>{if(e.key==='Escape'){e.stopPropagation();e.preventDefault();if(!busy)cancel();}};
+      box.onsubmit=async evt=>{
+        evt.preventDefault();
+        const name=field.value.trim();
+        if(!name){toast('Enter a type name.',true);return;}
+        if(name!==t.name)await save(t,{name},'Type renamed.');
+        if(t.name===name&&current()){box.remove();row.querySelector('.v12-edit').focus();}
+      };
+    }
+  };
+  lock(true);
+  try{
+    const result=await api(url);
+    if(!current())return;
+    if(!Array.isArray(result?.types))throw new Error();
+    rows=result.types.map(t=>({...t}));
+    window._vtTypesMng=rows;
+    _vtTypes=rows.slice();
+    render();lock(false);
+  }catch{
+    if(!current())return;
+    list.innerHTML='<div class="v12-empty">Could not load video types. <button type="button" class="v12-state">Retry</button></div>';
+    list.querySelector('button').onclick=openVTTypes;
+  }
 }
+
 function _vtcInjectCSS(){
   if(document.getElementById('vtc-css')) return;
   var s=document.createElement('style'); s.id='vtc-css';
@@ -27040,29 +28528,6 @@ function _vtcInjectCSS(){
   ].join('');
   document.head.appendChild(s);
 }
-async function vtRenameType(id,name){
-  name=(name||'').trim(); if(!name) return;
-  try{ await api('/api/admin/video-types/'+id,'POST',{name:name}); window._vtTypesT=null; toast('Renamed.'); }
-  catch(e){ toast((e&&e.message)||'Could not rename',true); openVTTypes(); }
-}
-async function vtToggleTypeActive(id,active,used){
-  if(!active && used>0){ if(!confirm('This type is used by '+used+' video'+(used>1?'s':'')+'. Deactivating hides it from new dropdowns but keeps existing videos unchanged. Continue?')) return; }
-  try{ await api('/api/admin/video-types/'+id,'POST',{active:!!active}); window._vtTypesT=null; toast(active?'Reactivated.':'Deactivated.'); openVTTypes(); try{ loadAVTasks(); }catch(e){} }
-  catch(e){ toast((e&&e.message)||'Could not update',true); }
-}
-async function vtAddType(){
-  const name=document.getElementById('vt-ty-new').value.trim();
-  if(!name){ toast('Enter a type name'); return; }
-  const streaming_scope=(document.getElementById('vt-ty-scope')||{}).value||'both';
-  try{ await api('/api/admin/video-types','POST',{name,streaming_scope}); window._vtTypesT=null; toast('Type added.'); openVTTypes(); try{ loadAVTasks(); }catch(e){} }
-  catch(e){ toast(e.message||'Could not add'); }
-}
-async function vtSetTypeScope(id,scope){
-  try{ await api('/api/admin/video-types/'+id,'POST',{streaming_scope:scope}); window._vtTypesT=null;
-    const t=(_vtTypes||[]).find(x=>x.id===id); if(t) t.streaming_scope=scope; toast('Updated.'); }
-  catch(e){ toast(e.message||'Could not update',true); }
-}
-
 // ===== Batch manager (Phase 3, sub-step 1) — configurable batch entity =====
 function _batchMgrRefresh(){ try{ var pg=document.getElementById('a-page-batches'); if(pg && pg.classList.contains('active')){ loadABatches(); return; } if(document.querySelector('#modal-root .modal, .modal-overlay, #modal-overlay')) openBatchMgr(); }catch(e){ try{ openBatchMgr(); }catch(x){} } }
 async function openBatchMgr(){
@@ -42986,10 +44451,13 @@ function renderStudentTimetable(entries, containerId, opts={}){
     if(chosen){ strip.scrollLeft=chosen.offsetLeft-(matchMedia('(max-width:680px)').matches?0:(strip.clientWidth-chosen.offsetWidth)/2); if(hadFocus) chosen.focus({preventScroll:true}); }
     return;
   }
+  if(containerId==='t-tline-wrap'&&ROLE==='teacher'){
+    _et12Plan(el,{isWeek,active,tabs,toggle,overall,body,subjects,tl,count:_count,total:totalParts,done:doneParts,pct,ch:_chT,finished:_chD});
+    return;
+  }
   const _hd=opts.heading===undefined?'My Timetable':opts.heading;
   el.innerHTML=`<div class="stt-head">${_hd?`<h2>${esc(_hd)}</h2>`:'<span></span>'}${toggle}</div>${overall}<div class="subj-tabs">${tabs}</div>${body}`;
   if(admin10) _att10Plan(el,opts,tl,active,isWeek);
-  if(containerId==='t-tline-wrap' && ROLE==='teacher')_etPlanPortraits(window._myPhotoUrl);
 }
 function renderStudentChapters(list, subject, opts){
   // class-aware teacher: is subject ke entries ki class se sahi teacher (Class 12 English -> Pooja)
@@ -43056,7 +44524,7 @@ function renderStudentNode(item, st, tmap, opts, ongoing){
     const lbl=st==='current'?'Live':st==='done'?'Done':st==='progress'?'In Progress':'Upcoming';
     // A TEST event has no class report, so the report chip (Pending/Done) must NOT appear on it —
     // it is "done" via the test workflow (connect / upload), shown by its own status badge.
-    const edel=`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${e.id})">${ic('edit')}</button>`:''}${opts.onDelete?`<button class="btn btn-danger btn-sm stl-act" onclick="${opts.onDelete}(${e.id})">${ic('trash')}</button>`:''}${(opts.onReport && !isT)?_crChipHTML(e):''}`;
+    const edel=`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${e.id})">${ic('edit')}</button>`:''}${opts.onDelete&&(!opts.teacherBatch||e.can_delete!==false)?`<button class="btn btn-danger btn-sm stl-act" aria-label="Delete class" onclick="${opts.onDelete}(${e.id})">${ic('trash')}</button>`:''}${(opts.onReport && !isT)?_crChipHTML(e):''}`;
     return `<div class="stl-node ${st}${ongoing?' ongoing':''}">${dot}<div class="stl-card event ${isT?'test':''}${ongoing?' ongoing':''}"><div class="stl-chead"><div class="stl-cname">${esc(e.chapter)}</div><div class="stl-cmeta">${e.date?`<span class="stl-date">${fmtNice(e.date)}${e.day?' · '+esc(e.day):''}</span>`:''}<span class="stl-badge ${st}">${upNext?'Up next':lbl}</span>${edel}</div></div></div></div>`;
   }
   const parts=item.parts, open=(st==='current'||ongoing), id='stl-'+Math.random().toString(36).slice(2,8);
@@ -43071,7 +44539,7 @@ function renderStudentNode(item, st, tmap, opts, ongoing){
       else if(p.cooling){ verifyBtn=`<button class="btn btn-ghost btn-sm stl-act" disabled title="Too many wrong tries \u2014 try again shortly">Try later</button>`; }
       else{ verifyBtn=`<button class="btn btn-success btn-sm stl-act" onclick="markLectureDone(${p.lecture_id})">Mark Done</button>`; }
     }
-    const acts=_hasAct?`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${p.id})">${ic('edit')}</button>`:''}${opts.onEdit?`<button class="btn btn-ghost btn-sm stl-act" onclick="openEditTopic(${p.id},'${encodeURIComponent(p.part||'')}')">${ic('edit')}</button>`:''}${opts.onComplete&&!p.completed&&_classOver(p)?`<button class="btn btn-success btn-sm stl-act" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:''}${opts.onDelete?`<button class="btn btn-danger btn-sm stl-act" onclick="${opts.onDelete}(${p.id})">${ic('trash')}</button>`:''}${opts.onReport?_crChipHTML(p):''}`:'';
+    const acts=_hasAct?`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${p.id})">${ic('edit')}</button>`:''}${opts.onEdit&&(!opts.teacherBatch||p.can_delete!==false)?`<button class="btn btn-ghost btn-sm stl-act" aria-label="Edit topic" data-part="${esc(p.part)}" onclick="openEditTopic(${p.id},encodeURIComponent(this.dataset.part))">${ic('edit')}</button>`:''}${opts.onComplete&&(!opts.teacherBatch||p.can_delete!==false)&&!p.completed&&_classOver(p)?`<button class="btn btn-success btn-sm stl-act" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:''}${opts.onDelete&&(!opts.teacherBatch||p.can_delete!==false)?`<button class="btn btn-danger btn-sm stl-act" aria-label="Delete class" onclick="${opts.onDelete}(${p.id})">${ic('trash')}</button>`:''}${opts.onReport?_crChipHTML(p):''}`:'';
     const _pnm=_crash ? (p.chapter?esc(p.chapter):'<span style="opacity:.55;font-style:italic">Chapters not marked yet</span>') : esc(p.part||'Full chapter');
     return `<div class="stl-part"><span class="stl-pdot ${pst}">${pst==='done'?'✓':''}</span><div class="stl-pname">${_pnm}</div><div class="stl-pright"><div class="stl-ptime">${p.date?fmtNice(p.date)+(p.day?' · '+esc(p.day):''):''}${p.time?(opts.etToday?(p.date?'<span class="ett-time-gap"> · </span>':''):'<br>')+esc(p.time):''}</div><span class="stl-pbadge ${pst}">${plbl}</span>${acts}</div></div>`; }).join('');
   const deferParts=!open&&opts.admin10Parts;
@@ -44534,15 +46002,35 @@ function downloadDemoTT(){
 /* UPDATE 22: PDF parse preview — split/delete/edit karke final upload */
 window._pdfPreview=null;
 function openPdfPreview(rows,opts){
-  window._pdfPreview={rows:(rows||[]).map(r=>({subject:r.subject||'',chapter:r.chapter||'',part:r.part||'',date:r.date||'',day:r.day||'',time:r.time||'',type:r.type||'chapter',_grammar:(r.type||'chapter')!=='event'&&_isNonBookChapter(r.chapter),match_action:r.match_action||'',match_no:r.match_no||'',match_title:r.match_title||'',match_kind:r.match_kind||'',match_note:r.match_note||'',match_score:r.match_score,match_candidates:r.match_candidates||[]})),
+  window._pdfPreview={rows:(rows||[]).map(r=>({...(!opts?.isAdmin&&r.class_name?{class_name:r.class_name}:{}),subject:r.subject||'',chapter:r.chapter||'',part:r.part||'',date:r.date||'',day:r.day||'',time:r.time||'',type:r.type||'chapter',_grammar:(r.type||'chapter')!=='event'&&_isNonBookChapter(r.chapter),match_action:r.match_action||'',match_no:r.match_no||'',match_title:r.match_title||'',match_kind:r.match_kind||'',match_note:r.match_note||'',match_score:r.match_score,match_candidates:r.match_candidates||[]})),
     isAdmin:!!(opts&&opts.isAdmin), class_name:(opts&&opts.class_name)||'Class 12',
     replace:(opts&&opts.replace)?'true':'false', batch_id:(opts&&opts.batch_id)||'',
     batch_ids:((opts&&opts.batch_ids)||[]),
     from_date:(opts&&opts.from_date)||'', skipped_before:+(opts&&opts.skipped_before)||0};
   showModal('Check Chapters \u2014 Preview',
-   '<div id="pvw-head"></div><div class="pvw-list" id="pvw-list"></div>',
+   '<div id="pvw-head"></div><div class="pvw-list" id="pvw-list"></div>'+(!window._pdfPreview.isAdmin?'<div class="tt14-form" id="tt14-file"></div>':''),
    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="pvw-btn" onclick="commitPdfPreview()">Final Upload</button>');
+  if(!window._pdfPreview.isAdmin)_tt14Dialog();
   renderPdfPreview();
+}
+function _tt14ImportTarget(P){
+  const field=document.getElementById('tt14-file');
+  if(!field||P.isAdmin||!P.batch_id||P.replace==='true')return;
+  const pairs=new Map();
+  for(const row of P.rows){
+    if(!row.subject||!row.chapter)continue;
+    const pair={subject:row.subject.trim(),class_name:String(row.class_name||P.class_name).trim()};
+    pairs.set(JSON.stringify(pair),pair);
+  }
+  const key=JSON.stringify([...pairs.keys()].sort());
+  if(field._key===key)return;
+  field._key=key;field._single=false;
+  if(!pairs.size){window.et14Clear(field.id);field.innerHTML='<p class="tt14-help">Provide a subject and chapter to continue.</p>';return;}
+  _tt14Series(field.id,{action:'import',batch_id:Number(P.batch_id),subjects:[...pairs.values()]},result=>{
+    if(!field.isConnected||field._key!==key||result?.batches?.length!==0)return;
+    field._single=true;
+    field.innerHTML='<div class="tt14-intro"><strong>Single batch upload</strong>No other timetable matches all the subjects and classes in this file.</div>';
+  });
 }
 function renderPdfPreview(){
   const P=window._pdfPreview; if(!P) return;
@@ -44551,22 +46039,25 @@ function renderPdfPreview(){
   const subs=[...new Set(P.rows.map(r=>r.subject).filter(Boolean))];
   const chaps=new Set(P.rows.filter(r=>r.type!=='event'&&!_isNonBookChapter(r.chapter)).map(r=>r.subject+'|'+(r.chapter||'').toLowerCase()));
   const gcount=new Set(P.rows.filter(r=>r.type!=='event'&&_isNonBookChapter(r.chapter)).map(r=>r.subject+'|'+(r.chapter||'').toLowerCase()));
-  var _blist=(window._mbdList||window._ttBatchList||[]);
+  var _blist=P.isAdmin?(window._mbdList||window._ttBatchList||[]):_ttTargetList(window._ttBatchList||[]);
   var _nameOf=function(id){ var b=_blist.filter(function(x){return String(x.id)===String(id);})[0]; return b?b.name:('#'+id); };
   var _bidArr=(P.batch_ids&&P.batch_ids.length)?P.batch_ids:(P.batch_id?[P.batch_id]:[]);
   var _tgt;
   if(_bidArr.length>1){ _tgt='Courses: <b>'+esc(_bidArr.map(_nameOf).join(', '))+'</b> ('+_bidArr.length+' batches)'; }
   else if(_bidArr.length===1){ _tgt='Course: <b>'+esc(_nameOf(_bidArr[0]))+'</b>'; }
   else { _tgt='<b>No course (global)</b> \u2014 shown to all batches'; }
-  head.innerHTML=`<div class="alert alert-info" style="margin-bottom:8px"><strong>${P.rows.length} entries \u00b7 ${chaps.size} chapters</strong>${gcount.size?` <span style="color:#b07f1e">+ ${gcount.size} grammar</span>`:''} \u00b7 ${esc(P.class_name)}${subs.length?` \u00b7 ${esc(subs.join(', '))}`:''} \u00b7 ${_tgt}<br><span style="font-size:.8rem">Nothing is saved yet. Use the <b>Chapter/Grammar</b> toggle to mark entries (grammar is not counted), <b>Split</b> to separate merged entries, and delete to remove extras \u2014 then tap <b>Final Upload</b>.</span></div>`
+  const classes=P.isAdmin?P.class_name:[...new Set(P.rows.map(r=>r.class_name||P.class_name))].join(' · ');
+  head.innerHTML=`${!P.isAdmin&&P.replace==='true'?'<div class="alert alert-warning">Replace is on. Matching subjects and classes in this batch will be replaced.</div>':''}<div class="alert alert-info" style="margin-bottom:8px"><strong>${P.rows.length} entries \u00b7 ${chaps.size} chapters</strong>${gcount.size?` <span style="color:#b07f1e">+ ${gcount.size} grammar</span>`:''} \u00b7 ${esc(classes)}${subs.length?` \u00b7 ${esc(subs.join(', '))}`:''} \u00b7 ${_tgt}<br><span style="font-size:.8rem">Nothing is saved yet. Use the <b>Chapter/Grammar</b> toggle to mark entries (grammar is not counted), <b>Split</b> to separate merged entries, and delete to remove extras \u2014 then tap <b>Final Upload</b>.</span></div>`
    + ((P.from_date&&P.replace==='true')?`<div class="alert alert-warning" style="margin-bottom:8px"><strong>Partial replace active:</strong> entries from <b>${esc(fmtNice(P.from_date))}</b> onwards will be replaced \u2014 everything before that date stays exactly as it is.${P.skipped_before?` ${P.skipped_before} PDF row${P.skipped_before===1?'':'s'} before that date ${P.skipped_before===1?'was':'were'} left out.`:''}</div>`:'')
    + _sylSummary(P.rows);
+  if(!P.isAdmin)_tt14ImportTarget(P);
   const b=document.getElementById('pvw-btn');
   if(!P.rows.length){ list.innerHTML='<div class="ws-empty"><p>All rows have been deleted.</p></div>'; if(b) b.disabled=true; return; }
   if(b) b.disabled=false;
   let lastSub=null, html='';
   P.rows.forEach((r,i)=>{
-    if(r.subject!==lastSub){ lastSub=r.subject; html+=`<div class="pvw-subj">${esc(r.subject||'(No subject)')}</div>`; }
+    const rowTitle=(r.subject||'(No subject)')+(!P.isAdmin&&r.class_name?' · '+r.class_name:'');
+    if(rowTitle!==lastSub){ lastSub=rowTitle; html+=`<div class="pvw-subj">${esc(rowTitle)}</div>`; }
     const merged=r.type!=='event'&&_expandMergedChapter(r.chapter);
     html+=`<div class="pvw-row${r.type==='event'?' ev':''}">
       <div class="pvw-date">${r.date?esc(fmtNice(r.date)):'\u2014'}${r.day?`<br>${esc(r.day)}`:''}${r.time?`<br>${esc(r.time)}`:''}</div>
@@ -44583,7 +46074,7 @@ function renderPdfPreview(){
   });
   list.innerHTML=html;
 }
-function pvwEdit(i,f,v){ const P=window._pdfPreview; if(P&&P.rows[i]) P.rows[i][f]=v; }
+function pvwEdit(i,f,v){ const P=window._pdfPreview; if(P&&P.rows[i]){P.rows[i][f]=v;if(!P.isAdmin&&f==='chapter')_tt14ImportTarget(P);} }
 function pvwType(i,kind){
   const P=window._pdfPreview; if(!P||!P.rows[i]) return;
   const r=P.rows[i];
@@ -44608,21 +46099,42 @@ function pvwSplit(i){
 async function commitPdfPreview(){
   const P=window._pdfPreview; if(!P) return;
   if(!P.rows.length){ toast('No rows left.',true); return; }
-  const btn=document.getElementById('pvw-btn'); btn.disabled=true; btn.textContent='Uploading...';
+  const btn=document.getElementById('pvw-btn');
+  if(!P.isAdmin){
+    return _tt14Submit(btn,'tt14-file','/api/teacher/timetable-pdf-commit','POST',()=>{
+      _tt14ImportTarget(P);
+      const select=P.batch_id&&P.replace!=='true'&&!document.getElementById('tt14-file')._single;
+      return {rows:P.rows,class_name:P.class_name,replace:P.replace,mode:P.replace==='true'?'replace_all':'add_extra',
+        batch_id:P.batch_id||'',...(select?window.et14Payload('tt14-file'):{})};
+    },r=>{
+      window._pdfPreview=null;closeModal();
+      toast(`${r.added} ${r.added===1?'entry':'entries'} uploaded${r.batches>1?' in '+r.batches+' batches':''}.`);
+      _ttBatch=String(P.batch_id||'__none__');_ttClass='';_ttActiveSub='';
+      loadTTimetable();
+    });
+  }
+  btn.disabled=true; btn.textContent='Uploading...';
   try{
     // Explicit publish mode (TT-01/17): Replace checked -> replace (from-date agar partial), warna add-extra.
     var _mode=(P.from_date&&P.replace==='true')?'replace_from_date':(P.replace==='true'?'replace_all':'add_extra');
-    const r=await api((P.isAdmin?'/api/admin/':'/api/teacher/')+'timetable-pdf-commit','POST',{rows:P.rows,class_name:P.class_name,replace:P.replace,mode:_mode,from_date:(P.from_date||''),batch_id:(P.batch_id||''),batch_ids:(P.batch_ids||[])});
-    const isA=P.isAdmin; window._pdfPreview=null; closeModal();
+    const r=await api('/api/admin/timetable-pdf-commit','POST',{rows:P.rows,class_name:P.class_name,replace:P.replace,mode:_mode,from_date:(P.from_date||''),batch_id:(P.batch_id||''),batch_ids:(P.batch_ids||[])});
+    window._pdfPreview=null; closeModal();
     var _bn=(r.batches&&r.batches>1)?(' in '+r.batches+' batches'):'';
     toast((r.removed?('Replaced — '+r.added+' entries now active'+_bn+(r.removed?(' (old '+r.removed+' removed)'):'')):(r.added+' entries uploaded'+_bn+'!'))+(r.skipped_existing?(' · '+r.skipped_existing+' duplicate skipped'):''));
-    if(isA) loadATimetable(); else loadTTimetable();
+    loadATimetable();
   }catch(e){ toast('Error: '+e.message,true); btn.disabled=false; btn.textContent='Final Upload'; }
 }
 
 function pdfReplaceWarn(subj, entries, warnId, cbId, cls, batchId){
   const w=document.getElementById(warnId); if(!w) return;
   subj=(subj||'').trim();
+  if(cbId==='pdf-replace'){
+    const selected=batchId==='__none__'?'':batchId;
+    const n=selected===''||selected?entries.filter(e=>String(e.batch_id||'')===String(selected)&&
+      String(e.class_name||'')===cls&&String(e.subject||'').toLowerCase()===subj.toLowerCase()).length:0;
+    w.textContent=n?`${n} existing entries in this batch and class. Select Replace only to overwrite this timetable.`:'';
+    return;
+  }
   if(!subj){ w.innerHTML=''; return; }
   const cl=String(cls||'').replace(/\D/g,'');
   // BATCH-AWARE (TT-02): duplicate count sirf SAME batch/session + SAME class me.

@@ -6,6 +6,7 @@ from datetime import datetime, date, timedelta
 from typing import List, Optional
 
 from database import get_db
+import lecture_audience as _audience
 from security import get_student
 import grading
 from models import (
@@ -1420,21 +1421,10 @@ def _teacher_for_subject(db, subject, cls=None, candidates=None):
     # class nahi pata ya match nahi -> galat teacher se behtar unassigned (admin inbox)
     return None
 
-def _verified_doubt_teacher(db, sp, subject, preferred):
-    if faculty_api:
-        return faculty_api.resolve_doubt(db, sp, subject, preferred)
-    # A partial deployment should never treat the submitted ID as authority.
-    teacher = _teacher_for_subject(db, subject, _student_cls(sp))
-    if preferred and (not teacher or teacher.id != preferred):
-        raise HTTPException(409, "Choose the subject again to confirm your teacher.")
-    return teacher
-
-
 @router.get("/teacher-for-subject")
-def teacher_for_subject(subject: str, db: Session = Depends(get_db), current_user=Depends(get_student),
-                        teacher_id: int = 0):
+def teacher_for_subject(subject: str, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _sp = get_student_profile(current_user, db)
-    tp = _verified_doubt_teacher(db, _sp, subject, teacher_id)
+    tp = _teacher_for_subject(db, subject, _student_cls(_sp))
     if not tp or not tp.user:
         return {"found": False, "teacher_name": None, "teacher_id": None}
     return {"found": True, "teacher_name": tp.user.name, "teacher_user_id": tp.user.user_id, "teacher_id": tp.id, "has_photo": bool(tp.photo_b64)}
@@ -1558,7 +1548,12 @@ async def ask_doubt(
         else:
             msg = "You have reached the daily limit of %d doubts. You can ask again in %s." % (_rl["per_day"], wait)
         raise HTTPException(status_code=429, detail=msg)
-    tp = _verified_doubt_teacher(db, sp, subject, teacher_id)
+    # CLASS-AWARE authoritative routing: is subject+class ka teacher hamesha SAHI class ko jaaye.
+    # Frontend galti se galat teacher_id bhej de (English 202 vs 302) to bhi class ka teacher
+    # override karega. Class-teacher na mile (ambiguous) tabhi student ke chune teacher_id pe.
+    tp = _teacher_for_subject(db, subject, _student_cls(sp))
+    if tp is None and teacher_id:
+        tp = db.query(TeacherProfile).filter(TeacherProfile.id == teacher_id).first()
     img_b64 = attach_mime = attach_name = None
     if file is not None:
         raw = await file.read()
@@ -1585,12 +1580,12 @@ async def ask_doubt(
         notify(db, tp.user_id, f"New Doubt — {current_user.name}",
                f"Subject: {subject} | Topic: {topic} | {question[:100]}", "new_doubt", ref=doubt.id)
     else:
-        # Unassigned academic questions stay in Doubts, separate from private team chat.
-        from admin_routes import admins_for_section
-        for au in admins_for_section(db, "doubts"):
-            notify(db, au.id, "Unassigned doubt",
-                   f"{current_user.name} asked a question about {subject}. Open Doubts to reply.",
-                   "new_doubt", ref=doubt.id)
+        # Is subject ka koi teacher assign nahi — doubt kisi ke paas nahi jaayega.
+        # Admin ko batao taaki Admin Inbox (Doubts page) se reply de sake.
+        for au in db.query(User).filter(User.role == "admin", User.is_active == True).all():
+            notify(db, au.id, "Unassigned Doubt — needs your reply",
+                   f"{current_user.name} asked a {subject} doubt but no teacher is assigned for it. "
+                   f"Open the Doubts page to reply.", "new_doubt")
     db.commit()
     db.refresh(doubt)
     return {"id": doubt.id, "message": "Doubt sent!" + (f" Teacher: {tp.user.name}" if tp and tp.user else "")}
@@ -1723,22 +1718,16 @@ def student_doubt_respond(doubt_id: int, payload: dict, db: Session = Depends(ge
         raise HTTPException(status_code=400, detail="Response text is required")
     db.add(DoubtResponse(doubt_id=d.id, role="student", author_name=current_user.name, body=body,
                          attach_key=_ak, attach_mime=_am, attach_name=_an))
-    # Notify the active owner or the permitted academic inbox, without a reply preview.
-    recipients = []
-    if d.teacher_id and not getattr(d, "assigned_to_admin", False):
-        from models import UserRole
-        owner = (db.query(User.id).join(TeacherProfile, TeacherProfile.user_id == User.id)
-                 .filter(TeacherProfile.id == d.teacher_id, User.role == UserRole.teacher,
-                         User.is_active.is_(True)).scalar())
-        if owner is not None:
-            recipients.append(owner)
-    if not recipients:
-        from admin_routes import admins_for_section
-        recipients = [admin.id for admin in admins_for_section(db, "doubts")]
-    for recipient in recipients:
-        notify(db, recipient, "Student follow-up on doubt",
-               f"{current_user.name} added a follow-up. Open Doubts to reply.",
-               "doubt", ref=d.id)
+    # owner ko notify — admin ke paas ho to sabhi admins, warna current teacher
+    if getattr(d, "assigned_to_admin", False):
+        for au in db.query(User).filter(User.is_active == True, User.role == "admin").all():
+            notify(db, au.id, "💬 Student Follow-up on Doubt",
+                   f"{current_user.name} added a follow-up on their {d.subject or ''} doubt: {body[:120]}", "doubt")
+    elif d.teacher_id:
+        tp = db.query(TeacherProfile).filter(TeacherProfile.id == d.teacher_id).first()
+        if tp and tp.user:
+            notify(db, tp.user_id, "💬 Student Follow-up on Doubt",
+                   f"{current_user.name} added a follow-up on their {d.subject or ''} doubt: {body[:120]}", "doubt")
     db.commit()
     return {"message": "Reply added"}
 
@@ -1855,8 +1844,9 @@ def _student_window_classes(db, sp, now_min, today):
         _ent_ids = [e.id for e in es]
         _done_ent = set()
         try:
+            _done_ent.update(_student_lecture_links(db, es))
             for (eid,) in db.query(Lecture.timetable_entry_id).filter(
-                    Lecture.is_active == True, Lecture.timetable_entry_id.in_(_ent_ids)):  # noqa: E712
+                    Lecture.is_active == True, _audience.unscoped(), Lecture.timetable_entry_id.in_(_ent_ids)):
                 if eid:
                     _done_ent.add(eid)
         except Exception:
@@ -2606,6 +2596,30 @@ def _report_duration_min(e):
         return None
 
 
+def _student_lecture_links(db, entries):
+    """Entries already passed timetable, enrollment, subject and grade checks.
+    Resolve the active generation by exact ID and batch, never by name/date.
+    """
+    if not entries:
+        return {}
+    from models import Batch
+    a = _audience.LectureAudience
+    eligible = {e.id: e.batch_id for e in entries
+                if e.batch_id and e.archive_gen_id is None and e.status in (None, "", "approved")}
+    if not eligible:
+        return {}
+    rows = (db.query(a.entry_id, a.batch_id, a.lecture_id)
+            .join(Lecture, Lecture.id == a.lecture_id)
+            .join(Batch, Batch.id == a.batch_id)
+            .filter(a.entry_id.in_(eligible), Lecture.is_active.is_(True), _audience.live_batch())
+            .order_by(a.lecture_id.desc()))
+    out = {}
+    for eid, bid, lid in rows:
+        if eligible.get(eid) == bid:
+            out.setdefault(eid, lid)
+    return out
+
+
 @router.get("/timetable-plan")
 def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
     sp = get_student_profile(current_user, db)
@@ -2644,12 +2658,18 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
         Lecture.lecture_date, Lecture.class_level,
         (Lecture.pdf_b64.isnot(None) & (Lecture.pdf_b64 != "")).label("has_notes"),
         (Lecture.dpp_b64.isnot(None) & (Lecture.dpp_b64 != "")).label("has_dpp"))
+    links = _student_lecture_links(db, es)
+    linked_ids = set(links.values())
     lecs = _lecture_meta.filter(
-        Lecture.is_active == True, Lecture.timetable_entry_id.in_(_ent_ids)
+        Lecture.is_active.is_(True),
+        or_(Lecture.id.in_(linked_ids),
+            _audience.unscoped() & Lecture.timetable_entry_id.in_(_ent_ids))
     ).all() if _ent_ids else []
-    lec_by_tt = {}
+    by_id = {l.id: l for l in lecs}
+    lec_by_tt = {eid: by_id[lid] for eid, lid in links.items() if lid in by_id}
     for l in lecs:
-        lec_by_tt.setdefault(l.timetable_entry_id, l)   # first active lecture per entry
+        if l.id not in linked_ids:
+            lec_by_tt.setdefault(l.timetable_entry_id, l)
     # FALLBACK (per-batch copies): timetable me har batch ka ALAG entry copy hota hai, par report
     # TEACHER ek hi entry/batch pe submit karta hai -> lecture us EK entry_id se link hoti hai.
     # Doosre batch ke student ka entry id alag hota hai -> direct link miss -> "Class Notes" button
@@ -2662,7 +2682,8 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
         _when = Lecture.lecture_date.in_(_dates)
         if any(e.entry_date is None for e in _need):
             _when = or_(_when, Lecture.lecture_date.is_(None))
-        _fb = _lecture_meta.filter(_when,
+        # A new scoped lecture may never be recovered by a fuzzy legacy match.
+        _fb = _lecture_meta.filter(_when, _audience.unscoped(),
             Lecture.is_active == True, Lecture.pdf_b64.isnot(None),
             Lecture.subject.in_(_need_subs)
         ).all() if _need_subs else []
@@ -2793,15 +2814,64 @@ def _log_material(db, mid, student_id, action):
     except Exception:
         db.rollback()
 
+def _grade_materials(db, sp, rows, *, scoped_only=False):
+    """Match the class correction used by the dashboard and materials-v2.
+    Keep legacy untagged material visible. Resolve the catalog once per list.
+    """
+    grade = _class_digits(getattr(sp, "class_level", "")) or _class_digits(getattr(sp, "class_name", ""))
+    if not rows or not grade:
+        return rows
+    from teacher_routes import _subj_class_digits
+    catalog = _learning_subject_classes(db)
+    official = {}
+    out = []
+    for m in rows:
+        if scoped_only and (m.batch_id is None or m.is_global):
+            if m.material_type != "dpp" or _class_digits(m.class_name) in ("", grade):
+                out.append(m)
+            continue
+        key = _subj_norm(m.subject)
+        if key not in official:
+            official[key] = _subj_class_digits(db, m.subject, admin_classes=catalog)
+        level = official[key] or _class_digits(m.class_name)
+        if not level or level == grade:
+            out.append(m)
+    return out
+
+
+def _require_material_batch(db, sp, m):
+    """Apply the same batch and grade checks to files and answer uploads."""
+    if m.material_type == "answer":
+        if m.student_id != sp.id:
+            raise HTTPException(404, "Not found")
+        return
+    if m.batch_id is None or m.is_global or m.material_type not in ("notes", "dpp", "other", "test"):
+        return
+    from models import Batch, BatchArchive
+    valid = (m.batch_id in _enrolled_batches_ordered(db, sp)
+             and db.query(Batch.id).filter(Batch.id == m.batch_id, _audience.live_batch()).first()
+             and _subj_norm(m.subject) in {_subj_norm(x) for x in (sp.subjects or [])}
+             and _grade_materials(db, sp, [m]))
+    if valid and m.archive_gen_id is not None:
+        valid = db.query(BatchArchive.id).filter(
+            BatchArchive.id == m.archive_gen_id, BatchArchive.batch_id == m.batch_id,
+            BatchArchive.student_visible.is_(True), BatchArchive.restored_at.is_(None)).first()
+    if not valid:
+        raise HTTPException(404, "Not found")
+
+
 @router.get("/material/{mid}/view")
 def student_material_view(mid: int, db: Session = Depends(get_db), current_user=Depends(get_student)):
     import base64
     from fastapi import Response
     from models import Material
     m = db.query(Material).options(defer(Material.content_b64)).filter(Material.id == mid).first()
-    if not m or not m.content_b64:
+    if not m:
         raise HTTPException(status_code=404, detail="Not found")
     sp = get_student_profile(current_user, db)
+    _require_material_batch(db, sp, m)
+    if not m.content_b64:
+        raise HTTPException(status_code=404, detail="Not found")
     _log_material(db, mid, sp.id, "view")
     return __import__("r2_storage").proxy_response(m.content_b64, "application/pdf", _hsafe(m.filename or "file.pdf"), False, sniff=True)
 
@@ -2827,7 +2897,6 @@ def student_materials_v2(batch: int = 0, gen: int = 0, db: Session = Depends(get
     _ensure_batch_cols(db)
     batch = _resolve_student_batch(db, sp, batch)
     subs = _sel_batch_subjects(db, sp, batch)
-    my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
     _q = db.query(Material).options(defer(Material.content_b64)).filter(
         Material.subject.in_(list(_subj_scope_for(db, Material, subs))),
         _mat_batch_filter(db, sp, batch),
@@ -2837,20 +2906,8 @@ def student_materials_v2(batch: int = 0, gen: int = 0, db: Session = Depends(get
     # (material pe class tag nahi hai to sabko dikhta hai — backward compatible)
     # v123: single-class subject (Social Science=10) ka purana galat-tagged material
     # bhi sahi students ko dikhe — effective class = official class (read-time heal).
-    from teacher_routes import _subj_class_digits as _scd
-    admin_classes = _learning_subject_classes(db) if ms else {}
-    _fxcache = {}
     out = []
-    for m in ms:
-        _nm = _subj_norm(m.subject)
-        if _nm not in _fxcache:
-            try:
-                _fxcache[_nm] = _scd(db, m.subject, admin_classes=admin_classes)
-            except Exception:
-                _fxcache[_nm] = None
-        mc = _fxcache[_nm] or _class_digits(getattr(m, "class_name", ""))
-        if my_cls and mc and mc != my_cls:
-            continue
+    for m in _grade_materials(db, sp, ms):
         # date = UTC day (backward compat). date_ist = IST day — "New for you" home section
         # ab IST ke hisaab se "aaj" ka naya material filter karta hai (UTC se off-by-one na ho).
         _dist = None
@@ -2874,10 +2931,13 @@ def student_material_dl_url(mid: int, db: Session = Depends(get_db), current_use
     download us problem ko bypass karta hai. content_b64 poora load na ho isliye sirf prefix."""
     from models import Material
     from sqlalchemy import func
-    row = db.query(Material.id, Material.filename,
+    row = db.query(Material.id, Material.filename, Material.batch_id, Material.is_global,
+                   Material.archive_gen_id, Material.material_type, Material.subject, Material.class_name,
+                   Material.student_id,
                    func.substr(Material.content_b64, 1, 600).label("head")).filter(Material.id == mid).first()
     if not row:
         raise HTTPException(status_code=404, detail="Not found")
+    _require_material_batch(db, get_student_profile(current_user, db), row)
     head = (row.head or "")
     url = head.strip() if len(head) < 600 and head.strip().lower().startswith(("http://", "https://")) else None
     return {"url": url, "filename": _hsafe(row.filename or "file.pdf")}
@@ -2891,6 +2951,7 @@ def student_download(mid: int, db: Session = Depends(get_db), current_user=Depen
     m = db.query(Material).options(defer(Material.content_b64)).filter(Material.id == mid).first()
     if not m: raise HTTPException(status_code=404, detail="Not found")
     sp = get_student_profile(current_user, db)
+    _require_material_batch(db, sp, m)
     _log_material(db, mid, sp.id, "download")
     return __import__("r2_storage").proxy_response(m.content_b64, "application/pdf", _hsafe(m.filename or "file.pdf"), True, sniff=True)
 
@@ -2999,9 +3060,7 @@ def student_dpp_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_db)
     ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(list(_subj_scope_for(db, Material, subs))),
                                    _mat_batch_filter(db, sp, batch),
                                    Material.material_type == "dpp").order_by(Material.created_at.desc()).all()
-    cls = _class_digits(sp.class_level) or _class_digits(sp.class_name)
-    if cls:
-        ms = [m for m in ms if _class_digits(m.class_name) in ("", cls)]
+    ms = _grade_materials(db, sp, ms, scoped_only=True)
     submitted = _submission_index(db, sp, ms)
     out = []
     for m in ms:
@@ -3022,6 +3081,7 @@ def student_tests_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_d
     ms = db.query(Material).options(defer(Material.content_b64)).filter(Material.subject.in_(subs),
                                    _mat_batch_filter(db, sp, batch),
                                    Material.material_type == "test").order_by(Material.created_at.desc()).all()
+    ms = _grade_materials(db, sp, ms, scoped_only=True)
     submitted = _submission_index(db, sp, ms)
     out = []
     for m in ms:
@@ -3044,8 +3104,9 @@ async def submit_answer(
     from models import Material
     sp = get_student_profile(current_user, db)
     parent = db.query(Material).options(defer(Material.content_b64)).filter(Material.id == parent_id).first()
-    if not parent:
+    if not parent or parent.material_type not in ("test", "dpp"):
         raise HTTPException(status_code=404, detail="Item not found")
+    _require_material_batch(db, sp, parent)
     raw = await file.read()
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File is larger than 20MB")
@@ -4077,6 +4138,25 @@ def _lecture_public(q, include_correct=False):
     return d
 
 
+def _lecture_scope(db, sp, *, batch=None, direct=False):
+    # Files may be opened from a timetable for another enrolled batch.
+    # Lists and progress always use the selected course.
+    ids = _enrolled_batches_ordered(db, sp) if direct else _student_batch_ids(db, sp, batch)
+    grade = _class_digits(sp.class_level) or _class_digits(sp.class_name)
+    return _audience.visible_to(ids, grade)
+
+
+def _accessible_lecture(db, sp, lecture_id):
+    lec = (db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64))
+           .filter(Lecture.id == lecture_id, Lecture.is_active.is_(True),
+                   _lecture_scope(db, sp, direct=True)).first())
+    if not lec:
+        raise HTTPException(404, "Lecture not found")
+    if _subj_norm(lec.subject) not in {_subj_norm(x) for x in (sp.subjects or [])}:
+        raise HTTPException(403, "Not your subject")
+    return lec
+
+
 @router.get("/lectures")
 def student_lectures(db: Session = Depends(get_db), current_user=Depends(get_student)):
     """Lectures for the student's subjects with their verification state."""
@@ -4087,7 +4167,7 @@ def student_lectures(db: Session = Depends(get_db), current_user=Depends(get_stu
                     Lecture.homework,
                     (Lecture.pdf_b64.isnot(None) & (Lecture.pdf_b64 != "")).label("has_pdf"),
                     (Lecture.dpp_b64.isnot(None) & (Lecture.dpp_b64 != "")).label("has_dpp")).filter(
-        Lecture.is_active == True, Lecture.subject.in_(subs)).order_by(
+        Lecture.is_active == True, Lecture.subject.in_(subs), _lecture_scope(db, sp)).order_by(
         Lecture.created_at.desc()).all() if subs else []
     verified = {}
     if lecs:
@@ -4119,11 +4199,7 @@ def get_verification_question(lecture_id: int, db: Session = Depends(get_db),
     """Return a RANDOM verification question (without the answer) for the popup."""
     import random
     sp = get_student_profile(current_user, db)
-    lec = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.id == lecture_id, Lecture.is_active == True).first()
-    if not lec:
-        raise HTTPException(404, "Lecture not found")
-    if lec.subject not in (sp.subjects or []):
-        raise HTTPException(403, "Not your subject")
+    lec = _accessible_lecture(db, sp, lecture_id)
     v = db.query(LectureVerification).filter(
         LectureVerification.lecture_id == lecture_id, LectureVerification.student_id == sp.id).first()
     if v and v.status == "verified":
@@ -4144,11 +4220,7 @@ def student_lecture_file(lecture_id: int, kind: str = "pdf", db: Session = Depen
                          current_user=Depends(get_student)):
     """Download a lecture's notes PDF or DPP PDF."""
     sp = get_student_profile(current_user, db)
-    lec = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.id == lecture_id, Lecture.is_active == True).first()
-    if not lec:
-        raise HTTPException(404, "Lecture not found")
-    if lec.subject not in (sp.subjects or []):
-        raise HTTPException(403, "Not your subject")
+    lec = _accessible_lecture(db, sp, lecture_id)
     raw = lec.dpp_b64 if kind == "dpp" else lec.pdf_b64
     fname = (lec.dpp_filename if kind == "dpp" else lec.pdf_filename) or ("%s.pdf" % kind)
     if not raw:
@@ -4170,6 +4242,7 @@ def lecture_question_image(qid: int, which: int = -1, db: Session = Depends(get_
     q = db.query(LectureQuestion).filter(LectureQuestion.id == qid).first()
     if not q:
         raise HTTPException(404, "Not found")
+    _accessible_lecture(db, get_student_profile(current_user, db), q.lecture_id)
     raw = None
     if which >= 0:
         imgs = q.option_images or []
@@ -4195,11 +4268,7 @@ def verify_lecture(lecture_id: int, payload: dict = Body(...),
     XP, update streak/badges. On wrong: increment attempts, apply cooldown when
     exhausted. Correctness is computed server-side - the client cannot fake it."""
     sp = get_student_profile(current_user, db)
-    lec = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.id == lecture_id, Lecture.is_active == True).first()
-    if not lec:
-        raise HTTPException(404, "Lecture not found")
-    if lec.subject not in (sp.subjects or []):
-        raise HTTPException(403, "Not your subject")
+    lec = _accessible_lecture(db, sp, lecture_id)
     qid = payload.get("question_id")
     q = db.query(LectureQuestion).filter(
         LectureQuestion.id == qid, LectureQuestion.lecture_id == lecture_id).first()
@@ -4247,11 +4316,7 @@ def mark_lecture_done(lecture_id: int, db: Session = Depends(get_db),
     """v98: verification questions removed — the student directly marks the
     lecture done. Idempotent: the lecture XP is awarded exactly once."""
     sp = get_student_profile(current_user, db)
-    lec = db.query(Lecture).options(defer(Lecture.pdf_b64), defer(Lecture.dpp_b64)).filter(Lecture.id == lecture_id, Lecture.is_active == True).first()
-    if not lec:
-        raise HTTPException(404, "Lecture not found")
-    if lec.subject not in (sp.subjects or []):
-        raise HTTPException(403, "Not your subject")
+    lec = _accessible_lecture(db, sp, lecture_id)
     v = db.query(LectureVerification).filter(
         LectureVerification.lecture_id == lecture_id, LectureVerification.student_id == sp.id).first()
     if not v:
@@ -5241,7 +5306,9 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
 
 
     # ---- lectures & verification
-    lecs = db.query(Lecture.id, Lecture.subject, Lecture.chapter).filter(Lecture.is_active == True, Lecture.subject.in_(subs)).all() if subs else []
+    lecs = db.query(Lecture.id, Lecture.subject, Lecture.chapter).filter(
+        Lecture.is_active.is_(True), Lecture.subject.in_(subs),
+        _lecture_scope(db, sp, batch=batch)).all() if subs else []
     lec_ids = [l.id for l in lecs]
     my_verifs = db.query(LectureVerification.lecture_id, LectureVerification.status).filter(
         LectureVerification.student_id == sp.id).all()
