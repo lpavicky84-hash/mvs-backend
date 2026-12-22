@@ -574,34 +574,79 @@ def get_tests(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     return db.query(Test).filter(Test.teacher_id == tp.id).all()
 
 # ===== DOUBTS =====
-def _doubt_resp_attach(payload):
-    """Thread reply ka optional attachment. Frontend multiple images ko EK image me stitch
-    karke 'attach_b64' me bhejta hai. R2 me store karke (key, mime, name) return karta hai."""
-    b64 = payload.get("attach_b64")
-    if not b64:
-        return (None, None, None)
-    mime = payload.get("attach_mime") or "image/jpeg"
+# R12.9. Read only reply metadata and lock the current owner immediately
+# before writing. Prepare media before the lock, then recheck ownership.
+def _reply_target(db, did, user_id, *, resolve=False, preflight=False):
+    from sqlalchemy.orm import load_only
+    owner = db.query(TeacherProfile.id).filter(TeacherProfile.user_id == user_id).scalar_subquery()
+    cols = [Doubt.id, Doubt.teacher_id, Doubt.assigned_to_admin, Doubt.status]
+    if not preflight:
+        cols.extend([Doubt.student_id, Doubt.subject])
+        if resolve:
+            cols.extend([Doubt.topic, Doubt.answer, Doubt.answer_image_link, Doubt.created_at,
+                         Doubt.resolved_at, Doubt.sla_snapshot])
+    query = db.query(Doubt).options(load_only(*cols)).filter(
+        Doubt.id == did, Doubt.teacher_id == owner)
+    if not preflight:
+        query = query.populate_existing().with_for_update()
+    d = query.first()
+    if not d or (not resolve and d.assigned_to_admin is not False):
+        raise HTTPException(404, "Doubt not found")
+    if d.assigned_to_admin:
+        raise HTTPException(409, "This doubt is now with MVS Foundation.")
+    if preflight and resolve and d.status == DoubtStatus.resolved:
+        raise HTTPException(409, "This doubt already has an answer. Review it before sending again.")
+    return d
+
+
+def _reply_file_meta(mime, name):
+    mime = str(mime or "application/octet-stream")[:100]
+    if not re.fullmatch(r"[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+[; =,a-zA-Z0-9._+-]*", mime):
+        mime = "application/octet-stream"
+    # Headers for file downloads must be safe on all three portals.
+    name = re.sub(r'[\x00-\x1f\x7f-\x9f"/\\]', '_', _hsafe(str(name or "attachment"))).strip()
+    if not name or name.startswith("."):
+        name = "attachment" + name
+    return mime, name[:250]
+
+
+def _reply_upload(raw, folder, mime):
+    if not isinstance(raw, str) or not raw.strip():
+        raise HTTPException(400, "Please choose a valid attachment.")
     try:
-        key = __import__("r2_storage").normalize(b64, "doubt-resp", mime)
+        value = __import__("r2_storage").normalize(raw, folder, mime)
     except Exception:
-        return (None, None, None)
-    return (key, mime, (payload.get("attach_name") or "attachment")[:250])
+        value = None
+    # Large inline files are permitted for the original answer (LONGTEXT),
+    # but the attachment reference on a follow-up is a MySQL TEXT column.
+    if not isinstance(value, str) or not value.strip() or (
+            folder == "doubt-resp" and len(value.encode("utf-8")) > 65535):
+        raise HTTPException(503, "Could not save the attachment. Please try again.")
+    return value
 
 
-def _doubt_resp_json(db, did, my_role, my_teacher_id=None):
-    """v93: doubt thread responses (oldest first) — mine flag viewer ke hisaab se."""
-    from models import DoubtResponse
-    out = []
-    for r in (db.query(DoubtResponse).filter(DoubtResponse.doubt_id == did)
-              .order_by(DoubtResponse.created_at.asc(), DoubtResponse.id.asc()).all()):
-        mine = (r.role == my_role) and (my_role != "teacher" or (my_teacher_id is not None and r.author_teacher_id == my_teacher_id))
-        out.append({"id": r.id, "role": r.role, "author_name": r.author_name,
-                    "body": r.body, "mine": bool(mine),
-                    "has_attach": bool(getattr(r, "attach_key", None)),
-                    "attach_mime": getattr(r, "attach_mime", None),
-                    "author_tid": (r.author_teacher_id if r.role == "teacher" else None),
-                    "created_at": ist_iso(r.created_at)})
-    return out
+def _notify_doubt_student(db, doubt, title, message, kind):
+    from models import StudentProfile
+    recipient = (db.query(User.id).join(StudentProfile, User.id == StudentProfile.user_id)
+                 .filter(StudentProfile.id == doubt.student_id).scalar())
+    # The models hook queues pushes after commit and discards them on rollback.
+    if recipient is not None:
+        db.add(Notification(user_id=recipient, title=title, message=message,
+                            notif_type=kind, link=f"mvsnav:{doubt.id}"))
+
+
+def _teacher_reply_thread(db, did, tid):
+    from models import DoubtResponse as R
+    # A current read avoids the earlier auth lookup's MySQL snapshot.
+    rows = (db.query(R.id, R.role, R.author_name, R.author_teacher_id, R.body, R.created_at,
+                     R.attach_mime, func.length(R.attach_key).label("has_attach"))
+            .filter(R.doubt_id == did).order_by(R.created_at, R.id).with_for_update())
+    return [{"id": r.id, "role": r.role, "author_name": r.author_name, "body": r.body,
+             "mine": r.role == "teacher" and tid == r.author_teacher_id,
+             "author_tid": r.author_teacher_id if r.role == "teacher" else None,
+             "created_at": ist_iso(r.created_at), "has_attach": bool(r.has_attach),
+             "attach_mime": r.attach_mime} for r in rows]
+
 
 def _doubt_needs_attention(db, did):
     """FOLLOW-UP SYSTEM HATA DIYA: resolved doubt ab kabhi reopen nahi hota. Student
@@ -772,25 +817,56 @@ def get_doubts(
 @router.post("/doubts/{doubt_id}/respond")
 def teacher_doubt_respond(doubt_id: int, payload: dict, db: Session = Depends(get_db),
                           current_user=Depends(get_teacher)):
-    """v93: teacher thread pe follow-up likhe (status change nahi hota)."""
+    """Post a follow-up without changing the original answer or resolution time."""
+    from datetime import timezone
     from models import DoubtResponse
-    tp = get_teacher_profile(current_user, db)
-    d = db.query(Doubt).filter(Doubt.id == doubt_id, Doubt.teacher_id == tp.id,
-                               Doubt.assigned_to_admin == False).first()
-    if not d:
-        raise HTTPException(status_code=404, detail="Doubt not found")
-    body = (payload.get("body") or "").strip()
-    _att = _doubt_resp_attach(payload)
-    if not body and not _att[0]:
-        raise HTTPException(status_code=400, detail="Response text is required")
-    db.add(DoubtResponse(doubt_id=d.id, role="teacher", author_name=current_user.name,
-                         author_teacher_id=tp.id, body=body,
-                         attach_key=_att[0], attach_mime=_att[1], attach_name=_att[2]))
-    if d.student and d.student.user:
-        notify(db, d.student.user.id, "💬 New Reply on Your Doubt",
-               f"{current_user.name} added a reply on your {d.subject or ''} doubt: {(body or 'sent an image')[:120]}", "doubt", ref=d.id)
+    expected = payload.get("expected_last_id")
+    body = payload.get("body") or ""
+    raw = payload.get("attach_b64")
+    if not isinstance(body, str) or (expected is not None and
+            (type(expected) is not int or expected < 0)):
+        raise HTTPException(400, "Check your reply and try again.")
+    body = body.strip()
+    if not body and not raw:
+        raise HTTPException(400, "Write a reply or attach a file.")
+    if len(body.encode("utf-8")) > 65535:
+        raise HTTPException(400, "Please shorten your reply.")
+    conflict = "This conversation changed. Review the latest reply before sending again."
+    key = mime = name = None
+    if raw:
+        _reply_target(db, doubt_id, current_user.id, preflight=True)
+        if expected is not None:
+            newest = db.query(func.max(DoubtResponse.id)).filter(DoubtResponse.doubt_id == doubt_id).scalar()
+            if (newest or 0) != expected:
+                raise HTTPException(409, conflict)
+        mime, name = _reply_file_meta(payload.get("attach_mime") or "image/jpeg", payload.get("attach_name"))
+        key = _reply_upload(raw, "doubt-resp", mime)
+    d = _reply_target(db, doubt_id, current_user.id)
+    thread = _teacher_reply_thread(db, d.id, d.teacher_id)
+    last = max(thread, key=lambda item: item["id"], default=None)
+    last_id = last["id"] if last else 0
+    replay = expected is not None and expected != last_id
+    if replay:
+        # A lost confirmation can be acknowledged without repeating a notification.
+        if not (last and last["mine"] and not key and not last["has_attach"] and last["body"] == body
+                and expected == max((r["id"] for r in thread if r["id"] != last_id), default=0)):
+            raise HTTPException(409, conflict)
+    else:
+        now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        reply = DoubtResponse(doubt_id=d.id, role="teacher", author_name=current_user.name,
+                              author_teacher_id=d.teacher_id, body=body, attach_key=key,
+                              attach_mime=mime, attach_name=name, created_at=now)
+        db.add(reply)
+        _notify_doubt_student(db, d, "💬 New Reply on Your Doubt",
+                              f"{current_user.name} added a reply on your {d.subject or ''} doubt: "
+                              f"{body[:120] or 'sent an attachment'}", "doubt")
+        db.flush()
+        last_id = reply.id
+        thread.append({"id": last_id, "role": "teacher", "author_name": reply.author_name,
+                       "body": body, "mine": True, "author_tid": d.teacher_id,
+                       "created_at": ist_iso(now), "has_attach": bool(key), "attach_mime": mime})
     db.commit()
-    return {"message": "Reply added", "responses": _doubt_resp_json(db, d.id, "teacher", tp.id)}
+    return {"message": "Reply added", "responses": thread, "reply_id": last_id, "replayed": replay}
 
 
 def _student_chat_payload(db, student_id, subjects=None):
@@ -1217,9 +1293,14 @@ def teacher_doubt_assign(doubt_id: int, payload: dict, db: Session = Depends(get
     ab naye owner ki responsibility hai."""
     from models import DoubtResponse
     tp = get_teacher_profile(current_user, db)
-    d = db.query(Doubt).filter(Doubt.id == doubt_id, Doubt.teacher_id == tp.id).first()
+    d = (db.query(Doubt).options(defer(Doubt.image_b64), defer(Doubt.audio_b64),
+                                 defer(Doubt.answer_audio_b64), defer(Doubt.answer_attach_b64))
+         .filter(Doubt.id == doubt_id, Doubt.teacher_id == tp.id)
+         .populate_existing().with_for_update().first())
     if not d:
         raise HTTPException(status_code=404, detail="Doubt not found")
+    if d.assigned_to_admin:
+        raise HTTPException(409, "This doubt is now with MVS Foundation.")
     if (d.status.value if hasattr(d.status, "value") else d.status) == "resolved":
         raise HTTPException(status_code=400, detail="This doubt is already resolved")
     target = payload.get("target")
@@ -1333,42 +1414,54 @@ def resolve_doubt(
     db: Session = Depends(get_db),
     current_user=Depends(get_teacher)
 ):
-    tp = get_teacher_profile(current_user, db)
-    doubt = db.query(Doubt).filter(Doubt.id == doubt_id, Doubt.teacher_id == tp.id).first()
-    if not doubt:
-        raise HTTPException(status_code=404, detail="Doubt not found")
-    if getattr(doubt, "assigned_to_admin", False):
-        raise HTTPException(status_code=400, detail="This doubt is with MVS Foundation now")
-    doubt.answer = req.answer
-    doubt.answer_image_link = req.answer_image_link
-    if req.answer_audio_b64:
-        doubt.answer_audio_b64 = __import__("r2_storage").normalize(req.answer_audio_b64, "doubt-audio", "audio/webm")
-    if req.answer_attach_b64:
-        doubt.answer_attach_b64 = __import__("r2_storage").normalize(req.answer_attach_b64, "doubt-attach", (getattr(req, "answer_attach_mime", None) or "application/octet-stream"))
-        doubt.answer_attach_mime = req.answer_attach_mime or "application/octet-stream"
-        doubt.answer_attach_name = (req.answer_attach_name or "attachment")[:250]
-    doubt.status = DoubtStatus.resolved
-    doubt.resolved_at = datetime.now()
-    resolved_at = ist_iso(doubt.resolved_at)
-    metrics = None
-    try:
-        import doubt_metrics as _dm
-        doubt.sla_snapshot = _dm.sla_hours(db)   # forward-only: freeze SLA at resolve time
-        metrics = _dm.metrics_for(doubt.created_at, doubt.resolved_at, doubt.sla_snapshot,
-                                  doubt.sla_snapshot, _dm.office_cfg(db))
-    except Exception:
-        pass
+    from datetime import timezone
+    import doubt_metrics as dm
+    answer = req.answer.strip()
+    link = (req.answer_image_link or "").strip() or None
+    if not (answer or link or req.answer_audio_b64 or req.answer_attach_b64):
+        raise HTTPException(400, "Write an answer or attach a file or recording.")
+    if len(answer.encode("utf-8")) > 65535 or (link and len(link) > 500):
+        raise HTTPException(400, "Please shorten your answer or link.")
+    audio = attachment = mime = name = None
+    if req.answer_audio_b64 or req.answer_attach_b64:
+        _reply_target(db, doubt_id, current_user.id, resolve=True, preflight=True)
+        if req.answer_audio_b64:
+            audio = _reply_upload(req.answer_audio_b64, "doubt-audio", "audio/webm")
+        if req.answer_attach_b64:
+            mime, name = _reply_file_meta(req.answer_attach_mime, req.answer_attach_name)
+            attachment = _reply_upload(req.answer_attach_b64, "doubt-attach", mime)
 
-    # Notify student
-    student_user = db.query(User).filter(User.id == doubt.student.user_id).first()
-    if student_user:
-        notify(db, student_user.id,
-               "Your Doubt Is Resolved! ✅",
-               f"{doubt.subject} — {doubt.topic}: {current_user.name} has replied.",
-               "doubt_resolved", ref=doubt.id)
+    d = _reply_target(db, doubt_id, current_user.id, resolve=True)
+    replay = d.status == DoubtStatus.resolved
+    if replay:
+        # An unchanged text-only retry is safe. Never overwrite an existing
+        # answer, or assume that two similarly named files are identical.
+        if (not answer or audio or attachment or link or d.answer_image_link or d.answer != answer
+                or db.query(Doubt.id).filter(Doubt.id == d.id,
+                    (func.length(Doubt.answer_audio_b64) > 0) |
+                    (func.length(Doubt.answer_attach_b64) > 0)).with_for_update().first()):
+            raise HTTPException(409, "This doubt already has an answer. Review it before sending again.")
+    else:
+        d.answer = answer
+        d.answer_image_link = link
+        d.answer_audio_b64 = audio
+        d.answer_attach_b64 = attachment
+        d.answer_attach_mime = mime
+        d.answer_attach_name = name
+        d.status = DoubtStatus.resolved
+        d.resolved_at = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        d.sla_snapshot = dm.sla_hours(db)
+        _notify_doubt_student(db, d, "Your Doubt Is Resolved! ✅",
+                              f"{d.subject} — {(d.topic or '')[:300]}: {current_user.name} has replied.",
+                              "doubt_resolved")
+    metrics = dm.metrics_for(d.created_at, d.resolved_at, d.sla_snapshot,
+                             d.sla_snapshot or dm.sla_hours(db), dm.office_cfg(db))
+    receipt = {"message": "Doubt resolved! The student has been notified.",
+               "status": "resolved", "replayed": replay,
+               "resolved_at": ist_iso(d.resolved_at), "resolve_metrics": metrics}
     db.commit()
-    return {"message": "Doubt resolved! The student has been notified.",
-            "resolved_at": resolved_at, "resolve_metrics": metrics}
+    return receipt
+
 
 # ===== NOTIFICATIONS =====
 @router.get("/notifications")

@@ -7036,74 +7036,138 @@ def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depend
                 "office_hours": {k: _oh[k] for k in ("enabled", "start", "end")}}
     return out
 
-def _admin_doubt_resps(db, did):
-    """v93: doubt thread responses — admin view ke liye."""
-    from models import DoubtResponse
-    out = []
-    for r in (db.query(DoubtResponse).filter(DoubtResponse.doubt_id == did)
-              .order_by(DoubtResponse.created_at.asc(), DoubtResponse.id.asc()).all()):
-        out.append({"id": r.id, "role": r.role, "author_name": r.author_name,
-                    "body": r.body, "mine": (r.role == "admin"),
-                    "has_attach": bool(getattr(r, "attach_key", None)),
-                    "attach_mime": getattr(r, "attach_mime", None),
-                    "author_tid": (r.author_teacher_id if r.role == "teacher" else None),
-                    "created_at": ist_iso(r.created_at)})
-    return out
+# R12.8. Read the thread without downloading its stored files into Python.
+def _admin_doubt_resps(db, did, *, current=False):
+    from models import DoubtResponse as R
+    query = (db.query(R.id, R.role, R.author_name, R.body, R.attach_mime,
+                      R.author_teacher_id, R.created_at,
+                      func.length(R.attach_key).label("attachment_size"))
+             .filter(R.doubt_id == did).order_by(R.created_at.asc(), R.id.asc()))
+    if current:
+        # The admin's auth lookup may already have opened a MySQL snapshot.
+        query = query.with_for_update()
+    return [{"id": r.id, "role": r.role, "author_name": r.author_name,
+             "body": r.body, "mine": r.role == "admin",
+             "has_attach": bool(r.attachment_size), "attach_mime": r.attach_mime,
+             "author_tid": r.author_teacher_id if r.role == "teacher" else None,
+             "created_at": ist_iso(r.created_at)} for r in query.all()]
+
 
 def _doubt_needs_attention(db, did):
-    """FOLLOW-UP SYSTEM HATA DIYA: resolved doubt ab kabhi reopen nahi hota (student
-    dobara poochhega to naya doubt banega)."""
+    """A resolved doubt stays closed on further replies."""
     return False
+
 
 @router.post("/doubts/{did}/respond")
 def admin_doubt_respond(did: int, payload: dict, db: Session = Depends(get_db),
                         current_user=Depends(get_admin)):
-    """v93: admin doubt thread pe likhe — response MVS Foundation branding ke
-    saath jata hai. Pending doubt ho to admin ka jawab final maana jata hai
-    (status resolved)."""
+    """Commit one official reply, its resolution and notifications atomically."""
+    from datetime import timezone
+    from sqlalchemy.orm import load_only
     from models import Doubt, DoubtResponse, DoubtStatus, StudentProfile, TeacherProfile
-    d = db.query(Doubt).get(did)
-    if not d:
-        raise HTTPException(status_code=404, detail="Doubt not found")
-    body = (payload.get("body") or "").strip()
-    _ak = _am = _an = None
-    if payload.get("attach_b64"):
-        _am = payload.get("attach_mime") or "image/jpeg"
+    import doubt_metrics as dm
+
+    body = payload.get("body") or ""
+    expected = payload.get("expected_last_id")
+    if not isinstance(body, str) or (expected is not None and
+            (type(expected) is not int or expected < 0)):
+        raise HTTPException(400, "Check the reply and try again.")
+    body = body.strip()
+    raw = payload.get("attach_b64")
+    if not body and not raw:
+        raise HTTPException(400, "Write a reply or add an attachment.")
+    if len(body.encode("utf-8")) > 65535:
+        raise HTTPException(400, "Please shorten your reply.")
+    conflict = "This conversation changed. Check the latest reply before posting again."
+    key = mime = name = None
+    if raw:
+        # Upload before locking the doubt. Do not publish a text-only answer
+        # when its accompanying photo, document or voice note cannot be stored.
+        if not isinstance(raw, str) or not raw.strip():
+            raise HTTPException(400, "Select a valid attachment.")
+        if not db.query(Doubt.id).filter(Doubt.id == did).first():
+            raise HTTPException(404, "Doubt not found")
+        if expected is not None:
+            latest = db.query(func.max(DoubtResponse.id)).filter(DoubtResponse.doubt_id == did).scalar()
+            if (latest or 0) != expected:
+                raise HTTPException(409, conflict)
+        mime = str(payload.get("attach_mime") or "image/jpeg")[:100]
+        if not re.fullmatch(r"[a-zA-Z0-9.+_-]+/[a-zA-Z0-9.+_-]+(?:[; =,a-zA-Z0-9._+-]*)", mime):
+            mime = "application/octet-stream"
+        # All three portals pass this filename to a Latin-1 response header.
+        name = _hsafe(str(payload.get("attach_name") or "attachment"))
+        name = re.sub(r'[\x00-\x1f\x7f-\x9f"/\\]', '_', name).strip()[:250]
+        if not name or name.startswith("."):
+            name = ("attachment" + name)[:250]
         try:
-            _ak = __import__("r2_storage").normalize(payload["attach_b64"], "doubt-resp", _am)
-            _an = (payload.get("attach_name") or "attachment")[:250]
+            key = __import__("r2_storage").normalize(raw, "doubt-resp", mime)
         except Exception:
-            _ak = _am = _an = None
-    if not body and not _ak:
-        raise HTTPException(status_code=400, detail="Response text is required")
-    db.add(DoubtResponse(doubt_id=d.id, role="admin", author_name="MVS Foundation", body=body,
-                         attach_key=_ak, attach_mime=_am, attach_name=_an))
-    was_pending = (d.status.value if hasattr(d.status, "value") else d.status) != "resolved"
-    if was_pending:
-        if not d.answer:
-            d.answer = body
-        d.status = DoubtStatus.resolved
-        d.resolved_at = datetime.now()
-        try:
-            import doubt_metrics as _dm
-            d.sla_snapshot = _dm.sla_hours(db)   # forward-only SLA freeze
-        except Exception:
-            pass
-    sp = db.query(StudentProfile).filter(StudentProfile.id == d.student_id).first()
-    if sp and sp.user:
-        notify(db, sp.user_id, "🏛️ MVS Foundation Replied to Your Doubt",
-               f"Your {d.subject or ''} doubt got an official response: {body[:120]}", "doubt_resolved",
-               link="mvsnav:%s" % d.id)
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == d.teacher_id).first() if d.teacher_id else None
-    if tp and tp.user:
-        notify(db, tp.user_id, "🏛️ Admin Replied on a Doubt",
-               f"MVS Foundation posted an official reply on the {d.subject or ''} doubt by "
-               f"{sp.user.name if sp and sp.user else 'a student'}.", "doubt",
-               link="mvsnav:%s" % d.id)
+            key = None
+        if not isinstance(key, str) or not key.strip() or len(key.encode("utf-8")) > 65535:
+            raise HTTPException(503, "Attachment upload failed. Please try again.")
+
+    d = (db.query(Doubt).options(load_only(
+            Doubt.id, Doubt.status, Doubt.answer, Doubt.teacher_id, Doubt.student_id,
+            Doubt.subject, Doubt.created_at, Doubt.resolved_at, Doubt.sla_snapshot))
+         .filter(Doubt.id == did).populate_existing().with_for_update().first())
+    if d is None:
+        raise HTTPException(404, "Doubt not found")
+    thread = _admin_doubt_resps(db, did, current=True)
+    latest = max(thread, key=lambda r: r["id"], default=None)
+    last_id = latest["id"] if latest else 0
+    pending = getattr(d.status, "value", d.status) != "resolved"
+    # Compare-and-set on the visible thread. An identical text retry after
+    # a lost receipt can acknowledge the original reply without notifying twice.
+    replay = expected is not None and expected != last_id
+    if replay and not (latest and not pending and not key and latest["role"] == "admin"
+                       and not latest["has_attach"] and latest["body"] == body
+                       and expected == max((r["id"] for r in thread if r["id"] != last_id), default=0)):
+        raise HTTPException(409, conflict)
+
+    sla = d.sla_snapshot if not pending and d.sla_snapshot else dm.sla_hours(db)
+    office = dm.office_cfg(db)
+    if not replay:
+        now = datetime.now(timezone.utc).replace(tzinfo=None, microsecond=0)
+        student = (db.query(User.id, User.name).select_from(StudentProfile)
+                   .join(User, User.id == StudentProfile.user_id)
+                   .filter(StudentProfile.id == d.student_id).first())
+        teacher = (db.query(User.id).select_from(TeacherProfile)
+                   .join(User, User.id == TeacherProfile.user_id)
+                   .filter(TeacherProfile.id == d.teacher_id).first()) if d.teacher_id else None
+        if pending:
+            if not d.answer:
+                d.answer = body
+            d.status = DoubtStatus.resolved
+            d.resolved_at = now
+            d.sla_snapshot = sla
+        response = DoubtResponse(doubt_id=did, role="admin", author_name="MVS Foundation",
+                                 body=body, attach_key=key, attach_mime=mime, attach_name=name,
+                                 created_at=now)
+        db.add(response)
+        # The shared models hook enqueues pushes only after a successful COMMIT.
+        if student:
+            db.add(Notification(user_id=student.id, title="🏛️ MVS Foundation Replied to Your Doubt",
+                                message=f"Your {d.subject or ''} doubt got an official response: {body[:120]}",
+                                notif_type="doubt_resolved", link=f"mvsnav:{did}"))
+        if teacher:
+            db.add(Notification(user_id=teacher.id, title="🏛️ Admin Replied on a Doubt",
+                                message=f"MVS Foundation posted an official reply on the {d.subject or ''} doubt by "
+                                        f"{student.name if student else 'a student'}.",
+                                notif_type="doubt", link=f"mvsnav:{did}"))
+        db.flush()
+        last_id = response.id
+        thread.append({"id": last_id, "role": "admin", "author_name": "MVS Foundation",
+                       "body": body, "mine": True, "has_attach": bool(key), "attach_mime": mime,
+                       "author_tid": None, "created_at": ist_iso(now)})
+    # Build from loaded values before commit expires ORM instances. Return only
+    # after commit succeeds, so the client can update the card without a reload.
+    result = {"message": "Official response posted", "responses": thread,
+              "status": getattr(d.status, "value", d.status), "answer": d.answer,
+              "resolved_at": ist_iso(d.resolved_at), "reply_id": last_id,
+              "resolve_metrics": dm.metrics_for(d.created_at, d.resolved_at, d.sla_snapshot, sla, office)}
     db.commit()
-    return {"message": "Official response posted",
-            "responses": _admin_doubt_resps(db, d.id),
-            "status": (d.status.value if hasattr(d.status, "value") else d.status)}
+    return result
+
 
 @router.delete("/doubt/{did}")
 def admin_delete_doubt(did: int, db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -7149,7 +7213,7 @@ def admin_doubt_resp_attach(rid: int, db: Session = Depends(get_db), _=Depends(g
     r = db.query(DoubtResponse).get(rid)
     if not r or not getattr(r, "attach_key", None):
         raise HTTPException(status_code=404, detail="Not found")
-    return __import__("r2_storage").file_response(r.attach_key, r.attach_mime or "image/jpeg", (r.attach_name or "attachment").replace(chr(34), ""), False)
+    return __import__("r2_storage").file_response(r.attach_key, r.attach_mime or "image/jpeg", _hsafe(r.attach_name or "attachment").replace(chr(34), "").replace(chr(13), "").replace(chr(10), ""), False)
 
 @router.get("/doubt/{did}/answer-file")
 def admin_doubt_answer_file(did: int, db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -12780,39 +12844,157 @@ def _sent_stats(q):
     ).group_by(Notification.batch_key).subquery()
 
 
-def _sent_page(db, q, search, offset, limit):
-    """Page small batch keys first, never sorted notification bodies or recipient rows."""
+# R12.7.1 — the history list must not GROUP or COUNT the entire receipt table.
+# Each statement sees at most one primary-key range, or explicit batch keys.
+_SENT_WINDOW = 16384
+_SENT_MAX_WINDOWS = 10
+
+
+def _sent_windows(db, q, before):
+    """Descending, non-overlapping ranges. All representative ids are scoped."""
+    n = Notification
+    bounds = db.query(func.max(n.id))
+    if before:
+        bounds = bounds.filter(n.id < before)
+    top = bounds.scalar()
+    if top is None:
+        return
+    bottom = db.query(func.min(n.id)).scalar()
+    if bottom is None:
+        return
+    latest = func.max(n.id).label("last_id")
+    # On MySQL an unconstrained batch index walk can defeat a small ID range.
+    scan = q.with_hint(n, "FORCE INDEX (PRIMARY)", dialect_name="mysql")
+    while top >= bottom:
+        lo = max(bottom, top - _SENT_WINDOW + 1)
+        rows = (scan.with_entities(n.batch_key, latest)
+                .filter(n.id.between(lo, top)).group_by(n.batch_key)
+                .order_by(latest.desc()).all())
+        yield rows, (lo if lo > bottom else None)
+        top = lo - 1
+
+
+def _sent_matching(q, samples, search):
+    """Text search runs only on representative primary keys, with literal wildcards."""
     from sqlalchemy import or_
-    # Choose a representative *after* applying the sender and permission filters.
-    # Only search the single representative per send, not 10k identical messages.
-    samples = (q.with_entities(func.max(Notification.id).label("sample_id"))
-               .group_by(Notification.batch_key).subquery())
-    keys = (db.query(Notification.batch_key).select_from(samples)
-            .join(Notification, Notification.id == samples.c.sample_id))
-    if search:
-        keys = keys.filter(or_(*(
-            col.icontains(search, autoescape=True)
-            for col in (Notification.title, Notification.batch_label,
-                        Notification.message, Notification.link))))
-    ordered = keys.order_by(Notification.created_at.desc(), Notification.id.desc())
+    n = Notification
+    for i in range(0, len(samples), 250):
+        ids = samples[i:i+250]
+        found = q.with_entities(n.id, n.created_at).filter(n.id.in_(ids))
+        if search:
+            found = found.filter(or_(*(
+                col.icontains(search, autoescape=True)
+                for col in (n.title, n.batch_label, n.message, n.link))))
+        yield from found.all()
+
+
+def _sent_page(db, q, search, offset, limit):
+    """Older clients and teachers require an exact total and creation-date order.
+    Keep one id per scoped key and use small reads, never COUNT(*) OVER history.
+    """
+    by_key = {}
+    for rows, _ in _sent_windows(db, q, 0):
+        for key, sample in rows:
+            by_key.setdefault(key, sample)
+    samples = {sample: key for key, sample in by_key.items()}
+    dates = list(_sent_matching(q, list(samples), search))
+    dates.sort(key=lambda row: (row[1] is not None, row[1], row[0]), reverse=True)
     if not limit:
-        return [k for k, in ordered], None
-
-    # The window count shares the grouped scan with the page on modern engines.
-    # Older MySQL/MariaDB installations still support a separate count.
-    dialect = db.get_bind().dialect
-    version = dialect.server_version_info or ()
-    mysql_legacy = (dialect.name in ("mysql", "mariadb") and
-                    version < ((10, 2) if getattr(dialect, 'is_mariadb', False) else (8, 0)))
-    if mysql_legacy:
-        return [k for k, in ordered.limit(limit).offset(offset)], keys.count()
-    rows = ordered.add_columns(func.count().over()).limit(limit).offset(offset).all()
-    if not rows:
-        return [], (keys.count() if offset else 0)
-    return [k for k, _ in rows], int(rows[0][1])
+        return [samples[row[0]] for row in dates], None
+    return [samples[row[0]] for row in dates[offset:offset+limit]], len(dates)
 
 
-def _sent_summary(db, q):
+def _sent_indexed(db, q):
+    """Use the application's existing batch index for counts and detail pages.
+    Older installs may have a different or missing index. Never run DDL here.
+    """
+    if db.get_bind().dialect.name == "mysql":
+        from sqlalchemy import text
+        present = db.execute(text(
+            "SHOW INDEX FROM notifications WHERE Key_name = 'ix_notif_batch_key' "
+            "AND Seq_in_index = 1 AND Column_name = 'batch_key'")).first()
+        if present is not None:
+            return q.with_hint(Notification, "FORCE INDEX (ix_notif_batch_key)", dialect_name="mysql")
+    return q
+
+
+def _sent_selected(db, q, keys, *, include_id=False):
+    """Always count the entire scoped send, including chunks outside discovery."""
+    if not keys:
+        return []
+    q = _sent_indexed(db, q)
+    result = []
+    # A typical broadcast has 10k+ receipts. Bound each aggregate separately.
+    for i in range(0, len(keys), 3):
+        part = q.filter(Notification.batch_key.in_(keys[i:i+3]))
+        result.extend(_sent_summary(db, part, include_id=include_id))
+    if not include_id:
+        positions = {key: idx for idx, key in enumerate(keys)}
+        result.sort(key=lambda row: positions[row["batch_key"]])
+    return result
+
+
+def _sent_recent(db, q, search, before, limit):
+    """A cursor is the exclusive high id of the next, still unexamined range.
+    A send may span multiple windows or interleave with another send. Its true
+    scoped MAX(id) determines which page owns it. Never use a partial count.
+    """
+    from time import monotonic
+    start = monotonic()
+    seen = set()
+    keys = []
+    next_before = None
+    for number, (rows, cursor) in enumerate(_sent_windows(db, q, before), 1):
+        fresh = []
+        for key, sample in rows:
+            if key not in seen:
+                fresh.append((key, sample))
+                seen.add(key)
+        next_before = cursor
+        # Limit the number of text lookups for a long tail of one-person sends.
+        if search and len(fresh) > 250:
+            fresh = fresh[:250]
+            next_before = fresh[-1][1]
+        if search and fresh:
+            hits = {i for i, _ in _sent_matching(q, [i for _, i in fresh], search)}
+            fresh = [(k, i) for k, i in fresh if i in hits]
+        left = limit - len(keys)
+        if len(fresh) > left:
+            next_before = fresh[left-1][1]
+        keys.extend(k for k, _ in fresh[:left])
+        if (len(keys) >= limit or next_before != cursor or not cursor
+                or number >= _SENT_MAX_WINDOWS or monotonic() - start >= 0.8):
+            break
+    items = _sent_selected(db, q, keys, include_id=True)
+    items.sort(key=lambda item: item["_order"], reverse=True)
+    output = []
+    for item in items:
+        newest = item.pop("_order")
+        if not before or newest < before:
+            output.append(item)
+    return {"items": output, "next_before": next_before, "recent": True}
+
+
+def _sent_db_errors(endpoint):
+    """Keep error references free of message text, recipient data and SQL."""
+    from functools import wraps
+    from sqlalchemy.exc import DBAPIError
+    import logging
+
+    @wraps(endpoint)
+    def checked(*args, **kwargs):
+        try:
+            return endpoint(*args, **kwargs)
+        except DBAPIError as exc:
+            args_db = getattr(exc.orig, "args", ())
+            code = args_db[0] if args_db else None
+            ref = "NV-" + str(code) if code in (3024, 1054, 1205, 2006, 2013) else "NV-DB"
+            logging.getLogger("mvs").warning("Sent report %s %s", endpoint.__name__, ref)
+            raise HTTPException(503, ref) from None
+    return checked
+
+
+def _sent_summary(db, q, *, include_id=False):
     """Fetch payloads by primary key after aggregation. Never filesort TEXT or image data."""
     from models import _notif_clean
     stats = _sent_stats(q)
@@ -12830,35 +13012,37 @@ def _sent_summary(db, q):
                        "clicked": int(clicked or 0), "created_at": ist_iso(created), "link": link,
                        "has_link": has_link, "_order": row_id})
     result.sort(key=lambda item: (item["created_at"] or "", item["_order"]), reverse=True)
-    for item in result:
-        item.pop("_order")
+    if not include_id:
+        for item in result:
+            item.pop("_order")
     return result
 
 
 @router.get("/notify-log")
+@_sent_db_errors
 def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin), scope: str = "",
-                     limit: int = 0, offset: int = 0, search: str = ""):
-    """A positive limit requests the paged response. Legacy apps expect an array."""
+                     limit: int = 0, offset: int = 0, search: str = "",
+                     recent: int = 0, before: int = 0):
+    """The current inbox uses a descending cursor. Previous clients use offsets."""
     q = _sent_scope(db, me, scope).filter(Notification.batch_key != "")
     search = search.strip()
-    if limit < 0 or offset < 0 or len(search) > 200:
+    if (limit < 0 or offset < 0 or len(search) > 200 or recent not in (0, 1)
+            or not 0 <= before <= 9223372036854775807 or (before and not recent)):
         raise HTTPException(400, "Check the page or shorten the search.")
-    if not limit and not search:
-        return _sent_summary(db, q)
+    if recent:
+        return _sent_recent(db, q, search, before, min(limit or 10, 10))
     keys, total = _sent_page(db, q, search, offset, min(limit, 100))
-    items = []
-    if keys:
-        items = _sent_summary(db, q.filter(Notification.batch_key.in_(keys)))
-    if limit:
-        return {"items": items, "total": total}
-    return items
+    items = _sent_selected(db, q, keys)
+    return {"items": items, "total": total} if limit else items
 
 
 @router.get("/notify-log/{batch_key}")
+@_sent_db_errors
 def admin_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Depends(get_admin),
                             scope: str = "", status: str = "", offset: int = 0, limit: int = 0):
     from sqlalchemy import String, type_coerce
     q = _sent_scope(db, me, scope).filter(Notification.batch_key == batch_key)
+    q = _sent_indexed(db, q)
     rows = _sent_summary(db, q)
     if not rows:
         raise HTTPException(404, "Notification unavailable")
