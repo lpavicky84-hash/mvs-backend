@@ -4,6 +4,15 @@ Support never uses faculty messages or the public materials bucket. File bytes
 live in separate, bounded database chunks, so the inbox and history queries
 cannot load them. A message and all of its files commit in one transaction.
 """
+import asyncio
+from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
+from threading import RLock
+from time import monotonic
+from urllib.parse import parse_qsl, urlsplit
+
+import team_link_preview
+
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -419,7 +428,131 @@ def _send(db, pair, form):
         return existing(duplicate.first())
 
 
+# Preview enrichment is opt-in by message ID. Neither sending nor paging a
+# private thread performs network I/O. Recheck membership even on cache hits.
+# Kept in sync with chatLinks in the mobile/desktop client. Only select URLs
+# literally present in the stored message, never a URL supplied by a caller.
+_CHAT_LINK = re.compile(
+    r"""(?<![\w@/+.\\-])(?:https?://|www\.|(?:[a-z0-9][a-z0-9-]{0,62}\.)+"""
+    r"""(?:com|org|in|edu|net|gov|co|me|be|io|app|dev|ai|tv|info|ly|link|page|online|live|gl|gg|us|uk)(?=[/?#\s),;!:'"।\]>}]|[.](?!\w)|$))"""
+    r"""[^\s<>"\x00-\x1f\x7f\\`\u200b\u202a-\u202e\u2066-\u2069]*""", re.I)
+_SENSITIVE_KEY = re.compile(
+    r"token|passw|secret|signature|auth|session|credential|^key$|^sig$|api[_-]?key|^code$|^otp$|^jwt$|^x-amz-", re.I)
+_TRAIL = ".,;:!?'»…।’”"
+_CLOSERS = {")": "(", "]": "[", "}": "{"}
+
+
+def _message_links(text):
+    urls = []
+    for match in _CHAT_LINK.finditer(text or ""):
+        raw = match.group().rstrip(_TRAIL)
+        while raw and raw[-1] in _CLOSERS and raw.count(raw[-1]) > raw.count(_CLOSERS[raw[-1]]):
+            raw = raw[:-1].rstrip(_TRAIL)
+        url = raw if re.match(r"https?://", raw, re.I) else "https://" + raw
+        try:
+            parsed = urlsplit(url)
+            if (not parsed.hostname or parsed.username is not None or len(url) > 2048
+                    or parsed.port not in (None, 80, 443) or url in urls):
+                continue
+            if any(_SENSITIVE_KEY.search(k) for k, _ in parse_qsl(parsed.query, keep_blank_values=True)):
+                continue
+            if re.search(r"/(?:logout|unsubscribe|reset[-_]?password|activate|verify|confirm)(?:/|$)", parsed.path, re.I):
+                continue
+        except ValueError:
+            continue
+        urls.append(url)
+        if len(urls) == 3:
+            break
+    return urls
+
+
+# A slow page must not hold a database connection, monopolize application
+# workers or create an unbounded queue. Apply the same budget to both readers.
+_preview_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="chat-preview")
+_preview_lock = RLock()
+_preview_cache = OrderedDict()
+_preview_budget = OrderedDict()
+_preview_work = {}
+
+
+def _start_preview(sid, url):
+    # Cache only within a conversation. Never store message contents or log URLs.
+    key = (sid, sha256(url.encode("utf-8")).digest())
+    now = monotonic()
+    with _preview_lock:
+        cached = _preview_cache.get(key)
+        if cached and cached[0] > now:
+            _preview_cache.move_to_end(key)
+            return cached[1]
+        if key in _preview_work:
+            return _preview_work[key]
+        if len(_preview_work) >= 8:
+            return {}
+        start, count = _preview_budget.get(sid, (now, 0))
+        if now-start >= 60:
+            start, count = now, 0
+        if count >= 24:
+            return {}
+        _preview_budget[sid] = (start, count+1)
+        _preview_budget.move_to_end(sid)
+        if len(_preview_budget) > 2048:
+            _preview_budget.popitem(last=False)
+
+        def done(f):
+            try:
+                info = f.result() or {}
+            except Exception:
+                info = {}
+            with _preview_lock:
+                _preview_work.pop(key, None)
+                _preview_cache[key] = (monotonic() + (900 if info else 90), info)
+                _preview_cache.move_to_end(key)
+                if len(_preview_cache) > 120:
+                    _preview_cache.popitem(last=False)
+
+        future = _preview_pool.submit(team_link_preview.preview, url)
+        _preview_work[key] = future
+        future.add_done_callback(done)
+        return future
+
+
+async def _link_cards(sid, urls):
+    values = [_start_preview(sid, url) for url in urls]
+    pending = [asyncio.wrap_future(v) for v in values if not isinstance(v, dict)]
+    if pending:
+        for f in pending:
+            f.add_done_callback(lambda r: None if r.cancelled() else r.exception())
+        await asyncio.wait(pending, timeout=4.8)
+    cards = []
+    for url, value in zip(urls, values):
+        if not isinstance(value, dict):
+            if not value.done() or value.cancelled() or value.exception() is not None:
+                continue
+            value = value.result()
+        if not isinstance(value, dict) or not value:
+            continue
+        cards.append(dict(url=url, title=value.get("title", ""), image=value.get("image", ""),
+                          is_video=bool(value.get("is_video"))))
+    return {"previews": cards}
+
+
 def _conversation(path, principal):
+    def preview_source(message_id: int, pair=Depends(principal), db=Depends(get_db)):
+        sid = pair[0]
+        if not 0 < message_id <= _MAX_ID:
+            raise HTTPException(404, "Message not found.")
+        message = db.query(TeamMessage.text).filter(
+            TeamMessage.id == message_id, TeamMessage.student_id == sid).first()
+        if not message:
+            raise HTTPException(404, "Message not found.")
+        text = message[0]
+        db.rollback()
+        return sid, _message_links(text)
+
+    @router.get(path + "/previews/{message_id}")
+    async def previews(source=Depends(preview_source)):
+        return await _link_cards(*source)
+
     @router.get(path)
     def history(after: Optional[int] = Query(None, ge=0, le=_MAX_ID),
                 before: Optional[int] = Query(None, gt=0, le=_MAX_ID),
