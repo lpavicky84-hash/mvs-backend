@@ -40756,10 +40756,9 @@ async function loadSProgress(){
   const el=document.getElementById('s-progress-content');
   const valid=_sRenderGuard(el);
   const slot=title=>`<div class="card" aria-busy="true"><div class="card-header"><h3>${title}</h3></div><div class="spinner" style="margin:14px auto"></div></div>`;
-  el.innerHTML=['Study Snapshot','Syllabus Progress','Batch Ranking'].map(slot).join('');
-  const hosts=Array.from(el.children);
-  const mount=async(i,path,render)=>{
-    const host=hosts[i];
+  el.innerHTML=['Batch Ranking','Study Snapshot','Syllabus Progress'].map(slot).join('');
+  const [ranking,snapshot,syllabus]=el.children;
+  const mount=async(host,path,render)=>{
     try{
       const data=await api(path);
       if(!valid()) return;
@@ -40771,7 +40770,7 @@ async function loadSProgress(){
     }
   };
   return Promise.all([
-    mount(2,'/api/student/batch-board'+_bq(),board=>{
+    mount(ranking,'/api/student/batch-board'+_bq(),board=>{
     // ---------- 1) BATCH RANKING (podium + your rank + clickable list) ----------
     let rankSec='';
       const bb=board;
@@ -40799,9 +40798,9 @@ async function loadSProgress(){
       }
     return rankSec||'<div class="card"><div class="card-body">No batch rankings yet.</div></div>';
     }),
-    mount(1,'/api/syllabus/overview',overview=>{
+    mount(syllabus,'/api/syllabus/overview',overview=>{
 
-    // ---------- 2) SYLLABUS TRACKER PROGRESS (simple subject bars) ----------
+    // ---------- 3) SYLLABUS TRACKER PROGRESS (simple subject bars) ----------
     let sylSec='';
       const ov=overview;
       const subs=(ov.subjects||[]).filter(x=>x.calc);
@@ -40813,9 +40812,9 @@ async function loadSProgress(){
       sylSec=`<div class="card"><div class="card-header"><h3>Syllabus Progress</h3><button class="btn btn-ghost btn-sm" onclick="sPage('syllabus',null)">Open Tracker</button></div><div class="card-body">${rows||'<div class="ws-empty"><p>No subjects planned yet &mdash; open the Syllabus Tracker and pick your chapters.</p></div>'}</div></div>`;
     return sylSec;
     }),
-    mount(0,'/api/student/performance'+_bq()+(_bq()?'&':'?')+'summary=true',d=>{
+    mount(snapshot,'/api/student/performance'+_bq()+(_bq()?'&':'?')+'summary=true',d=>{
 
-    // ---------- 3) STUDY SNAPSHOT (simple real numbers) ----------
+    // ---------- 2) STUDY SNAPSHOT (simple real numbers) ----------
     const snap=`<div class="card"><div class="card-header"><h3>Study Snapshot</h3></div><div class="card-body">
       <div class="ovv-grid">
         <div class="ovv-cell"><div class="ovv-num">${d.lectures.verified??d.lectures.done??0}/${d.lectures.total}</div><div class="ovv-lbl">Chapters Done</div></div>
