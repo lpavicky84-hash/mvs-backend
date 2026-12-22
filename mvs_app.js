@@ -6229,7 +6229,7 @@ function showModal(title,bodyHtml,footerHtml){
     panel.setAttribute('aria-modal','true');
     panel.setAttribute('aria-labelledby','modal-title');
     close?.setAttribute('aria-label','Close dialog');
-    const report=body.querySelector('.et-ranking,.etc-chapters,.ev-full,.trk-cmp-head,.ett-week-report');
+    const report=body.querySelector('.et-ranking,.etc-chapters,.ev-full,.trk-cmp-head,.ett-week-report,.pg-compare');
     if(report){
       panel.classList.add('et-report');
       if(!report.matches('.ev-full')) panel.classList.add('et-wide');
@@ -40740,125 +40740,198 @@ async function markLectureDone(lectureId){
   }catch(e){ toast(e.message||'Could not mark the lecture done',true); }
 }
 
-function _sbbChunk(offset){
-  const maxXp=Math.max(1,_sbbRows[0]?.xp||0);
-  const rows=_sbbRows.slice(offset,offset+50).map(r=>`<div role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="sbb-row ${r.me?'me':''}" onclick="sbbCompare(${r.id})">
-          <span class="sbb-rank ${r.rank<=3?'top':''}">${r.rank}</span>
-          <span class="sbb-av">${esc((r.name||'?').slice(0,1).toUpperCase())}</span>
-          <div class="sbb-main"><div class="sbb-nm">${esc(r.name)}${r.me?' <span class="trk-you">(you)</span>':''}</div>
-            <div class="sbb-track"><div class="sbb-fill" style="width:${Math.round(r.xp/maxXp*100)}%"></div></div></div>
-          <b class="sbb-xp">${r.xp} XP</b></div>`).join('');
-  const next=offset+50;
-  if(next>=_sbbRows.length) return rows;
-  return rows+`<button class="btn btn-ghost btn-sm" type="button" onclick="this.outerHTML=_sbbChunk(${next})">Show more · ${next} of ${_sbbRows.length}</button>`;
-}
+// Exam Tutor | Student Progress R12.4
 async function loadSProgress(){
-  const el=document.getElementById('s-progress-content');
-  const valid=_sRenderGuard(el);
-  const slot=title=>`<div class="card" aria-busy="true"><div class="card-header"><h3>${title}</h3></div><div class="spinner" style="margin:14px auto"></div></div>`;
-  el.innerHTML=['Batch Ranking','Study Snapshot','Syllabus Progress'].map(slot).join('');
+  const el=document.getElementById('s-progress-content'), valid=_sRenderGuard(el);
+  if(!document.getElementById('et-progress-r124')){
+    const style=document.createElement('style');
+    style.id='et-progress-r124';
+    style.textContent="/* Student Progress • scoped to the student page and its comparison dialog */\n#s-progress-content{display:grid;grid-template-columns:minmax(0,1fr);gap:20px;color:var(--et-ink);font-variant-numeric:tabular-nums;container:progress / inline-size}\n#s-progress-content :where(h2,h3,p){margin:0}\n#s-progress-content button{appearance:none;border:0;background:none;margin:0;padding:0;font:inherit;color:inherit;line-height:1.35;touch-action:manipulation;min-width:0}\n#s-progress-content button:focus-visible{outline:3px solid var(--et-accent);outline-offset:-3px}\n#s-progress-content .nav-ic,.pg-compare .nav-ic{display:block;width:18px;height:18px;flex-shrink:0;color:inherit;vertical-align:middle;margin:0}\n#s-progress-content h3{font-size:19px;line-height:1.35;font-weight:800;letter-spacing:-.035em;color:var(--et-ink)}\n.pg-panel{border:1px solid var(--et-line);border-radius:20px;overflow:hidden;background:var(--et-card);box-shadow:0 4px 16px #14324805}\n.pg-wait{display:flex;align-items:center;gap:18px;padding:26px;min-height:140px}\n.pg-wait .spinner{margin:0;width:24px;height:24px}\n[data-pg-section=ranking] .pg-wait{min-height:285px}\n.pg-hero{position:relative;isolation:isolate;display:grid;grid-template-columns:minmax(0,43fr) minmax(0,57fr);overflow:hidden;align-items:stretch;color:#fff;background:radial-gradient(ellipse at 71.5% 85%,#138877 0%,#05656688 24%,transparent 60%),linear-gradient(107deg,#0b1f38 0%,#0b3449 47%,#075a5b 100%);border-radius:22px;box-shadow:0 9px 21px #06233813,inset 0 0 0 1px #ffffff10}\n.pg-hero:before{content:\"\";position:absolute;inset:0;background:radial-gradient(#c9ffef35 .7px,transparent 1px) 0 0/17px 17px;mask-image:linear-gradient(106deg,transparent 19%,#0009 47%,transparent 75%,#0008);z-index:-1}\n.pg-summary{position:relative;align-self:center;padding:32px 0 32px clamp(24px,3.6cqw,60px);min-width:0;z-index:1}\n.pg-batch{display:flex;align-items:center;gap:8px;font-size:12px;line-height:1.4;letter-spacing:.1em;font-weight:800;color:#91ebd5;text-transform:uppercase;overflow-wrap:anywhere}\n#s-progress-content .pg-batch .nav-ic{color:#ffda82;width:19px;height:19px}\n#s-progress-content .pg-hero h2{margin:9px 0 25px;color:white;font-size:clamp(29px,3.2cqw,44px);letter-spacing:-.047em;line-height:1.15;font-weight:800}\n.pg-summary p{font-size:15px;line-height:1.6;color:#d8ebe9;max-width:32ch}\n.pg-metrics{display:flex;align-items:stretch;gap:clamp(14px,2.5cqw,36px)}\n.pg-metrics>div{display:flex;flex-direction:column;gap:5px;min-width:0}\n.pg-metrics>div>span{font-size:13px;color:#c1d9e2;font-weight:600}\n.pg-metrics>div>div{display:flex;align-items:baseline;gap:7px;flex-wrap:wrap;line-height:1.15}\n.pg-metrics strong{font-size:clamp(29px,3.3cqw,44px);font-weight:800;letter-spacing:-.045em;overflow-wrap:anywhere}\n.pg-metrics small{font-size:14px;font-weight:500;color:#c1d9e2}\n.pg-metrics>div+div{border-left:1px solid #ffffff3d;padding-left:clamp(14px,2.5cqw,36px);color:#ffda86}\n.pg-metrics svg{align-self:center;flex-shrink:0;margin-left:-3px}\n#s-progress-content .pg-info{display:inline-flex;align-items:center;gap:7px;border-radius:10px;margin-top:25px;background:#ffffff0d;color:#f0fffe;border:1px solid #ccfffb5c;font-weight:650;padding:9px 13px;font-size:13px;min-height:40px}\n#s-progress-content .pg-info .nav-ic{width:16px;height:16px}\n#s-progress-content .pg-hero button:focus-visible{outline-color:#ffedac}\n.pg-stage{position:relative;display:grid;align-items:end;padding:0 8% 0 4%;min-width:0;grid-template-columns:minmax(0,1fr)}\n.pg-art{position:absolute;width:116%;height:100%;left:-10%;bottom:0;pointer-events:none;z-index:-1;mask-image:linear-gradient(90deg,transparent,#000 17%,#000 92%,transparent)}\n.pg-podium{width:100%;max-width:590px;display:flex;align-items:flex-end;justify-content:center;gap:5px;margin:0 auto;min-width:0}\n.pg-tier-1{--bright:#fff1ae;--mid:#ffd271;--low:#e8a432;--inscription:#774408;--face:#684222;--h:83px;--diameter:68px}\n.pg-tier-2{--bright:#f5faff;--mid:#c8dfef;--low:#98afc9;--inscription:#314a65;--face:#304e70;--h:60px;--diameter:56px}\n.pg-tier-3{--bright:#ffe2c1;--mid:#f6b47c;--low:#cf7d50;--inscription:#6d361c;--face:#793f2d;--h:47px;--diameter:56px}\n#s-progress-content button.pg-place{color:white;display:flex;position:relative;flex-direction:column;align-items:center;justify-content:end;width:33.33%;padding-top:40px;border-radius:15px 15px 0 0;opacity:1}\n.pg-face{position:relative;width:var(--diameter);height:var(--diameter);display:grid;place-items:center;flex-shrink:0;border-radius:100%;font-size:calc(var(--diameter) * .36);font-weight:800;letter-spacing:-.045em;color:var(--bright);border:3px solid transparent;background:linear-gradient(135deg,#ffffff29,transparent 72%) padding-box,linear-gradient(var(--face),var(--face)) padding-box,linear-gradient(140deg,var(--bright),var(--low) 50%,var(--mid)) border-box;box-shadow:inset 0 0 0 2px #05172e56,0 0 0 4px #fff1,0 5px 16px #05162e35;transition:transform .18s}\n.pg-tier-1 .pg-face{box-shadow:inset 0 0 0 2px #48270485,0 0 0 5px #ffdf7321,0 0 36px #ffc34047}\n.pg-crown{width:34px;height:auto;position:absolute;bottom:calc(100% + 7px);left:50%;transform:translateX(-50%);filter:drop-shadow(0 2px 3px #41280629)}\n.pg-topname{margin:11px 0 3px;font-size:clamp(13px,1.4cqw,17px);font-weight:750;letter-spacing:-.025em;line-height:1.35;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;max-width:100%;padding:0 3px}\n.pg-points{font-size:13px;line-height:1.4;font-weight:750;color:var(--bright);margin-bottom:13px}\n.pg-step{display:flex;align-items:flex-start;justify-content:center;gap:6px;width:100%;height:var(--h);padding-top:clamp(7px,calc(var(--h)*.20),20px);color:var(--inscription);font-size:26px;font-weight:800;line-height:1.15;letter-spacing:-.06em;border-radius:11px 11px 0 0;background:linear-gradient(110deg,transparent 20%,#ffffff33 21%,#ffffff10 58%,transparent 59%),linear-gradient(178deg,var(--mid),var(--low));border-top:4px solid var(--bright);box-shadow:inset 1px 0 0 #fff5,inset -1px 0 0 #21130418,0 -2px 15px #011c2929;text-shadow:0 1px 1px #fffa}\n.pg-tier-1 .pg-step{font-size:32px}\n.pg-leaf{height:1.06em;width:auto;opacity:.78}\n.pg-leaf:last-child{transform:scaleX(-1)}\n.pg-board{margin-top:18px;scroll-margin-top:96px;--gutter:24px;--rank:58px;--arrow:16px;--gap:18px}\n.pg-tools,.pg-topline,.pg-foot{display:flex;justify-content:space-between;align-items:center;gap:14px;flex-wrap:wrap}\n.pg-tools{padding:20px var(--gutter)}\n#s-progress-content .pg-tools p{font-size:13px;color:var(--et-muted);line-height:1.5;margin:4px 0 0}\n.pg-actions,.pg-search,#s-progress-content .pg-near,#s-progress-content .pg-tracker{display:flex;align-items:center;gap:10px}\n#s-progress-content .pg-search{background:var(--et-bg);border:1px solid var(--et-line);color:var(--et-muted);min-width:0;border-radius:12px;padding:0 12px;height:42px;margin:0;flex:auto;gap:8px}\n#s-progress-content .pg-search:focus-within{border-color:var(--et-accent);box-shadow:0 0 0 3px var(--et-soft)}\n#s-progress-content .pg-search input[type=search]{appearance:none;background:transparent!important;outline:0!important;border:0!important;box-shadow:none!important;padding:0!important;min-width:0;margin:0;color:var(--et-ink);font:inherit;font-size:14px;font-weight:500;width:180px;height:100%;line-height:1.3}\n#s-progress-content .pg-search input::placeholder{color:var(--et-muted);opacity:1}\n#s-progress-content .pg-near,#s-progress-content .pg-tracker{font-size:14px;font-weight:750;gap:7px;flex-shrink:0;min-height:42px;color:var(--et-accent);border-radius:12px;padding:0 14px;background:var(--et-soft)}\n#s-progress-content .pg-near[aria-pressed=true]{background:#007569;color:#fff}\n.pg-columns,#s-progress-content button.pg-row{display:grid;grid-template-columns:var(--rank) minmax(0,1fr) auto var(--arrow);align-items:center;gap:var(--gap);padding:0 var(--gutter);width:100%;text-align:left}\n.pg-columns{height:38px;font-size:11px;font-weight:800;text-transform:uppercase;letter-spacing:.085em;background:var(--et-bg);color:var(--et-muted);border-block:1px solid var(--et-line)}\n.pg-columns span:first-child,.pg-pos{text-align:center}\n#s-progress-content button.pg-row{padding-block:10px;font-size:14px;font-weight:650;min-height:62px;opacity:1;color:var(--et-ink);box-shadow:inset 0 -1px 0 var(--et-line)}\n#s-progress-content button.pg-row.pg-self{background:var(--et-soft);box-shadow:inset 4px 0 0 var(--et-accent),inset 0 -1px 0 var(--et-line)}\n.pg-pos{color:var(--et-muted);font-size:14px;font-weight:700}\n.pg-medal{display:inline-grid;place-items:center;width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,var(--bright),var(--mid));color:var(--inscription);border:1px solid var(--low);box-shadow:inset 0 0 0 2px var(--bright);font-weight:800}\n.pg-name{display:flex;align-items:center;gap:12px;overflow-wrap:anywhere;min-width:0;font-weight:700;line-height:1.4}\n.pg-name b{font-size:11px;background:#00685e;color:white;border-radius:8px;padding:2px 7px;flex-shrink:0}\n.pg-monogram,.pg-icon{display:grid;place-items:center;width:36px;height:36px;flex-shrink:0;border-radius:50%;font-size:13px;font-weight:800;letter-spacing:-.04em}\n.pg-hue-0{background:#d5f5ec;color:#066352}.pg-hue-1{background:#e6edff;color:#284ba4}.pg-hue-2{background:#ffead9;color:#943e1d}.pg-hue-3{background:#eee7ff;color:#563998}.pg-hue-4{background:#d5f0fa;color:#125879}\n.pg-score{display:flex;align-items:baseline;color:var(--et-ink);font-weight:800;gap:5px;font-size:15px}\n.pg-score small{font-size:11px;font-weight:750;color:var(--et-accent)}\n.pg-row .pg-arrow{color:var(--et-muted)}\n.pg-foot{padding:14px var(--gutter);color:var(--et-muted);font-size:13px;font-weight:600}\n.pg-foot>div{display:flex;gap:8px}\n#s-progress-content .pg-foot button{display:grid;place-items:center;min-width:40px;height:40px;border:1px solid var(--et-line);border-radius:11px;color:var(--et-ink)}\n#s-progress-content .pg-foot button:disabled{opacity:.45}\n.pg-prev svg{transform:rotate(180deg)}\n#s-progress-content .pg-empty{color:var(--et-muted);font-size:14px;padding:28px 14px;text-align:center;line-height:1.6}\n@media(hover:hover){\n #s-progress-content button.pg-row:not(:disabled):hover,#s-progress-content .pg-foot button:enabled:hover{background:var(--et-bg)}\n #s-progress-content .pg-info:hover{background:#ffffff25}\n .pg-place:enabled:hover .pg-face{transform:translateY(-3px)}\n #s-progress-content :is(.pg-near,.pg-tracker):hover{box-shadow:inset 0 0 0 1px var(--et-accent)}\n}\n@media(prefers-reduced-motion:reduce){.pg-face{transition:none}}\n.pg-detail{padding:24px}\n.pg-stats,.pg-subjects{display:grid;gap:14px;margin-top:20px;grid-template-columns:repeat(auto-fit,minmax(0,1fr))}\n.pg-stat{background:var(--et-bg);border-radius:15px;padding:18px;display:flex;flex-direction:column;align-items:start;gap:6px;--tone:#069e84}\n.pg-icon{background:#d6f5ed;color:#056458;border-radius:10px;margin-bottom:6px}\n.pg-stat:nth-child(2){--tone:#478be0}.pg-stat:nth-child(2) .pg-icon{background:#daeaff;color:#2359ae}\n.pg-stat:nth-child(3){--tone:#8764da}.pg-stat:nth-child(3) .pg-icon{background:#e9e2ff;color:#5c3eb0}\n.pg-stat:last-child{--tone:#db972b}.pg-stat:last-child .pg-icon{background:#ffebc2;color:#935107}\n.pg-stat>span+span,.pg-subject>span{color:var(--et-muted);line-height:1.5;font-size:13px;font-weight:600}\n.pg-stat strong{font-size:26px;letter-spacing:-.04em;line-height:1.4;margin-top:auto}\n.pg-stat small{font-size:15px;letter-spacing:-.01em;color:var(--et-muted);font-weight:650}\n.pg-track{height:6px;border-radius:12px;overflow:hidden;background:var(--et-line);width:100%;margin:6px 0 0}\n.pg-track span{display:block;border-radius:inherit;height:100%;background:var(--tone,#0da58d)}\n.pg-subjects{grid-template-columns:repeat(2,minmax(0,1fr));gap:28px 40px}\n.pg-subject>div:first-child{display:flex;align-items:start;justify-content:space-between;gap:12px;font-size:15px;overflow-wrap:anywhere}\n.pg-subject strong{color:var(--et-accent);flex-shrink:0}\n.pg-subject .pg-track{margin:12px 0 6px}\n.pg-compare{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;font-size:15px;line-height:1.6;color:var(--et-ink)}\n#modal .pg-compare p{font-size:14px;margin:0;color:var(--et-muted)}\n#modal .pg-compare p.pg-gap{font-size:16px;color:var(--et-accent);font-weight:800;text-align:center}\n.pg-rules{border:1px solid var(--et-line);border-radius:15px;padding:0 16px}\n.pg-rules>div{display:flex;align-items:center;gap:12px;padding:15px 0}\n.pg-rules>div+div{border-top:1px solid var(--et-line)}\n.pg-rules b{margin-left:auto;white-space:nowrap}\n.pg-rules b,.pg-rules svg{color:var(--et-accent)}\n.pg-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(0,1fr));gap:10px}\n.pg-pair>div{display:flex;flex-direction:column;align-items:center;text-align:center;padding:18px 8px;gap:6px;background:var(--et-bg);border-radius:16px;overflow-wrap:anywhere}\n.pg-pair>div:first-child{background:var(--et-soft)}\n.pg-pair b{max-width:100%}\n.pg-pair span{font-size:13px;color:var(--et-muted)}\n.pg-pair strong{margin-top:auto;font-size:clamp(16px,4vw,24px);color:var(--et-accent);letter-spacing:-.04em}\n@media(max-width:500px){\n .pg-compare,.pg-rules{font-size:13px}\n .pg-rules{padding:0 10px}.pg-rules>div{gap:6px}\n .pg-pair>div{padding:12px 5px}.pg-pair strong{font-size:16px}\n}\n@container progress (max-width:890px){\n .pg-stage{padding:0 5% 0 0}\n .pg-metrics{gap:14px}.pg-metrics>div+div{padding-left:14px}\n .pg-summary{padding:26px 10px 26px 22px}\n .pg-stat{padding:14px}\n .pg-metrics small{font-size:12px}\n .pg-metrics svg{width:18px}\n .pg-batch{font-size:11px}\n .pg-board{--gutter:18px;--rank:50px;--gap:12px}\n .pg-tools{gap:12px}\n #s-progress-content .pg-search input[type=search]{width:156px}\n}\n@container progress (max-width:720px){\n .pg-tools,.pg-detail{padding:17px}\n .pg-actions{width:100%}\n #s-progress-content .pg-search input[type=search]{flex:1;width:0;font-size:16px}\n .pg-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\n .pg-stat:last-child:nth-child(3){grid-column:1/-1}\n .pg-subjects{grid-template-columns:1fr;gap:20px}\n .pg-hero{grid-template-columns:minmax(0,1fr);background:radial-gradient(ellipse at 50% 100%,#148875 0%,#06606355 44%,transparent 66%),linear-gradient(133deg,#0b1f38 0%,#0b3449 55%,#075a5b 100%)}\n .pg-stage{padding:0 5%}\n .pg-podium{max-width:415px;gap:4px}\n .pg-summary{padding:20px 20px 10px;display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px 4px}\n .pg-batch{grid-column:1/-1;font-size:11px}\n #s-progress-content .pg-hero h2{margin:0;font-size:25px}\n #s-progress-content .pg-info{grid-area:2/2;margin:0;min-height:35px;font-size:12px;padding:6px 9px;gap:5px}\n .pg-metrics,.pg-summary p{grid-column:1/-1}\n .pg-metrics{gap:21px;padding-top:8px}\n .pg-metrics>div+div{padding-left:21px}\n .pg-metrics>div{gap:3px}\n .pg-metrics strong{font-size:28px}\n .pg-metrics>div>span{font-size:12px}\n .pg-summary p{font-size:13px;max-width:none}\n .pg-tier-1{--diameter:55px;--h:60px}\n .pg-tier-2{--diameter:46px;--h:45px}\n .pg-tier-3{--diameter:46px;--h:36px}\n .pg-step{font-size:20px;gap:4px;border-radius:8px 8px 0 0}\n .pg-tier-1 .pg-step{font-size:24px}\n .pg-crown{width:28px}\n .pg-topname{margin:10px 0 3px;font-size:13px}\n .pg-points{font-size:12px;margin-bottom:9px}\n .pg-art{height:115%;width:120%}\n}\n@container progress (max-width:470px){\n #s-progress-content h3{font-size:17px}\n .pg-panel,.pg-hero{border-radius:16px}\n .pg-board{--gutter:14px;--rank:40px;--gap:8px;--arrow:13px;margin-top:14px}\n .pg-tools,.pg-detail{padding:16px 14px}\n #s-progress-content .pg-tools p{font-size:12px}\n .pg-actions{gap:7px}\n #s-progress-content .pg-search{padding:0 9px;gap:6px;height:44px}\n #s-progress-content .pg-search input::placeholder{font-size:13px}\n #s-progress-content .pg-near,#s-progress-content .pg-tracker{padding:0 9px;font-size:12px;gap:5px;min-height:44px}\n #s-progress-content .pg-actions .nav-ic{width:16px;height:16px}\n .pg-name{gap:8px;font-size:13px}\n .pg-monogram{height:30px;width:30px;font-size:11px}\n .pg-score{font-size:14px}.pg-score small{display:none}\n .pg-columns{font-size:10px}\n .pg-pos{font-size:12px}\n #s-progress-content button.pg-row{min-height:56px}\n .pg-stat{padding:12px}.pg-stat strong{font-size:22px}.pg-stat>span+span{font-size:12px}\n .pg-topline{gap:6px}\n .pg-subject>div:first-child{font-size:14px}\n .pg-subject>span{font-size:12px}\n .pg-topname{font-size:12px}.pg-face{border-width:2px}\n}\n@container progress (max-width:350px){\n .pg-summary{padding:16px 12px 8px}\n #s-progress-content .pg-hero h2{font-size:21px}\n #s-progress-content .pg-info{font-size:11px;padding:6px;gap:4px}\n .pg-metrics{gap:13px}.pg-metrics>div+div{padding-left:13px}\n .pg-metrics strong{font-size:25px}\n .pg-board{--gutter:10px;--rank:36px;--gap:7px}\n .pg-tools,.pg-detail{padding:14px 10px}\n #s-progress-content .pg-actions .nav-ic{display:none}\n #s-progress-content .pg-search input::placeholder{font-size:12px}\n .pg-stage{padding:0 3%}\n .pg-topname,.pg-points{font-size:11px}\n .pg-monogram{display:none}\n .pg-name b{font-size:10px;padding:2px 4px}\n .pg-stat small{font-size:13px}\n #s-progress-content .pg-tracker{padding:0 6px}\n .pg-tracker .pg-arrow{display:none}\n}\n/* Keep the primary controls reachable at larger text sizes. */\n#s-progress-content .pg-actions{max-width:100%}\n#s-progress-content .pg-hero .pg-info{min-height:42px}\n#s-progress-content .pg-foot button{min-width:44px;height:44px}\n#s-progress-content .pg-self .pg-name{scroll-margin-block:90px}\n#s-progress-content .pg-place .pg-topname{width:100%}\n@container progress (max-width:470px){\n #s-progress-content .pg-hero .pg-info{min-height:40px}\n #s-progress-content .pg-hero h2{font-size:clamp(19px,6.5cqw,26px)}\n}\n";
+    document.head.appendChild(style);
+  }
+  const slots=[['ranking','Batch ranking'],['snapshot','Study Snapshot'],['syllabus','Syllabus Progress']];
+  el.innerHTML=slots.map(([key,title])=>`<section data-pg-section="${key}" aria-busy="true" aria-label="${title}"><div class="pg-panel pg-wait"><h3>${title}</h3><span class="spinner"></span></div></section>`).join('');
   const [ranking,snapshot,syllabus]=el.children;
+  const fmt=new Intl.NumberFormat('en-IN',{maximumFractionDigits:2});
+  const num=x=>fmt.format(Number(x)||0);
+  const pct=(n,total)=>total>0?Math.min(100,Math.max(0,Math.round(100*(Number(n)||0)/total))):0;
+  const live=sMode()==='live', query=_bq();
+  const arrow=`<svg class="pg-arrow" aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none"><path d="m7 4 6 6-6 6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const bolt=`<svg width="22" height="24" aria-hidden="true" viewBox="0 0 22 24" fill="currentColor"><path d="M13 1 3 13c-.5.65-.2 1.5.65 1.5h5.9L8.2 22c-.18 1 .96 1.42 1.55.73L20 10.2a.9.9 0 0 0-.7-1.48h-6.1l1.4-7C14.77.85 13.63.37 13 1Z"/></svg>`;
+  const activities=[['book','Complete a chapter',20,'chapter'],...(live?[['edit','Submit a DPP',15,'DPP']]:[]),['clipboard','Attempt a test',25,'test']];
+  const xpRules=(gap=0)=>`<div class="pg-rules">${activities.map(([icon,label,points,unit])=>{
+    const count=Math.ceil(gap/points);
+    return `<div>${ic(icon)}<span>${gap?num(count)+' '+unit+(count===1?'':'s'):label}</span><b>+${num(gap?points*count:points)} XP</b></div>`;
+  }).join('')}</div>`;
+  function dialog(title,body){
+    if(valid()) showModal(title,`<div class="pg-compare">${body}</div>`,'<button type="button" class="btn btn-primary" onclick="closeModal()">Done</button>');
+  }
+  function rules(){
+    dialog('How XP works',`<p>Earn experience points (XP) as you study. Your total XP determines your position in the batch.</p>${xpRules()}`);
+  }
+  function compare(me,other){
+    if(!me||!other) return;
+    const person=(student,name)=>`<div><span>Rank #${num(student.rank)}</span><b>${esc(name)}</b><strong>${num(student.xp)} XP</strong></div>`;
+    const self=(me.id!=null&&me.id===other.id)||other.me;
+    const scores=`<div class="pg-pair">${person(me,'You')}${self?'':person(other,other.name)}</div>`;
+    if(self) return dialog('Your batch rank',scores+xpRules());
+    const gap=other.xp-me.xp;
+    const note=gap===0?'You both have the same XP.':`You are ${num(Math.abs(gap))} XP ${gap>0?'behind':'ahead'}.`;
+    const guide=gap>100 ? `<p>Build your XP by combining these activities.</p>${xpRules()}`
+      : gap>0 ? `<p>Each option below would cover the current gap. You can also combine activities.</p>${xpRules(gap)}` : '';
+    dialog('Compare progress',scores+`<p class="pg-gap">${note}</p>`+guide);
+  }
+  function podiumArt(){
+    const stars=[[49,166,6],[84,61,3],[157,36,7],[219,71,4],[425,64,7],[465,24,3],[543,107,5],[586,56,9],[622,167,4],[90,202,3],[397,104,3]];
+    return `<svg class="pg-art" viewBox="0 0 660 310" preserveAspectRatio="xMidYMax slice" fill="none" aria-hidden="true">
+      <g stroke="#96f2d7" stroke-width="1">
+        <circle cx="330" cy="299" r="267" opacity=".13"/><circle cx="330" cy="299" r="276" opacity=".24" stroke-dasharray="2 6"/>
+        <circle cx="330" cy="299" r="220" opacity=".11"/><circle cx="330" cy="299" r="166" opacity=".09"/>
+      </g>
+      <path d="M0 270 75 224 98 235 157 197 212 245 318 180 392 231 483 191 524 216 580 175 660 239V310H0Z" fill="#5ce2bf" opacity=".1"/>
+      <path d="m0 299 108-51 49 22 89-42 69 39 99-38 72 18 97-26 77 36v53H0Z" fill="#081c37" opacity=".36"/>
+      ${stars.map(([x,y,r],i)=>`<path transform="translate(${x} ${y}) scale(${r/10})" d="M0-11Q1-1 10 0Q1 1 0 11Q-1 1-10 0Q-1-1 0-11" fill="${i%2?'#caffea':'#ffde89'}"/>`).join('')}
+      ${Array.from({length:28},(_,i)=>`<circle cx="${20+(i*71)%610}" cy="${14+(i*47)%192}" r="${i%3===0?1.6:1}" fill="#fff" opacity="${i%3===0 ? .6 : .34}"/>`).join('')}
+    </svg>`;
+  }
+  function renderBoard(host,board){
+    const rows=Array.isArray(board.rows)?board.rows:[];
+    const index=rows.findIndex(r=>r.me||(board.me?.id!=null&&r.id===board.me.id));
+    const personal=board.me?{...rows[index],...board.me,rank:board.me.rank??rows[index]?.rank,xp:board.me.xp??rows[index]?.xp}:rows[index];
+    const me=personal?.rank>0&&personal.xp!=null?personal:null;
+    const total=board.total??rows.length;
+    const label=r=>String(r.name||'Student').trim()||'Student';
+    const initials=r=>{
+      const words=label(r).split(/\s+/);
+      return esc((Array.from(words[0])[0]+(words.length>1?Array.from(words[words.length-1])[0]:'')).toUpperCase());
+    };
+    const crown=`<svg class="pg-crown" viewBox="0 0 42 29" aria-hidden="true"><path fill="#ffc448" d="M2 7 13 14 21 2 29 14 40 7 35 23H7Z"/><path fill="#ffe992" d="m2 7 11 7 8-12-4 20H7ZM21 2l8 12 11-7-13 15Z"/><path d="M8 26H34" stroke="#ffd262" stroke-width="3" stroke-linecap="round"/><g fill="#ffeb9b"><circle cx="3" cy="7" r="2"/><circle cx="21" cy="2" r="2"/><circle cx="39" cy="7" r="2"/></g></svg>`;
+    const leaf=`<svg class="pg-leaf" viewBox="0 0 20 33" fill="currentColor" aria-hidden="true"><path d="M18 32C6 27 2 15 7 5" stroke="currentColor" fill="none" stroke-width="1.4"/><path d="M6 10Q5 4 11 1Q11 7 6 10M5 16Q0 12 1 6Q6 9 5 16M5 19Q6 12 12 10Q11 17 5 19M8 24Q2 23 0 16Q7 18 8 24M10 26Q7 20 13 16Q14 22 10 26M15 30Q7 31 4 25Q12 25 15 30M16 30Q11 26 16 21Q19 26 16 30"/></svg>`;
+    const buttonInfo=(r,i)=>`data-pg-index="${i}" title="${esc(label(r))}" aria-label="${me?(i===index?'Your rank':'Compare with '+esc(label(r))):esc(label(r))}, rank ${num(r.rank)}, ${num(r.xp)} XP" ${me?'':'disabled'}`;
+    const podium=[1,0,2].filter(i=>rows[i]).map(i=>{
+      const r=rows[i];
+      return `<button type="button" class="pg-place pg-tier-${i+1}" ${buttonInfo(r,i)}>
+          <span class="pg-face">${i===0?crown:''}${initials(r)}</span>
+          <span class="pg-topname">${esc(label(r))}${i===index?' (you)':''}</span>
+          <span class="pg-points">${num(r.xp)} XP</span>
+          <span class="pg-step">${leaf}${num(r.rank)}${leaf}</span>
+        </button>`;
+    }).join('');
+    host.innerHTML=`<div class="pg-hero">
+      <div class="pg-summary">
+        <div class="pg-batch">${ic('trophy')}<span>${esc(board.batch||'Your batch')}</span></div>
+        <h2>Batch ranking</h2>
+        ${me&&rows.length?`<div class="pg-metrics">
+          <div><span>Your rank</span><div><strong class="pg-rank-value">#${num(me.rank)}</strong><small>of ${num(total)}</small></div></div>
+          <div><span>Your XP</span><div><strong>${num(me.xp)}</strong>${bolt}</div></div>
+        </div>`:`<p>${rows.length?'Your personal rank is unavailable for this batch.':'No rankings yet. Check back once your batch starts earning XP.'}</p>`}
+        <button type="button" class="pg-info">${ic('help')} How XP works</button>
+      </div>
+      <div class="pg-stage">${podiumArt()}<div class="pg-podium">${podium}</div></div>
+    </div>`;
+    host.querySelector('.pg-info').onclick=rules;
+    if(!rows.length)return;
+    host.insertAdjacentHTML('beforeend',`<div class="pg-panel pg-board">
+      <div class="pg-tools"><div><h3>Leaderboard</h3><p>${num(total)} student${total===1?'':'s'}${me&&rows.length>1?' &middot; Select a student to compare XP':''}</p></div>
+        <div class="pg-actions"><label class="pg-search">${ic('search')}<input type="search" aria-label="Search by name or rank" autocomplete="off" placeholder="Name or rank" maxlength="100"></label>
+          ${me&&index>=0&&rows.length>10?`<button type="button" class="pg-near" aria-pressed="false">${ic('target')} Around me</button>`:''}
+        </div>
+      </div>
+      <div class="pg-columns"><span>Rank</span><span>Student</span><span>Total XP</span></div>
+      <div class="pg-list"></div>
+      <div class="pg-foot"><span role="status" aria-live="polite"></span>
+        <div><button type="button" class="pg-prev" aria-label="Previous page">${arrow}</button>
+        <button type="button" class="pg-next" aria-label="Next page">${arrow}</button></div></div>
+    </div>`);
+    const panel=host.querySelector('.pg-board'), find=sel=>panel.querySelector(sel);
+    const search=find('.pg-search input'), near=find('.pg-near'), prev=find('.pg-prev'), next=find('.pg-next');
+    const entries=rows.map((r,i)=>({r,i,name:label(r).toLocaleLowerCase()}));
+    const size=10;
+    let start=0,around=false,filtered=entries;
+    const nearStart=Math.max(0,Math.min(index-4,entries.length-size));
+    function draw(){
+      const page=filtered.slice(start,start+size);
+      find('.pg-list').innerHTML=page.map(({r,i})=>`<button class="pg-row${i===index?' pg-self':''}" type="button" ${buttonInfo(r,i)}>
+        <span class="pg-pos"><span${i<3?' class="pg-medal pg-tier-'+(i+1)+'"':''}>${num(r.rank)}</span></span>
+        <span class="pg-name"><span class="pg-monogram pg-hue-${i%5}">${initials(r)}</span><span dir="auto">${esc(label(r))}</span>${i===index?'<b>You</b>':''}</span>
+        <span class="pg-score">${num(r.xp)}<small>XP</small></span>${me?arrow:''}</button>`).join('')||'<p class="pg-empty">No students found. Try another name or rank.</p>';
+      find('.pg-foot span').textContent=filtered.length?num(start+1)+'–'+num(start+page.length)+' of '+num(filtered.length):'0 results';
+      prev.disabled=start===0;
+      next.disabled=start+size>=filtered.length;
+      if(near)near.setAttribute('aria-pressed',String(around));
+    }
+    search.oninput=()=>{
+      const term=search.value.trim().toLocaleLowerCase();
+      const rank=/^#?\s*[\d,]+$/.test(term)?Number(term.replace(/[^\d]/g,'')):NaN;
+      filtered=!term?entries:entries.filter(item=>Number.isFinite(rank)?Number(item.r.rank)===rank:item.name.includes(term));
+      start=0;around=false;draw();
+    };
+    if(near)near.onclick=()=>{
+      around=!around;search.value='';filtered=entries;
+      start=around?nearStart:0;
+      draw();
+      if(around){
+        const row=find('.pg-self');
+        if(row.getBoundingClientRect().bottom>innerHeight-45) row.scrollIntoView({block:'center'});
+      }
+    };
+    const pageBy=delta=>{
+      start=Math.max(0,start+delta);around=false;draw();
+      if(panel.getBoundingClientRect().top<65) panel.scrollIntoView({block:'start'});
+    };
+    prev.onclick=()=>pageBy(-size);
+    next.onclick=()=>pageBy(size);
+    host.onclick=e=>{
+      const btn=e.target.closest('button[data-pg-index]');
+      if(btn&&host.contains(btn))compare(me,rows[Number(btn.dataset.pgIndex)]);
+    };
+    draw();
+  }
+  function renderSnapshot(host,d){
+    const a=d.lectures||{}, b=d.dpp||{}, c=d.tests||{};
+    const avg=c.graded===0||c.avg_score==null?null:c.avg_score;
+    const item=(icon,label,done,total,score=false)=>`<div class="pg-stat">
+      <span class="pg-icon">${ic(icon)}</span><span>${label}</span>
+      <strong>${done==null?'—':num(done)}${score?(done==null?'':'%'):`<small> / ${num(total)}</small>`}</strong>
+      <div class="pg-track"><span style="width:${pct(done,total)}%"></span></div></div>`;
+    host.innerHTML=`<div class="pg-panel pg-detail"><h3>Study Snapshot</h3>
+      <div class="pg-stats">${item('book','Chapters completed',a.verified??a.done??0,a.total)}
+        ${live?item('edit','DPPs submitted',b.done??0,b.total):''}
+        ${item('clipboard','Tests attempted',c.done??0,c.total)}
+        ${item('chart','Average test score',avg,100,true)}</div>
+    </div>`;
+  }
+  function renderSyllabus(host,ov){
+    const subjects=(ov.subjects||[]).filter(s=>s.calc);
+    const html=subjects.map(({name,calc})=>{
+      const total=calc.paper_marks||calc.total_pe_marks||100,done=calc.covered_paper||0;
+      const score=pct(done,total);
+      return `<div class="pg-subject"><div><b>${esc(name)}</b><strong>${score}%</strong></div>
+        <div class="pg-track"><span style="width:${score}%"></span></div>
+        <span>${num(done)} of ${num(total)} paper marks covered</span></div>`;
+    }).join('');
+    host.innerHTML=`<div class="pg-panel pg-detail"><div class="pg-topline"><h3>Syllabus Progress</h3>
+      <button type="button" class="pg-tracker">Open tracker ${arrow}</button></div>
+      ${html?`<div class="pg-subjects">${html}</div>`:'<p class="pg-empty">Open the syllabus tracker to select chapters and start tracking your progress.</p>'}</div>`;
+    host.querySelector('.pg-tracker').onclick=()=>sPage('syllabus',null);
+  }
   const mount=async(host,path,render)=>{
     try{
       const data=await api(path);
-      if(!valid()) return;
-      const html=render(data);
-      if(!html) throw Error('No data returned.');
-      host.outerHTML=html;
+      if(valid())render(host,data);
     }catch(e){
-      if(valid()) host.outerHTML=errHtml(e);
+      if(valid())host.innerHTML=errHtml(e);
+    }finally{
+      if(valid())host.removeAttribute('aria-busy');
     }
   };
   return Promise.all([
-    mount(ranking,'/api/student/batch-board'+_bq(),board=>{
-    // ---------- 1) BATCH RANKING (podium + your rank + clickable list) ----------
-    let rankSec='';
-      const bb=board;
-      window._sbbRows=bb.rows||[]; window._sbbMe=bb.me||null;
-      if(_sbbRows.length){
-        const medal=['#f59e0b','#a2946d','#b45309'];
-        const bav=(r,sz)=>`<div style="width:${sz}px;height:${sz}px;border-radius:50%;background:linear-gradient(135deg,#b8941f,#a1741a);color:#241a05;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${Math.round(sz*.42)}px;border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.18)">${esc((r.name||'?').slice(0,1).toUpperCase())}</div>`;
-        const pod=[_sbbRows[1],_sbbRows[0],_sbbRows[2]].filter(Boolean);
-        const podHtml=`<div class="trk-podium">${pod.map(r=>{
-          const h=r.rank===1?110:r.rank===2?84:r.rank===3?68:60;
-          const sz=r.rank===1?62:52;
-          return `<button type="button" class="trk-pod trk-click" onclick="sbbCompare(${r.id})" title="Tap to compare"><div class="trk-pod-av" style="position:relative">${bav(r,sz)}<span class="trk-medal" style="background:${medal[r.rank-1]}">${r.rank}</span></div>
-            <div class="trk-pod-nm">${esc(r.name)}${r.me?' <span class="trk-you">(you)</span>':''}</div><div class="trk-pod-sc">${r.xp}<small>XP</small></div>
-            <div class="trk-pod-base" style="height:${h}px;background:linear-gradient(180deg,${medal[r.rank-1]}33,${medal[r.rank-1]}0d);border-top:4px solid ${medal[r.rank-1]}"><b>#${r.rank}</b></div></button>`;
-        }).join('')}</div>`;
-        const me=bb.me ? {...bb.rows.find(row=>row.me||row.id===bb.me.id),...bb.me} : bb.rows.find(row=>row.me);
-        window._sbbMe=me||null;
-        const meHtml=me?`<div class="trk-me"><div class="trk-me-l"><div class="trk-me-rank">#${me.rank}</div><div><b>Your Rank</b><div class="trk-me-sub">of ${bb.total} students${bb.batch?` &middot; ${esc(bb.batch)}`:''} &middot; <b>${me.xp??'—'} XP</b></div></div></div><div class="trk-me-hint">Tap any student to compare</div></div>`:'';
-        const rows=_sbbChunk(0);
-        rankSec=`<div class="card" ><div class="card-header"><h3>${ic("chart")} Batch ranking${bb.batch?' — '+esc(bb.batch):''}</h3></div><div class="card-body">
-          ${podHtml}${meHtml}
-          <div class="hide-scroll sbb-scroll">${rows}</div>
-          ${_sbbRows.length>5?`<div class="trk-scroll-hint">Scroll to compare ${bb.total} students</div>`:''}
-        </div></div>`;
-      }
-    return rankSec||'<div class="card"><div class="card-body">No batch rankings yet.</div></div>';
-    }),
-    mount(syllabus,'/api/syllabus/overview',overview=>{
-
-    // ---------- 3) SYLLABUS TRACKER PROGRESS (simple subject bars) ----------
-    let sylSec='';
-      const ov=overview;
-      const subs=(ov.subjects||[]).filter(x=>x.calc);
-      const rows=subs.map(s=>{
-        const c=s.calc, paper=c.paper_marks||c.total_pe_marks||100;
-        const pct=Math.min(100,Math.round((c.covered_paper||0)/Math.max(paper,0.01)*100));
-        return `<div class="mprog-row"><div class="mprog-top"><span class="mprog-sub">${esc(s.name)}</span><span class="mprog-val">${_sylN(c.covered_paper)}/${_sylN(paper)} paper marks &middot; ${pct}%</span></div><div class="mprog-track"><div class="mprog-fill" style="width:${pct}%;background:linear-gradient(90deg,#c9a227,#b8941f)"></div></div></div>`;
-      }).join('');
-      sylSec=`<div class="card"><div class="card-header"><h3>Syllabus Progress</h3><button class="btn btn-ghost btn-sm" onclick="sPage('syllabus',null)">Open Tracker</button></div><div class="card-body">${rows||'<div class="ws-empty"><p>No subjects planned yet &mdash; open the Syllabus Tracker and pick your chapters.</p></div>'}</div></div>`;
-    return sylSec;
-    }),
-    mount(snapshot,'/api/student/performance'+_bq()+(_bq()?'&':'?')+'summary=true',d=>{
-
-    // ---------- 2) STUDY SNAPSHOT (simple real numbers) ----------
-    const snap=`<div class="card"><div class="card-header"><h3>Study Snapshot</h3></div><div class="card-body">
-      <div class="ovv-grid">
-        <div class="ovv-cell"><div class="ovv-num">${d.lectures.verified??d.lectures.done??0}/${d.lectures.total}</div><div class="ovv-lbl">Chapters Done</div></div>
-        ${sMode()==='live'?`<div class="ovv-cell"><div class="ovv-num">${d.dpp.done}/${d.dpp.total}</div><div class="ovv-lbl">DPP Done</div></div>`:''}
-        <div class="ovv-cell"><div class="ovv-num">${d.tests.done}/${d.tests.total}</div><div class="ovv-lbl">Tests Attempted</div></div>
-        <div class="ovv-cell"><div class="ovv-num">${d.tests.graded===0||d.tests.avg_score==null?"—":d.tests.avg_score+"%"}</div><div class="ovv-lbl">Avg Test Score</div></div>
-      </div>
-      <div style="margin-top:12px;font-size:.76rem;color:var(--text-muted)">Earn <b>20 XP</b> per chapter, <b>15 XP</b> per DPP and <b>25 XP</b> per test. Your points determine your batch rank.</div>
-    </div></div>`;
-
-    return snap;
-    })
+    mount(ranking,'/api/student/batch-board'+query,renderBoard),
+    mount(snapshot,'/api/student/performance'+query+(query?'&':'?')+'summary=true',renderSnapshot),
+    mount(syllabus,'/api/syllabus/overview',renderSyllabus)
   ]);
 }
-function sbbCompare(sid){
-  const rows=window._sbbRows||[], me=window._sbbMe;
-  const other=rows.find(r=>r.id===sid);
-  if(!me||!other) return;
-  if(other.id===me.id){
-    showModal('That\'s you!',`<p style="font-size:.88rem">You are at <b>Rank #${me.rank}</b> in your batch with <b>${me.xp} XP</b>. Tap another student to see what it takes to catch them.</p>`,`<button class="btn btn-primary btn-sm" onclick="closeModal()">OK</button>`);
-    return;
-  }
-  const gap=other.xp-me.xp;
-  const ahead=gap>0;
-  let body='';
-  if(ahead){
-    const lec=Math.ceil(gap/20), dpp=Math.ceil(gap/15), tst=Math.ceil(gap/25);
-    body=`<div class="trk-cmp-head"><div class="trk-cmp-cell"><div class="trk-cmp-score">${me.xp}</div><div class="trk-cmp-who">You &middot; Rank #${me.rank}</div></div>
-      <div class="trk-cmp-diff behind">${gap} XP behind</div>
-      <div class="trk-cmp-cell"><div class="trk-cmp-score">${other.xp}</div><div class="trk-cmp-who">${esc(other.name)} &middot; Rank #${other.rank}</div></div></div>
-      <div class="trk-sugg"><b>&#128161; Rank #${other.rank} tak kaise pahunche:</b><ul>
-        <li><b>${lec}</b> verify lectures (+20 XP each) — or</li>
-        <li><b>${dpp}</b> submit DPPs (+15 XP each) — or</li>
-        <li><b>${tst}</b> attempt tests (+25 XP each)</li>
-      </ul>
-      <div class="trk-sugg-note">Inme se mix bhi chalega — roz thoda sa, aur aap ${esc(other.name)} ko catch kar loge. Har verified lecture/DPP/test se XP milta hai.</div></div>`;
-  }else{
-    body=`<div class="trk-cmp-head"><div class="trk-cmp-cell"><div class="trk-cmp-score">${me.xp}</div><div class="trk-cmp-who">You &middot; Rank #${me.rank}</div></div>
-      <div class="trk-cmp-diff ahead">${Math.abs(gap)} XP ahead</div>
-      <div class="trk-cmp-cell"><div class="trk-cmp-score">${other.xp}</div><div class="trk-cmp-who">${esc(other.name)} &middot; Rank #${other.rank}</div></div></div>
-      <div class="trk-sugg"><b>&#127881; Great — you are ahead!</b><div class="trk-sugg-note">${esc(other.name)} se aap <b>${Math.abs(gap)} XP</b> aage ho. Apni ranking pakki rakhne ke liye roz lectures verify aur DPP karte raho.</div></div>`;
-  }
-  showModal(`${esc(other.name)} — Rank #${other.rank}`,body,`<button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
-}
+
 function switchPerfGraph(tab,period){
   document.querySelectorAll('#s-progress-content .perf-tab').forEach(t=>t.classList.remove('active')); tab.classList.add('active');
   const d=window._perfData; if(!d) return;
