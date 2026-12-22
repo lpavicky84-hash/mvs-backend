@@ -84,18 +84,182 @@ ADMIN_SECTION_MAP = {
     "feedback": "feedback", "feedback-analytics": "feedback",
 }
 
-# Kuch sections ke endpoints ek se zyada section-permission se khulte hain.
-# Urgent Videos page bhi wahi /api/admin/video-tasks endpoints use karta hai jo
-# Task Manager karta hai — isliye 'urgent' section wale admin ko bhi allow karo.
-ADMIN_SECTION_ALIASES = {"vtasks": {"vtasks", "urgent"}}
+# Sections are independent grants. A compact lookup for a picker is not a grant
+# to read or change the backing roster.
+ADMIN_SECTION_ALIASES = {}
+for _section, _paths in {
+    "students": "portal-overview crash-course crash-import",
+    "requests": "student-requests",
+    "counts": "student-counts",
+    "batches": "batches batch-required batch-subjects batch-addon-students",
+    "teamchat": "team-chat team-chat-unread",
+    "services": "services events social-links service-chat service-chat-attachments service-chats",
+    "notify": "notify-log",
+    "chatmgr": "chat",
+    "vtasks": "video-chapters collab-teachers settings video-views teacher-targets",
+    "prodteam": "production-users",
+    "teachers": "teacher-activity teacher-video-contribution",
+    "tranks": "teacher-perf-targets perf-correction-apply perf-correction-preview perf-history perf-scores perf-settings perf-snapshot",
+    "reports": "teacher-report teacher-report-pdf activity class-reports",
+    "approvals": "pending-class-reports timetable-pending timetable-approve timetable-reject class-group extra-class missed-class forgot-password-requests",
+    "timetable": "timetable-batch timetable-chapters timetable-create timetable-import-global tt-subjects",
+    "doubts": "doubt-office-hours doubt-rate-config doubt-response doubt-sla doubts-report doubts-report.pdf student-doubts",
+    "dpptracker": "dpp-group dpp-packs",
+    "tests": "exam-group public-tests scholarship",
+    "matcheck": "r2-health",
+    "translation": "translation glossary",
+    "appcontent": "app-videos public-marketing",
+    "acalendar": "academic-calendar academic-calendars",
+    "attendance": "office-ip-dismiss office-ip-info office-unknown-clear",
+    "payouts": "payout payout-audit payout-deduction payout-deductions payout-lifecycle editor-comp editor-earnings editor-statements incentive-analytics incentive-ledger incentive-manual incentive-metric-value incentive-metric-values incentive-preview incentive-rule incentive-rules incentive-run incentive-settings",
+}.items():
+    ADMIN_SECTION_MAP.update(dict.fromkeys(_paths.split(), _section))
 
 
 def admin_allowed_sections(user):
-    """None = full access; otherwise set of allowed section keys."""
-    secs = getattr(user, "allowed_sections", None)
+    secs = getattr(user, "allowed_sections", ())
     if secs is None:
         return None
-    return set(secs or [])
+    return {s for s in secs if isinstance(s, str)} if isinstance(secs, (tuple, list, set)) else set()
+
+
+def _require_any(allowed, *choices):
+    if allowed is not None and allowed.isdisjoint(choices):
+        raise HTTPException(403, "You do not have access to this section.")
+
+
+def _production_grants(path, method):
+    parts = path.split("/")
+    area = parts[0]
+    if area == "chat":
+        return ("chatmgr",)
+    if area == "tasks" and len(parts) >= 3 and parts[2] in ("comments", "chat-ping", "party-tasks"):
+        return ("chatmgr", "vtasks", "urgent", "ytasks", "prodboard", "upsched")
+    if area in ("live-team", "team-tracker"):
+        return ("prodtrack",)
+    if area in ("admin-analytics", "analytics", "queues", "report", "performance"):
+        return ("prodmon", "prodteam") if area == "performance" else ("prodmon",)
+    if area == "upload-schedule":
+        return ("upsched",)
+    if area in ("team", "team-users", "person", "member-photo"):
+        return ("prodteam",)
+    if area == "chat-inbox" or area in ("notifications", "notify-log", "announce", "announce-targets"):
+        return ()
+    if area in ("tasks", "board-chapters", "chapters", "projects", "project", "project-videos",
+                "people", "channels", "creators", "editors", "video-types", "subjects", "creative-brief"):
+        grants = ["vtasks", "urgent", "ytasks"]
+        if method == "GET":
+            grants += ["prodboard", "upsched", "prodtrack"]
+            if area in ("people", "channels", "editors", "video-types"):
+                grants += ["prodteam", "prodmon"]
+        elif len(parts) >= 3:
+            grants += ["prodboard", "upsched"]
+        return grants
+    if area.startswith("youtuber-"):
+        return ("ytasks",)
+    if area == "move-stages":
+        return ("prodboard", "vtasks")
+    if area.startswith(("assign-", "unassign-", "chapter-")) or area in (
+            "ranking", "teacher-targets", "proposals", "collab-teachers", "report.csv",
+            "deadline-requests", "review-alerts", "creator-videos", "views", "refresh-views", "search"):
+        return ("vtasks", "urgent", "ytasks")
+    return ()
+
+
+def check_admin_request(request, user):
+    """Also applied to independent routers at the authenticated-user boundary."""
+    allowed = admin_allowed_sections(user)
+    if allowed is None:
+        return
+    path = request.scope.get("path", request.url.path).rstrip("/")
+    root = request.scope.get("root_path", "")
+    if root and path.startswith(root + "/"):
+        path = path[len(root):]
+    if path.startswith("/api/production/"):
+        return _require_any(allowed, *_production_grants(path[16:], request.method))
+    if path.startswith("/api/syllabus/admin/"):
+        return _require_any(allowed, "syllabus")
+    if not path.startswith("/api/admin/"):
+        return
+    first, _, rest = path[11:].partition("/")
+    if first in ("notifications", "me"):
+        return
+    if first == "sales":
+        # The sales router enforces the exact tab for each aggregate and export.
+        return _require_any(allowed, "sales_overview", "sales_batches", "sales_txns",
+                            "sales_daily", "sales_imports", "sales_alerts")
+    if first in ("reset-data", "orphan-data", "whatsapp", "quick-search", "r2", "r2-cors", "test-otp"):
+        return _require_any(allowed)
+    if first == "admins" and request.method != "GET":
+        return _require_any(allowed)
+    if first == "credentials":
+        return _require_any(allowed, *{"teacher": ["teachers"], "student": ["students"]}.get(
+            request.query_params.get("role"), ()))
+    if first == "reset-password":  # target role verified again after body parsing
+        return _require_any(allowed, "students", "teachers")
+    if first == "dpp-rankings":
+        return _require_any(allowed, "dpptracker", "tranks")
+    if first == "notify-log":
+        return _require_any(allowed, "notify", "services")
+    if first == "support-badges" or (first == "students" and rest.endswith("/support")):
+        return _require_any(allowed, "feedback", "complaints")
+    if first == "teachers" and rest.endswith("/category-access"):
+        return _require_any(allowed, "teachers")
+    if first == "batches" and not rest and request.method == "GET" and request.query_params.get("compact") == "true":
+        return _require_any(allowed, "batches", "students", "requests", "services", "notify",
+                            "community", "material", "tests", "dpptracker", "qbank", "timetable",
+                            "tranks", "approvals", "counts", "reports", "teachers", "acalendar")
+    if first == "teacher" and ("/payout" in rest or rest.endswith(("/contract", "/contract-review"))):
+        return _require_any(allowed, "payouts")
+    if first == "teacher" and request.method == "GET" and rest.endswith("/photo"):
+        return _require_any(allowed, "teachers", "tranks", "reports", "matcheck", "timetable", "attendance")
+    if first == "teachers" and not rest and request.method == "GET":
+        return _require_any(allowed, "teachers", "vtasks", "urgent", "payouts", "timetable", "reports")
+    if first == "subjects" and request.method == "GET":
+        return _require_any(allowed, "subjects", "students", "teachers", "timetable", "material", "qbank",
+                            "requests", "batches", "categories", "syllabus", "tests", "dpptracker")
+    if first in ("video-tasks", "video-chapters", "collab-teachers", "video-channels", "video-types", "video-views"):
+        return _require_any(allowed, "vtasks", "urgent", "ytasks")
+    if first == "production-users" and rest.endswith("/compensation"):
+        _require_any(allowed, "payouts")
+        return _require_any(allowed, "prodteam")
+    if first in ("contracts-overview", "contracts-bulk"):
+        return _require_any(allowed, "payouts")
+    if first == "passcode-resets":
+        return _require_any(allowed, "payouts", "approvals")
+    if first == "batch-required" and request.method == "GET":
+        return _require_any(allowed, "batches", "students", "teachers")
+    if first in ("timetable-pending", "timetable-approve", "timetable-reject"):
+        return _require_any(allowed, "timetable", "approvals")
+    if first == "attendance" and rest.startswith("payout"):
+        return _require_any(allowed, "payouts")
+    _require_any(allowed, ADMIN_SECTION_MAP.get(first))
+
+
+# Only known, explicitly mapped alert types can be delivered to a restricted account.
+ADMIN_ALERTS = {}
+for _section, _types in {
+    "teamchat": "team_message",
+    "requests": "subject_request batch_request student_request",
+    "approvals": "class_request reschedule_request app_review extra_class_request forgot_password passcode_reset_request",
+    "timetable": "new_class timetable class_rescheduled",
+    "reports": "teacher_to_admin teacher_message class_report",
+    "attendance": "attendance leave leave_request",
+    "vtasks": "video_task video_proposal new_video_proposal video_submitted video_review creative_brief",
+    "chatmgr": "video_chat task_chat",
+    "doubts": "doubt new_doubt doubt_resolved doubt_assigned doubt_assigned_admin",
+    "payouts": "payout incentive",
+    "matcheck": "material_submit material_resubmit material_checked material_message",
+    "complaints": "complaint_new complaint_reply complaint complaint_update",
+    "feedback": "feedback_new feedback",
+    "services": "service_chat services_chat",
+}.items():
+    ADMIN_ALERTS.update(dict.fromkeys(_types.split(), _section))
+
+
+def admin_alert_allowed(sections, kind):
+    return sections is None or (isinstance(sections, (list, tuple, set)) and
+                                ADMIN_ALERTS.get(kind) is not None and ADMIN_ALERTS[kind] in sections)
 
 
 def _needs_payout_token(path: str) -> bool:
@@ -112,7 +276,8 @@ def _needs_payout_token(path: str) -> bool:
             or p.startswith("/api/admin/payout-lifecycle")
             or p.startswith("/api/admin/payout-audit")
             or p.startswith("/api/admin/incentive")
-            or (p.startswith("/api/admin/teacher/") and "/payout" in p))
+            or p.startswith("/api/admin/contracts-")
+            or (p.startswith("/api/admin/teacher/") and ("/payout" in p or p.rstrip("/").endswith(("/contract", "/contract-review")))))
 
 
 def _require_payout_token(request: Request, current_user):
@@ -129,20 +294,9 @@ def _require_payout_token(request: Request, current_user):
 
 
 def admin_section_guard(request: Request, current_user=Depends(get_admin)):
-    """Router-level guard: restricted sub-admin sirf apne allowed sections ke
-    endpoints call kar sakta hai. Unmapped endpoints (e.g. notifications bell)
-    sabke liye open rehte hain — safe default. Plus: confidential salary endpoints
-    need an unlocked payout session (secure payout access)."""
-    path = request.url.path  # e.g. /api/admin/earnings/configs
-    allowed = admin_allowed_sections(current_user)
-    if allowed is not None and path.startswith("/api/admin/"):
-        parts = path.split("/")
-        first = parts[3] if len(parts) > 3 else ""
-        sec = ADMIN_SECTION_MAP.get(first)
-        if sec is not None:
-            acceptable = ADMIN_SECTION_ALIASES.get(sec, {sec})
-            if allowed.isdisjoint(acceptable):
-                raise HTTPException(status_code=403, detail="You do not have access to this section.")
+    """Enforce permissions in this router, including dependency overrides."""
+    path = request.url.path
+    check_admin_request(request, current_user)
     # secure payout access — salary endpoints require an active unlocked session
     if _needs_payout_token(path):
         _require_payout_token(request, current_user)
@@ -1113,29 +1267,25 @@ def notify_section_admins(db, section, title, message, notif_type, link=None):
         pass
 
 # ===== DASHBOARD =====
-@router.get("/dashboard", response_model=AdminDashboard)
+@router.get("/dashboard")
 def admin_dashboard(db: Session = Depends(get_db), _=Depends(get_admin)):
-    # One round trip for all six KPI values. Keep existing counting rules,
-    # including the distinction between delivered lectures and timetable rows.
+    """One query, with no columns or counts for sections outside this account."""
     from models import Lecture, TimetableEntry
-    def metric(column, *conditions):
-        return db.query(func.count(column)).filter(*conditions).scalar_subquery()
+    columns = []
+    sections = admin_allowed_sections(_)
+    def count(section, key, column, *conditions):
+        if sections is None or section in sections:
+            columns.append(db.query(func.count(column)).filter(*conditions).scalar_subquery().label(key))
+    count("teachers", "total_teachers", User.id, User.role == UserRole.teacher)
+    count("students", "total_students", User.id, User.role == UserRole.student)
+    count("timetable", "total_classes_done", Lecture.id)
     done = db.query(Lecture.timetable_entry_id).filter(Lecture.timetable_entry_id.isnot(None))
-    total_teachers, total_students, total_done, total_pending, pending_rs, unresolved = db.query(
-        metric(User.id, User.role == UserRole.teacher),
-        metric(User.id, User.role == UserRole.student),
-        metric(Lecture.id),
-        metric(TimetableEntry.id, TimetableEntry.entry_type == "chapter",
-               TimetableEntry.entry_date.isnot(None), TimetableEntry.entry_date <= ist_today(),
-               TimetableEntry.id.notin_(done)),
-        metric(RescheduleRequest.id, RescheduleRequest.status == RescheduleStatus.pending),
-        metric(Doubt.id, Doubt.status != DoubtStatus.resolved),
-    ).one()
-    return AdminDashboard(
-        total_teachers=total_teachers, total_students=total_students,
-        total_classes_done=total_done, total_pending=total_pending,
-        pending_reschedules=pending_rs, unresolved_doubts=unresolved
-    )
+    count("timetable", "total_pending", TimetableEntry.id, TimetableEntry.entry_type == "chapter",
+          TimetableEntry.entry_date.isnot(None), TimetableEntry.entry_date <= ist_today(),
+          TimetableEntry.id.notin_(done))
+    count("approvals", "pending_reschedules", RescheduleRequest.id, RescheduleRequest.status == RescheduleStatus.pending)
+    count("doubts", "unresolved_doubts", Doubt.id, Doubt.status != DoubtStatus.resolved)
+    return dict(db.query(*columns).one()._mapping) if columns else {}
 
 # ===== RESCHEDULE APPROVALS =====
 @router.get("/reschedules/pending", response_model=List[RescheduleOut])
@@ -2067,6 +2217,14 @@ def _admin_approved_moves(db, today):
 def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
     from sqlalchemy import case
     from models import AvailableSubject
+    sections = admin_allowed_sections(_)
+    if sections is not None and "teachers" not in sections:
+        # Teacher picker only. No credentials, private profile or performance data.
+        rows = db.query(User.id, User.name, User.user_id, User.is_active, TeacherProfile.id, TeacherProfile.subjects,
+                        TeacherProfile.subject_classes).join(TeacherProfile, User.id == TeacherProfile.user_id).filter(
+                        User.role == UserRole.teacher).order_by(User.id).all()
+        return [dict(id=uid, user_id=login, profile_id=tid, name=name, is_active=active,
+                     subjects=subs or [], subject_classes=classes or []) for uid,name,login,active,tid,subs,classes in rows]
     # One pass per table. Do not load inline photos or fetch each teacher's access separately.
     teachers = (db.query(User.id, User.user_id, User.name, User.is_active, TeacherProfile,
                          (func.length(TeacherProfile.photo_b64) > 0).label("has_photo"))
@@ -2567,7 +2725,10 @@ def set_admin_sections(admin_id: int, req: AdminSectionsIn,
     u = db.query(User).filter(User.id == admin_id, User.role == UserRole.admin).first()
     if not u:
         raise HTTPException(status_code=404, detail="Admin not found")
-    u.allowed_sections = _clean_sections(req.sections) if req.sections is not None else None
+    next_access = _clean_sections(req.sections) if req.sections is not None else None
+    if next_access != u.allowed_sections:
+        u.token_version = (u.token_version or 0) + 1
+        u.allowed_sections = next_access
     db.commit()
     out = _admin_json(u)
     out["message"] = "Access updated."
@@ -2591,7 +2752,10 @@ def edit_admin(admin_id: int, req: AdminEditIn,
     if req.full_access or req.sections is not None:
         if is_self:
             raise HTTPException(status_code=400, detail="You cannot change your own access.")
-        u.allowed_sections = None if req.full_access else _clean_sections(req.sections)
+        next_access = None if req.full_access else _clean_sections(req.sections)
+        if next_access != u.allowed_sections:
+            u.token_version = (u.token_version or 0) + 1
+            u.allowed_sections = next_access
     db.commit()
     out = _admin_json(u)
     out["message"] = "Admin updated."
@@ -2606,10 +2770,53 @@ def toggle_admin(admin_id: int, db: Session = Depends(get_db), me=Depends(get_ad
     if not u:
         raise HTTPException(status_code=404, detail="Admin not found")
     u.is_active = not u.is_active
+    u.token_version = (u.token_version or 0) + 1
     db.commit()
     out = _admin_json(u)
     out["message"] = f"{u.name} is now {'active' if u.is_active else 'deactivated'}."
     return out
+
+@router.delete("/admins/{admin_id}")
+def remove_subadmin(admin_id: int, payload: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_admin)):
+    """Delete the account and its sessions, retaining business and review history."""
+    from models import AppSetting, ChatPresence, VideoTaskChatRead
+    from push_models import PushSubscription
+    from sqlalchemy import inspect, update
+    from sqlalchemy.exc import IntegrityError
+    if admin_allowed_sections(me) is not None or admin_id == me.id:
+        raise HTTPException(403, "Only full admins can remove another sub-admin.")
+    u = db.query(User).filter_by(id=admin_id, role=UserRole.admin).with_for_update().first()
+    if not u:
+        raise HTTPException(404, "Sub-admin not found.")
+    if u.allowed_sections is None:
+        raise HTTPException(403, "Full administrator accounts are protected.")
+    if u.is_active:
+        raise HTTPException(409, "Deactivate this sub-admin first.")
+    if not u.user_id or payload.get("confirm") != u.user_id:
+        raise HTTPException(400, "Enter the exact user ID to confirm deletion.")
+    try:
+        tables = set(inspect(db.connection()).get_table_names())
+        for model in (Notification, ChatPresence, VideoTaskChatRead, PushSubscription):
+            if model.__tablename__ in tables:
+                db.query(model).filter(model.user_id == admin_id).delete(synchronize_session=False)
+        db.query(AppSetting).filter(AppSetting.key == "adm_pw_%d" % admin_id).delete(synchronize_session=False)
+        # Detach only nullable authorship references, never remove their actual work.
+        for table in User.metadata.tables.values():
+            if table.name not in tables:
+                continue
+            for fk in table.foreign_keys:
+                if fk.target_fullname != "users.id" or not fk.parent.nullable:
+                    continue
+                if fk.parent.name == "user_id" and table.name != "video_task_comments":
+                    continue
+                db.execute(update(table).where(fk.parent == admin_id).values({fk.parent: None}))
+        db.delete(u)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "Linked records prevent deletion. The account remains deactivated.")
+    return {"ok": True, "message": "Sub-admin permanently deleted."}
+
 
 # ===== NOTIFICATIONS TO ALL =====
 @router.post("/broadcast")
@@ -6650,26 +6857,31 @@ def admin_live_students(db: Session = Depends(get_db), _=Depends(get_admin)):
     return {"count": len(out), "students": out}
 
 # ===== ADMIN: NOTIFICATIONS (bell) =====
+def _visible_alerts(db, user):
+    base = db.query(Notification).filter(Notification.user_id == user.id)
+    allowed = admin_allowed_sections(user)
+    if allowed is not None:
+        base = base.filter(Notification.notif_type.in_([k for k, page in ADMIN_ALERTS.items() if page in allowed]))
+    return base
+
+
 @router.get("/notifications")
 def admin_notifications(db: Session = Depends(get_db), current_user=Depends(get_admin)):
-    notifs = db.query(Notification).filter(
-        Notification.user_id == current_user.id
-    ).order_by(Notification.created_at.desc()).limit(50).all()
+    notifs = _visible_alerts(db, current_user).order_by(Notification.created_at.desc(), Notification.id.desc()).limit(50).all()
     # notif_type + link ZAROORI hain: inke bina frontend ko pata nahi chalta notification kis
     # section ka hai -> click karne par dashboard pe atak jaata tha (teacher/student endpoints raw
     # ORM bhejte hain isliye unme ye fields aate the aur unka redirect chalta tha). Ab admin me bhi
     # notif_type + link + image_url bhejo -> sahi section redirect + exact record deep-link.
     from models import _notif_clean
     return [{"id": n.id, "title": _notif_clean(n.title), "message": _notif_clean(n.message),
-             "is_read": n.is_read, "notif_type": n.notif_type,
+             "is_read": n.is_read, "notif_type": n.notif_type, "section": ADMIN_ALERTS.get(n.notif_type),
              "link": getattr(n, "link", None), "image_url": getattr(n, "image_url", None),
              "created_at": n.created_at.isoformat() if n.created_at else None} for n in notifs]
 
 @router.patch("/notifications/read-all")
 def admin_notif_read_all(db: Session = Depends(get_db), current_user=Depends(get_admin)):
     """Panel/bell view karte hi sab notifications ek saath read — badge/blink clear."""
-    db.query(Notification).filter(Notification.user_id == current_user.id,
-                                  Notification.is_read == False).update(
+    _visible_alerts(db, current_user).filter(Notification.is_read == False).update(
         {"is_read": True, "read_at": datetime.now()}, synchronize_session=False)
     db.commit()
     return {"ok": True}
@@ -6677,9 +6889,7 @@ def admin_notif_read_all(db: Session = Depends(get_db), current_user=Depends(get
 
 @router.patch("/notifications/{notif_id}/read")
 def admin_notif_read(notif_id: int, db: Session = Depends(get_db), current_user=Depends(get_admin)):
-    n = db.query(Notification).filter(
-        Notification.id == notif_id, Notification.user_id == current_user.id
-    ).first()
+    n = _visible_alerts(db, current_user).filter(Notification.id == notif_id).first()
     if n:
         n.is_read = True
         if not n.read_at:
@@ -7747,7 +7957,8 @@ def admin_letter_remark_review(tid: int, payload: dict, db: Session = Depends(ge
 
 @router.post("/reset-password")
 def admin_reset_password(payload: dict, db: Session = Depends(get_db), current_user=Depends(get_admin)):
-    role = (payload.get("role") or "").strip()          # 'teacher' | 'student'
+    role = (payload.get("role") or "").strip()
+    _require_any(admin_allowed_sections(current_user), *{"teacher": ["teachers"], "student": ["students"]}.get(role, ()))
     profile_id = payload.get("profile_id")
     new_pass = (payload.get("password") or "").strip()
 
@@ -12532,59 +12743,77 @@ def admin_public_test_export(exam_id: int, db: Session = Depends(get_db), _=Depe
                  headers={"Content-Disposition": 'attachment; filename="%s"' % fn})
 
 
-# ===================== ADMIN "Sent by Me" — notification view tracking =====================
-# Admin jo notification bheje uske view counts + kaun-kaun ne dekha (teacher wale jaisa).
+# Sent notification views. Filter both the summary and the underlying recipients.
+def _sent_scope(db, me, scope):
+    allowed = admin_allowed_sections(me)
+    kinds = {"notify": "admin_broadcast", "services": "mvs_service"}
+    if scope not in ("", *kinds):
+        raise HTTPException(400, "Unknown notification scope")
+    q = db.query(Notification).filter(Notification.sender_role == "admin",
+                                      Notification.batch_key.isnot(None))
+    if not scope and allowed is None:
+        return q
+    visible = [kind for key, kind in kinds.items() if (not scope or key == scope)
+               and (allowed is None or key in allowed)]
+    if not visible:
+        raise HTTPException(403, "You do not have access to these notifications.")
+    return q.filter(Notification.notif_type.in_(visible))
+
+
+def _sent_stats(q):
+    # CASE yields an integer on PostgreSQL, MySQL and SQLite. Aggregate only
+    # narrow keys and counters, never the message body for every recipient.
+    from sqlalchemy import case
+    return q.with_entities(
+        Notification.batch_key.label("batch_key"),
+        func.max(Notification.id).label("sample_id"),
+        func.count(Notification.id).label("sent"),
+        func.sum(case((Notification.is_read.is_(True), 1), else_=0)).label("viewed"),
+    ).group_by(Notification.batch_key).subquery()
+
+
 @router.get("/notify-log")
-def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin)):
-    # SPEED FIX: pehle har broadcast ki SAARI rows (ek broadcast = ~10k rows) Python me load
-    # karke gin raha tha -> 10 broadcast = ~1 lakh rows -> modal "Loading..." par atak jaata.
-    # Ab aggregation SQL me GROUP BY batch_key -> sirf ek row PER BATCH wapas aati hai.
-    from models import Notification, _notif_clean
-    q = (db.query(
-            Notification.batch_key,
-            func.max(Notification.title).label("title"),
-            func.max(Notification.message).label("message"),
-            func.max(Notification.batch_label).label("label"),
-            func.count(Notification.id).label("sent"),
-            func.sum(Notification.is_read).label("viewed"),
-            func.max(Notification.created_at).label("created_at"),
-         )
-         .filter(Notification.sender_role == "admin",
-                 Notification.batch_key.isnot(None))
-         .group_by(Notification.batch_key))
-    out = []
-    for bk, title, message, label, sent, viewed, created in q.all():
-        out.append({"batch_key": bk,
-                    "title": _notif_clean(title), "message": _notif_clean(message),
-                    "label": label or "Everyone",
-                    "sent": int(sent or 0), "viewed": int(viewed or 0),
-                    "created_at": ist_iso(created)})  # IST offset — warna UTC time dikhta tha
-    out.sort(key=lambda b: b["created_at"] or "", reverse=True)
-    return out
+def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin), scope: str = ""):
+    from models import _notif_clean
+    stats = _sent_stats(_sent_scope(db, me, scope))
+    q = (db.query(Notification.batch_key, Notification.title, Notification.message,
+                  Notification.batch_label, stats.c.sent, stats.c.viewed, Notification.created_at)
+         .select_from(stats).join(Notification, Notification.id == stats.c.sample_id)
+         .order_by(Notification.created_at.desc(), Notification.id.desc()))
+    return [{"batch_key": bk, "title": _notif_clean(title), "message": _notif_clean(msg),
+             "label": label or "Everyone", "sent": int(sent), "viewed": int(viewed or 0),
+             "created_at": ist_iso(created)}
+            for bk, title, msg, label, sent, viewed, created in q]
 
 
 @router.get("/notify-log/{batch_key}")
-def admin_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Depends(get_admin)):
-    from models import Notification, User
-    rows = (db.query(Notification)
-            .filter(Notification.sender_role == "admin",
-                    Notification.batch_key == batch_key)
-            .order_by(Notification.created_at.asc()).all())
-    if not rows:
-        raise HTTPException(status_code=404, detail="Batch not found")
-    _uids = list({n.user_id for n in rows if n.user_id})
-    _umap = {}
-    if _uids:
-        for uid, nm, role in db.query(User.id, User.name, User.role).filter(User.id.in_(_uids)):
-            _umap[uid] = (nm or "User", getattr(role, "value", str(role)))
-    out = []
-    for n in rows:
-        nm, role = _umap.get(n.user_id, ("User", ""))
-        out.append({"name": nm, "role": role, "read": bool(n.is_read),
-                    "read_at": ist_iso(n.read_at)})
-    out.sort(key=lambda r: (r["read"], r["name"].lower()), reverse=True)
-    return {"batch_key": batch_key, "title": rows[0].title,
-            "label": rows[0].batch_label or "Everyone", "recipients": out}
+def admin_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Depends(get_admin),
+                            scope: str = "", status: str = "", offset: int = 0, limit: int = 0):
+    q = _sent_scope(db, me, scope).filter(Notification.batch_key == batch_key)
+    stats = _sent_stats(q)
+    meta = (db.query(Notification.title, Notification.batch_label, stats.c.sent, stats.c.viewed)
+            .select_from(stats).join(Notification, Notification.id == stats.c.sample_id).first())
+    if not meta:
+        raise HTTPException(404, "Notification unavailable")
+    title, label, sent, viewed = meta
+    sent, viewed = int(sent), int(viewed or 0)
+    if status == "viewed":
+        q = q.filter(Notification.is_read.is_(True))
+    elif status == "pending":
+        q = q.filter(Notification.is_read.isnot(True))
+    elif status:
+        raise HTTPException(400, "Unknown view status")
+    q = (q.with_entities(User.name, User.role, Notification.is_read, Notification.read_at)
+         .outerjoin(User, User.id == Notification.user_id)
+         .order_by(Notification.is_read.desc(), Notification.read_at.desc(), Notification.id.desc()))
+    # The R11 client did not request pages. Preserve that contract.
+    if limit:
+        q = q.limit(max(1, min(limit, 100))).offset(max(0, offset))
+    return {"batch_key": batch_key, "title": title, "label": label or "Everyone",
+            "sent": sent, "viewed": viewed,
+            "recipients": [{"name": nm or "User", "role": getattr(role, "value", role or ""),
+                            "read": bool(read), "read_at": ist_iso(read_at)}
+                           for nm, role, read, read_at in q]}
 
 
 # ================= PROJECT-BASED EDITOR COMPENSATION — RATE PLAN (Phase 3) =================
@@ -13802,17 +14031,151 @@ def _dcr_ids(services):
     return out or None
 
 
-def _dcr_gather(db, response, range, frm, to, services):
+def _dcr_gather(db, response, range, frm, to, services, limit=None, offset=0):
+    """Never fetch payment screenshot blobs for a list, summary or report."""
     import mvs_services as MS
     import data_control_room as DCR
-    start, end = MS.utc_bounds(range, frm, to)
-    rows = DCR.merged_rows(db, response=response, start=start, end=end,
-                           service_ids=_dcr_ids(services))
-    summ = DCR.summarize(rows)
-    rlab = {"yes": "Purchased (Yes)", "no": "Not yet (No)"}.get((response or "all").lower(), "All responses")
-    meta = {"response_label": rlab, "range_label": DCR.range_label(range, frm, to),
-            "total": summ["total"], "yes": summ["yes"], "no": summ["no"], "revenue": summ["revenue"]}
-    return rows, meta
+    from models import MVSServiceInteraction as MI, MVSService
+    from sqlalchemy import case
+    if response not in ("", "all", "yes", "no") or range not in (
+            "", "all", "today", "week", "weekly", "month", "monthly", "custom"):
+        raise HTTPException(400, "Invalid report filter")
+    try:
+        start, end = MS.utc_bounds(range, frm, to)
+    except (ValueError, OverflowError):
+        raise HTTPException(400, "Choose a valid date range")
+    if range == "custom" and (not start or not end or start >= end):
+        raise HTTPException(400, "Choose a valid date range")
+    query = db.query(MI).filter(MI.response.in_([response] if response in ("yes", "no") else ["yes", "no"]))
+    if services:
+        ids = _dcr_ids(services)
+        if not ids:
+            raise HTTPException(400, "Choose valid services")
+        query = query.filter(MI.service_id.in_(ids))
+    if start:
+        query = query.filter(MI.responded_at >= start)
+    if end:
+        query = query.filter(MI.responded_at < end)
+    if limit is not None:
+        total, yes, revenue = query.with_entities(
+            func.count(MI.id), func.sum(case((MI.response == "yes", 1), else_=0)),
+            func.sum(case((MI.response == "yes", MI.amount), else_=0))).one()
+        yes = int(yes or 0)
+        summ = {"total": total, "yes": yes, "no": total - yes, "revenue": round(float(revenue or 0), 2)}
+    records = (query.with_entities(MI.student_name, MI.student_phone, MI.student_class, MI.service_id,
+                                   MVSService.title, MI.response, MI.amount, MI.responded_at)
+               .outerjoin(MVSService, MVSService.id == MI.service_id)
+               .order_by(MI.responded_at.desc(), MI.id.desc()))
+    if limit is not None:
+        records = records.limit(max(1, min(limit, 1000))).offset(max(0, offset))
+    rows = [{"name": name or "", "phone": phone or "", "class": cls or "",
+             "service": title or "Service #%s" % sid, "response": (resp or "").upper(),
+             "amount": float(amount or 0), "has_amount": bool(amount),
+             "time": DCR._ist_str(dt), "date": DCR._ist_date(dt), "_dt": dt}
+            for name, phone, cls, sid, title, resp, amount, dt in records]
+    if limit is None:
+        summ = DCR.summarize(rows)
+        summ["revenue"] = round(summ["revenue"], 2)
+    rlab = {"yes": "Purchased (Yes)", "no": "Not yet (No)"}.get(response, "All responses")
+    return rows, dict(summ, response_label=rlab, range_label=DCR.range_label(range, frm, to))
+
+
+def _dcr_pdf(rows, meta):
+    # Use the same pinned fpdf2 and bundled fonts as exam reports. The former
+    # ReportLab renderer required an extra, undeclared server dependency.
+    import exam_pdf
+    from data_control_room import _money
+    from fpdf import FPDF
+    from functools import lru_cache
+
+    class ServiceReport(FPDF):
+        def header(self):
+            self.set_text_color(76, 66, 194)
+            self.set_font("Helvetica", "B", 9)
+            self.cell(0, 5, "MVS FOUNDATION    /    STUDENT SERVICES", new_x="LMARGIN", new_y="NEXT")
+            self.set_text_color(24, 31, 65)
+            self.set_font("Helvetica", "B", 18)
+            self.cell(0, 10, "Data Control Room", new_x="LMARGIN", new_y="NEXT")
+            self.set_font("Helvetica", "", 9)
+            self.set_text_color(65, 74, 98)
+            summary = "%s    /    %s    /    %d records    /    %d purchased    /    %d not yet    /    Revenue INR %s" % (
+                meta["range_label"], meta["response_label"], meta["total"], meta["yes"],
+                meta["no"], _money(meta["revenue"]))
+            self.cell(0, 7, summary, new_x="LMARGIN", new_y="NEXT")
+            self.ln(2)
+
+        def footer(self):
+            self.set_y(-12)
+            self.set_text_color(90, 99, 124)
+            self.set_font("Helvetica", "", 8)
+            self.cell(0, 5, "Internal report    /    Student responses in IST")
+            self.cell(0, 5, "Page %s" % self.page_no(), align="R")
+
+    pdf = ServiceReport("L", "mm", "A4")
+    pdf.set_margins(12, 10, 12)
+    pdf.set_auto_page_break(True, 16)
+    pdf.set_title("MVS Data Control Room")
+    pdf.add_font("MVS", "", exam_pdf._font_path())
+    # Render rows as we go. Only wrap oversized cells and only run the shaping
+    # engine where needed. This keeps the report fast even on multilingual lists.
+    widths = (13, 48, 33, 18, 62, 23, 31, 45)
+    aligns = ("R", "L", "L", "C", "L", "C", "R", "L")
+    headings = ("#", "Student", "Phone", "Class", "Service", "Bought", "INR", "Date (IST)")
+    colors = {"YES": (8, 109, 82), "NO": (174, 48, 78)}
+    line = 4.8
+
+    def new_page():
+        pdf.add_page()
+        pdf.set_font("Helvetica", "B", 9)
+        pdf.set_fill_color(49, 47, 123)
+        pdf.set_text_color(255, 255, 255)
+        for w, align, text in zip(widths, aligns, headings):
+            pdf.cell(w, 8, text, align=align, fill=True)
+        pdf.ln(8)
+        pdf.set_font("MVS", "", 8.8)
+        pdf.set_fill_color(243, 245, 253)
+        pdf.set_text_color(31, 42, 69)
+
+    @lru_cache(maxsize=256)
+    def wrap(width, text):
+        shaped = bool(re.search(r"[\u0900-\u097F]", text))
+        if shaped:
+            pdf.set_text_shaping(True)
+        lines = [text]
+        if pdf.get_string_width(text) > width - 2 * pdf.c_margin:
+            lines = pdf.multi_cell(width, line, text, dry_run=True, output="LINES")
+        if shaped:
+            pdf.set_text_shaping(False)
+        return shaped, lines
+
+    new_page()
+    for n, r in enumerate(rows, 1):
+        values = (n, r["name"], r["phone"], r["class"], r["service"], r["response"],
+                  _money(r["amount"]) if r["has_amount"] else "-", r["time"])
+        cells = [wrap(w, " ".join(str(v).split()) or "-") for w, v in zip(widths, values)]
+        height = 3.2 + line * max(len(lines) for _, lines in cells)
+        if pdf.will_page_break(height):
+            new_page()
+        x, y = pdf.l_margin, pdf.get_y()
+        if n % 2 == 0:
+            pdf.rect(x, y, sum(widths), height, style="F")
+        for col, (w, align, (shaped, lines)) in enumerate(zip(widths, aligns, cells)):
+            if col == 5:
+                pdf.set_text_color(*colors[r["response"]])
+            if shaped:
+                pdf.set_text_shaping(True)
+            top = y + (height - len(lines) * line) / 2
+            for j, text in enumerate(lines):
+                pdf.set_xy(x, top + j * line)
+                pdf.cell(w, line, text, align=align)
+            if shaped:
+                pdf.set_text_shaping(False)
+            if col == 5:
+                pdf.set_text_color(31, 42, 69)
+            x += w
+        pdf.set_xy(pdf.l_margin, y + height)
+    wrap.cache_clear()
+    return bytes(pdf.output())
 
 
 @router.get("/services/data-room")
@@ -13821,13 +14184,13 @@ def admin_data_room(response: str = "all", range: str = "", frm: str = "", to: s
                     db: Session = Depends(get_db), _=Depends(get_admin), offset: int = 0):
     """Merged preview across all services + the service list for the filter UI."""
     from models import MVSService
-    rows, meta = _dcr_gather(db, response, range, frm, to, services)
-    svc_list = [{"id": s.id, "title": s.title or ("Service #%s" % s.id),
-                 "class": s.target_class or ""}
-                for s in db.query(MVSService).order_by(MVSService.sort.asc(), MVSService.id.desc()).all()]
     offset = max(0, offset)
-    preview = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows[offset:offset + max(1, limit)]]
-    return {"rows": preview, "offset": offset, "truncated": len(rows) > len(preview),
+    rows, meta = _dcr_gather(db, response, range, frm, to, services, limit=limit, offset=offset)
+    svc_list = [{"id": sid, "title": title or ("Service #%s" % sid), "class": cls or ""}
+                for sid, title, cls in db.query(MVSService.id, MVSService.title, MVSService.target_class)
+                .order_by(MVSService.sort.asc(), MVSService.id.desc())]
+    preview = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows]
+    return {"rows": preview, "offset": offset, "truncated": meta["total"] > offset + len(preview),
             "summary": {"total": meta["total"], "yes": meta["yes"], "no": meta["no"], "revenue": meta["revenue"]},
             "range_label": meta["range_label"], "response_label": meta["response_label"],
             "services": svc_list}
@@ -13842,14 +14205,14 @@ def admin_data_room_export(fmt: str = "xlsx", response: str = "all", range: str 
     fmt = (fmt or "xlsx").lower()
     rows, meta = _dcr_gather(db, response, range, frm, to, services)
     stamp = (meta["range_label"] or "all").lower().replace(" ", "_").replace("…", "x")
-    base = "mvs_data_room_%s_%s" % ((response or "all").lower(), stamp)
+    base = "mvs_data_room_%s_%s" % ((response or "all").lower(), re.sub("[^a-z0-9_-]", "_", stamp))
     if fmt in ("xlsx", "excel"):
         data = DCR.build_xlsx(rows, meta)
         return Response(content=data,
                         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                         headers={"Content-Disposition": 'attachment; filename="%s.xlsx"' % base})
     if fmt == "pdf":
-        data = DCR.build_pdf(rows, meta)
+        data = _dcr_pdf(rows, meta)
         return Response(content=data, media_type="application/pdf",
                         headers={"Content-Disposition": 'attachment; filename="%s.pdf"' % base})
     if fmt in ("png", "image", "img"):
@@ -13872,23 +14235,32 @@ def admin_services_notify(sid: int, payload: dict = None, db: Session = Depends(
     payload = payload or {}
     title = (payload.get("title") or s.title or "MVS Services").strip()
     msg = (payload.get("message") or ("Check it out in MVS Services: " + (s.title or ""))).strip()
-    targets = MS.targeted_student_users(s, db)
-    import time as _t
-    bkey = "svc%s-%s" % (sid, int(_t.time()))
-    sent = 0
-    for (u, _p) in targets:
-        try:
-            notify(db, u.id, title, msg, "mvs_service",
-                   sender_id=getattr(me, "id", None), sender_role="admin",
-                   batch_key=bkey, batch_label="MVS Services")
-            sent += 1
-        except Exception:
-            pass
+    # One committed batch, one push enqueue. Do not count a failed write as sent.
+    ids = list(dict.fromkeys(u.id for u, _p in MS.targeted_student_users(s, db)
+                             if u.is_active and u.role == UserRole.student))
+    if not ids:
+        return {"sent": 0}
+    bkey = "svc%s-%s" % (sid, secrets.token_hex(10))
+    notices = []
+    for uid in ids:
+        n = Notification(user_id=uid, title=title[:200], message=msg, notif_type="mvs_service",
+                         sender_role="admin", sender_id=me.id, batch_key=bkey,
+                         batch_label="MVS Services", is_read=False)
+        n._mvs_pushed = True
+        notices.append(n)
+    db.add_all(notices)
     try:
         db.commit()
     except Exception:
         db.rollback()
-    return {"sent": sent}
+        raise HTTPException(500, "Could not save this notification. Check the sent list before retrying.")
+    try:
+        import push_service
+        url = push_service.deeplink_url("student", "mvs_service")
+        push_service.enqueue(ids, _push_title(title), msg, url=url, portal="student")
+    except Exception:
+        pass  # An optional push failure does not undo the in-app delivery.
+    return {"sent": len(ids), "batch_key": bkey}
 
 
 # ============================= Live Events / Classes =============================

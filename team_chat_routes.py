@@ -86,11 +86,15 @@ def _private(response: Response):
 router = APIRouter(tags=["MVS Team support"], dependencies=[Depends(_private)])
 
 
-def _full_admin(user=Depends(get_admin)):
-    # Unlike other admin paths, this router is not mounted below admin_routes.
-    # Fail closed if the account has no explicit full-access designation.
-    if user.role != UserRole.admin or not user.is_active or getattr(user, "allowed_sections", False) is not None:
-        raise HTTPException(403, "Full administrator access is required.")
+def _can_reply(user):
+    access = getattr(user, "allowed_sections", ())
+    return user.role == UserRole.admin and user.is_active and (
+        access is None or (isinstance(access, (list, tuple)) and "teamchat" in access))
+
+
+def _inbox_admin(user=Depends(get_admin)):
+    if not _can_reply(user):
+        raise HTTPException(403, "Student inbox access required.")
     return user.id
 
 
@@ -103,7 +107,7 @@ def _student(db=Depends(get_db), user=Depends(get_student)):
     return profile.id, "student", user.id
 
 
-def _admin(student_id: int, actor=Depends(_full_admin), db=Depends(get_db)):
+def _admin(student_id: int, actor=Depends(_inbox_admin), db=Depends(get_db)):
     # Administrators reply only to existing conversations. A typed ID cannot
     # start a thread or expose a list of students who never contacted support.
     if not 0 < student_id <= _MAX_ID or not (
@@ -136,13 +140,14 @@ def student_unread(pair=Depends(_student), db=Depends(get_db)):
 
 
 @router.get("/admin/team-chat-unread")
-def admin_unread(actor=Depends(_full_admin), db=Depends(get_db)):
+def admin_unread(actor=Depends(_inbox_admin), db=Depends(get_db)):
     return {"unread": _total(_incoming(db, "admin"))}
 
 
 @router.get("/admin/team-chat")
 def team_inbox(q: str = Query("", max_length=100), offset: int = Query(0, ge=0, le=_MAX_ID),
-               unread_only: bool = False, actor=Depends(_full_admin), db=Depends(get_db)):
+               student_id: Optional[int] = Query(None, gt=0, le=_MAX_ID),
+               unread_only: bool = False, actor=Depends(_inbox_admin), db=Depends(get_db)):
     # Group on the covering student/id index, then fetch one row per visible
     # student. Neither full message bodies nor student photos are selected.
     last = (db.query(TeamMessage.student_id, func.max(TeamMessage.id).label("last_id"))
@@ -153,6 +158,8 @@ def team_inbox(q: str = Query("", max_length=100), offset: int = Query(0, ge=0, 
                .select_from(last).join(Student, Student.id == last.c.student_id)
                .join(User, User.id == Student.user_id).join(TeamMessage, TeamMessage.id == last.c.last_id)
                .filter(User.role == UserRole.student))
+    if student_id is not None:
+        query = query.filter(Student.id == student_id)
     if unread_only:
         query = query.filter(Student.id.in_(incoming.with_entities(TeamMessage.student_id)))
     term = q.strip()
@@ -362,8 +369,7 @@ def _send(db, pair, form):
     if not account or not account.is_active:
         raise HTTPException(403, "This account is unavailable.")
     if sender == "admin":
-        _full_admin_check = account.role == UserRole.admin and account.allowed_sections is None
-        if not _full_admin_check or not db.query(TeamMessage.id).filter_by(student_id=sid, sender="student").first():
+        if not _can_reply(account) or not db.query(TeamMessage.id).filter_by(student_id=sid, sender="student").first():
             raise HTTPException(403, "This conversation is unavailable.")
     elif account.role != UserRole.student or profile.blocked or profile.user_id != actor_id:
         raise HTTPException(403, "This account is unavailable.")
@@ -394,6 +400,17 @@ def _send(db, pair, form):
                 # Keep each INSERT below common MySQL packet limits.
                 db.add(TeamChunk(file_id=file.id, part=part, data=raw[start:start+_CHUNK]))
                 db.flush()
+        if sender == "student":
+            # Commit only once with the actual message. Retries hit the duplicate
+            # return above. The notification never contains private message text.
+            from models import Notification
+            recipients = db.query(User.id, User.role, User.allowed_sections, User.is_active).filter(
+                User.role == UserRole.admin, User.is_active.is_(True))
+            for recipient in recipients:
+                if _can_reply(recipient):
+                    db.add(Notification(user_id=recipient.id, title="New student message",
+                                        message="Open Student inbox to read and reply.",
+                                        notif_type="team_message", link="mvsnav:%d" % sid))
         result = _messages(db, [row])[0]
         db.commit()
         return result

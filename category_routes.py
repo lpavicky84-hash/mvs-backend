@@ -37,14 +37,16 @@ def admin_guard(request: Request, current_user=Depends(get_admin)):
     try:
         from admin_routes import (ADMIN_SECTION_MAP, ADMIN_SECTION_ALIASES,
                                   admin_allowed_sections)
-    except Exception:
-        return current_user
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail="Section permissions unavailable.") from exc
     allowed = admin_allowed_sections(current_user)
     path = request.url.path
     if allowed is not None and path.startswith("/api/admin/"):
         parts = path.split("/")
         first = parts[3] if len(parts) > 3 else ""
-        sec = ADMIN_SECTION_MAP.get(first)
+        if first == "r2-cors":
+            raise HTTPException(status_code=403, detail="Full admin access required.")
+        sec = "matcheck" if first == "r2-health" else ADMIN_SECTION_MAP.get(first)
         if sec is not None:
             acceptable = ADMIN_SECTION_ALIASES.get(sec, {sec})
             if allowed.isdisjoint(acceptable):
@@ -661,9 +663,10 @@ def _mc_chat_status(db, m, my_role):
     other_tid = None
     uids = []
     if other_role == "teacher":
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == m.teacher_id).first()
+        tp = db.query(TeacherProfile.id, TeacherProfile.user_id, User.name).outerjoin(
+            User, User.id == TeacherProfile.user_id).filter(TeacherProfile.id == m.teacher_id).first()
         other_tid = tp.id if tp else None
-        name = (tp.user.name if (tp and tp.user) else "Teacher")
+        name = (tp.name if tp else None) or "Teacher"
         if tp and tp.user_id:
             uids = [tp.user_id]
     else:
@@ -675,7 +678,7 @@ def _mc_chat_status(db, m, my_role):
     last = None
     if uids:
         try:
-            s = db.query(UserSession).filter(UserSession.user_id.in_(uids)).order_by(UserSession.last_seen.desc()).first()
+            s = db.query(UserSession.last_seen).filter(UserSession.user_id.in_(uids), UserSession.last_seen.isnot(None)).order_by(UserSession.last_seen.desc()).first()
             last = s.last_seen if s else None
         except Exception:
             last = None
@@ -715,15 +718,23 @@ async def _post_message(db, m, sender_role, sender_id, message, files):
 
 @router.get("/api/teacher/material-submissions/{sid}/messages")
 def teacher_list_messages(sid: int, db: Session = Depends(get_db), me=Depends(get_teacher)):
-    from category_models import MaterialMessage
     m = _get_submission_for(db, sid, False, me)
-    msgs = db.query(MaterialMessage).filter(MaterialMessage.submission_id == sid) \
-        .order_by(MaterialMessage.created_at).all()
-    # mark admin messages as read by teacher
+    return _material_thread(db, m, "teacher")
+
+
+def _material_thread(db, m, role):
+    """Load attachment metadata once, before commit expires loaded messages."""
+    from category_models import MaterialMessage
+    sid = m.id
+    msgs = db.query(MaterialMessage).filter(MaterialMessage.submission_id == sid).order_by(
+        MaterialMessage.created_at, MaterialMessage.id).all()
     changed = False
     for x in msgs:
-        if x.sender_role == "admin" and not x.read_by_teacher:
+        if role == "teacher" and x.sender_role == "admin" and not x.read_by_teacher:
             x.read_by_teacher = True
+            changed = True
+        elif role == "admin" and x.sender_role == "teacher" and not x.read_by_admin:
+            x.read_by_admin = True
             changed = True
     from collections import defaultdict
     from category_models import MaterialAttachment as A
@@ -733,7 +744,7 @@ def teacher_list_messages(sid: int, db: Session = Depends(get_db), me=Depends(ge
                 A.submission_id == sid, A.message_id.isnot(None)).order_by(A.id):
             attachments[item.message_id].append(_att_dict(item))
     out = [_msg_dict(db, x, attachments) for x in msgs]
-    status = _mc_chat_status(db, m, "teacher")
+    status = _mc_chat_status(db, m, role)
     if changed:
         db.commit()
     return {"messages": out, "status": status}
@@ -759,18 +770,8 @@ async def teacher_post_message(sid: int, message: str = Form(""),
 
 @router.get("/api/admin/material-submissions/{sid}/messages")
 def admin_list_messages(sid: int, db: Session = Depends(get_db), _=Depends(admin_guard)):
-    from category_models import MaterialMessage
     m = _get_submission_for(db, sid, True, None)
-    msgs = db.query(MaterialMessage).filter(MaterialMessage.submission_id == sid) \
-        .order_by(MaterialMessage.created_at).all()
-    changed = False
-    for x in msgs:
-        if x.sender_role == "teacher" and not x.read_by_admin:
-            x.read_by_admin = True
-            changed = True
-    if changed:
-        db.commit()
-    return {"messages": [_msg_dict(db, x) for x in msgs], "status": _mc_chat_status(db, m, "admin")}
+    return _material_thread(db, m, "admin")
 
 
 @router.post("/api/admin/material-submissions/{sid}/typing")
@@ -1158,15 +1159,13 @@ def admin_review_queue(category_id: int = 0, status: str = "",
         q = q.filter(MaterialSubmission.category_id == category_id)
     if status:
         q = q.filter(MaterialSubmission.status == status)
+    pending = MaterialSubmission.status.in_(("submitted", "resubmitted", "under_review", "changes_required"))
     if badge:
-        # Match the same 300-entry review window as the material checker.
-        from sqlalchemy import func
-        status_rows = q.with_entities(MaterialSubmission.status).order_by(
-            MaterialSubmission.updated_at.desc(), MaterialSubmission.id.desc()).limit(300).subquery()
-        count = db.query(func.count()).select_from(status_rows).filter(
-            status_rows.c.status.in_(["submitted", "resubmitted", "under_review", "changes_required"])).scalar()
-        return {"pending": int(count or 0)}
-    subs = q.order_by(MaterialSubmission.updated_at.desc(), MaterialSubmission.id.desc()).limit(300).all()
+        return {"pending": q.filter(pending).count()}
+    # Keep the recent history window, but never omit an older open review.
+    order = (MaterialSubmission.updated_at.desc(), MaterialSubmission.id.desc())
+    recent = [row[0] for row in q.with_entities(MaterialSubmission.id).order_by(*order).limit(301)]
+    subs = q.filter(pending | MaterialSubmission.id.in_(recent[:300])).order_by(*order).all()
     subject_ids = {m.category_subject_id for m in subs if m.category_subject_id}
     subjects = dict(db.query(CategorySubject.id, CategorySubject.name).filter(
         CategorySubject.id.in_(subject_ids)).all()) if subject_ids else {}
@@ -1178,7 +1177,11 @@ def admin_review_queue(category_id: int = 0, status: str = "",
             User, User.id == TeacherProfile.user_id).filter(
             TeacherProfile.id.in_(tids)).all()
         names = {r[0]: r[1] for r in rows}
-    return {"submissions": [_sub_dict(db, m, teacher_name=names.get(m.teacher_id, ""), subject_names=subjects)
+    # Material reviewers need filter labels, not category configuration access.
+    labels = [{"id": row.id, "display_name": row.display_name} for row in
+              db.query(Category.id, Category.display_name).order_by(Category.display_name, Category.id)]
+    return {"categories": labels, "history_limited": len(recent) > 300,
+            "submissions": [_sub_dict(db, m, teacher_name=names.get(m.teacher_id, ""), subject_names=subjects)
                             for m in subs]}
 
 
@@ -1202,6 +1205,9 @@ def admin_review_submission(sid: int, payload: dict = Body(...),
     m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).first()
     if not m:
         raise HTTPException(status_code=404, detail="Submission not found.")
+    expected = (payload or {}).get("expected_version")
+    if expected is not None and str(expected) != str(m.current_version or 0):
+        raise HTTPException(status_code=409, detail="The file has changed. Reopen the latest version to review it.")
     decision = str((payload or {}).get("decision") or "").strip()
     if decision and decision not in _MS_DECISIONS:
         raise HTTPException(status_code=400, detail="Invalid decision.")

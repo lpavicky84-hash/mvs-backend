@@ -65,7 +65,7 @@ function statCard(label,num,iconKey,accent,nav,blink){
 }
 // MVS Team support. One private thread per student, separate from academic doubts.
 const mvsTeam = (()=>{
-  const allowed=()=>ROLE==='student'||(ROLE==='admin'&&window._adminMe?.full_access===true);
+  const allowed=()=>ROLE==='student'||(ROLE==='admin'&&adminAllowed('teamchat'));
   const el=id=>document.getElementById(id);
   const icon=k=>_S+({
     team:'<path d="M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v6H5a2 2 0 0 1-2-2zm18 0h-4v6h2a2 2 0 0 0 2-2zm-2 6q-1 3-6 3"/>',
@@ -183,7 +183,27 @@ const mvsTeam = (()=>{
     if(v.thread)dispose(v.thread);
     v.page.replaceChildren();
   }
+  let nextThread=null;
+  function target(ref){
+    const id=Number(ref);
+    nextThread=ROLE==='admin'&&allowed()&&Number.isSafeInteger(id)&&id>0?{id,session:_sessionEpoch}:null;
+  }
+  async function focusThread(v){
+    const next=nextThread;
+    if(!v.admin||!next||next.session!==_sessionEpoch)return;
+    nextThread=null;
+    const id=next.id;
+    if(v.thread?.id===id)return;
+    v.focusToken=next;
+    try{
+      const row=v.index.get(id)||(await request(v.path+'?student_id='+id)).threads.find(p=>p.student_id===id);
+      if(!valid(v)||v.focusToken!==next)return;
+      if(!row)throw Error();
+      choose(v,row);
+    }catch(e){if(valid(v)&&v.focusToken===next)toast('Could not open this conversation. Please retry.',true);}
+  }
   function reset(){
+    nextThread=null;
     leave();++badgeTicket;
     jobs.forEach(c=>c.abort());drafts.clear();
     for(const id of ['a-team-badge','s-team-badge']){const b=el(id);if(b){b.textContent='';b.style.display='none';}}
@@ -200,7 +220,7 @@ const mvsTeam = (()=>{
   const bottomGap=node=>node.scrollHeight-node.scrollTop-node.clientHeight;
   function load(){
     if(!allowed()||!TOKEN)return;
-    if(view&&valid(view))return tick(view);
+    if(view&&valid(view)){focusThread(view);return tick(view);}
     leave();
     const admin=ROLE==='admin';
     const page=el((admin?'a':'s')+'-page-teamchat');
@@ -244,7 +264,7 @@ const mvsTeam = (()=>{
     listen(window,'online',()=>tick(v));
     listen(window,'focus',()=>{if(v.thread)markRead(v.thread);});
     resize();requestAnimationFrame(resize);
-    tick(v);
+    focusThread(v);tick(v);
   }
   function tick(v){
     if(!valid(v))return;
@@ -312,6 +332,7 @@ const mvsTeam = (()=>{
     v.list.scrollTop=pos;
   }
   function choose(v,person){
+    v.focusToken=null;
     if(v.thread)dispose(v.thread);
     v.thread=null;
     v.shell.classList.toggle('mtc-selected',!!person);
@@ -575,7 +596,7 @@ const mvsTeam = (()=>{
     };
     t.sync();
   }
-  return {install,load,leave,reset,badge,bottom};
+  return {install,load,leave,reset,badge,bottom,target};
 })();
 
 function _setPage(p){ _curPage=p; if(TOKEN) _pingNow(); }
@@ -1845,7 +1866,7 @@ function _a9ResetPanels() {
     delete el.dataset.sig; el.__h=''; el.removeAttribute('aria-busy');
   });
   app?.querySelectorAll('.page.active').forEach(el=>el.classList.remove('active'));
-  app?.querySelectorAll('.nav-item .badge,#a-notif-badge,.nav-sec-badge').forEach(el=>{
+  app?.querySelectorAll('.nav-item .badge,#a-notif-badge,.nav-sec-badge,#nav-req-badge,#a-matcheck-badge').forEach(el=>{
     el.style.display='none';el.textContent='';
   });
   const live=document.getElementById('a-live-ind');
@@ -1870,10 +1891,13 @@ function _a9PushTarget(qs) {
   }
   if(window._dlLast?.sig===key && Date.now()-window._dlLast.ts<4000) return '';
   window._dlLast={sig:key,ts:Date.now()};
+  if(page==='teamchat')mvsTeam.target(params.get('nr'));
   return page;
 }
 
 function _adminRealtimeRead(path){
+  if(ROLE==='admin'&&path==='/api/production/chat/inbox?compact=1')return true;
+  if(ROLE==='admin'&&/^\/api\/admin\/notify-log(?:\/|\?|$)/.test(path))return true;
   if(ROLE==='admin'&&/^\/api\/admin\/(?:services\/data-room|community\/groups\/\d+\/posts)(?:\?|$)/.test(path))return true;
   return ROLE==='admin' && (/^\/api\/admin\/(?:service-chats?(?:\/|\?|$)|material-submissions\/\d+\/messages|chat\/inbox)/.test(path) || /[?&]badge=1(?:&|$)/.test(path));
 }
@@ -2277,6 +2301,8 @@ function _authReset(){
   ++_ac10Req; window._attBatch=''; window._attBatchSubs=null; window._attGen=0;
   _attClass=''; _attEntries=[]; _attTeacherMap={}; _attActiveSub=''; _aAcalSel='';
   window._aAcalData=null; window._att10Subject='';
+  _a12Watch?.disconnect();
+  window._ad12Latest=null;
   window._adminWarmPath=null;
   clearTimeout(window._adminWarmTimer);
   _adminPhotoJobs.clear();
@@ -2929,10 +2955,10 @@ function _notifVisible(role, n){
   // admin ke paas jis section ka access nahi, us section ka notification na dikhe.
   if(role!=='admin' || !n) return true;
   const me=window._adminMe;
-  if(!me || me.full_access) return true;
-  const pg=(NOTIF_GO['admin']||{})[n.notif_type||''];
-  if(!pg || pg==='dashboard') return true;   // general / no-section -> sabko dikhe
-  try{ return adminAllowed(pg); }catch(e){ return true; }
+  if(!me)return false;
+  if(me.full_access===true)return true;
+  const pg=n.section||NOTIF_GO.admin[n.notif_type];
+  return !!pg&&pg!=='dashboard'&&adminAllowed(pg);
 }
 async function fetchNotifs(role,quiet=false){ try{
   const fresh=role==='teacher'?etTeach.stamp():null;
@@ -3042,7 +3068,9 @@ const NOTIF_GO={
     video_task:'vtasks',video_proposal:'vtasks',new_video_proposal:'vtasks',video_submitted:'vtasks',video_review:'vtasks',
     payout:'payout',attendance:'attendance',dpp:'dpp',new_dpp:'dpp',dpp_checked:'dpp',submission:'dpp',dpp_submission:'dpp',new_submission:'dpp',
     homework:'homework',homework_reply:'homework',homework_check:'homework',hw:'homework',test:'tests',warning:'dashboard'},
-  admin:{class_request:'approvals',teacher_to_admin:'reports',app_review:'approvals',new_class:'timetable',timetable:'timetable',
+  admin:{creative_brief:'vtasks',team_message:'teamchat',service_chat:'services',services_chat:'services',passcode_reset_request:'approvals',
+    extra_class_request:'approvals',forgot_password:'approvals',doubt_assigned:'doubts',doubt_assigned_admin:'doubts',
+    material_message:'matcheck',incentive:'payouts',leave_request:'attendance',video_chat:'chatmgr',task_chat:'chatmgr',video_review:'vtasks',class_request:'approvals',teacher_to_admin:'reports',app_review:'approvals',new_class:'timetable',timetable:'timetable',
     reschedule_request:'approvals',class_rescheduled:'timetable',leave:'attendance',
     video_task:'vtasks',video_proposal:'vtasks',new_video_proposal:'vtasks',video_submitted:'vtasks',
     doubt:'doubts',new_doubt:'doubts',doubt_resolved:'doubts',teacher_message:'reports',payout:'payouts',attendance:'attendance',warning:'dashboard',
@@ -3507,7 +3535,152 @@ function _ensureNotifCss(){
   ].join('');
   document.head.appendChild(s);
 }
+// Admin work queue. Existing, permission-scoped badges are the only data source.
+let _a12Watch;
+function watchAdminQueue(host){
+  _a12Watch?.disconnect();
+  const items=[
+    ['matcheck','a-matcheck-badge','Materials to check','clipboard'],
+    ['requests','nav-req-badge','Student requests','users'],
+    ['teamchat','a-team-badge','Inbox messages','chat'],
+    ['complaints','a-cmp-badge','Complaint updates','help'],
+    ['feedback','a-fb-badge','New feedback','star']
+  ].filter(([key])=>adminAllowed(key));
+  const epoch=_sessionEpoch;
+  const paint=()=>{
+    if(!host.isConnected||epoch!==_sessionEpoch||ROLE!=='admin')return;
+    const list=items.map(([page,id,label,icon])=>{
+      const b=document.getElementById(id);
+      if(!b||b.style.display==='none'||!adminAllowed(page)||!(parseInt(b.textContent)>0))return '';
+      return '<button type="button" onclick="aPage(\''+page+'\',null)">'+ic(icon)+'<span>'+label+'</span><b>'+esc(b.textContent.trim())+'</b></button>';
+    }).join('');
+    if(list===host._last)return;
+    host._last=list;
+    host.innerHTML=list?'<h3>Needs attention</h3><div>'+list+'</div>':'';
+  };
+  _a12Watch=new MutationObserver(paint);
+  for(const [,id] of items){
+    const b=document.getElementById(id);
+    if(b)_a12Watch.observe(b,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['style']});
+  }
+  paint();
+}
+function a12Filter(input){
+  const q=input.value.trim().toLowerCase();
+  for(const el of input.closest('.sdd-panel').querySelectorAll('.sdd-row'))el.hidden=!el.textContent.toLowerCase().includes(q);
+}
+function a12Remove(id){
+  const a=window._aaAdmins?.find(r=>r.id===id),epoch=_sessionEpoch;
+  if(ROLE!=='admin'||!window._adminMe?.full_access||!a||a.full_access||id===window._adminMe.id)return;
+  if(a.is_active)return toast('Deactivate this sub-admin before deleting their account.',true);
+  showModal('Delete sub-admin permanently',
+    '<div class="ad12-delete"><strong>'+esc(a.name)+'</strong><p>This removes the account and signs it out of every device. Work history stays on file. This action cannot be undone.</p>'+
+    '<label for="ad12-confirm">Type <b>'+esc(a.user_id)+'</b> to confirm</label><input class="form-control" id="ad12-confirm" autocomplete="off" autocapitalize="off" spellcheck="false"><div role="alert"></div></div>',
+    '<button type="button" class="btn btn-ghost" onclick="closeModal()">Cancel</button><button type="button" class="btn btn-danger" disabled id="ad12-delete">Delete permanently</button>');
+  const field=document.getElementById('ad12-confirm'),ok=document.getElementById('ad12-delete');
+  let busy=false;
+  field.oninput=()=>ok.disabled=busy||field.value!==a.user_id;
+  ok.onclick=async()=>{
+    if(busy||field.value!==a.user_id||epoch!==_sessionEpoch||!window._adminMe?.full_access)return;
+    busy=ok.disabled=field.disabled=true;
+    try{
+      await api('/api/admin/admins/'+id,'DELETE',{confirm:field.value});
+      if(epoch!==_sessionEpoch)return;
+      delete _aaEdit[id];
+      _apiForget('/api/admin/admins');
+      if(ok.isConnected)closeModal();
+      toast('Sub-admin deleted.');
+      await loadAAdmins();
+    }catch(err){
+      if(!ok.isConnected||epoch!==_sessionEpoch)return;
+      field.nextElementSibling.textContent=err.message||'Could not delete this account.';
+      busy=ok.disabled=field.disabled=false;
+    }
+  };
+  field.focus();
+}
+async function a12Read(id){
+  const epoch=_sessionEpoch;
+  try{
+    await api('/api/admin/notifications/'+(id?id+'/read':'read-all'),'PATCH');
+    if(epoch!==_sessionEpoch||ROLE!=='admin')return;
+    const feed=await refreshNotifBadge('admin');
+    if(epoch!==_sessionEpoch||ROLE!=='admin')return;
+    _lastUnread.admin=feed.filter(n=>!n.is_read).length;
+    document.getElementById('notif-pop')?.remove();
+    document.querySelector('#admin-app #whats-new-card')?.remove();
+    if(_lastUnread.admin&&document.querySelector('#a-page-dashboard.active'))_mountWhatsNew('admin',()=>epoch===_sessionEpoch);
+    return true;
+  }catch(e){if(epoch===_sessionEpoch)toast('Could not update read status. Please retry.',true);return false;}
+}
+function a12Open(n){
+  if(ROLE!=='admin'||!_notifVisible('admin',n))return;
+  const kind=n.notif_type||'',link=String(n.link||'');
+  const page=n.section||_notifResolvePage('admin',kind,'dashboard',n.title);
+  if(!adminAllowed(page))return;
+  const ref=link.startsWith('mvsnav:')?link.slice(7):'';
+  if(page==='teamchat')mvsTeam.target(ref);
+  if(!ref&&link&&(/^(?:\/support\/|chap:|\d+)/.test(link)||kind==='creative_brief')){
+    return notifLinkOpen('admin',n.id,encodeURIComponent(link),kind,page,n.title);
+  }
+  if(/^https?:\/\//i.test(link)){
+    window.open(link,'_blank','noopener,noreferrer');
+    closeModal();
+  }else{
+    closeModal();
+    aPage(page,null);
+    if(ref&&page!=='teamchat')_notifOpenItem('admin',kind,ref,n.title,n.message);
+  }
+  if(!n.is_read&&n.id)a12Read(n.id);
+}
+async function a12Notices(){
+  if(ROLE!=='admin'||!window._adminMe)return;
+  const epoch=_sessionEpoch;
+  showModal('Notifications','<section class="ad12-notices"><div role="status">Loading updates…</div></section>',
+    '<button type="button" class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const root=document.querySelector('#modal .ad12-notices');
+  const live=()=>root?.isConnected&&epoch===_sessionEpoch&&ROLE==='admin'&&root.closest('.open');
+  let list=[],only=false;
+  const draw=()=>{
+    if(!live())return;
+    const unread=list.filter(n=>!n.is_read),rows=only?unread:list;
+    root.innerHTML='<div class="ad12-tabs"><button aria-pressed="'+!only+'">All</button><button aria-pressed="'+only+'">Unread <b>'+unread.length+'</b></button>'+
+      '<button class="ad12-mark" '+(unread.length?'':'disabled')+'>Mark all read</button></div><div class="ad12-feed"></div>';
+    const [all,filter,mark]=root.querySelectorAll('button');
+    all.onclick=()=>{only=false;draw();};
+    filter.onclick=()=>{only=true;draw();};
+    mark.onclick=async()=>{
+      mark.disabled=true;
+      if(await a12Read()&&live()){list.forEach(n=>n.is_read=true);draw();}else mark.disabled=false;
+    };
+    const feed=root.querySelector('.ad12-feed');
+    if(!rows.length)feed.innerHTML='<div class="ad12-empty">'+ic('bell')+(only?'You’re all caught up.':'No notifications yet.')+'</div>';
+    for(const n of rows){
+      const page=n.section||_notifResolvePage('admin',n.notif_type,'dashboard',n.title);
+      const sid=page==='teamchat'&&/^mvsnav:\d+$/.test(n.link)?n.link.slice(7):'';
+      const image=({teamchat:'chat',requests:'users',complaints:'help',feedback:'star',matcheck:'clipboard',doubts:'help',timetable:'calendar',vtasks:'play',approvals:'check'})[page]||'bell';
+      const row=document.createElement('button');
+      row.type='button';row.className='ad12-row'+(n.is_read?'':' is-new');
+      row.innerHTML='<i>'+ic(image)+'</i><span><small>'+esc(ADMIN_PAGE_TITLES[page]||'Admin')+'<time>'+esc(_istFmt(n.created_at)||'')+'</time></small>'+
+        '<strong>'+esc(n.title||'Update')+(sid?' · #'+esc(sid):'')+'</strong><span class="ad12-body">'+esc(n.message||'')+'</span></span>'+
+        (n.is_read?'<span aria-hidden="true">›</span>':'<b aria-label="Unread"></b>');
+      row.onclick=()=>{if(live())a12Open(n);};
+      feed.appendChild(row);
+    }
+  };
+  try{
+    list=await fetchNotifs('admin',true);
+    if(!Array.isArray(list))throw Error();
+    draw();
+  }catch(e){
+    if(live()){
+      root.innerHTML='<div class="ad12-empty">Updates could not be loaded.<button class="btn btn-ghost">Retry</button></div>';
+      root.querySelector('button').onclick=a12Notices;
+    }
+  }
+}
 async function openNotifPanel(role){
+  if(role==='admin')return a12Notices();
   // STUDENT: ek hi notification section — bell/popup/"View all" sab ISI premium PAGE ko kholein
   // (image 1 wali), purana modal panel student ke liye kabhi na khule. Mobile(_sGo) ya desktop
   // (sPage) dono se wahi s-page-notifications. Teacher/Admin ke liye modal jyon ka tyon.
@@ -3718,6 +3891,7 @@ function _flashCard(el){
   }catch(e){}
 }
 async function markAllRead(role){
+  if(role==='admin')return a12Read();
   let list;
   try{ list=await fetchNotifs(role); }catch(e){ if(e&&e.status===401){ _authFail(); return; } list=[]; }
   for(const n of list.filter(x=>!x.is_read)){ try{ await api(notifEp(role,'/notifications/'+n.id+'/read'),'PATCH'); }catch(e){} }
@@ -3776,6 +3950,10 @@ function showNotifPop(role,unread){
   const banner=`<div class="notif-pop" id="notif-pop"><div class="np-dot"></div><div class="np-body"><div class="np-title">${unread.length} new notification${unread.length>1?'s':''}</div><div class="np-msg">${esc(latest.title)}</div></div><button class="btn btn-primary btn-sm" onclick="openNotifPanel('${role}')">View</button><span class="np-close" onclick="document.getElementById('notif-pop').remove()">✕</span></div>`;
   const tb=main.querySelector('.topbar');
   if(tb) tb.insertAdjacentHTML('afterend',banner); else main.insertAdjacentHTML('afterbegin',banner);
+  if(role==='admin'&&unread.length===1){
+    const b=main.querySelector('#notif-pop button');
+    if(b)b.onclick=()=>a12Open(latest);
+  }
 }
 async function notifPopupOnOpen(role){
   const epoch=_sessionEpoch;
@@ -3804,6 +3982,17 @@ async function pollNotifs(role){
   }
   _setBellUnread(role,unread.length>0);
   const prev=_lastUnread[role]||0;
+  if(role==='admin'){
+    const last=window._ad12Latest;
+    window._ad12Latest=unread[0]?.id;
+    if(!unread.length){
+      document.querySelector('#admin-app #notif-pop')?.remove();
+      document.querySelector('#admin-app #whats-new-card')?.remove();
+    }else if(unread.length!==prev||last!==window._ad12Latest){
+      if(unread.length<=prev)showNotifPop(role,unread);
+      if(document.querySelector('#a-page-dashboard.active'))_mountWhatsNew('admin',()=>session===_sessionEpoch,list);
+    }
+  }
   if(role==='teacher' && unread.length<=prev){
     const old=document.querySelector('#teacher-app #notif-pop');
     if(old && (unread.length!==prev || old.dataset.latest!==String(unread[0]?.id||'')))showNotifPop(role,unread);
@@ -3905,25 +4094,115 @@ async function openAdminNotify(){
   const batch=document.getElementById('an-batch');
   batches.then(list=>{if(epoch===_sessionEpoch&&batch?.isConnected)batch.innerHTML=_batchOptsHtml(list,'')});
 }
-// ===== Admin "Sent by Me" — notification view tracking (like teacher) =====
-async function openAdminSentLog(){
-  showModal('Sent Notifications — Views','<div style="padding:34px;text-align:center;color:var(--text-muted)">Loading…</div>','');
-  let log=[]; try{ log=await api('/api/admin/notify-log'); }catch(e){ showModal('Sent Notifications — Views',errHtml(e)); return; }
-  const rows=log.length?log.map(b=>`<div class="ntlog-row"><div class="ntlog-ic">${ic('bell')}</div><div style="min-width:0;flex:1"><div style="font-weight:800;font-size:.88rem">${esc(_noEmoji(b.title))}</div><div style="font-size:.74rem;color:var(--text-muted);margin-top:2px">${esc(b.label)} · ${b.sent} recipient${b.sent===1?'':'s'}${b.created_at?' · '+_istTime(b.created_at):''}</div></div><div class="ntlog-views" onclick="openANtViews('${b.batch_key}')" title="See who viewed"><div class="nv-n">${b.viewed}/${b.sent}</div><div class="nv-t">Views</div></div></div>`).join('')
-    : '<div class="empty-state" style="padding:30px"><p>No notifications sent yet.</p><small>Send one above — its view tracking will appear here.</small></div>';
-  showModal('Sent Notifications — Views',
-   `<div style="font-size:.8rem;color:var(--text-muted);margin-bottom:10px">Tap <b>Views</b> on any notification to see exactly who read it.</div><div class="hide-scroll" style="max-height:460px;overflow:auto">${rows}</div>`,
-   `<button class="btn btn-ghost" onclick="openAdminNotify()">${ic('back')} Back</button><button class="btn btn-primary" onclick="closeModal()">Close</button>`);
+// Sent notifications. Shared modal ownership guards against late network responses.
+function _svSentStyles(){
+  if(document.getElementById('sv12-style'))return;
+  const css=document.createElement('style');
+  css.id='sv12-style';
+  css.textContent=`
+    #modal #sv12-sent{font-size:14px;line-height:1.45;color:var(--a9-ink);overflow-wrap:anywhere}
+    #modal #sv12-reload svg{color:inherit!important;stroke:currentColor}
+    #modal #sv12-sent time{white-space:nowrap}
+    #modal #sv12-sent .sv10-tools label{max-width:none}
+    #modal #sv12-sent .sv10-filters:empty,#modal #sv12-sent .sv10-pages:has(button[hidden]){display:none}
+    #modal #sv12-sent .sv10-results{gap:10px}
+    #modal #sv12-sent :is(.sv12-item,.sv12-line){display:flex;align-items:center;gap:12px;text-align:left;width:100%;padding:13px}
+    #modal #sv12-sent .sv12-item{font:inherit;border:1px solid var(--a9-line);border-radius:14px;background:var(--a9-paper);color:inherit;cursor:pointer}
+    #modal #sv12-sent .sv12-item:hover{background:var(--a9-hover);border-color:var(--a9-accent)}
+    #modal #sv12-sent .sv12-avatar{display:grid;place-items:center;flex:none;border-radius:12px;width:36px;height:36px;background:var(--a9-soft);color:var(--a9-accent);font-weight:750}
+    #modal #sv12-sent .sv12-avatar svg{width:18px;height:18px}
+    #modal #sv12-sent .sv12-name{min-width:0;flex:1}
+    #modal #sv12-sent small{display:block;font-size:12px;color:var(--a9-muted);font-weight:500;margin-top:3px}
+    #modal #sv12-sent .sv12-count{color:var(--a9-accent);text-align:right;min-width:70px;max-width:42%;font-variant-numeric:tabular-nums}
+    #modal #sv12-sent .sv12-meter{display:block;height:5px;border-radius:4px;background:var(--a9-line);margin-top:6px}
+    #modal #sv12-sent .sv12-meter i{display:block;height:100%;border-radius:inherit;background:var(--a9-accent)}
+    #modal #sv12-sent .sv12-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:14px 0 8px}
+    #modal #sv12-sent .sv12-bar button{flex:1;min-height:40px;padding:7px 10px;border-radius:10px;font:inherit;font-size:13px;font-weight:650;background:var(--a9-hover);border:1px solid var(--a9-line);color:var(--a9-muted);cursor:pointer}
+    #modal #sv12-sent .sv12-bar button[aria-pressed=true]{background:var(--a9-soft);border-color:var(--a9-accent);color:var(--a9-accent)}
+    #modal #sv12-sent .sv12-line{padding-inline:0;border-bottom:1px solid var(--a9-line)}
+    #modal #sv12-sent .sv12-state{font-size:13px;text-align:right;color:var(--a9-muted);max-width:45%}
+    #modal #sv12-sent .sv12-state b{color:var(--a9-accent)}
+    #modal #sv12-sent .sv12-error{background:var(--a9-hover);padding:16px;border-radius:12px}
+    @media(max-width:500px){
+      #modal #sv12-sent .sv12-item{padding:12px;gap:9px}
+      #modal #sv12-sent .sv12-item .sv12-avatar{display:none}
+      #modal #sv12-sent .sv12-line{gap:8px}
+      #modal #sv12-sent .sv12-bar button{padding:7px 4px}
+    }`;
+  document.head.appendChild(css);
 }
-async function openANtViews(batch){
-  showModal('Notification Views','<div class="spinner"></div>','');
-  let d; try{ d=await api('/api/admin/notify-log/'+batch); }catch(e){ showModal('Notification Views',errHtml(e)); return; }
-  const recips=d.recipients||[];
-  const seen=recips.filter(r=>r.read).length, total=recips.length;
-  const rows=recips.map(r=>`<div class="ntv-row"><div class="ntv-ava">${esc(initials(r.name))}</div><div style="min-width:0;font-weight:700;font-size:.86rem">${esc(r.name)}${r.role?` <span style="font-size:.68rem;color:var(--text-muted);font-weight:600">(${esc(r.role)})</span>`:''}</div>${r.read?`<div class="ntv-seen">${ic('check')} Viewed${r.read_at?' · '+_istTime(r.read_at):''}</div>`:'<div class="ntv-pend">Not viewed yet</div>'}</div>`).join('');
-  showModal('Notification Views',
-   `<div class="ntf-scope"><div class="ns-n">${seen}/${total}</div><div class="ns-t"><b>${esc(_noEmoji(d.title)||'Notification')}</b><br>${esc(d.label||'')} — ${seen} of ${total} ${total===1?'person has':'people have'} viewed it.</div></div><div class="hide-scroll" style="max-height:340px;overflow:auto">${rows||'<div class="empty-state"><p>No recipients.</p></div>'}</div>`,
-   `<button class="btn btn-ghost" onclick="openAdminSentLog()">${ic('back')} Back</button><button class="btn btn-primary" onclick="closeModal()">Close</button>`);
+async function _svSentRequest(title,scope,path,back,retry,render){
+  const allowed=()=>ROLE==='admin'&&adminAllowed(scope||'notify');
+  if(!allowed())return;
+  _svSentStyles();
+  const left=back?`<button id="sv12-back" class="btn btn-ghost">${ic('back')} Back</button>`:'<button class="btn btn-ghost" onclick="closeModal()">Close</button>';
+  showModal(title,'<div id="sv12-sent"><div role="status" aria-label="Loading" class="spinner"></div></div>',
+    left+`<button id="sv12-reload" class="btn btn-primary" disabled>${ic('refresh')} Refresh</button>`);
+  const el=document.getElementById('sv12-sent'),reload=document.getElementById('sv12-reload');
+  if(back)document.getElementById('sv12-back').onclick=back;
+  reload.onclick=retry;
+  const owns=_a9ModalRequest();
+  try{
+    const data=await api(path);
+    if(!owns()||!allowed())return;
+    render(el,data);
+  }catch(e){
+    if(!owns()||!allowed())return;
+    el.innerHTML=`<div class="sv12-error" role="alert">${esc(e?.message||'Could not load notification views. Please try again.')}</div>`;
+    reload.textContent='Retry';
+  }finally{if(owns()&&allowed())reload.disabled=false}
+}
+function openAdminSentLog(scope='',state={}){
+  const path='/api/admin/notify-log'+(scope==='services'?'?scope=services':'');
+  const showList=()=>openAdminSentLog(scope,state);
+  return _svSentRequest(scope==='services'?'Service notification views':'Sent notifications',scope,path,
+    scope?null:()=>openAdminNotify(),showList,(el,log)=>{
+      if(!Array.isArray(log))throw new Error('Notification list unavailable. Please try again.');
+      _svList(el,log,{kind:'sent',size:8,state,text:b=>[b.title,b.label,b.message].join(' '),
+        placeholder:'Find a notification',empty:'No notifications have been sent yet.',
+        render:b=>{
+          const count=Math.max(0,Number(b.sent)||0), views=Math.max(0,Number(b.viewed)||0);
+          const percent=count?Math.min(100,Math.round(views/count*100)):0;
+          return `<button type="button" class="sv12-item" data-batch="${esc(b.batch_key)}">
+            <span class="sv12-avatar">${ic('bell')}</span>
+            <span class="sv12-name"><b>${esc(_noEmoji(b.title)||'Notification')}</b>
+            <small>${esc(b.label||'Everyone')}${b.created_at?' <time>'+esc(_istTime(b.created_at))+'</time>':''}</small></span>
+            <span class="sv12-count"><b>${_dcrInr(views)} / ${_dcrInr(count)}</b><small>Viewed · ${percent}%</small>
+            <span class="sv12-meter" aria-hidden="true"><i style="width:${percent}%"></i></span></span></button>`;
+        },after:out=>out.querySelectorAll('[data-batch]').forEach(btn=>{
+          btn.onclick=()=>openANtViews(btn.dataset.batch,scope,'',0,state);
+        })
+      });
+    });
+}
+function openANtViews(batch,scope='',status='',offset=0,state={}){
+  const limit=25;
+  const params=new URLSearchParams({scope,status,limit,offset});
+  const path='/api/admin/notify-log/'+encodeURIComponent(batch)+'?'+params;
+  const go=(filter,first)=>openANtViews(batch,scope,filter,first,state);
+  return _svSentRequest('Notification views',scope,path,()=>openAdminSentLog(scope,state),()=>go(status,offset),(el,d)=>{
+    const seen=Number(d.viewed),sent=Number(d.sent);
+    if(!Array.isArray(d.recipients)||!Number.isFinite(seen)||!Number.isFinite(sent))throw new Error('Viewer details unavailable. Please try again.');
+    const total=status==='viewed'?seen:status==='pending'?sent-seen:sent;
+    if(offset&&offset>=total)return go(status,Math.max(0,Math.ceil(total/limit)-1)*limit);
+    const tabs=[['','All',sent],['viewed','Viewed',seen],['pending','Unseen',sent-seen]];
+    const rows=d.recipients.map(r=>`<div class="sv12-line">
+      <span class="sv12-avatar">${esc(initials(r.name))}</span>
+      <span class="sv12-name"><b>${esc(r.name)}</b><small>${esc(r.role)}</small></span>
+      <span class="sv12-state">${r.read?`<b>Viewed</b><small>${esc(_istTime(r.read_at))}</small>`:'Not viewed'}</span></div>`).join('');
+    el.innerHTML=`<b>${esc(_noEmoji(d.title)||'Notification')}</b><small>${esc(d.label||'Everyone')}</small>
+      <small>Views count notifications marked as read, including “Mark all read”.</small>
+      <div class="sv12-bar" role="group" aria-label="View status">${tabs.map(([key,label,n])=>
+        `<button type="button" data-status="${key}" aria-pressed="${key===status}">${label} ${_dcrInr(n)}</button>`).join('')}</div>
+      ${total>limit?`<div class="sv10-tools"><div class="sv10-pages"><span>${offset+1}–${offset+d.recipients.length} of ${_dcrInr(total)}</span>
+        <button type="button" aria-label="Previous page" ${offset?'':'disabled'}>‹</button>
+        <button type="button" aria-label="Next page" ${offset+limit>=total?'disabled':''}>›</button></div></div>`:''}
+      ${rows||'<div class="sv10-empty">No recipients in this group.</div>'}`;
+    el.querySelectorAll('[data-status]').forEach(btn=>btn.onclick=()=>go(btn.dataset.status,0));
+    const [prev,next]=el.querySelectorAll('.sv10-pages button');
+    if(prev)prev.onclick=()=>go(status,Math.max(0,offset-limit));
+    if(next)next.onclick=()=>go(status,offset+limit);
+  });
 }
 function anClassChange(){
   const cl=val('an-class');
@@ -18812,7 +19091,7 @@ function _svCard(s) {
     <div class="sv10-metrics">${[['Clicks',num(st.clicks)],['Bought',num(st.yes)],['Declined',num(st.no)],['Revenue','₹'+num(st.revenue)]].map(([label,v])=>`<div><b>${v}</b>${label}</div>`).join('')}</div>
     <div class="sv10-actions">
       <button class="btn btn-ghost btn-sm" onclick="openServiceTracker(${n})">${ic('chart')} Live Tracker</button>
-      <button class="btn btn-ghost btn-sm" onclick="_admSvcNotify(${n})">${ic('bell')} Notify all</button>
+      <button class="btn btn-ghost btn-sm" onclick="_admSvcNotify(${n},this)">${ic('bell')} Notify all</button>
       <button class="btn btn-ghost btn-sm" onclick="openServiceEditor(${n})">${ic('edit')} Edit</button>
       <button class="btn btn-ghost btn-sm" title="Delete" aria-label="Delete ${esc(s.title)}" onclick="_admSvcDelete(${n})">${ic('trash')}</button>
     </div></article>`;
@@ -18921,6 +19200,7 @@ async function loadAServices(){
     el.innerHTML=`<section class="sv10-head">
       <div><h2>Student services</h2><p>Manage products, audiences and messages</p></div>
       <div><button class="btn btn-ghost btn-sm dcr-open-btn" onclick="openDataControlRoom()">${ic('chart')} Data Control Room</button>
+      <button class="btn btn-ghost btn-sm" onclick="openAdminSentLog('services')">${ic('bell')} Sent &amp; views</button>
       <button class="a-scbtn" onclick="openAServicesChat()">${ic('chat')} Services Chat<span id="a-svc-chat-badge" class="b" style="display:none"></span></button>
       <button class="btn btn-ghost btn-sm" onclick="openSocialLinksEditor()" title="Set social links in the student menu">${ic('link2')} Social Links</button>
       <button class="btn btn-primary btn-sm" id="sv-add" disabled onclick="openServiceEditor(null)">${ic('plus')} Add Product</button></div>
@@ -19105,13 +19385,16 @@ async function _admEventDelete(id){
   catch(e){ toast((e&&e.message)||'Failed',true); }
 }
 function _admSvcCard(s){return _svCard(s)}
-async function _admSvcNotify(id){
+async function _admSvcNotify(id,btn){
+  if(btn?.disabled||!adminAllowed('services'))return;
   if(!confirm('Send a notification about this product to all its target students?\n\nTapping the notification will take them to Materials › MVS Services.')) return;
+  if(btn)btn.disabled=true;
   try{
     var r=await api('/api/admin/services/'+id+'/notify','POST',{});
     var n=r.sent||0;
     toast(n?('Notification sent to '+n+' student'+(n===1?'':'s')+'.'):'No matching students to notify.');
   }catch(e){ toast((e&&e.message)||'Notify failed',true); }
+  finally{if(btn)btn.disabled=false}
 }
 async function _admSvcToggle(id, on){
   try{ await api('/api/admin/services/'+id+'/toggle','POST',{active:on}); toast(on?'Service is now LIVE':'Service turned off'); }
@@ -21178,18 +21461,8 @@ async function fetchAdminMe(){
   applyAdminAccess();
 }
 function adminAllowed(page){
-  if(page==='teamchat')return window._adminMe?.full_access===true;
   const me=window._adminMe;
-  if(!me||me.full_access) return true;
-  const secs=me.sections||[];
-  if(page==='dpptracker') return secs.includes('tests')||secs.includes('dpptracker');
-  if(page==='batches') return secs.includes('batches')||secs.includes('students');
-  if(page==='requests') return secs.includes('requests')||secs.includes('students');
-  if(page==='ytasks') return secs.includes('ytasks')||secs.includes('vtasks');
-  if(page==='prodtrack') return secs.includes('prodtrack')||secs.includes('prodteam')||secs.includes('prodmon');
-  if(page==='upsched') return secs.includes('upsched')||secs.includes('prodboard')||secs.includes('prodmon')||secs.includes('prodteam');
-  if(page==='services') return secs.includes('services')||secs.includes('students');
-  return secs.includes(page);
+  return !!me&&(me.full_access===true||(Array.isArray(me.sections)&&me.sections.includes(page)));
 }
 function applyAdminAccess(){
   if(!document.getElementById('noaccess-css')){
@@ -21231,6 +21504,7 @@ async function openAdmin(){
   try{ initAdminDppTracker(); }catch(e){}
   try{ initAdminBatches(); }catch(e){}
   try{ initAdminCloudStorage(); }catch(e){}
+  a12CountsNav();
   try{ initAdminRequests(); }catch(e){}
   try{ initAdminChat(); }catch(e){}
   try{ initAdminCommunity(); }catch(e){}
@@ -21419,7 +21693,7 @@ async function openUserSessions(uid){
 // Master list of admin section titles (page key -> title). SINGLE SOURCE OF TRUTH:
 // koi bhi naya section yahan add karo -> nav title bhi milega AUR admin-user access
 // dropdown (ADMIN_SECTIONS) mein apne aap aa jaayega (neeche derive hota hai).
-const ADMIN_PAGE_TITLES={teamchat:'Student inbox',dashboard:'Dashboard',chatmgr:'Chat Manager',community:'Community',approvals:'Approvals',teachers:'Teachers',tranks:'Teacher Ranking',vtasks:'Task Manager',ytasks:'YouTuber Tasks',urgent:'Urgent Videos',students:'Students',admins:'Admin Users',subjects:'Subjects',syllabus:'Syllabus Manager',timetable:'Time Table',counts:'Student Count',live:'Live Users',compliance:'Class Compliance',material:'Classes Material',qbank:'Study Material',tests:'Tests Tracker',dpptracker:'DPP Tracker',batches:'Batches',attendance:'Teacher Attendance',payouts:'Payouts',prodteam:'Production Team',prodtrack:'Live Tracker',prodmon:'Production Overview',prodboard:'Production Board',upsched:'Upload Schedule',translation:'Translation Center',categories:'Teacher Categories',matcheck:'Material Checker',complaints:'Complaints & Resolution',feedback:'Feedback & Ratings',doubts:'Doubts',reports:'Teacher Reports',requests:'Student Requests',notify:'Send Notice',services:'MVS Services',acalendar:'Academic Calendar',appcontent:'App Content',sales_overview:'Sales Intelligence',sales_batches:'Batch Performance',sales_daily:'Daily Sales',sales_txns:'Transactions',sales_imports:'Imports & History',sales_alerts:'Alerts & Insights'};
+const ADMIN_PAGE_TITLES={teamchat:'Student Inbox',dashboard:'Dashboard',chatmgr:'Chat Manager',community:'Community',approvals:'Approvals',teachers:'Teachers',tranks:'Teacher Ranking',vtasks:'Task Manager',ytasks:'YouTuber Tasks',urgent:'Urgent Videos',students:'Students',admins:'Admin Users',subjects:'Subjects',syllabus:'Syllabus Manager',timetable:'Time Table',counts:'Student Count',live:'Live Users',compliance:'Class Compliance',material:'Classes Material',qbank:'Study Material',tests:'Tests Tracker',dpptracker:'DPP Tracker',batches:'Batches',attendance:'Teacher Attendance',payouts:'Payouts',prodteam:'Production Team',prodtrack:'Live Tracker',prodmon:'Production Overview',prodboard:'Production Board',upsched:'Upload Schedule',translation:'Translation Center',categories:'Teacher Categories',matcheck:'Material Checker',complaints:'Complaints & Resolution',feedback:'Feedback & Ratings',doubts:'Doubts',reports:'Teacher Reports',requests:'Student Requests',notify:'Send Notice',services:'MVS Services',acalendar:'Academic Calendar',appcontent:'App Content',sales_overview:'Sales Intelligence',sales_batches:'Batch Performance',sales_daily:'Daily Sales',sales_txns:'Transactions',sales_imports:'Imports & History',sales_alerts:'Alerts & Insights'};
 // Dynamic admin pages: inka page-div STATIC HTML me nahi hota — openAdmin() ke init me banta hai.
 // page-key -> uska init function (jo a-page-<key> div banata hai). aPage() navigate se PEHLE isse
 // ensure karta hai ki div zaroor exist kare. (Teacher/Student ke notification-target pages — timetable,
@@ -26507,9 +26781,10 @@ function initAdminChat(){
   }
 }
 function loadAdminChat(){
+  _admin12CommunicationsCss();
   var el=document.getElementById('a-chatmgr-content'); if(!el) return;
   try{
-    window._cmMount(el, { portal:'admin', inbox:'/api/admin/chat/inbox', isMgr:true,
+    return window._cmMount(el, { portal:'admin', inbox:'/api/production/chat/inbox?compact=1', isMgr:true,
       open:function(c){ try{ window._cmOpenDispatch('admin', c.task_id, c.audience); }catch(e){ toast('Could not open chat',true); } } });
   }catch(e){ el.innerHTML='<div class="cm-empty">Could not load Chat Manager.</div>'; }
 }
@@ -27691,15 +27966,18 @@ window._cnpClose=function(id){
 };
 window._cnpClick=function(id){ try{ api('/api/student/notifications/'+id+'/click','PATCH').catch(function(){}); }catch(e){} };
 async function refreshReqBadge(){
-  try{ var r=await api('/api/admin/student-requests/count'); var b=document.getElementById('nav-req-badge');
+  if(ROLE!=='admin'||!adminAllowed('requests'))return;
+  const epoch=_sessionEpoch;
+  try{ var r=await api('/api/admin/student-requests/count'); if(epoch!==_sessionEpoch)return; var b=document.getElementById('nav-req-badge');
     if(b){ if(r&&r.pending>0){ b.textContent=r.pending; b.style.display='inline-flex'; } else b.style.display='none'; } }catch(e){}
 }
 async function loadAStudentRequests(){
+  _admin12CommunicationsCss();
   var el=document.getElementById('a-requests-content'); if(!el) return;
   _reqInjectCSS(); softSpin(el);const read=_svReqLoad(el);
   try{
     var r=await api('/api/admin/student-requests?status=pending');if(read!==el.svRead)return; _svRequestBadge(r.pending); var list=(r&&r.requests)||[];
-    var head='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">Student Requests</h2><span class="chip">'+(r.pending||0)+' pending</span></div>';
+    var head='<div class="req12-head"><h2>Change requests</h2><span class="chip">'+(r.pending||0)+' pending</span></div>';
     if(!list.length){ el.innerHTML=head+'<div class="empty-state"><p>No pending requests. When a student asks to change their subjects or batch, it shows up here.</p></div>'; return; }
     el.innerHTML=head+'<div id="sv-requests"></div>';
     _svQueue(el.lastElementChild,list);
@@ -27713,20 +27991,30 @@ function _reqCard(r){
                   :((r.requested||'\u2014')+(_ses?(' \u2014 '+_ses):''));
   var curTxt=isSub?((r.current_subjects||[]).join(', ')||'\u2014')
                   :((r.current_batch_label||r.current_batch||'\u2014'));
+  const subjects=(list,compared)=>{
+    const other=new Set((compared||[]).map(v=>String(v).trim().toLowerCase()));
+    return (list||[]).map(v=>other.has(String(v).trim().toLowerCase())?esc(v):'<mark>'+esc(v)+'</mark>').join(', ')||'—';
+  };
+  const before=isSub?subjects(r.current_subjects,r.requested):esc(curTxt);
+  const after=isSub?subjects(r.requested,r.current_subjects):esc(reqTxt);
   return '<div class="req-card">'
     +'<div class="req-top"><span class="req-tag '+(isSub?'sub':'bat')+'">'+ic(isSub?'book':'folder')+' '+(isSub?'Subjects':'Batch')+'</span><span class="req-when">'+esc(when)+'</span></div>'
     +'<div class="req-name">'+esc(r.student_name||'Student')+'</div>'
     +'<div class="req-meta">'+esc(r.phone||'')+(r.class_level?(' \u00b7 Class '+esc(r.class_level)):'')+(_ses?(' \u00b7 <span class="req-sesc">'+esc(_ses)+'</span>'):'')+(r.exists?'':' \u00b7 <span style="color:#dc2626">student deleted</span>')+'</div>'
-    +'<div class="req-diff"><div><div class="req-k">Current</div><div class="req-v">'+esc(curTxt)+'</div></div><div class="req-arrow">'+ic('refresh')+'</div><div><div class="req-k">Requested</div><div class="req-v req-new">'+esc(reqTxt)+'</div></div></div>'
+    +'<div class="req-diff"><div><div class="req-k">Current</div><div class="req-v">'+before+'</div></div><div class="req-arrow">'+ic('refresh')+'</div><div><div class="req-k">Requested</div><div class="req-v req-new">'+after+'</div></div></div>'
     +(r.note?('<div class="req-note">\u201c'+esc(r.note)+'\u201d</div>'):'')
-    +'<div class="req-acts"><button class="btn btn-ghost btn-sm req-rej" onclick="openRejectReason('+r.id+')">'+ic('trash')+' Reject</button><button class="btn btn-primary btn-sm" onclick="reqReview('+r.id+',\'approve\')">'+ic('check')+' Approve &amp; apply</button></div>'
+    +'<div class="req-acts"><button class="btn btn-ghost btn-sm req-rej" onclick="openRejectReason('+r.id+')">'+ic('trash')+' Reject</button><button class="btn btn-primary btn-sm" '+(r.exists===false?'disabled title="Student no longer exists"':'')+' onclick="reqReview('+r.id+',\'approve\')">'+ic('check')+' Approve &amp; apply</button></div>'
     +'</div>';
 }
+const _reqActive12=new Set();
 async function reqReview(id,action){
+  if(_reqActive12.has(id))return;
   if(action==='approve'){ if(!confirm('Approve this request and apply the change to the student now?')) return; }
+  _reqActive12.add(id);
   try{ var r=await api('/api/admin/student-requests/'+id+'/review','POST',{action:action});
-    toast(action==='approve'?('Approved \u2014 '+(r.applied||'done')):'Request rejected'); loadAStudentRequests(); }
+    toast(action==='approve'?('Approved \u2014 '+(r.applied||'done')):'Request rejected'); await loadAStudentRequests(); }
   catch(e){ toast((e&&e.message)||'Could not update',true); }
+  finally{_reqActive12.delete(id)}
 }
 // Reject karne se pehle REASON lo \u2014 bina reason ke reject nahi hoga, aur wahi reason
 // student ko notification me dikhega.
@@ -27747,6 +28035,13 @@ window._doReject=async function(id){
     closeModal(); toast('Request rejected \u2014 student ko reason bhej diya'); loadAStudentRequests(); }
   catch(e){ if(m) m.textContent=(e&&e.message)||'Could not reject'; if(btn){ btn.disabled=false; btn.textContent='Reject & notify student'; } }
 };
+function _admin12CommunicationsCss(){
+  if(document.getElementById('admin12-communications'))return;
+  const style=document.createElement('style');
+  style.id='admin12-communications';
+  style.textContent="\nbody.et-admin9 #admin-app #a-requests-content .req12-head{display:flex;align-items:center;flex-wrap:wrap;gap:10px;margin:0 0 15px}\nbody.et-admin9 #admin-app #a-requests-content .req12-head h2{margin:0;font-size:1.12rem;font-weight:760}\nbody.et-admin9 #admin-app #a-requests-content .req12-head .chip{color:var(--a9-accent);background:var(--a9-soft);padding:5px 10px;font-weight:700}\nbody.et-admin9 #admin-app #a-requests-content .sv10-results{align-items:stretch}\nbody.et-admin9 #admin-app #a-requests-content .req-card{display:flex;flex-direction:column;min-width:0;container-type:inline-size}\nbody.et-admin9 #admin-app #a-requests-content .req-diff{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:start;flex:1;line-height:1.5}\nbody.et-admin9 #admin-app #a-requests-content .req-v{font-size:.85rem;line-height:1.52;color:var(--a9-ink)}\nbody.et-admin9 #admin-app #a-requests-content .req-arrow{align-self:center}\nbody.et-admin9 #admin-app #a-requests-content .req-k{color:var(--a9-muted);font-size:.68rem}\nbody.et-admin9 #admin-app #a-requests-content .req-v mark{color:var(--a9-danger);background:var(--a9-danger-bg);box-decoration-break:clone;-webkit-box-decoration-break:clone;border-radius:4px;font-weight:700}\nbody.et-admin9 #admin-app #a-requests-content .req-new mark{color:var(--a9-good);background:var(--a9-good-bg)}\nbody.et-admin9 #admin-app #a-requests-content .req-acts{display:grid;grid-template-columns:1fr 1.3fr;margin-top:14px}\nbody.et-admin9 #admin-app #a-requests-content .req-acts .btn{min-height:42px;justify-content:center;white-space:normal;min-width:0}\n@container(max-width:329px){\nbody.et-admin9 #admin-app #a-requests-content .req-diff{grid-template-columns:minmax(0,1fr);gap:10px}\nbody.et-admin9 #admin-app #a-requests-content .req-diff>div:last-child{border-top:1px solid var(--a9-line);padding-top:10px}\nbody.et-admin9 #admin-app #a-requests-content .req-arrow{display:none}\nbody.et-admin9 #admin-app #a-requests-content .req-acts .btn{font-size:.8rem;padding-inline:5px}\n}\n@container(max-width:245px){body.et-admin9 #admin-app #a-requests-content .req-acts{grid-template-columns:minmax(0,1fr)}}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tools{grid-template-columns:1.3fr 1fr 1fr;gap:12px}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-sel{width:100%;height:44px}\nbody.et-admin9 #admin-app #a-matcheck-content .amc12-limit{color:var(--a9-muted);font-size:.78rem;margin:-4px 0 12px}\nbody.et-admin9 #admin-app #a-matcheck-content .amc12-pending{border-color:color-mix(in srgb,var(--a9-accent) 36%,var(--a9-line));box-shadow:0 3px 10px #332eaa07}\nbody.et-admin9 #admin-app #a-matcheck-content .amc12-pending .amc-tc-head{background:linear-gradient(100deg,var(--a9-hover),var(--a9-paper));box-shadow:inset 3px 0 var(--a9-brand)}\nbody.et-admin9 #admin-app #a-matcheck-content .amc12-pill,body.et-admin9 #admin-app #a-matcheck-content .amc-badge{display:inline-flex;align-items:center;line-height:1.5;white-space:nowrap;font-size:.74rem;font-weight:750;border:0;padding:3px 9px;letter-spacing:0;border-radius:999px}\nbody.et-admin9 #admin-app #a-matcheck-content .amc12-pill{color:var(--a9-danger);background:var(--a9-danger-bg)}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-badge{background:var(--a9-soft);color:var(--a9-accent);min-height:32px;padding:4px 12px;cursor:pointer}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-badge[aria-pressed=true]{color:white;background:var(--a9-brand)}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tc-stats:empty{display:none}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tc-caret{grid-column:-2;grid-row:1}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tc-name{white-space:normal;overflow-wrap:anywhere}\n@container amc11 (max-width:690px){\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tools{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tools label:first-child{grid-column:1/-1}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tools input{font-size:1rem}\n}\nbody.et-admin9 #modal>.modal:has(.amc12-info){width:min(1100px,96vw)!important;max-width:min(1100px,96vw)!important}\nbody.et-admin9 #modal #modal-body:has(.amc12-info){display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:start;gap:20px;overflow-wrap:anywhere}\nbody.et-admin9 #modal .amc12-info .mc-v{display:grid;grid-template-columns:auto minmax(0,1fr);gap:10px}\nbody.et-admin9 #modal .amc12-info .mc-v-acts{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr}\nbody.et-admin9 #modal .amc12-info .amc11-review{grid-template-columns:auto minmax(0,1fr);padding:13px}\nbody.et-admin9 #modal .amc12-info #amc-status-pill{grid-column:1/-1}\nbody.et-admin9 #modal .amc12-info .mc-opts>div>div{min-width:min(170px,100%)!important}\nbody.et-admin9 #modal #mc-chat-host{display:flex;min-height:0;flex-direction:column;border:1px solid var(--a9-line)!important;border-radius:16px;margin:0!important;padding:0!important;overflow:hidden;background:var(--a9-paper);color:var(--a9-ink)}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-hdr{display:flex;gap:11px;align-items:center;padding:13px 15px;color:var(--a9-ink);background:var(--a9-paper)!important;border-bottom:1px solid var(--a9-line);box-shadow:none}\nbody.et-admin9 #modal #mc-chat-host .amc12-heading{flex:1;min-width:0}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-av{width:40px;height:40px;border:0;background:var(--a9-soft);color:var(--a9-accent)}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-nm{font-size:1rem;color:var(--a9-ink);font-weight:760}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-hdr .btn{padding:6px;min-width:36px;height:36px;justify-content:center}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-sub{font-size:.75rem;opacity:1;color:var(--a9-muted)}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-sub .mc-online{color:var(--a9-good)}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-msgs{border-radius:0!important;padding:16px 14px;min-height:155px;height:clamp(190px,33dvh,390px);max-height:none;margin:0;background:var(--a9-hover);overflow:auto}\nbody.et-admin9 #modal #mc-chat-host .mc-b{flex:none;max-width:90%;padding:10px 12px;background:var(--a9-paper);color:var(--a9-ink);box-shadow:none;font-size:.88rem;line-height:1.48;border:1px solid var(--a9-line);border-radius:12px 12px 12px 3px}\nbody.et-admin9 #modal #mc-chat-host .mc-b.me{border-color:transparent;border-radius:12px 12px 3px 12px;background:var(--a9-soft)}\nbody.et-admin9 #modal #mc-chat-host .mc-b::before{display:none}\nbody.et-admin9 #modal #mc-chat-host :is(.who,.tick.seen,.mc-chip){color:var(--a9-accent)}\nbody.et-admin9 #modal #mc-chat-host .mc-b .at,body.et-admin9 #modal #mc-chat-host .mc-seen{color:var(--a9-muted)!important;font-size:.7rem;opacity:1}\nbody.et-admin9 #modal #mc-chat-host .mc12-empty{align-self:center;margin:auto;text-align:center;font-size:.85rem;color:var(--a9-muted)}\nbody.et-admin9 #modal #mc-chat-host .mc-comp{padding:12px;margin:0;background:var(--a9-paper);border:0;border-top:1px solid var(--a9-line);border-radius:0}\nbody.et-admin9 #modal #mc-chat-host .mc-comp.drag{background:var(--a9-soft)}\nbody.et-admin9 #modal #mc-chat-host .mc-comp .mc-chip{max-width:100%}\nbody.et-admin9 #modal #mc-chat-host .mc-comp textarea{background:var(--a9-hover);color:var(--a9-ink);font-size:.92rem;border:1px solid var(--a9-line);width:100%;min-height:64px;max-height:160px;resize:vertical;line-height:1.5;padding:10px}\nbody.et-admin9 #modal #mc-chat-host .amc12-phrases{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:9px}\nbody.et-admin9 #modal #mc-chat-host .amc12-phrases button{font-family:inherit;font-size:.75rem;font-weight:630;padding:6px 9px;cursor:pointer;border-radius:9px;background:var(--a9-soft);color:var(--a9-accent);border:0}\nbody.et-admin9 #modal #mc-chat-host .amc12-phrases button:hover{background:var(--a9-brand);color:white}\nbody.et-admin9 #modal #mc-chat-host .amc12-send{display:flex;gap:10px;align-items:center;margin-top:10px}\nbody.et-admin9 #modal #mc-chat-host .amc12-send .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:39px}\nbody.et-admin9 #modal #mc-chat-host .amc12-send .btn svg{width:16px;height:16px}\nbody.et-admin9 #modal #mc-chat-host .amc12-send small{font-size:.72rem;color:var(--a9-muted)}\nbody.et-admin9 #modal #mc-chat-host #mc-send{margin-left:auto}\n@media(max-width:940px){\nbody.et-admin9 #modal>.modal:has(.amc12-info){max-width:min(640px,100%)!important}\nbody.et-admin9 #modal #modal-body:has(.amc12-info){display:flex;flex-direction:column;align-items:stretch;gap:12px}\nbody.et-admin9 #modal #modal-body:has(.amc12-info)>*{flex:none}\n}\n@media(max-width:660px){\nbody.et-admin9 #modal>.modal:has(.amc12-info){width:100%!important}\nbody.et-admin9 #modal .amc12-info .amc11-review{grid-template-columns:minmax(0,1fr)}\nbody.et-admin9 #modal .amc12-info .amc11-review .mc-ic{display:none}\nbody.et-admin9 #modal #modal-footer .amc11-actions .btn{padding-inline:6px;white-space:normal;min-height:40px;font-size:.81rem}\nbody.et-admin9 #modal #mc-chat-host .amc12-send small{display:none}\nbody.et-admin9 #modal #mc-chat-host .mc-comp textarea{font-size:1rem}\nbody.et-admin9 #modal #mc-chat-host .amc12-phrases button{min-height:34px;padding:5px 7px}\n}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12{max-width:none;display:grid;gap:0;grid-template-columns:clamp(315px,35%,425px) minmax(0,1fr);grid-template-rows:minmax(0,1fr);position:relative;overflow:hidden;min-height:360px;height:calc(100dvh - 150px);border-radius:18px;border:1px solid var(--a9-line);background:var(--a9-paper);color:var(--a9-ink);box-shadow:var(--a9-sh)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-listcol{width:auto;min-width:0;border-right:1px solid var(--a9-line)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-head{padding:16px;border-bottom:1px solid var(--a9-line);margin:0}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-title{font-size:1.08rem;font-weight:760;gap:8px;color:var(--a9-ink)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-refresh{margin-left:auto;display:grid;place-items:center;border:0;background:var(--a9-hover);color:var(--a9-accent);width:34px;height:34px;border-radius:10px;cursor:pointer}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-refresh:disabled{opacity:.45}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-refresh svg,body.et-admin9 #admin-app #a-chatmgr-content .cm12-search svg{width:17px;height:17px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-search{position:relative;display:flex;align-items:center;margin:12px 0}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-search svg{position:absolute;left:13px;pointer-events:none;color:var(--a9-muted)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-search{border-radius:11px;background:var(--a9-hover);border:1px solid var(--a9-line);margin:0;padding:10px 12px 10px 38px;font-size:.85rem;min-height:42px;color:var(--a9-ink)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-search:focus{border-color:var(--a9-accent)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-filters{display:grid;grid-template-columns:minmax(0,1fr) auto;margin:0}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-filters :is(select,button){border-radius:10px;min-width:0;min-height:39px;background:var(--a9-paper);color:var(--a9-ink);border:1px solid var(--a9-line);font-size:.83rem;font-weight:650;padding:8px 11px;box-shadow:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-filters .on{background:var(--a9-brand);color:white}\nbody.et-admin9 #admin-app #a-chatmgr-content #cm12-unread,body.et-admin9 #admin-app #a-chatmgr-content #cm12-total{background:var(--a9-soft);color:var(--a9-accent);padding:2px 7px;font-size:.76rem;border-radius:8px;font-variant-numeric:tabular-nums}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-list{gap:0;display:block;padding:5px;border-radius:0;overflow:auto;scrollbar-width:thin}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-more{width:100%;margin-top:5px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-row{display:flex;align-items:center;gap:11px;width:100%;border:0;text-align:left;padding:14px 12px;background:transparent;color:var(--a9-ink);border-radius:12px;box-shadow:none;transform:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-row.unread::before{display:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-row:hover{background:var(--a9-hover)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-row.active{background:var(--a9-soft)!important;box-shadow:inset 3px 0 var(--a9-brand)!important}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-av{width:41px;height:41px;border-radius:14px;background:var(--a9-soft);color:var(--a9-accent);box-shadow:none;font-size:.87rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .unread .cm-av{background:var(--a9-good-bg);color:var(--a9-good)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-dot.online{width:12px;height:12px;box-shadow:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-name{max-width:none;min-width:0;font-size:.92rem;color:var(--a9-ink)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-prev,body.et-admin9 #admin-app #a-chatmgr-content .cm-r2,body.et-admin9 #admin-app #a-chatmgr-content .cm-time,body.et-admin9 #admin-app #a-chatmgr-content .cm-empty{color:var(--a9-muted)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-time{font-size:.69rem;white-space:nowrap;margin-left:auto}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-r2{display:flex;align-items:center;gap:6px;margin:5px 0;font-size:.74rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-r2 span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-role{color:var(--a9-accent);background:var(--a9-soft);font-size:.6rem;border-radius:5px;padding:2px 5px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-r3{display:flex;min-height:20px;margin:0;align-items:center}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-prev{font-size:.82rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-row.unread .cm-prev{font-weight:700;color:var(--a9-ink)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-badge{background:var(--a9-brand);color:white;min-width:20px;height:20px;margin-left:auto}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12-loading{padding:24px;text-align:center;color:var(--a9-muted);font-size:.85rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-threadcol{background:var(--a9-hover);box-shadow:none;border:0;border-radius:0}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-empty{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:9px;color:var(--a9-ink);opacity:1}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-empty span{display:grid;place-items:center;width:66px;height:66px;border:1px solid var(--a9-line);background:var(--a9-paper);color:var(--a9-accent);border-radius:22px;box-shadow:var(--a9-sh);margin-bottom:8px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-empty svg{width:30px;height:30px;opacity:1}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-empty h3{margin:0;font-size:1.15rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-empty p{margin:0;max-width:300px;font-size:.89rem;color:var(--a9-muted);line-height:1.55}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell :is(.pd-head,.pd-foot,.chat-compose,.pcb,.p-modal-body){background:var(--a9-paper);border-color:var(--a9-line);color:var(--a9-ink)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell .pd-head>div,body.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell .pd-head>div>div{min-width:0;overflow-wrap:anywhere}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell .p-modal-body{background:var(--a9-hover)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell .chat-bub{background:var(--a9-paper)!important;border:1px solid var(--a9-line)!important;overflow-wrap:anywhere;flex:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell .chat-bub.mine{background:var(--a9-soft)!important;border-color:transparent!important}\nbody.et-admin9 #admin-app #a-chatmgr-content .chat-send-btn{color:#fff;background:var(--a9-brand);box-shadow:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .chat-mini-btn,body.et-admin9 #admin-app #a-chatmgr-content .chat-back,body.et-admin9 #admin-app #a-chatmgr-content .pd-x{color:var(--a9-accent);background:var(--a9-soft);box-shadow:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .chat-input{min-width:0;color:var(--a9-ink);background:var(--a9-hover);border:1px solid var(--a9-line)}\n@media(max-width:1000px){\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12{display:flex;align-items:stretch;height:calc(100dvh - 118px)}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-listcol{width:100%;border:none}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-threadcol{position:absolute;inset:0;visibility:hidden;transform:none;transition:none;z-index:2}\nbody.et-admin9 #admin-app #a-chatmgr-content .show-thread .cm-listcol{visibility:hidden}\nbody.et-admin9 #admin-app #a-chatmgr-content .show-thread .cm-threadcol{visibility:visible}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-thread-shell :is(.pd-head,.pd-foot,.p-modal-body){padding:10px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-head{padding:12px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-search,body.et-admin9 #admin-app #a-chatmgr-content .chat-input{font-size:1rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-row{padding-inline:9px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-av{width:36px;height:36px}\n}\n@media(max-width:400px){\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-filters{gap:6px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-filters :is(button,select){font-size:.8rem;padding-inline:7px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm-time{font-size:.63rem}\nbody.et-admin9 #admin-app #a-chatmgr-content .chat-compose{gap:4px}\nbody.et-admin9 #admin-app #a-chatmgr-content .chat-mini-btn,body.et-admin9 #admin-app #a-chatmgr-content .chat-send-btn{width:35px;height:37px;min-width:35px}\n}\n\nbody.et-admin9 #admin-app #a-chatmgr-content .pcb-meta{color:var(--a9-muted);overflow-wrap:anywhere}\nbody.et-admin9 #admin-app #a-chatmgr-content .pcb-i{color:var(--a9-accent);background:var(--a9-soft)}\nbody.et-admin9 #admin-app #a-chatmgr-content .pcb-open{color:white;background:var(--a9-brand);min-height:34px}\nbody.et-admin9 #admin-app #a-chatmgr-content #chat-prev{max-height:120px;overflow:auto}\nbody.et-admin9 #admin-app #a-chatmgr-content #chat-prev:not(:empty){padding:6px}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12 .chat-task-menu{max-width:100%}\nbody.et-admin9 #admin-app #a-chatmgr-content .cm12 .cm-mid .cm-r2>span:last-child{display:block;min-width:0;flex:1;text-overflow:ellipsis}\nbody.et-admin9 #modal #mc-chat-host .mc-file{font-family:inherit;border:1px solid var(--a9-line);color:var(--a9-accent);background:var(--a9-paper);width:100%;max-width:100%}\nbody.et-admin9 #modal #mc-chat-host .mc-b .mc-img-wrap img{max-width:100%;height:auto}\nbody.et-admin9 #modal #mc-chat-host .mc-chat-msgs{overflow-anchor:none}\n\n";
+  document.head.append(style);
+}
 function _reqInjectCSS(){
   if(document.getElementById('req-css')) return;
   var s=document.createElement('style'); s.id='req-css';
@@ -28632,12 +28927,12 @@ const _a9Overview=(()=>{
     const cards=[
       ['Students','total_students','users','indigo','students'],
       ['Teachers','total_teachers','user','blue','teachers'],
-      ['Classes done','total_classes_done','check','teal'],
-      ['Pending classes','total_pending','clock','sky'],
+      ['Classes done','total_classes_done','check','teal','timetable'],
+      ['Pending classes','total_pending','clock','sky','timetable'],
       ['Approvals','pending_reschedules','refresh','amber','approvals','Reschedule requests awaiting approval'],
       ['Open doubts','unresolved_doubts','help','rose','doubts','Unresolved student doubts']
     ];
-    return cards.map(([name,key,icon,tone,to,title])=>{
+    return cards.filter(c=>adminAllowed(c[4])).map(([name,key,icon,tone,to,title])=>{
       const link=to&&adminAllowed(to),tag=link?'button':'div';
       const jump=link?` type="button" onclick="navTo('admin-app','${to}')"`:'';
       const urgent=!!(d&&link&&title&&d[key]>0);
@@ -28713,7 +29008,7 @@ const _a9Overview=(()=>{
 
   function render(el){
     const faculty=adminAllowed('teachers')?`<section class="a9d-team"><header><h3>${ic('chart')} Teacher activity</h3><span class="a9d-summary" aria-live="polite"></span></header><div id="a-health-wrap"><div class="a9d-note" role="status">Loading teacher activity…</div></div></section>`:'';
-    el.innerHTML=`<div class="a9d-top">${greeting()}</div><div class="a9d-stats" aria-label="Academic overview">${metrics()}</div><div class="a9d-feedback eth-update-anchor" role="status"></div>${faculty}`;
+    el.innerHTML=`<div class="a9d-top">${greeting()}</div><div class="a9d-stats" aria-label="Academic overview">${metrics()}</div><section class="ad12-queue"></section><div class="a9d-feedback eth-update-anchor" role="status"></div>${faculty}`;
   }
   function retry(text,part){
     return `<div class="a9d-note">${text}<button type="button" onclick="${part==='team'?'renderAdminHealth()':'loadADashboard()'}">Try again</button></div>`;
@@ -28748,6 +29043,7 @@ const _a9Overview=(()=>{
     }else{
       el.querySelector('.a9d-top').innerHTML=greeting();
     }
+    watchAdminQueue(el.querySelector('.ad12-queue'));
     const stats=el.querySelector('.a9d-stats'),feedback=el.querySelector('.a9d-feedback');
     stats.setAttribute('aria-busy','true');
     const summary=api('/api/admin/dashboard');
@@ -28762,9 +29058,9 @@ const _a9Overview=(()=>{
     try{
       const d=await summary;
       if(!current())return;
-      if(!d||d.total_students==null)throw Error();
+      if(!d||typeof d!=='object')throw Error();
       stats.innerHTML=metrics(d);
-      feedback.textContent='';
+      feedback.textContent=window._adminMe?.sections?.every(k=>k==='dashboard')?'Dashboard only. Contact your administrator to add sections.':'';
       if(d.pending_reschedules===0&&d.unresolved_doubts===0&&adminAllowed('approvals')&&adminAllowed('doubts')){
         feedback.innerHTML=`<div class="a9d-clear">${ic('check')} No pending approvals or open doubts</div>`;
       }
@@ -28827,17 +29123,18 @@ const a10Sales=(()=>{
     clearTimeout(window._slTxnT);clearTimeout(window._slCustomT);
     _slInited=false;window._slYears=null;_slCurPage=null;_slFile=_slPreview=null;
     _slBatchSel=Object.create(null);window._slBatchData=null;
+    sl12Low.reset();view('txns')?.replaceChildren();
     _slTxnQ=_slTxnBatch='';_slTxnPage=_slDailyPage=_slBatchPage=1;
     _salesState={start:'',end:'',label:'This Month',currency:'INR',compare:'prev',compareMonths:1,year:null};
     _slGro={label:'This Month',start:'',end:''};_slCmp={sel:Object.create(null),batches:[],total:0,label:'This Month',start:'',end:''};window._slTrendHP=null;
     for(const k of sections){ const el=view(k);if(el){delete el._sl10;delete el._sl10paint;}pages[k]=1; }
     _pfState={who:'t',sort:'overall',board:null,meId:null,seq:(_pfState.seq||0)+1};
   }
-  function refresh(imported=false){
+  function refresh(imported=false, invalidateOnly=false){
     clearTimeout(window._slCustomT);
     clearTimeout(window._slTxnT);
     const page=current();
-    if(imported){_apiForget('/api/admin/sales/');window._slYears=null;_slEnsureYears(years);}
+    if(imported){_apiForget('/api/admin/sales/');window._slYears=null;if(['overview','batches','daily','txns'].some(k=>adminAllowed('sales_'+k)))_slEnsureYears(years);}
     for(const k of sections){
       if(!imported && ['alerts','imports'].includes(k))continue;
       delete window._pgLoadedAt['admin|sales_'+k];
@@ -28845,6 +29142,9 @@ const a10Sales=(()=>{
       pages[k]=1;
     }
     _slTxnPage=_slDailyPage=_slBatchPage=1;
+    const report=view('txns')?.querySelector('#sl12-report');
+    if(report)report._time=0;
+    if(invalidateOnly)return;
     if(!page.startsWith('sales_') || !adminAllowed(page))return;
     _pgSkipLoad('admin',page);
     return _aLoadPage(page);
@@ -28871,11 +29171,23 @@ const a10Sales=(()=>{
     el.querySelector('.card')?.scrollIntoView({block:'start'});
   }
   function ready(el){
+    if(!adminAllowed('sales_txns')){
+      for(const x of el.querySelectorAll('[onclick*="_slTxnByBatch"],[onclick*="_slTxnByDate"]')){
+        x.removeAttribute('onclick');x.style.cursor='default';x.classList.remove('cl');
+      }
+    }
+    if(!adminAllowed('sales_batches')){
+      for(const x of el.querySelectorAll('[onclick*="_slFocusModal"],[onclick*="_slMonthTop"]')){
+        x.removeAttribute('onclick');x.style.cursor='default';x.removeAttribute('title');
+      }
+      for(const x of el.querySelectorAll('button[onclick*="sales_batches"],.sl-mc-hint,.sl-mc-arrow'))x.remove();
+    }
     for(const t of el.querySelectorAll('table.data-table')){
       const h=Array.from(t.querySelectorAll('thead th'),c=>c.textContent);
       t.querySelectorAll('tbody tr').forEach(tr=>Array.from(tr.cells).forEach((c,i)=>{c.dataset.field=h[i]||'';}));
     }
     for(const el0 of el.querySelectorAll('.sl-coll>.card-header,.sl-kpi,.sl-leg.cl,.sl-mc-row,.sl-rank-row,.data-table tbody tr[onclick],.sl-brow td:nth-child(2)')){
+      if(!el0.hasAttribute('onclick'))continue;
       el0.tabIndex=0;el0.setAttribute('role','button');
       if(el0.closest('.sl-coll') && el0.classList.contains('card-header'))el0.setAttribute('aria-expanded',!el0.parentElement.classList.contains('closed'));
       el0.onkeydown=e=>{if(e.target===el0&&(e.key==='Enter'||e.key===' ')){e.preventDefault();el0.click();}};
@@ -28962,11 +29274,12 @@ var _slOvExtra=null;              // overview side-panels data (daily + imports)
 function _slPad(n){ return (n<10?'0':'')+n; }
 function _slFmt(d){ return d.getFullYear()+'-'+_slPad(d.getMonth()+1)+'-'+_slPad(d.getDate()); }
 function _slRange(label){
-  var now=new Date(), s=new Date(now), e=new Date(now);
+  var now=istNow(), s=new Date(now), e=new Date(now);
   if(label==='Today'){ }
   else if(label==='Yesterday'){ s.setDate(s.getDate()-1); e.setDate(e.getDate()-1); }
   else if(label==='This Week'){ var dow=(now.getDay()+6)%7; s.setDate(now.getDate()-dow); }
   else if(label==='This Month'){ s=new Date(now.getFullYear(),now.getMonth(),1); e=new Date(now.getFullYear(),now.getMonth()+1,0); }
+  else if(label==='Last 3 months'){ s=new Date(now.getFullYear(),now.getMonth()-2,1); }
   else if(label==='This Quarter'){ var q=Math.floor(now.getMonth()/3); s=new Date(now.getFullYear(),q*3,1); e=new Date(now.getFullYear(),q*3+3,0); }
   else if(label==='This Year'){ s=new Date(now.getFullYear(),0,1); e=new Date(now.getFullYear(),11,31); }
   else if(label==='Last Year'){ s=new Date(now.getFullYear()-1,0,1); e=new Date(now.getFullYear()-1,11,31); }
@@ -29026,12 +29339,14 @@ async function _slDownloadCsv(kind){
   }catch(e){ toast((e&&e.message)||'Export failed',true); }
 }
 function _slExportMenu(){
-  var opt=function(kind,label,desc,icn){ return '<div class="sl-pick" onclick="_slDownloadCsv(\''+kind+'\')"><span class="sl-kic" style="margin:0">'+ic(icn)+'</span><span style="flex:1;min-width:0"><div style="font-weight:700">'+label+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+desc+'</div></span>'+ic('download')+'</div>'; };
+  var opt=function(kind,label,desc,icn){
+    if(!adminAllowed('sales_'+(kind==='transactions'?'txns':kind))) return '';
+    return '<div class="sl-pick" onclick="_slDownloadCsv(\''+kind+'\')"><span class="sl-kic" style="margin:0">'+ic(icn)+'</span><span style="flex:1;min-width:0"><div style="font-weight:700">'+label+'</div><div style="font-size:.76rem;color:var(--text-muted)">'+desc+'</div></span>'+ic('download')+'</div>'; };
   var body='<div style="font-size:.84rem;color:var(--text-muted);margin-bottom:12px">Current filter (<b style="color:var(--text)">'+esc(_salesState.label||'')+'</b>) ke hisaab se CSV download hoga — formula-injection safe, koi student PII nahi.</div>'+
     opt('overview','Overview summary','KPIs — paid amount, orders, invoices, avg, batches','clipboard')+
     opt('batches','Batch performance','Rank, orders, revenue, share per batch','chart')+
     opt('daily','Daily sales','Date-wise paid amount &amp; orders','calendar')+
-    opt('transactions','Transactions','Date, invoice, batch, amount, status','clipboard');
+    opt('transactions','Transactions','All transactions in the selected dates','clipboard');
   showModal('Export — '+(_salesState.label||'current period'),body,'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
 }
 function _slDateBarCss(){
@@ -29225,6 +29540,61 @@ function _slDateBarCss(){
       '.sl-chip-auto{flex:0 0 auto;margin-left:auto}'+
       '.sl-dtbl{min-width:540px}'+
     '}';
+  s.textContent+=`
+/* Transactions. The panel inherits the light/dark admin palette. */
+#admin-app .sl12{font-size:.83rem;min-width:0}
+#admin-app .sl12 .card-header,#admin-app .sl12 :is(.sl12-heading,.sl12-bar,#sl12-mode){display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+#admin-app .sl12 .card-header button[aria-pressed=true]{color:var(--a9-accent);background:var(--a9-soft)}
+#admin-app .sl12 .sl12-filters{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(148px,.45fr);gap:12px;align-items:end}
+#admin-app .sl12 .sl12-filters label{font-size:.75rem;font-weight:650;display:block;min-width:0;color:var(--a9-muted)}
+#admin-app .sl12 .sl12-filters :is(input,select){box-sizing:border-box;width:100%;min-width:0;min-height:40px;margin-top:6px;padding:8px 10px;font-size:.84rem;font-weight:500;text-overflow:ellipsis;background:var(--a9-paper);color:var(--a9-ink)}
+#admin-app #sl12-report{margin:16px 0;padding:15px 17px;border:1px solid var(--a9-line);border-radius:14px;background:linear-gradient(112deg,var(--a9-hover),var(--a9-paper));color:var(--a9-ink)}
+#admin-app .sl12 .sl12-heading h4{display:flex;gap:8px;align-items:center;margin:0;font-size:.96rem;font-weight:750}
+#admin-app .sl12 .sl12-heading svg{color:var(--a9-accent)}
+#admin-app .sl12 :is(.sl12-heading>span,.sl12-total,.sl12-metrics span,p,small){font-size:.75rem;line-height:1.45;color:var(--a9-muted)}
+#admin-app .sl12 .sl12-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:14px 0}
+#admin-app .sl12 .sl12-metrics>div{display:flex;flex-direction:column;justify-content:space-between;gap:5px;background:var(--a9-paper);padding:13px 14px;border:1px solid var(--a9-line);border-radius:11px}
+#admin-app .sl12 .sl12-metrics>div:first-child{background:linear-gradient(125deg,#302d70,#554bd0);color:white;border-color:transparent}
+#admin-app .sl12 .sl12-metrics>div:first-child span{color:#efeeff}
+#admin-app .sl12 .sl12-metrics strong{font-size:1.35rem;letter-spacing:-.03em;line-height:1.2;overflow-wrap:anywhere;color:inherit}
+#admin-app #sl12-report p{margin:6px 0}
+#admin-app #sl12-report summary{font-weight:700;cursor:pointer;color:var(--a9-accent);padding:8px 0 0}
+#admin-app #sl12-report .sl12-bar{padding:14px 0 10px}
+#admin-app .sl12 .sl12-options{display:flex;flex-wrap:wrap;gap:3px;align-items:center;padding:3px;border-radius:10px;background:var(--a9-bg)}
+#admin-app .sl12 .sl12-options button{font:inherit;font-weight:650;cursor:pointer;color:var(--a9-muted);padding:8px 11px;min-height:37px;border-radius:8px;border:none;background:none;flex:auto}
+#admin-app .sl12 .sl12-options button[aria-pressed=true]{background:var(--a9-brand);color:white}
+#admin-app #sl12-report .sl12-ledger{max-height:320px;overflow:auto;border:1px solid var(--a9-line);border-radius:10px}
+#admin-app #sl12-report .sl12-ledger>*{width:100%;display:grid;grid-template-columns:1.5fr 1fr 1fr 1.2fr;align-items:center;gap:6px;min-height:40px;padding:8px 12px;text-align:right;font:inherit;border:0;box-sizing:border-box;color:inherit;overflow-wrap:anywhere}
+#admin-app #sl12-report .sl12-ledger>div{position:sticky;top:0;background:var(--a9-bg);font-size:.72rem;color:var(--a9-muted);font-weight:700}
+#admin-app #sl12-report .sl12-ledger button{cursor:pointer;background:var(--a9-paper);border-top:1px solid var(--a9-line)}
+#admin-app #sl12-report .sl12-ledger button:is(:hover,:focus-visible){background:var(--a9-soft)}
+#admin-app #sl12-report .sl12-ledger span:first-child{text-align:left}
+#admin-app #sl12-report .sl12-ledger button span:first-child{font-weight:700;color:var(--a9-accent)}
+#admin-app .sl12 .sl12-total{margin:10px 0}
+#admin-app .sl12 .sl12-status{display:inline-block;max-width:100%;padding:4px 7px;background:var(--a9-soft);color:var(--a9-accent);font-size:.72rem;border-radius:7px;font-weight:700}
+#admin-app .sl12 .sl12-status.ok{background:#11936918;color:var(--a9-ok,#087653)}
+body.dark #admin-app .sl12 .sl12-status.ok{color:#73d8af}
+@container slpage (max-width:680px){
+ #admin-app .sl12 .sl12-filters,#admin-app .sl12 .sl12-metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ #admin-app .sl12 .sl12-filters label:first-child{grid-column:1/-1}
+ #admin-app .sl12 .sl12-filters :is(input,select){font-size:16px}
+ #admin-app #sl12-report{padding:12px}
+ #admin-app .sl12 .sl12-metrics>div{padding:10px}
+ #admin-app .sl12 .sl12-metrics strong{font-size:1.14rem}
+ #admin-app .sl12 .sl12-options button{font-size:.74rem;padding:7px;min-height:40px}
+ #admin-app #sl12-report .sl12-ledger>*{font-size:.72rem;padding:8px 5px;grid-template-columns:1.4fr 1.1fr .9fr 1fr;gap:3px}
+ #admin-app #sl12-report .sl12-ledger>div{font-size:.65rem}
+ #admin-app .sl12 .sl12-options{max-width:100%}
+}
+body.dark.et-admin9 #admin-app .sl-chip input.sl-din{color-scheme:dark}
+@container slpage (max-width:370px){
+ body.et-admin9 #admin-app .page[id^="a-page-sales_"] .sl-chip{display:grid;grid-template-columns:1fr;gap:8px}
+ body.et-admin9 #admin-app .page[id^="a-page-sales_"] .sl-chip .sl-chip-sep{display:none}
+ body.et-admin9 #admin-app .page[id^="a-page-sales_"] .sl-chip label.sl-din-wrap{display:grid;grid-template-columns:42px minmax(0,1fr);align-items:center;gap:7px}
+ body.et-admin9 #admin-app .page[id^="a-page-sales_"] .sl-chip label.sl-din-wrap input.sl-din{width:100%;font-size:16px;min-height:30px}
+ body.et-admin9 #admin-app .page[id^="a-page-sales_"] .sl-chip .sl-din-l{font-size:.69rem}
+}
+`;
   document.head.appendChild(s);
 }
 function _slDateBar(){
@@ -29232,7 +29602,7 @@ function _slDateBar(){
   var ranges=[['Today','clock'],['Yesterday','clock'],['This Week','calendar'],['This Month','calendar'],['This Quarter','calendar'],['All Time','chart']];
   var pills=ranges.map(function(r){ var on=(_salesState.label===r[0]); return '<button class="sl-pill'+(on?' on':'')+'" aria-pressed="'+on+'" onclick="_slSetRange(\''+r[0]+'\')">'+ic(r[1])+'<span>'+r[0]+'</span></button>'; }).join('');
   // Year dropdown — years that actually have data (falls back to current & last year until loaded)
-  var now=new Date(), yrs=(window._slYears&&window._slYears.length)?window._slYears.slice():[now.getFullYear(),now.getFullYear()-1];
+  var now=istNow(), yrs=(window._slYears&&window._slYears.length)?window._slYears.slice():[now.getFullYear(),now.getFullYear()-1];
   var cur=_salesState.year;
   var yopts='<option value="">Year</option>'+yrs.map(function(y){ return '<option value="'+y+'"'+(cur===y?' selected':'')+'>'+y+'</option>'; }).join('');
   var yrSel='<select class="sl-sel yr'+(cur?' on':'')+'" onchange="_slSetYear(this.value)" title="Jump to a full year">'+yopts+'</select>';
@@ -29245,19 +29615,19 @@ function _slDateBar(){
       '<label class="sl-din-wrap"><span class="sl-din-l">From</span><input type="date" class="sl-din" value="'+_salesState.start+'" onchange="_slCustom(\'start\',this.value)"></label>'+
       '<span class="sl-chip-sep">→</span>'+
       '<label class="sl-din-wrap"><span class="sl-din-l">To</span><input type="date" class="sl-din" value="'+_salesState.end+'" onchange="_slCustom(\'end\',this.value)"></label></div>'+
-    '<select class="sl-sel" aria-label="Compare with" onchange="_slSetCompare(this.value)"><option value="prev"'+(cmp==='prev'?' selected':'')+'>vs Previous period</option><option value="none"'+(cmp==='none'?' selected':'')+'>No comparison</option></select>'+
+    (adminAllowed('sales_overview')&&document.getElementById('a-page-sales_overview')?.classList.contains('active')?'<select class="sl-sel" aria-label="Compare with" onchange="_slSetCompare(this.value)"><option value="prev"'+(cmp==='prev'?' selected':'')+'>vs Previous period</option><option value="none"'+(cmp==='none'?' selected':'')+'>No comparison</option></select>':'')+
     '</div><div class="sl10-options">'+
-    '<button class="sl-gro" onclick="_slGrowthOpen()">'+ic('chart')+' Growth</button>'+
-    '<button class="sl-cmp" onclick="_slCompareOpen()">'+ic('target')+' Compare Batches</button>'+
-    '<button class="sl-up" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button>'+
-    '<button class="sl-cmp" onclick="_slReportMenu()">'+ic('image')+' Report</button>'+
+    (adminAllowed('sales_overview')?'<button class="sl-gro" onclick="_slGrowthOpen()">'+ic('chart')+' Growth</button>':'')+
+    (adminAllowed('sales_batches')?'<button class="sl-cmp" onclick="_slCompareOpen()">'+ic('target')+' Compare Batches</button>':'')+
+    (adminAllowed('sales_imports')?'<button class="sl-up" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button>':'')+
+    (adminAllowed('sales_batches')?'<button class="sl-cmp" onclick="_slReportMenu()">'+ic('image')+' Report</button>':'')+
     '<button class="sl-cmp" onclick="_slExportMenu()">'+ic('download')+' Export</button></div></div>';
 }
 // ===== PREMIUM IMAGE REPORT (Batch Performance) — ek click daily, ya date select karke kabhi ka bhi =====
 function _slP2(n){ return (n<10?'0':'')+n; }
 function _slDstr(d){ return d.getFullYear()+'-'+_slP2(d.getMonth()+1)+'-'+_slP2(d.getDate()); }
-function _slTodayStr(){ return _slDstr(new Date()); }
-function _slYestStr(){ var d=new Date(); d.setDate(d.getDate()-1); return _slDstr(d); }
+function _slTodayStr(){ return _slDstr(istNow()); }
+function _slYestStr(){ var d=istNow(); d.setDate(d.getDate()-1); return _slDstr(d); }
 function _slPretty(s){ try{ var p=(''+s).split('-'); return new Date(+p[0],+p[1]-1,+p[2]).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'}); }catch(e){ return s; } }
 function _slReportCss(){
   if(document.getElementById('sl-rep-css')) return;
@@ -29298,7 +29668,7 @@ function _slReportQuick(kind){
   var f=document.getElementById('sl-rep-from'), t=document.getElementById('sl-rep-to'); if(!f||!t) return;
   if(kind==='today'){ var d=_slTodayStr(); f.value=d; t.value=d; }
   else if(kind==='yesterday'){ var y=_slYestStr(); f.value=y; t.value=y; }
-  else if(kind==='month'){ var n=new Date(); f.value=_slDstr(new Date(n.getFullYear(),n.getMonth(),1)); t.value=_slTodayStr(); }
+  else if(kind==='month'){ var n=istNow(); f.value=_slDstr(new Date(n.getFullYear(),n.getMonth(),1)); t.value=_slTodayStr(); }
 }
 function _slReportGo(){
   var f=(document.getElementById('sl-rep-from')||{}).value||_slTodayStr();
@@ -29403,7 +29773,8 @@ async function _slFocusModal(){
       var g=(b.growth_pct==null)?'':('<span style="color:'+c+';font-weight:800">'+(b.growth_pct>=0?'+':'')+b.growth_pct+'%</span>');
       var act=kind==='down'?'Needs a push — review lead follow-up & batch visibility':(kind==='up'?'Good momentum — keep it going':'Holding steady');
       var pct=Math.round((b.paid||0)*100/_mx);
-      return '<div onclick="closeModal();_slTxnByBatch('+esc(JSON.stringify(b.key||''))+')" style="padding:12px 2px;border-bottom:1px solid var(--border);cursor:pointer">'+
+      const link=adminAllowed('sales_txns')?' onclick="closeModal();_slTxnByBatch('+esc(JSON.stringify(b.key||''))+')"':'';
+      return '<div'+link+' style="padding:12px 2px;border-bottom:1px solid var(--border);cursor:'+(link?'pointer':'default')+'">'+
         '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:6px"><div style="min-width:0"><span style="font-weight:700;font-size:.92rem">'+esc(b.name)+'</span> <span style="font-size:.74rem;color:var(--text-muted)">· '+(b.orders||0)+' orders</span></div><div style="text-align:right;white-space:nowrap"><span style="font-weight:800">'+_slInr(b.paid)+'</span> '+g+'</div></div>'+
         '<div class="sl-cbar"><i style="width:'+pct+'%;background:'+bg+'"></i></div>'+
         '<div style="display:flex;justify-content:space-between;margin-top:5px"><span style="font-size:.74rem;color:var(--text-muted)">'+act+'</span><span style="font-size:.72rem;color:var(--text-muted)">was '+_slInr(b.prev_paid)+'</span></div></div>';
@@ -29561,7 +29932,7 @@ function _slInsightCards(insights){
 // ============================================================================
 var _slCmp={sel:Object.create(null),batches:[],total:0,label:'This Month',start:'',end:''};
 // period choices shared by Compare + Growth dropdowns
-var _SL_PERIODS=['Today','Yesterday','This Week','This Month','This Quarter','This Year','Last Year','All Time','Custom'];
+var _SL_PERIODS=['Today','Yesterday','This Week','This Month','Last 3 months','This Quarter','This Year','Last Year','All Time','Custom'];
 function _slPeriodRange(label){ if(label==='Custom'){ return {start:_salesState.start,end:_salesState.end,label:'Custom'}; } return _slRange(label); }
 function _slPeriodSelect(cur,onchange){ return '<select class="sl-mdsel" onchange="'+onchange+'(this.value)">'+_SL_PERIODS.map(function(p){ return '<option value="'+p+'"'+(cur===p?' selected':'')+'>'+p+'</option>'; }).join('')+'</select>'; }
 async function _slCompareOpen(){
@@ -29703,8 +30074,8 @@ async function loadSalesOverview(){
   try{
     var _qs=_slQS();
     const primary=api('/api/admin/sales/overview?'+_qs+'&compare='+_salesState.compare+'&months='+(_salesState.compareMonths||1));
-    const daily=api('/api/admin/sales/daily?'+_qs).catch(()=>null);
-    const imports=api('/api/admin/sales/imports').catch(()=>null);
+    const daily=adminAllowed('sales_daily')?api('/api/admin/sales/daily?'+_qs).catch(()=>null):null;
+    const imports=adminAllowed('sales_imports')?api('/api/admin/sales/imports').catch(()=>null):null;
     const d=await primary;if(!own())return;
     var k=d.kpis||{};
     var cmp=d.comparison, cmpTxt='';
@@ -29749,8 +30120,8 @@ async function loadSalesOverview(){
         '</div>'); }
     // Daily Top Batch + Recent Imports from parallel fetches (best effort — panel skipped on error)
     var dtbCard='', impCard='';
-    dtbCard=_slCard('Daily Top Batch','<div id="sl10-day"><div class="spinner"></div></div>');
-    impCard=_slCard('Recent Imports','<div id="sl10-imps"><div class="spinner"></div></div>');
+    if(daily)dtbCard=_slCard('Daily Top Batch','<div id="sl10-day"><div class="spinner"></div></div>');
+    if(imports)impCard=_slCard('Recent Imports','<div id="sl10-imps"><div class="spinner"></div></div>');
     var topCard=_slCard('Batch Performance (Top 5)',_slTopBatchList(d.batches));
     // assemble panels in order, render exactly once each, 2 per row
     var panels=[];
@@ -29768,8 +30139,8 @@ async function loadSalesOverview(){
     a10Sales.ready(el);a10Sales.chart(el,d.daily);
     if(_salesState.compare!=='none')_slLoadMonthCompare();
     const failed='<div class="empty-state">Could not load this panel. Refresh to retry.</div>';
-    daily.then(v=>{if(own())el.querySelector('#sl10-day').innerHTML=v?_slDailyTopList(v.days):failed;});
-    imports.then(v=>{if(!own())return;
+    daily?.then(v=>{if(own())el.querySelector('#sl10-day').innerHTML=v?_slDailyTopList(v.days):failed;});
+    imports?.then(v=>{if(!own())return;
       const imps=v?.imports||[];
       var impRows=imps.slice(0,6).map(function(r){ return '<div onclick="aPage(\'sales_imports\',null)" style="display:flex;gap:10px;align-items:center;padding:9px 0;border-bottom:1px solid var(--border);cursor:pointer"><span class="sl-kic" style="margin:0;width:28px;height:28px">'+ic('clipboard')+'</span><span style="flex:1;min-width:0"><div style="font-weight:600;font-size:.86rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+esc(r.filename||'sheet')+'</div><div style="font-size:.74rem;color:var(--text-muted)">'+esc(r.uploaded_at||'')+' · '+(r.imported_rows||0)+' rows</div></span><span class="sl-badge '+(r.status==='committed'||r.status==='completed'?'up':'flat')+'" style="font-size:.66rem">'+esc(r.status||'')+'</span></div>'; }).join('');
       el.querySelector('#sl10-imps').innerHTML=v?(impRows||'No imports yet.'):failed;
@@ -29842,7 +30213,7 @@ async function loadSalesDaily(){
     var SIZE=31, pages=Math.max(1,Math.ceil(all.length/SIZE));
     if(_slDailyPage>pages) _slDailyPage=1;
     var slice=all.slice((_slDailyPage-1)*SIZE,_slDailyPage*SIZE);
-    var rows=slice.map(function(x){ return '<tr onclick="aPage(\'sales_txns\',null)" style="cursor:pointer"><td>'+esc(x.date)+'</td><td style="font-weight:700">'+_slInr(x.paid)+'</td><td>'+x.orders+'</td><td>'+x.unique_invoices+'</td><td class="wn">'+esc(x.leading_batch||'—')+'</td><td>'+_slInr(x.leading_batch_paid)+'</td><td>'+x.batch_count+'</td><td>'+(x.unmapped_rows?('<span style="color:#c1443a">'+x.unmapped_rows+'</span>'):'0')+'</td></tr>'; }).join('');
+    var rows=slice.map(function(x){ return '<tr onclick="_slTxnByDate('+esc(JSON.stringify(x.date))+')" style="cursor:pointer"><td>'+esc(x.date)+'</td><td style="font-weight:700">'+_slInr(x.paid)+'</td><td>'+x.orders+'</td><td>'+x.unique_invoices+'</td><td class="wn">'+esc(x.leading_batch||'—')+'</td><td>'+_slInr(x.leading_batch_paid)+'</td><td>'+x.batch_count+'</td><td>'+(x.unmapped_rows?('<span style="color:#c1443a">'+x.unmapped_rows+'</span>'):'0')+'</td></tr>'; }).join('');
     var inner=(rows?('<table class="data-table sl-dtbl"><thead><tr><th>Date</th><th>Paid</th><th>Orders</th><th>Invoices</th><th class="wn">Leading Batch</th><th>Leader Paid</th><th>Batches</th><th>Unmapped</th></tr></thead><tbody>'+rows+'</tbody></table>'+_slPager(_slDailyPage,pages,'_slDailyGo')):'<div class="empty-state"><p>No sales in this period.</p></div>');
     el.innerHTML='<div class="sl-wrap">'+_slDateBar()+_slCard('Daily Sales',inner,'<span class="chip">'+all.length+' days</span>')+'</div>';
     a10Sales.ready(el);
@@ -29979,26 +30350,188 @@ function _slSelBarCss(){
     'body.dark .sl-batch-tbl tbody tr.sl-row-sel{background:rgba(81,71,214,.1)}';
   document.head.appendChild(s);
 }
-// ---- Transactions ----
+// ---- Transactions & low-price students ----
 var _slTxnPage=1, _slTxnQ='', _slTxnBatch='';
-function _slTxnByBatch(key){ _slTxnBatch=key; _slTxnPage=1; clearTimeout(window._slTxnT);_slTxnQ='';delete window._pgLoadedAt['admin|sales_txns'];aPage('sales_txns',null); }
+function _slTxnByBatch(key){
+  if(!adminAllowed('sales_txns'))return;
+  _slTxnBatch=key; _slTxnPage=1; clearTimeout(window._slTxnT);_slTxnQ='';
+  sl12Low.clear(); delete window._pgLoadedAt['admin|sales_txns'];aPage('sales_txns',null);
+}
+function _slTxnByDate(day){
+  if(!adminAllowed('sales_txns'))return;
+  _salesState.start=_salesState.end=day;_salesState.label='Custom';_salesState.year=null;
+  a10Sales.refresh(false,true);_slTxnByBatch('');
+}
 function _slTxnSearch(v){ _slTxnQ=v; _slTxnPage=1; loadSalesTxns(); }
 function _slTxnGo(p){ _slTxnPage=p; loadSalesTxns(); }
+const sl12Low=(()=>{
+  let limit=2000, only=false, group='daily', selection='', scope='';
+  const money=n=>_slInr(n/100),count=n=>Number(n).toLocaleString('en-IN');
+  function clear(){selection='';only=false;scope='';}
+  function reset(){clear();limit=2000;group='daily';}
+  function mount(el){
+    const key=_slQS()+'|'+_salesState.label+'|'+_salesState.compare;
+    if(el.dataset.salesDate!==key||!el.querySelector('#sl-txn-table')){
+      el.dataset.salesDate=key;
+      el.innerHTML=_slDateBar()+`
+      <article class="card sl12">
+        <header class="card-header">
+          <h3>Transactions</h3><button class="btn btn-ghost btn-sm" aria-pressed="${_salesState.label==='Last 3 months'}" id="sl12-months" title="This month to date plus the previous two calendar months">${ic('calendar')} Last 3 months</button>
+        </header>
+        <div class="card-body">
+          <div class="sl12-filters">
+            <label>Search transactions<input class="form-control" id="sl-txn-search" type="search" placeholder="Invoice, batch or item ID" autocomplete="off"></label>
+            <label>Batch<select class="form-control" id="sl12-batch"><option value="">All batches</option></select></label>
+            <label>Low price up to (₹)<input class="form-control" id="sl12-max" type="number" step="0.01" min="0.01" max="1000000" inputmode="decimal" value="${limit/100}" required></label>
+          </div>
+          <section aria-label="Low-price sales" id="sl12-report"></section>
+          <div id="sl12-mode"></div>
+          <div id="sl-txn-table" aria-live="polite"></div>
+        </div>
+      </article>`;
+      el.querySelector('#sl12-months').onclick=()=>_slSetRange('Last 3 months');
+      const search=el.querySelector('#sl-txn-search');
+      search.oninput=()=>{
+        clearTimeout(window._slTxnT);
+        window._slTxnT=setTimeout(()=>{if(search.closest('.page.active'))_slTxnSearch(search.value);},350);
+      };
+      const max=el.querySelector('#sl12-max');
+      max.onkeydown=e=>{if(e.key==='Enter')max.blur();};
+      max.onchange=()=>{
+        if(!max.reportValidity()){max.value=limit/100;return;}
+        limit=Math.round(max.valueAsNumber*100);
+        _slTxnSearch(search.value);
+      };
+      el.querySelector('#sl12-batch').onchange=e=>{_slTxnBatch=e.target.value;_slTxnSearch(search.value);};
+    }
+    const input=el.querySelector('#sl-txn-search');
+    if(input.value!==_slTxnQ) input.value=_slTxnQ;
+    const batch=el.querySelector('#sl12-batch');
+    if(_slTxnBatch&&![...batch.options].some(o=>o.value===_slTxnBatch))
+      batch.add(new Option(_slTxnBatch.startsWith('l:')?_slTxnBatch.slice(2):'Selected batch',_slTxnBatch));
+    batch.value=_slTxnBatch;
+  }
+  function periodLabel(value){
+    const month=value.length===7;
+    return new Date(value+(month?'-01':'')+'T12:00:00').toLocaleDateString('en-IN',{year:'numeric',month:'short',day:month?undefined:'numeric'});
+  }
+  function mode(el){
+    const host=el.querySelector('#sl12-mode');
+    host.innerHTML=`<div class="sl12-options">
+      <button aria-pressed="${!only}">All transactions</button>
+      <button aria-pressed="${only}">Low price · ≤ ${money(limit)}</button>
+    </div>${selection?`<button class="btn btn-ghost btn-sm" title="Clear date drill-down">${esc(periodLabel(selection))} &times;</button>`:''}`;
+    host.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{only=i!==0;selection='';_slTxnGo(1);});
+  }
+  function download(summary){
+    const csv=[['Period (IST)','Max INR','Unique student contacts','Paid orders','Orders without ID','Paid INR']];
+    const add=(r,label)=>csv.push([label,limit/100,r.students,r.orders,r.missing,(r.minor/100).toFixed(2)]);
+    add(summary.total,'Selected range');
+    summary[group].forEach(r=>add(r,r.period));
+    // No contact, search or invoice data is included in this aggregate export.
+    const link=document.createElement('a');
+    link.download='low-price-'+group+'-'+(_salesState.start||'all')+'-'+(_salesState.end||'time')+'.csv';
+    link.href=URL.createObjectURL(new Blob([csv.map(r=>r.join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));
+    document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),15000);
+  }
+  function paint(el,summary){
+    const target=el.querySelector('#sl12-report'),t=summary.total;
+    const stat=(title,value)=>`<div><span>${title}</span><strong>${value}</strong></div>`;
+    target.innerHTML=`
+      <div class="sl12-heading"><h4>${ic('users')} Low-price students</h4><span>₹0.01 – ${money(limit)} · ${esc(_salesState.label)} · IST</span></div>
+      <div class="sl12-metrics">
+        ${stat('Unique students',count(t.students))}
+        ${stat('Paid orders',count(t.orders))}
+        ${stat('Amount paid',money(t.minor))}
+        ${stat('Orders without ID',count(t.missing))}
+      </div>
+      <p>Counted once per period by phone, or by email if the phone is missing. Unidentified orders do not increase the student count. Recorded full refunds are excluded.</p>
+      ${t.orders?`<details><summary>Breakdown by date and month</summary>
+        <div class="sl12-bar"><div class="sl12-options"><button>By date</button><button>By month</button></div><button class="btn btn-ghost btn-sm" id="sl12-csv">${ic('download')} CSV</button></div>
+        <div class="sl12-ledger"></div></details>`:'<p>No low-price orders matched these filters.</p>'}`;
+    const picker=el.querySelector('#sl12-batch');
+    const opts=summary.batches.map(b=>new Option(b.name,b.key));
+    if(_slTxnBatch&&!opts.some(o=>o.value===_slTxnBatch))
+      opts.unshift(new Option(picker.selectedOptions[0].textContent.replace(/ \(no sales\)$/, '')+' (no sales)',_slTxnBatch));
+    picker.replaceChildren(new Option('All batches',''),...opts);picker.value=_slTxnBatch;
+    if(!t.orders)return;
+    const tabs=target.querySelectorAll('.sl12-options button'), table=target.querySelector('.sl12-ledger');
+    function switchGroup(key){
+      group=key;
+      tabs.forEach((b,i)=>b.setAttribute('aria-pressed',i===0?group==='daily':group==='monthly'));
+      table.innerHTML=`<div><span>${group==='daily'?'Date':'Month'}</span><span>Students</span><span>Orders</span><span>Paid</span></div>`;
+      for(const row of summary[group]){
+        const button=document.createElement('button');
+        button.innerHTML=`<span>${esc(periodLabel(row.period))}</span><span>${count(row.students)}</span><span>${count(row.orders)}</span><span>${money(row.minor)}</span>`;
+        button.title='Show low-price transactions for this period';
+        button.onclick=()=>{
+          only=true;selection=row.period;
+          target.querySelector('details').open=false;
+          _slTxnGo(1);
+          el.querySelector('#sl12-mode').scrollIntoView({block:'center'});
+        };
+        table.append(button);
+      }
+    }
+    tabs[0].onclick=()=>switchGroup('daily');tabs[1].onclick=()=>switchGroup('monthly');
+    target.querySelector('#sl12-csv').onclick=()=>download(summary);
+    target.querySelector('details').ontoggle=e=>{if(e.target.open&&!table.childElementCount)switchGroup(group);};
+  }
+  function prepare(el,own){
+    mount(el);
+    const filt=new URLSearchParams();
+    if(_slTxnQ.trim())filt.set('q',_slTxnQ.trim());
+    if(_slTxnBatch)filt.set('batch_key',_slTxnBatch);
+    const common=_slQS()+'&'+filt.toString(), reportQS=common+'&ceiling_minor='+limit;
+    const target=el.querySelector('#sl12-report');
+    if(scope!==reportQS){selection='';scope=reportQS;}
+    mode(el);
+    // Never reuse a report from another filter, user or page. Refresh after an import.
+    if(target._scope!==reportQS||!target._time||Date.now()-target._time>10000){
+      target.innerHTML='<p role="status">Counting low-price students…</p>';target._time=0;
+      api('/api/admin/sales/low-price?'+reportQS,'GET',null,true).then(data=>{
+        if(!own())return;
+        if(data?.ceiling_minor!==limit||!data.total)throw new Error('Unexpected sales report');
+        paint(el,data);target._scope=reportQS;target._time=Date.now();
+      }).catch(()=>{
+        if(!own())return;
+        target.innerHTML='<p role="alert">Could not load the low-price report. <button class="btn btn-ghost btn-sm" onclick="loadSalesTxns()">Retry</button></p>';
+      });
+    }
+    const params=new URLSearchParams(only?reportQS:common);
+    if(only&&selection){
+      const month=selection.length===7;
+      const start=month?selection+'-01':selection;
+      const end=month?_slFmt(new Date(+selection.slice(0,4),+selection.slice(5,7),0)):selection;
+      params.set('start',_salesState.start&&_salesState.start>start?_salesState.start:start);
+      params.set('end',_salesState.end&&_salesState.end<end?_salesState.end:end);
+    }
+    params.set('page',_slTxnPage);params.set('size',50);
+    return {params,expectedLimit:only?limit:0};
+  }
+  return {reset,clear,prepare};
+})();
 async function loadSalesTxns(){
+  if(!adminAllowed('sales_txns'))return;
   _slInit(); _slCurPage=loadSalesTxns;
-  var el=document.getElementById('a-sales_txns-content'); if(!el) return;const own=a10Sales.start(el);
-  if(!el.querySelector('#sl-txn-table')||el.dataset.salesDate!==_slQS()+_salesState.compare||el.querySelector('#sl-txn-search')?.value!==_slTxnQ) el.innerHTML=_slDateBar()+'<div class="card"><div class="card-header"><h3>Transactions</h3></div><div class="card-body"><input class="form-control" id="sl-txn-search" placeholder="Search invoice, batch, item id..." style="margin-bottom:12px" oninput="clearTimeout(window._slTxnT);window._slTxnT=setTimeout(function(){if(document.getElementById(\'sl-txn-search\')?.closest(\'.page.active\'))_slTxnSearch(document.getElementById(\'sl-txn-search\').value)},350)" value="'+esc(_slTxnQ)+'"><div id="sl-txn-table"><div class="spinner"></div></div></div></div>';
-  el.dataset.salesDate=_slQS()+_salesState.compare;var box=document.getElementById('sl-txn-table'); if(box) box.innerHTML='<div class="spinner"></div>';
+  const el=document.getElementById('a-sales_txns-content'); if(!el)return;
+  const own=a10Sales.start(el);
+  const {params,expectedLimit}=sl12Low.prepare(el,own);
+  const box=el.querySelector('#sl-txn-table');
+  box.innerHTML='<div class="spinner"></div>';
   try{
-    var qs=_slQS()+'&page='+_slTxnPage+'&size=50'+(_slTxnQ?('&q='+encodeURIComponent(_slTxnQ)):'')+(_slTxnBatch?('&batch_key='+encodeURIComponent(_slTxnBatch)):'');
-    var d=await api('/api/admin/sales/transactions?'+qs);
+    const d=await api('/api/admin/sales/transactions?'+params);
     if(!own())return;
-    var rows=(d.transactions||[]).map(function(t){ return '<tr onclick="_slTxnDetail('+t.id+')" style="cursor:pointer"><td>'+esc(t.invoice)+'</td><td class="wn">'+esc(t.batch)+(t.mapped?'':' <span style="color:#c1443a;font-size:.7rem">(unmapped)</span>')+'</td><td style="font-weight:700">'+_slInr(t.paid)+'</td><td>'+esc(t.purchase_at)+'</td><td>'+(t.validation_status==='valid'?'<span style="color:#2e9e6b">valid</span>':'<span style="color:#c1443a">'+esc(t.validation_status)+'</span>')+'</td></tr>'; }).join('');
-    var pg=''; if((d.pages||1)>1){ pg='<div style="display:flex;gap:8px;justify-content:center;margin-top:14px">'+(d.page>1?'<button class="btn btn-ghost btn-sm" onclick="_slTxnGo('+(d.page-1)+')">Prev</button>':'')+'<span style="align-self:center;font-size:.82rem">Page '+d.page+' / '+d.pages+' · '+d.total+' records</span>'+(d.page<d.pages?'<button class="btn btn-ghost btn-sm" onclick="_slTxnGo('+(d.page+1)+')">Next</button>':'')+'</div>'; }
-    var bf=_slTxnBatch?('<div style="margin-bottom:10px"><span class="chip">Filtered by batch <button onclick="_slTxnBatch=\'\';_slTxnGo(1)" style="border:none;background:none;cursor:pointer;color:#c1443a;font-weight:700">×</button></span></div>'):'';
-    box.innerHTML=bf+(rows?('<div style="overflow-x:auto;-webkit-overflow-scrolling:touch"><table class="data-table sl-dtbl"><thead><tr><th>Invoice</th><th class="wn">Batch</th><th>Paid</th><th>Purchase</th><th>Status</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+pg):'<div class="empty-state"><p>No transactions match.</p></div>');
+    if(expectedLimit&&d.ceiling_minor!==expectedLimit)throw new Error('Update the sales backend to use this filter.');
+    _slTxnPage=d.page||1;
+    const rows=(d.transactions||[]).map(t=>{
+      const label=t.validation_status==='low_amount'?'Below ₹100':t.validation_status;
+      return `<tr onclick="_slTxnDetail(${Number(t.id)})" style="cursor:pointer"><td>${esc(t.invoice)}</td><td class="wn">${esc(t.batch||t.item_label)}${t.mapped?'':' <small>(unmapped)</small>'}</td><td><strong>${_slInr(t.paid)}</strong></td><td>${esc(t.purchase_at)}</td><td><span class="sl12-status ${label==='valid'?'ok':''}">${esc(label)}</span></td></tr>`;
+    }).join('');
+    const count=Number(d.total||0).toLocaleString('en-IN');
+    box.innerHTML=rows?`<div class="sl12-total">${count} matching transactions</div><div class="sl-tblwrap" style="overflow-x:auto"><table class="data-table sl-dtbl"><thead><tr><th>Invoice</th><th class="wn">Batch</th><th>Paid</th><th>Purchase</th><th>Import check</th></tr></thead><tbody>${rows}</tbody></table></div>`+_slPager(d.page,d.pages,'_slTxnGo'):'<div class="empty-state"><p>No transactions match.</p></div>';
     a10Sales.ready(el);
-  }catch(e){if(!own())return; if(box) box.innerHTML=errHtml(e); }
+  }catch(e){if(own())box.innerHTML=errHtml(e);}
 }
 async function _slTxnDetail(id){
   showModal('Transaction details','<div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
@@ -30034,7 +30567,7 @@ async function loadSalesImports(){
     if(!own())return;
     el._sl10paint=()=>{ if(!own())return;
 
-    var stale=(d.stale_days!=null&&d.stale_days>2)?('<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:.85rem">⚠ Latest import is '+d.stale_days+' days old — dashboard data may be stale.</div>'):'';
+    var stale=(d.stale_days!=null&&d.stale_days>2)?('<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:10px;padding:10px 14px;margin-bottom:14px;font-size:.85rem">Latest import is '+d.stale_days+' days old — dashboard data may be stale.</div>'):'';
     const all=d.imports||[], pages=Math.max(1,Math.ceil(all.length/20)), pg=a10Sales.pages.imports=Math.min(a10Sales.pages.imports,pages);
     var rows=all.slice((pg-1)*20,pg*20).map(function(r){ return '<tr><td class="wn">'+esc(r.filename||'—')+'</td><td>'+esc(r.uploaded_at)+'</td><td class="wn">'+esc(r.uploaded_by)+'</td><td class="wn">'+esc(r.period_start)+' – '+esc(r.period_end)+'</td><td>'+r.total_rows+'</td><td style="color:#2e9e6b;font-weight:700">'+r.imported_rows+'</td><td>'+r.duplicate_rows+'</td><td>'+(r.rejected_rows?('<span style="color:#c1443a">'+r.rejected_rows+'</span>'):'0')+'</td><td>'+esc(r.encoding)+'/'+esc(r.delimiter)+'</td><td>'+esc(r.status)+'</td></tr>'; }).join('');
     el.innerHTML='<div style="margin-bottom:14px"><button class="btn btn-primary btn-sm" onclick="salesUpload()">'+ic('upload')+' Upload Sales Sheet</button></div>'+stale+
@@ -30090,7 +30623,7 @@ async function _slPickFile(){
     if(file!==_slFile||!pv.isConnected)return;_slPreview=d;
     if(!d.ok){ pv.innerHTML='<div style="color:#c1443a;font-size:.88rem">'+esc(d.message||'Invalid file')+'</div>'; return; }
     var c=d.counts||{};
-    var warn=d.already_imported_file?'<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:8px;padding:8px 12px;font-size:.82rem;margin-bottom:10px">⚠ This exact file looks already imported. Duplicate rows will be skipped automatically.</div>':'';
+    var warn=d.already_imported_file?'<div style="background:rgba(245,158,11,.12);border:1px solid rgba(245,158,11,.4);border-radius:8px;padding:8px 12px;font-size:.82rem;margin-bottom:10px">This exact file looks already imported. Duplicate rows will be skipped automatically.</div>':'';
     pv.innerHTML=warn+'<div style="font-size:.85rem;line-height:1.9;background:var(--surface-2,#eff1fc);border-radius:10px;padding:12px 14px">'+
       '<div><b>Format:</b> '+esc(d.encoding)+' / '+(d.delimiter==='\t'?'tab':esc(d.delimiter))+'</div>'+
       '<div><b>Period:</b> '+esc((d.period_start||'').slice(0,10)||'—')+' – '+esc((d.period_end||'').slice(0,10)||'—')+'</div>'+
@@ -30207,16 +30740,35 @@ async function rejectClass(id){
   try{ await api('/api/admin/class-group/reject','POST',{ids:ids}); toast('Request rejected'+(ids.length>1?(' for '+ids.length+' batches'):'')+'.'); }
   catch(e){ toast((e&&e.message)||'Failed',true); loadAApprovals(); }
 }
+function a12CountsNav(){
+  const admin=document.getElementById('admin-app');
+  const a=admin.querySelector('.sidebar-nav [onclick*="aPage(\'students\'"]');
+  if(!a||admin.querySelector('.sidebar-nav [onclick*="aPage(\'counts\'"]'))return;
+  const row=document.createElement('div');
+  row.className='nav-item';
+  row.innerHTML=ic('chart')+'<span>Student Count</span>';
+  row.setAttribute('onclick',"aPage('counts',this)");
+  a.after(row);
+  _etActivate(row);
+}
 async function loadACounts(){
-  const el=document.getElementById('a-counts-content');
+  const el=document.getElementById('a-counts-content'),epoch=_sessionEpoch,ticket={};
+  if(!el||!adminAllowed('counts'))return;
+  el._counts=ticket;
+  const current=()=>epoch===_sessionEpoch&&el._counts===ticket&&ROLE==='admin'&&adminAllowed('counts');
+  const detail=adminAllowed('students');
+  softSpin(el);
   try{
     const d=await api('/api/admin/student-counts');
-    let html=`<div class="alert alert-info">Click a card to see the students with a <strong>searchable list</strong>.</div><div class="card"><div class="card-header"><h3>Students Count</h3><button class="btn btn-primary btn-sm" onclick="openStudentsListModal('admin','')">${ic('users')} View All + Search</button></div><div class="card-body">`;
-    if(d.subjects.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No students enrolled yet.</p></div>`;
-    else html+=`<div class="count-grid"><div class="count-card clickable" onclick="openStudentsListModal('admin','')"><div class="count-num">${d.total_students}</div><div class="count-sub">Total Students</div></div>`+d.subjects.map(s=>`<div class="count-card clickable" onclick="openStudentsListModal('admin','${esc(s.subject).replace(/'/g,'')}','${esc(s.class||'')}','${esc(s.code||'')}')"><div class="count-num">${s.count}</div><div class="count-sub">${esc(s.subject)}${s.code?` <span class="count-code">(${esc(s.code)})</span>`:''}</div>${s.class&&s.class!=='?'?`<div class="count-cls">Class ${esc(s.class)}</div>`:''}</div>`).join('')+`</div>`;
-    html+=`</div></div>`;
-    el.innerHTML=html;
-  }catch(e){ el.innerHTML=errHtml(e); }
+    if(!current())return;
+    const rows=[{subject:'All students',count:d.total_students},...(d.subjects||[])];
+    el.innerHTML='<div class="card"><div class="card-header"><h3>Students by subject</h3></div><div class="card-body">'+
+      '<div class="ad12-counts">'+rows.map(r=>{const tag=detail?'button':'div';return '<'+tag+'><span>'+esc(r.subject)+(r.code?' · '+esc(r.code):'')+'</span>'+
+      '<strong>'+Number(r.count||0).toLocaleString('en-IN')+'</strong><small>'+(r.class&&r.class!=='?'?'Class '+esc(r.class):'All classes')+'</small></'+tag+'>';}).join('')+'</div></div></div>';
+    el.querySelectorAll('.ad12-counts button').forEach((b,i)=>b.onclick=()=>{
+      if(current()&&adminAllowed('students'))openStudentsListModal('admin',i?rows[i].subject:'',rows[i].class,rows[i].code);
+    });
+  }catch(e){if(current())el.innerHTML=errHtml(e);}
 }
 
 window._photoUrls={};
@@ -30329,7 +30881,7 @@ async function loadAMaterial(){
   const el=document.getElementById('a-material-content');
   el.innerHTML=`<div class="sm-head"><h2>Classes Material</h2></div><div id="a-batchcfg-card"></div><div id="a-mat-tree"></div>`;
   _renderMaterialTree('a-mat-tree','/api/admin/materials-tree','/api/admin', !!_mtSub);
-  try{ _renderBatchCfgCard(); }catch(e){}
+  if(adminAllowed('batches'))try{ _renderBatchCfgCard(); }catch(e){}
 }
 // ===== Teacher Upload Settings — "Batch Required" toggle (admin, one click) =====
 function _batchCfgCss(){
@@ -30367,10 +30919,11 @@ function _batchCfgHTML(on){
     +'</div>';
 }
 async function _renderBatchCfgCard(){
+  if(!adminAllowed('batches'))return;
   var host=document.getElementById('a-batchcfg-card'); if(!host) return;
   _batchCfgCss();
   var on=true;
-  try{ var r=await api('/api/admin/batch-required'); on=!!r.require_batch; }catch(e){}
+  try{ var r=await api('/api/admin/batch-required'); on=!!r.require_batch; }catch(e){ host.innerHTML='<button class="btn btn-ghost" onclick="_renderBatchCfgCard()">Retry batch settings</button>';return; }
   window._batchCfgOn=on; window._REQUIRE_BATCH=on;
   host.innerHTML=_batchCfgHTML(on);
 }
@@ -30907,7 +31460,7 @@ async function _stuLoadPage(keepFilters){
     await Promise.resolve();
     const firstRows=seq===_stuListSeq && token===_sessionEpoch && open===_stuOpenSeq?_stuRefreshAll():undefined;
     if(open!==_stuOpenSeq || token!==_sessionEpoch) return;
-    if(adminAllowed('dashboard')) api('/api/admin/portal-overview?summary=true','GET',null,true).then(function(ov){
+    if(adminAllowed('students')) api('/api/admin/portal-overview?summary=true','GET',null,true).then(function(ov){
       if(open!==_stuOpenSeq || token!==_sessionEpoch) return;
       // A delayed summary must not overwrite a pending list someone just opened.
       if(_stuPendingOpen===open && window._aPortalOv?.portal_reachable) return;
@@ -33688,11 +34241,11 @@ async function doResetData(){
 // Admin-user access dropdown ki list — ab ADMIN_PAGE_TITLES (single source of truth) se DERIVE hoti
 // hai. Curated display order neeche; koi bhi naya section ADMIN_PAGE_TITLES mein add hote hi yahan
 // apne aap (order ke end mein) aa jaayega — dobara manually add karne ki zarurat nahi.
-const _ADMIN_SEC_ORDER=['dashboard','approvals','live','timetable','qbank','material','doubts','tests','dpptracker','vtasks','ytasks','urgent','prodteam','prodmon','prodboard','prodtrack','teachers','reports','tranks','categories','compliance','attendance','payouts','students','requests','counts','batches','notify','subjects','syllabus','matcheck','complaints','feedback','translation','admins'];
+const _ADMIN_SEC_ORDER=['dashboard','approvals','live','timetable','qbank','material','doubts','tests','dpptracker','vtasks','ytasks','urgent','prodteam','prodmon','prodboard','prodtrack','teachers','reports','tranks','categories','compliance','attendance','payouts','students','requests','counts','batches','notify','subjects','syllabus','matcheck','teamchat','complaints','feedback','translation','admins'];
 const ADMIN_SECTIONS=(function(){
   var out=[], seen={}, T=(typeof ADMIN_PAGE_TITLES!=='undefined')?ADMIN_PAGE_TITLES:{};
   _ADMIN_SEC_ORDER.forEach(function(k){ if(T[k]!==undefined && !seen[k]){ seen[k]=1; out.push([k,T[k]]); } });
-  Object.keys(T).forEach(function(k){ if(k!=='teamchat'&&!seen[k]){ seen[k]=1; out.push([k,T[k]]); } });
+  Object.keys(T).forEach(function(k){ if(!seen[k]){ seen[k]=1; out.push([k,T[k]]); } });
   return out;
 })();
 let _aaCreating=null, _aaFull=false, _aaSel=new Set(['dashboard']), _aaEdit={};
@@ -33716,6 +34269,7 @@ function sddHTML(key,full,sel,editId){
   return `<div class="sdd${open?' open':''}" id="sdd-${key}">
     <button type="button" class="sdd-trig" aria-label="Select admin access" onclick="sddToggle('${key}',event)"><span class="tt">${_sddLabel(full,sel)}</span>${!full&&sel.size>1?`<span class="sdd-count">${sel.size} sections</span>`:''}<span class="sdd-chev">${ic('chev-down')}</span></button>
     <div class="sdd-panel">
+      <div class="ad12-find"><input class="form-control" type="search" aria-label="Find a section" placeholder="Search sections" onclick="event.stopPropagation()" oninput="a12Filter(this)"></div>
       <div role="checkbox" tabindex="0" aria-checked="${full}" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" class="sdd-row full" onclick="sddFull('${key}',event${eid})"><span class="sdd-cb${full?' on':''}">${full?'\u2713':''}</span><span>Full Access — Everything</span><span class="sdd-hint">all ${ADMIN_SECTIONS.length} sections</span></div>
       ${rows}
     </div></div>`;
@@ -33725,9 +34279,12 @@ function _sddState(editId){ return editId?(_aaEdit[editId]||{full:false,sel:new 
 function sddChip(key,k,ev,editId){ if(ev)ev.stopPropagation(); const st=_sddState(editId); if(st.sel.has(k)) st.sel.delete(k); else st.sel.add(k); sddRerender(key,editId); }
 function sddFull(key,ev,editId){ if(ev)ev.stopPropagation(); if(editId){ const st=_aaEdit[editId]; if(st) st.full=!st.full; } else { _aaFull=!_aaFull; } sddRerender(key,editId); }
 function sddRerender(key,editId){ const box=document.getElementById('sdd-wrap-'+key); if(!box) return; const st=_sddState(editId); if(box){
+    const search=box.querySelector('.ad12-find input')?.value||'';
     const top=box.querySelector('.sdd-panel')?.scrollTop||0;
     const index=[...box.querySelectorAll('.sdd-row')].indexOf(document.activeElement);
     box.innerHTML=sddHTML(key,st.full,st.sel,editId);
+    const input=box.querySelector('.ad12-find input');
+    if(input&&search){input.value=search;a12Filter(input);}
     box.querySelector('.sdd-panel').scrollTop=top;
     if(index>=0)box.querySelectorAll('.sdd-row')[index]?.focus({preventScroll:true});
   } }
@@ -33744,6 +34301,7 @@ async function loadAAdmins(){
   try{ const d=await api('/api/admin/admins');if(!valid())return;admins=d.admins||[]; }
   catch(e){if(valid())el.innerHTML=errHtml(e);return;}
   window._aaAdmins=admins;
+  const canManage=window._adminMe?.full_access===true;
   const rows=admins.map(a=>{
     const badge=a.full_access?'<span class="adm-badge-full">FULL ACCESS</span>':`<span class="adm-badge-secs">${(a.sections||[]).length} SECTIONS</span>`;
     const off=a.is_active?'':'<span class="adm-badge-off">DEACTIVATED</span>';
@@ -33751,20 +34309,20 @@ async function loadAAdmins(){
     const secLine=secs.length?`<details class="aa11-scope"><summary>View access</summary><div>${['dashboard',...secs].map(k=>'<span>'+esc(_aaSecName(k))+'</span>').join('')}</div></details>`:`<div class="adm-meta">${a.full_access?'Can open every section, including Payouts.':'Dashboard only'}</div>`;
     const st=_aaEdit[a.id];
     const editBox=(st&&st.open)?`<div class="adm-edit"><div class="ae-title">Edit Admin</div><div class="aa-grid"><div class="form-group" style="margin-bottom:10px"><label>Name</label><input class="form-control" id="aa-ename-${a.id}" value="${esc(st.name)}" maxlength="60"></div><div class="form-group" style="margin-bottom:10px"><label>Access</label><div id="sdd-wrap-edit-${a.id}">${sddHTML('edit-'+a.id,st.full,st.sel,a.id)}</div></div></div><div style="display:flex;gap:8px;margin-top:2px"><button class="btn btn-primary btn-sm" onclick="aaSaveEdit(${a.id})">Save Changes</button><button class="btn btn-ghost btn-sm" onclick="aaEditClose(${a.id})">Cancel</button></div></div>`:'';
-    return `<div class="adm-row${a.is_active?'':' off'}"><div class="adm-ava">${esc(initials(a.name))}</div><div class="adm-main"><div class="adm-name">${esc(a.name)} ${badge} ${off}</div><div class="adm-meta">User ID: <b>${esc(a.user_id)}</b>${a.created_at?' · since '+esc(a.created_at.slice(0,10)):''}</div>${secLine}</div><div class="aa11-controls" data-name="${esc(a.name)}"><button class="btn btn-ghost btn-sm" onclick="openResetPassword('admin',${a.id},this.parentNode.dataset.name)">Login</button><button class="btn btn-ghost btn-sm" onclick="aaEditOpen(${a.id})">${(st&&st.open)?'Close':'Edit'}</button><button class="btn ${a.is_active?'btn-danger':'btn-primary'} btn-sm" onclick="aaToggleAdmin(${a.id},this.parentNode.dataset.name,${!!a.is_active})">${a.is_active?'Deactivate':'Activate'}</button></div>${editBox}</div>`;
+    return `<div class="adm-row${a.is_active?'':' off'}"><div class="adm-ava">${esc(initials(a.name))}</div><div class="adm-main"><div class="adm-name">${esc(a.name)} ${badge} ${off}</div><div class="adm-meta">User ID: <b>${esc(a.user_id)}</b>${a.created_at?' · since '+esc(a.created_at.slice(0,10)):''}</div>${secLine}</div>${canManage?`<div class="aa11-controls" data-name="${esc(a.name)}"><button class="btn btn-ghost btn-sm" onclick="openResetPassword('admin',${a.id},this.parentNode.dataset.name)">Login</button><button class="btn btn-ghost btn-sm" onclick="aaEditOpen(${a.id})">${(st&&st.open)?'Close':'Edit'}</button><button class="btn ${a.is_active?'btn-danger':'btn-primary'} btn-sm" onclick="aaToggleAdmin(${a.id},this.parentNode.dataset.name,${!!a.is_active})">${a.is_active?'Deactivate':'Activate'}</button>${a.full_access||a.id===window._adminMe.id?'':`<button type="button" class="btn btn-ghost btn-sm ad12-trash" aria-label="Permanently delete ${esc(a.name)}" title="${a.is_active?'Deactivate before deletion':'Delete permanently'}" onclick="a12Remove(${a.id})">${ic('trash')}</button>`}</div>${editBox}`:''}</div>`;
   }).join('');
   el.innerHTML=`
-    <div class="card"><div class="card-header"><h3>Create New Admin</h3></div><div class="card-body">
+    ${canManage?`<div class="card"><div class="card-header"><h3>Create New Admin</h3></div><div class="card-body">
       <div class="alert alert-info">Choose the sections this admin can open. The portal generates a user ID and password.</div>
       <div class="aa-grid"><div class="form-group"><label for="aa-name">Name</label><input class="form-control" id="aa-name" value="${esc(draft)}" placeholder="e.g. Coordinator Raj" maxlength="60"></div>
       <div class="form-group"><label>Access</label><div id="sdd-wrap-new">${sddHTML('new',_aaFull,_aaSel)}</div></div></div>
       <button class="btn btn-primary" id="aa-submit-btn" onclick="submitAddAdmin()" ${_aaCreating?"disabled":""}>Create Admin</button>
       <div id="aa-result"></div>
-    </div></div>
+    </div></div>`:'<div class="alert alert-info">View-only access. A full administrator can manage these accounts.</div>'}
     <div class="card"><div class="card-header"><h3>Existing Admins</h3><span class="tc-count">${admins.length}</span></div><div class="card-body">${rows||'<div class="ws-empty"><p>No admins yet</p></div>'}</div></div>`;
 }
 async function submitAddAdmin(){
-  if(_aaCreating||ROLE!=='admin')return;
+  if(_aaCreating||ROLE!=='admin'||!window._adminMe?.full_access)return;
   const name=val('aa-name').trim();
   if(!name){ toast('Please enter a name.',true); return; }
   const body={name, sections:_aaFull?null:[..._aaSel]};
@@ -43267,11 +43825,11 @@ function _wnInjectCSS(){
   ].join('');
   document.head.appendChild(s);
 }
-async function _mountWhatsNew(role, valid=()=>true){
+async function _mountWhatsNew(role, valid=()=>true, notices=null){
   try{
     window._wnHide=window._wnHide||{};
     if(window._wnHide[role]) return;
-    var list=await fetchNotifs(role,role==='admin');
+    var list=notices||await fetchNotifs(role,role==='admin');
     if(!valid() || window._wnHide[role] || !Array.isArray(list)) return;
     var unread=list.filter(function(n){ return n && !n.is_read; });
     var app=_cmdVisibleApp(); if(!app) return;
@@ -43279,7 +43837,7 @@ async function _mountWhatsNew(role, valid=()=>true){
     if(!unread.length) return;
     _wnInjectCSS();
     var top=unread.slice(0,4);
-    var rows=top.map(function(n){ return '<div class="wn-row">'+_ape(((n.message||n.title||'Update')+'').slice(0,120))+'</div>'; }).join('');
+    var rows=role==='admin'?top.map((n,i)=>'<button class="ad12-recent" data-row="'+i+'"><b>'+esc(n.title||'Update')+'</b><span>'+esc(String(n.message||'').slice(0,120))+'</span></button>').join(''):top.map(function(n){ return '<div class="wn-row">'+_ape(((n.message||n.title||'Update')+'').slice(0,120))+'</div>'; }).join('');
     var more=unread.length>top.length?('<div class="wn-more">+'+(unread.length-top.length)+' more update'+((unread.length-top.length)>1?'s':'')+'</div>'):'';
     var html='<div id="whats-new-card" class="wn-card">'
       +'<div class="wn-head"><span class="wn-ttl">'+ic('bell')+' Since your last visit <span class="wn-count">'+unread.length+'</span></span>'
@@ -43290,6 +43848,11 @@ async function _mountWhatsNew(role, valid=()=>true){
     var anchor=app.querySelector('.na-card, .eth-update-anchor');
     if(anchor){ anchor.insertAdjacentHTML('afterend', html); }
     else { var dc=app.querySelector('[id$="-dashboard-content"], [id$="-content"]'); if(dc) dc.insertAdjacentHTML('afterbegin', html); }
+    if(role==='admin')app.querySelectorAll('.ad12-recent').forEach(b=>{
+      const n=top[+b.dataset.row];
+      if(n.notif_type==='team_message'&&/^mvsnav:\d+$/.test(n.link))b.querySelector('b').textContent+=' · #'+n.link.slice(7);
+      b.onclick=()=>a12Open(n);
+    });
   }catch(e){}
 }
 function _wnDismiss(role){ window._wnHide=window._wnHide||{}; window._wnHide[role]=1; var c=document.getElementById('whats-new-card'); if(c) c.remove(); }
@@ -49476,6 +50039,7 @@ window.addEventListener('hashchange',()=>{
   // ===== Chat Manager two-pane: thread ko right pane me dikhao (jab chat manager active ho),
   // warna modal. Same chat engine dono jagah — koi bhi open-chat function change nahi karna pada. =====
   function _cmThreadPlaceholder(){
+    if(window._CM?.portal==='admin')return `<div class="cm-thread-empty"><span>${ic('chat')}</span><h3>Select a conversation</h3><p>Choose a thread to see the video, read messages and reply.</p></div>`;
     return '<div class="cm-thread-empty">'+ic('chat')+'<div style="margin-top:12px;font-weight:800;font-size:1.02rem">Select a conversation</div><div style="font-size:.85rem;color:var(--muted);margin-top:5px">Kisi bhi chat par tap karke poori baat-cheet yahan kholo.</div></div>';
   }
   function _chatShow(inner){
@@ -49561,6 +50125,7 @@ window.addEventListener('hashchange',()=>{
   }, 40000); } }
   window._startPortalHeartbeat=_startPortalHeartbeat;
   window.ytcSend=function(){
+    if(window._chatCfg?.adminManager)return _cm12Send(window._chatCfg);
     var cfg=window._chatCfg; if(!cfg) return;
     var inp=document.getElementById('chat-msg'); var msg=(inp&&inp.value||'').trim();
     var tray=(cfg.multiTray && (window._chatImgs||[]).length)?window._chatImgs.slice():null;
@@ -49726,7 +50291,12 @@ window.addEventListener('hashchange',()=>{
     }).join('')+'<span style="font-size:.7rem;color:var(--muted);font-weight:700">'+arr.length+' screenshot'+(arr.length>1?'s':'')+'</span></div>';
   }
   window._chatTrayRemove=function(i){ try{ window._chatImgs.splice(i,1); }catch(e){} _chatTrayRender(); };
-  function _chatTrayAdd(file){ if(!file) return; if((window._chatImgs||[]).length>=8){ toast('Max 8 screenshots at a time',true); return; } var rd=new FileReader(); rd.onload=function(){ window._chatImgs.push(rd.result); _chatTrayRender(); }; rd.readAsDataURL(file); }
+  function _chatTrayAdd(file){ if(!file) return; if((window._chatImgs||[]).length>=8){ toast('Max 8 screenshots at a time',true); return; } var rd=new FileReader(),tray=window._chatImgs;
+    rd.onload=function(){
+      if(tray!==window._chatImgs||tray.length>=8)return;
+      tray.push(rd.result);_chatTrayRender();
+    };
+    rd.readAsDataURL(file); }
   window._chatTrayAddFile=_chatTrayAdd;
   // emoji-free clean line icons for the attach menu
   var _CHAT_IC_IMG='<svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="8.5" cy="8.5" r="1.6"/><path d="M21 15l-5-5L5 21"/></svg>';
@@ -49857,13 +50427,18 @@ window.addEventListener('hashchange',()=>{
     return '<div class="pd-foot" style="display:block">'+_chatFootInner(sendFn+'('+id+')')+'</div>';
   }
   function _chatWireInputs(){
+    // Only one set of delegated input handlers should be active after switching threads.
+    if(window._chatMenuClose)document.removeEventListener('click',window._chatMenuClose);
+    if(window._chatPasteH)document.removeEventListener('paste',window._chatPasteH);
     var _mt=function(){ return !!(window._chatCfg && window._chatCfg.multiTray); };
     var fi=document.getElementById('chat-file'); if(fi) fi.addEventListener('change',function(e){ var f=(e.target.files||[])[0]; if(f){ if(_mt()) _chatTrayAdd(f); else _chatReadImg(f,'chat-prev'); } });
     var fm=document.getElementById('chat-file-multi'); if(fm) fm.addEventListener('change',function(e){ var fs=e.target.files||[]; if(_mt()){ [].slice.call(fs).forEach(_chatTrayAdd); } else if(fs.length>1 && window._chatCfg && window._chatCfg.postUrl){ _chatSendMulti(fs); } else if(fs[0]){ _chatReadImg(fs[0],'chat-prev'); } e.target.value=''; });
     var fc=document.getElementById('chat-file-cam'); if(fc) fc.addEventListener('change',function(e){ var f=(e.target.files||[])[0]; if(f){ if(_mt()) _chatTrayAdd(f); else _chatReadImg(f,'chat-prev'); } e.target.value=''; });
     window._chatMenuClose=function(ev){ var m=document.getElementById('chat-attach-menu'); if(!m){ document.removeEventListener('click',window._chatMenuClose); return; } if(m.style.display==='flex' && !(ev.target.closest && ev.target.closest('#chat-attach-menu'))){ m.style.display='none'; } };
     document.addEventListener('click',window._chatMenuClose);
-    window._chatPasteH=function(e){ if(!document.getElementById('chat-msg')){ document.removeEventListener('paste',window._chatPasteH); return; } var items=(e.clipboardData||{}).items||[]; var mt=!!(window._chatCfg && window._chatCfg.multiTray); for(var i=0;i<items.length;i++){ if(items[i].type&&items[i].type.indexOf('image')===0){ if(mt) _chatTrayAdd(items[i].getAsFile()); else _chatReadImg(items[i].getAsFile(),'chat-prev'); e.preventDefault(); } } };
+    window._chatPasteH=function(e){
+      if(ROLE==='admin'&&window._chatCfg?.adminManager&&(!document.querySelector('#a-chatmgr-content #chat-msg')?.getClientRects().length||document.getElementById('modal')?.classList.contains('open')))return;
+      if(!document.getElementById('chat-msg')){ document.removeEventListener('paste',window._chatPasteH); return; } var items=(e.clipboardData||{}).items||[]; var mt=!!(window._chatCfg && window._chatCfg.multiTray); for(var i=0;i<items.length;i++){ if(items[i].type&&items[i].type.indexOf('image')===0){ if(mt) _chatTrayAdd(items[i].getAsFile()); else _chatReadImg(items[i].getAsFile(),'chat-prev'); e.preventDefault(); } } };
     document.addEventListener('paste',window._chatPasteH);
     var mi=document.getElementById('chat-msg'); if(mi){ mi.addEventListener('input',_chatTypingPing);
       if(window._chatPendingMsg){ mi.value=window._chatPendingMsg; window._chatPendingMsg=null; }
@@ -56831,6 +57406,142 @@ window.addEventListener('hashchange',()=>{
       '<button type="button" class="cm-fchip" id="cm-unread-chip" onclick="_cmToggleUnread()"><span class="cm-fchip-dot"></span>Unread</button>'+
     '</div>';
   }
+
+  // The admin uses the same six production audiences as the manager. Keep
+  // an independent read token so an older thread cannot repaint a newer one.
+  function _cm12Shell(){
+    return `<section class="cm-wrap cm-2pane cm12">
+      <div class="cm-listcol">
+        <div class="cm-head">
+          <div class="cm-title">Conversations <span id="cm12-total" aria-live="polite"></span>
+            <button class="cm12-refresh" type="button" aria-label="Refresh conversations" title="Refresh conversations" onclick="_adminRefreshInbox()">${ic('refresh')}</button>
+          </div>
+          <label class="cm12-search">${ic('search')}<input type="search" class="cm-search" placeholder="Search people or videos" aria-label="Search conversations" oninput="_cmSearch(this.value)"></label>
+          <div class="cm-filters">
+            <select aria-label="Filter by role" class="form-control" onchange="_cmRoleFilter(this.value)">
+              ${_CM_ROLE_OPTS.concat([['direct','Direct chats'],['team','Team']]).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}
+            </select>
+            <button type="button" class="cm-fchip" id="cm-unread-chip" aria-pressed="false" onclick="_cmToggleUnread()">Unread <b id="cm12-unread">0</b></button>
+          </div>
+        </div>
+        <div class="cm-list" id="cm-list"><div class="cm12-loading" role="status">Loading conversations…</div></div>
+      </div>
+      <div class="cm-threadcol" id="cm-thread-pane">${_cmThreadPlaceholder()}</div>
+    </section>`;
+  }
+  function _cm12Role(c){
+    return ['te_ed','te_gf','ed_gf'].includes(c.audience)?'direct':(c.party_role||'Team').toLowerCase();
+  }
+  function _cm12Row(c){
+    const name=c.party_name||'Team', count=Number(c.unread)||0;
+    const active=window._cmActive?.tid===Number(c.task_id)&&window._cmActive.aud===c.audience;
+    const video=[c.title,c.channel].filter(Boolean).join(' · ');
+    const role=_cm12Role(c);
+    return `<button type="button" class="cm-row${count?' unread':''}${active?' active':''}" data-tid="${Number(c.task_id)}" data-aud="${esc(c.audience)}" onclick="_cmClick(this)" aria-current="${active}">
+      <span class="cm-av" aria-hidden="true">${esc(_cmInitials(name))}${c.online?'<span class="cm-dot online"></span>':''}</span>
+      <span class="cm-mid">
+        <span class="cm-r1"><span class="cm-name" title="${esc(name)}">${esc(name)}</span><span class="cm-time">${c.online?'Online':esc(c.last_at||'')}</span></span>
+        <span class="cm-r2"><span class="cm-role">${esc(role==='direct'?'Direct':c.party_role||'Team')}</span><span title="${esc(video)}">${esc(video)}</span></span>
+        <span class="cm-r3"><span class="cm-prev">${c.last_mine?'You · ':''}${esc(c.last||'No messages yet')}</span>${count?`<span class="cm-badge" aria-label="${count} unread">${count>99?'99+':count}</span>`:''}</span>
+      </span>
+    </button>`;
+  }
+  function _cm12Paint(C,box){
+    if(!C.ready)return;
+    const filter=JSON.stringify([C.q,C.roleFilter,C.unreadOnly]);
+    if(filter!==C.filter){C.filter=filter;C.limit=32;box.scrollTop=0}
+    const matched=C.convs.filter(c=>(C.roleFilter==='all'||_cm12Role(c)===C.roleFilter)&&(!C.q||c._index.includes(C.q)));
+    const unread=matched.filter(c=>c.unread>0), rows=C.unreadOnly?unread:matched;
+    document.getElementById('cm12-total').textContent=String(rows.length);
+    document.getElementById('cm12-unread').textContent=String(unread.length);
+    document.getElementById('cm-unread-chip').setAttribute('aria-pressed',String(C.unreadOnly));
+    const scroll=box.scrollTop;
+    const shown=rows.slice(0,C.limit);
+    box.innerHTML=shown.length?shown.map(_cm12Row).join(''):'<div class="cm-empty">'+(C.convs.length?'No matching conversations.':'No conversations yet.')+'</div>';
+    if(rows.length>C.limit){
+      const more=document.createElement('button');
+      more.type='button';more.className='btn btn-ghost cm12-more';
+      more.textContent='Show more · '+(rows.length-C.limit)+' left';
+      more.onclick=()=>{const from=C.limit;C.limit+=32;_cm12Paint(C,box);box.children[from]?.focus({preventScroll:true})};
+      box.append(more);
+    }
+    box.scrollTop=scroll;
+  }
+  async function _cm12Open(C,tid,aud){
+    const row=C.convs.find(c=>Number(c.task_id)===tid&&c.audience===aud);
+    if(!row||!adminAllowed('chatmgr'))return;
+    const root='/api/production/tasks/'+tid,query='?audience='+encodeURIComponent(aud);
+    const cfg=window._chatCfg={adminManager:true,multiTray:true,taskId:tid,audience:aud,title:row.party_name||'Team',
+      barPortal:'production',mineRole:'admin',getUrl:root+'/comments'+query,postUrl:root+'/comments'};
+    const pane=document.querySelector('#a-chatmgr-content #cm-thread-pane');
+    const current=()=>C===window._CM && cfg===window._chatCfg && pane?.isConnected && pane.getClientRects().length && ROLE==='admin' && adminAllowed('chatmgr');
+    if(!current())return;
+    clearInterval(window._chatPollTimer);
+    window._chatRefetch=null;window._chatRoleFilter='';window._chatBackFn=null;window._pmChatReturn=null;
+    window._chatImg=null;window._chatImgs=[];window._chatPendingUrl=null;window._chatPendingMsg=null;window._chatPingUrl=root+'/chat-ping'+query;
+    _chatSetMeta('production',tid,aud,root+'/party-tasks'+query);
+    _chatShow(`<div class="cm-empty"><button type="button" class="btn btn-ghost" onclick="_cmClosePane()">Back</button><p role="status">Loading conversation…</p></div>`);
+    async function read(first){
+      if(!current()||cfg.reading)return;
+      cfg.reading=true;
+      try{
+        const r=await api(cfg.getUrl);
+        if(!current())return;
+        if(first){
+          _ytcRender(r.comments||[],r.presence);
+          for(const item of C.convs)if(Number(item.task_id)===tid&&item.audience===aud)item.unread=0;
+          _cmPaint();
+          _chatLivePoll(()=>read(false));
+        }else _chatUpdateThread(r.comments||[],cfg.mineRole,r.presence);
+        if(!adminAllowed('vtasks')){
+          pane.querySelectorAll('.pcb-open,.chat-ref-go,.chat-task-mini').forEach(btn=>btn.remove());
+          pane.querySelectorAll('.pcb,.chat-ref').forEach(btn=>{btn.removeAttribute('onclick');btn.removeAttribute('title');btn.style.cursor='default'});
+        }
+        pane.querySelector('#chat-msg')?.setAttribute('aria-label','Message');
+      }catch(e){
+        if(first&&current()){
+          pane.innerHTML=`<div class="cm-empty" role="alert"><p>Could not open this conversation.</p><button type="button" class="btn btn-ghost" onclick="_cmClosePane()">Back</button> <button type="button" class="btn btn-primary">Retry</button></div>`;
+          pane.querySelector('.btn-primary').onclick=()=>_cm12Open(C,tid,aud);
+        }
+      }finally{
+        cfg.reading=false;
+        if(cfg.readAgain){cfg.readAgain=false;read(false)}
+      }
+    }
+    cfg.reload=()=>{if(cfg.reading)cfg.readAgain=true;else read(false)};
+    return read(true);
+  }
+  async function _cm12Send(cfg){
+    const pane=document.querySelector('#a-chatmgr-content #cm-thread-pane'), input=pane?.querySelector('#chat-msg');
+    if(!input||cfg.sending||!adminAllowed('chatmgr'))return;
+    const message=input.value.trim(),photos=window._chatImgs.slice(),ref=window._chatAttachTask;
+    if(!message&&!photos.length)return;
+    const btn=pane.querySelector('.chat-send-btn');
+    cfg.sending=true;if(btn)btn.disabled=true;
+    const session=_sessionEpoch;
+    const current=()=>session===_sessionEpoch&&cfg===window._chatCfg&&input.isConnected&&adminAllowed('chatmgr');
+    try{
+      // The production endpoint accepts one attachment per comment. Preserve
+      // unsent photos when a request fails or the user changes conversations.
+      for(let i=0;i<Math.max(photos.length,1);i++){
+        if(!current())return;
+        const attachment=photos[i];
+        if(attachment&&!window._chatImgs.includes(attachment))continue;
+        await api(cfg.postUrl,'POST',{message:i?'':message,audience:cfg.audience,attachment,ref_task_id:ref?.id});
+        if(!current())return;
+        if(!i&&input.value.trim()===message)input.value='';
+        if(ref===window._chatAttachTask)window._chatTakeRef();
+        if(attachment){
+          const idx=window._chatImgs.indexOf(attachment);
+          if(idx>=0)window._chatImgs.splice(idx,1);
+          _chatTrayRender();
+        }
+        cfg.reload();
+      }
+    }catch(e){if(current())toast(e.message||'Could not send message',true)}
+    finally{cfg.sending=false;if(btn)btn.disabled=false}
+  }
+
   function _cmRow(c, cfg){
     var nm=c.party_name||'Team'; var rl=(c.party_role||'Team').toLowerCase();
     var prev=(c.last_mine?'<span class="cm-me">You: </span>':'')+esc(c.last||'No messages yet');
@@ -56850,6 +57561,7 @@ window.addEventListener('hashchange',()=>{
   window._cmClick=function(el){ var C=window._CM; if(!C) return; var tid=+el.getAttribute('data-tid'); var aud=el.getAttribute('data-aud');
     try{ document.querySelectorAll('.cm-row.active').forEach(function(r){ r.classList.remove('active'); }); el.classList.add('active'); }catch(e){}
     window._cmActive={tid:tid,aud:aud};
+    if(C.portal==='admin')return _cm12Open(C,tid,aud);
     // REALTIME: chat kholte hi is row ka unread turant 0 + badge hatao (server GET bhi read mark
     // karta hai). Isse reply/seen ke baad count wahin ka wahin nahi rehta.
     try{
@@ -56875,6 +57587,7 @@ window.addEventListener('hashchange',()=>{
   window._cmSearch=function(v){ var C=window._CM; if(!C) return; C.q=(v||'').toLowerCase().trim(); _cmPaint(); };
   function _cmPaint(){
     var C=window._CM; if(!C) return; var box=document.getElementById(C.dom+'-list'); if(!box) return;
+    if(C.portal==='admin')return _cm12Paint(C,box);
     var rf=C.roleFilter||'all';
     var rows=(C.convs||[]).filter(function(c){
       if(C.unreadOnly && !(c.unread>0)) return false;
@@ -56894,7 +57607,8 @@ window.addEventListener('hashchange',()=>{
     try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}   // thread pane (bubbles/head/foot) turant styled rahe
     window._cmActive=null;
     var dom='cm'; window._CM={dom:dom, portal:cfg.portal, inbox:cfg.inbox, open:cfg.open, isMgr:!!cfg.isMgr, convs:[], roleFilter:'all', unreadOnly:false, q:''};
-    bodyEl.innerHTML='<div class="cm-wrap cm-2pane">'+
+    if(cfg.portal==='admin')bodyEl.innerHTML=_cm12Shell();
+    else bodyEl.innerHTML='<div class="cm-wrap cm-2pane">'+
       '<div class="cm-listcol">'+
         '<div class="cm-head"><div class="cm-title">'+ic('chat')+' Chat Manager</div>'+
           '<div class="cm-sub">'+(cfg.isMgr?'Every task conversation across the team — tap to open.':'All your task chats in one place — tap to open.')+'</div>'+
@@ -56920,11 +57634,23 @@ window.addEventListener('hashchange',()=>{
   function _cmLoad(silent){
     var C=window._CM; if(!C) return;
     const seq=C.readSeq=(C.readSeq||0)+1;
-    return api(C.inbox).then(function(r){ if(C!==window._CM || seq!==C.readSeq) return; C.convs=(r&&r.conversations)||[];
+    const refresh=document.querySelector('#a-chatmgr-content .cm12-refresh');
+    if(refresh)refresh.disabled=true;
+    const session=_sessionEpoch;
+    return api(C.inbox).then(function(r){ if(session!==_sessionEpoch)return; if(C!==window._CM || seq!==C.readSeq) return; C.convs=(r&&r.conversations)||[];
+      if(C.portal==='admin'){
+        C.ready=true;
+        C.convs=C.convs.map(c=>({...c,_index:[c.party_name,c.title,c.channel,c.party_role,c.last].join(' ').toLowerCase()}));
+      }
       // chat ke task-bar me asli video ka NAAM dikhe (teacher/editor sab ko) — inbox se populate
       try{ window._prodTaskInfo=window._prodTaskInfo||{}; C.convs.forEach(function(c){ if(c.task_id) window._prodTaskInfo[c.task_id]={title:(c.title||''),ref:'',creator:(c.party_name||''),ctype:''}; }); }catch(e){}
       _cmPaint(); })
-      .catch(function(e){ if(!silent && C===window._CM && seq===C.readSeq){ var box=document.getElementById(C.dom+'-list'); if(box) box.innerHTML='<div class="cm-empty">Could not load chats. '+esc((e&&e.message)||'')+'</div>'; } });
+      .catch(function(e){
+        if(silent||C!==window._CM||seq!==C.readSeq||session!==_sessionEpoch)return;
+        const box=document.getElementById(C.dom+'-list');
+        if(C.portal==='admin'&&C.ready){toast('Could not refresh conversations.',true);return}
+        if(box)box.innerHTML='<div class="cm-empty">Could not load chats. '+esc(e.message||'')+(C.portal==='admin'?'<p><button type="button" class="btn btn-ghost" onclick="_adminRefreshInbox()">Retry</button></p>':'')+'</div>';
+      }).finally(()=>{if(refresh&&seq===C.readSeq)refresh.disabled=false});
   }
   // PM/Admin oversight open of ANY thread (incl. direct pairs) via the production endpoints
   window.prodPairChat=function(id, aud, title){
@@ -61628,8 +62354,8 @@ function _apCard(u){
       '<button class="ap-btn" onclick="apReset('+u.id+')">Reset Password</button>'+
       (u.password?'<button class="ap-btn" onclick="apShowPass('+u.id+')">Show Password</button>':'')+
       ((u.role==='editor'||u.role==='graphics')?'<button class="ap-btn" onclick="apPerfSet('+u.id+',\''+u.role+'\',\''+(u.editor_specialization||'')+'\','+(u.target_long||'null')+','+(u.target_short||'null')+','+(u.target_thumbnails||'null')+')">Performance</button>':'')+
-      (u.role==='editor'?'<button class="ap-btn" onclick="apSetComp('+u.id+',\''+(u.compensation_type==='PROJECT_BASED'?'SALARIED':'PROJECT_BASED')+'\')">'+(u.compensation_type==='PROJECT_BASED'?'Make Salaried':'Make Project-Based')+'</button>':'')+
-      ((u.role==='editor'&&u.compensation_type==='PROJECT_BASED'&&u.profile_id)?'<button class="ap-btn" style="border-color:rgba(184,148,31,.5);color:#9a7d1a" onclick="apRates('+u.profile_id+',\''+_ape(u.name).replace(/\x27/g,"")+'\')">Compensation &amp; Rates</button>':'')+
+      (adminAllowed('payouts')&&u.role==='editor'?'<button class="ap-btn" onclick="apSetComp('+u.id+',\''+(u.compensation_type==='PROJECT_BASED'?'SALARIED':'PROJECT_BASED')+'\')">'+(u.compensation_type==='PROJECT_BASED'?'Make Salaried':'Make Project-Based')+'</button>':'')+
+      ((adminAllowed('payouts')&&u.role==='editor'&&u.compensation_type==='PROJECT_BASED'&&u.profile_id)?'<button class="ap-btn" style="border-color:rgba(184,148,31,.5);color:#9a7d1a" onclick="apRates('+u.profile_id+',\''+_ape(u.name).replace(/\x27/g,"")+'\')">Compensation &amp; Rates</button>':'')+
       toggles+
       '<button class="ap-btn" onclick="apToggleActive('+u.id+','+(active?'false':'true')+')">'+(active?'Deactivate':'Activate')+'</button>'+
       '<button class="ap-btn" style="color:#b91c1c;border-color:rgba(185,28,28,.4)" onclick="apDelete('+u.id+',\''+_ape(u.name).replace(/'/g,"")+'\',\''+u.role+'\')">Delete</button>'+
@@ -63458,46 +64184,50 @@ function _amc11Rows(subs){
   }).join('');
 }
 function _amc11List(subs,grid){
-  const groups=new Map();
+  const groups=new Map(),q=String(_amcFilter.search||'').trim().toLowerCase();
   for(const m of subs){
-    if(_amcFilter.status&&m.status!==_amcFilter.status)continue;
     const name=String(m.teacher||'').trim()||'Unknown';
-    if(!groups.has(name))groups.set(name,[]);
-    groups.get(name).push(m);
+    const key=String(m.teacher_id||'name:'+name);
+    if(!groups.has(key))groups.set(key,{key,name,all:[],list:[]});
+    const group=groups.get(key);
+    group.all.push(m);
+    if(_amcFilter.status==='pending'?!_amcIsPending(m.status):_amcFilter.status&&m.status!==_amcFilter.status)continue;
+    if(q&&![name,m.title,m.subject].join(' ').toLowerCase().includes(q))continue;
+    group.list.push(m);
   }
-  const teachers=[...groups].map(([name,list])=>{
-    const count=st=>list.filter(m=>m.status===st).length;
-    return {name,list,unread:list.some(_amcIsNew),pending:list.filter(m=>_amcIsPending(m.status)).length,approved:count('approved'),rejected:count('rejected')};
-  }).sort((a,b)=>b.unread-a.unread||b.pending-a.pending||a.name.localeCompare(b.name));
+  const teachers=[...groups.values()].filter(g=>g.list.length).map(({key,name,list,all})=>{
+    const count=st=>all.filter(m=>m.status===st).length;
+    return {key,name,list,unread:list.some(_amcIsNew),pending:all.filter(m=>_amcIsPending(m.status)).length,approved:count('approved'),rejected:count('rejected')};
+  }).sort((a,b)=>b.pending-a.pending||b.unread-a.unread||a.name.localeCompare(b.name));
   if(!teachers.length){
-    grid.innerHTML='<div class="amc11-empty" role="status">'+(_amcFilter.status||_amcFilter.category_id?'No submissions match these filters.':'No submissions yet.')+'</div>';
+    grid.innerHTML='<div class="amc11-empty" role="status">'+(q||_amcFilter.status||_amcFilter.category_id?'No submissions match these filters.':'No submissions yet.')+'</div>';
     return;
   }
   grid.innerHTML=teachers.map(({name,list,unread,pending,approved,rejected},i)=>{
     const initials=name.split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
     const stat=(n,label,cls)=>n?`<span class="amc-stat ${cls}"><b>${n}</b> ${label}</span>`:'';
-    return `<article class="amc-tcard">
+    return `<article class="amc-tcard${pending?' amc12-pending':''}">
       <button type="button" class="amc-tc-head" aria-expanded="false" aria-controls="amc11-${i}">
         <span class="amc-tc-av" aria-hidden="true">${esc(initials)}</span>
         <span class="amc11-who">
-          <span class="amc-tc-name">${esc(name)}${unread?'<span class="amc-new">New</span>':''}</span>
-          <span class="amc11-count">${list.length} submission${list.length===1?'':'s'}</span>
+          <span class="amc-tc-name">${esc(name)}${pending?`<span class="amc12-pill">${pending} pending</span>`:''}${unread?'<span class="amc-new">New</span>':''}</span>
+          <span class="amc11-count">${list.length} ${q||_amcFilter.status?'matching ':''}submission${list.length===1?'':'s'}</span>
         </span>
-        <span class="amc-tc-stats">${stat(pending,'pending','pend')}${stat(approved,'approved','appr')}${stat(rejected,'rejected','rej')}</span>
+        <span class="amc-tc-stats">${stat(approved,'approved','appr')}${stat(rejected,'rejected','rej')}</span>
         <span class="amc-tc-caret" aria-hidden="true">${ic('chev-down')}</span>
       </button>
       <div class="amc-tc-rows" id="amc11-${i}" hidden></div>
     </article>`;
   }).join('');
   grid.querySelectorAll('.amc-tcard').forEach((card,i)=>{
-    const {name,list}=teachers[i], key=encodeURIComponent(name);
+    const {key,list}=teachers[i];
     const btn=card.querySelector('button'), panel=btn.nextElementSibling;
     function setOpen(open){
       btn.setAttribute('aria-expanded',String(open));
       panel.hidden=!open;
       card.classList.toggle('open',open);
       if(open&&!panel.firstChild){
-        list.sort((a,b)=>Number(_amcIsNew(b))-Number(_amcIsNew(a))||b.id-a.id);
+        list.sort((a,b)=>Number(_amcIsPending(b.status))-Number(_amcIsPending(a.status))||Number(_amcIsNew(b))-Number(_amcIsNew(a))||b.id-a.id);
         panel.innerHTML=_amc11Rows(list);
       }
     }
@@ -63510,6 +64240,7 @@ function _amc11List(subs,grid){
   });
 }
 async function loadAMatCheck(){
+  _admin12CommunicationsCss();
   const el=document.getElementById('a-matcheck-content');
   if(!el||ROLE!=='admin')return;
   _mcCss();
@@ -63518,32 +64249,36 @@ async function loadAMatCheck(){
   const current=()=>el._matRead===seq&&session===_sessionEpoch&&ROLE==='admin';
   const cat=Number(_amcFilter.category_id)||0;
   try{
-    const [categories,result]=await Promise.all([
-      api('/api/admin/categories').catch(()=>({categories:[]})),
-      api('/api/admin/material-submissions?category_id='+cat+'&status=')
-    ]);
+    const result=await api('/api/admin/material-submissions?category_id='+cat+'&status=');
     if(!current())return;
     const subs=result.submissions||[],pending=subs.filter(m=>_amcIsPending(m.status)).length;
     if(!cat)_amcSetNavBadge(pending);
-    const cats=[...(categories.categories||[])];
+    const cats=[...(result.categories||[])];
     if(cat&&!cats.some(c=>Number(c.id)===cat))cats.push({id:cat,display_name:'Selected category'});
     const statuses=['submitted','under_review','changes_required','resubmitted','approved','rejected'];
     el.innerHTML=`<div class="amc-topbar">
-        <div class="amc-title"><h3>Submissions</h3><span class="amc-badge">${pending} pending</span></div>
+        <div class="amc-title"><h3>Submissions</h3><button type="button" class="amc-badge" aria-pressed="false" title="Show all pending submissions" onclick="amcSetStatus(this.getAttribute('aria-pressed')==='true'?'':'pending')">${pending} pending</button></div>
         <button type="button" class="btn btn-ghost btn-sm amc-storage-btn" onclick="checkR2Health()" title="Test file storage">${ic('shield')}<span>Check storage</span></button>
       </div>
       <div class="amc-tools">
+        <label>Search<input type="search" class="form-control amc-sel" placeholder="Teacher, title or subject" value="${esc(_amcFilter.search||'')}"></label>
         <label>Category<select class="form-control amc-sel" onchange="amcSetCat(this.value)">
           <option value="0">All categories</option>
           ${cats.map(c=>`<option value="${Number(c.id)}" ${cat===Number(c.id)?'selected':''}>${esc(c.display_name)}</option>`).join('')}
         </select></label>
-        <label>Status<select class="form-control amc-sel" onchange="amcSetStatus(this.value)">
-          <option value="">All statuses</option>
+        <label>Status<select id="amc12-status" class="form-control amc-sel" onchange="amcSetStatus(this.value)">
+          <option value="">All statuses</option><option value="pending">All pending</option>
           ${statuses.map(s=>`<option value="${s}" ${_amcFilter.status===s?'selected':''}>${esc(MS_STATUS[s][0])}</option>`).join('')}
         </select></label>
-      </div><div class="amc-tgrid"></div>`;
+      </div>${result.history_limited?'<p class="amc12-limit">Showing all pending submissions and the latest 300 records.</p>':''}<div class="amc-tgrid"></div>`;
     const grid=el.querySelector('.amc-tgrid');
-    grid.refreshStatus=()=>{if(current())_amc11List(subs,grid)};
+    el.querySelector('input[type=search]').oninput=e=>{_amcFilter.search=e.target.value;grid.refreshStatus()};
+    grid.refreshStatus=()=>{
+      if(!current())return;
+      el.querySelector('.amc-badge').setAttribute('aria-pressed',String(_amcFilter.status==='pending'));
+      el.querySelector('#amc12-status').value=_amcFilter.status||'';
+      _amc11List(subs,grid);
+    };
     grid.refreshStatus();
   }catch(e){
     if(current())el.innerHTML='<div class="amc11-empty" role="alert">'+esc(e.message||'Could not load submissions.')+' <button class="btn btn-ghost" onclick="loadAMatCheck()">Retry</button></div>';
@@ -63589,7 +64324,7 @@ function amcOpenDetail(sid){
   return api('/api/admin/material-submissions/'+sid).then(function(r){
     if(!current())return;
     var m=r.submission; window._amcCur=m;
-    try{ _amcMarkSeen(m.id, m.current_version); loadAMatCheck(); }catch(e){}   // admin ne khol liya -> NEW hat jaaye
+    try{ _amcMarkSeen(m.id, m.current_version); document.querySelector('#a-matcheck-content .amc-tgrid')?.refreshStatus?.(); }catch(e){}   // admin ne khol liya -> NEW hat jaaye
     var vers=(m.versions||[]).map(function(v){
       return '<div class="mc-v"><div class="mc-v-ic">'+(typeof ic==='function'?ic('clipboard'):'')+'</div><div style="flex:1;min-width:0"><b>Version '+v.version_no+'</b> <span class="mc-ver">'+esc(v.filename)+' · '+_fmtSize(v.file_size)+'</span>'
         +(v.remarks?'<div style="font-size:.78rem;color:var(--a9-muted);margin-top:3px">'+esc(v.remarks)+'</div>':'')
@@ -63616,18 +64351,26 @@ function amcOpenDetail(sid){
       +'<button class="btn btn-ghost" data-amc-changes onclick="amcReview('+sid+',\'changes_required\')">Request changes</button>'
       +'<button class="btn btn-danger" onclick="amcReview('+sid+',\'rejected\')">Reject</button>'
       +'<button class="btn btn-primary" onclick="amcReview('+sid+',\'approved\')">Approve</button></div>';
-    showModal('Review · v'+(m.current_version||1), body, footer);
+    showModal('Review · v'+(m.current_version||1), '<div class="amc12-info">'+body+'</div>', footer);
     document.getElementById('modal-body').insertAdjacentHTML('beforeend','<div id="mc-chat-host" style="margin-top:16px;border-top:1px solid var(--border,#e5ddcb);padding-top:14px"></div>');
     _mcLoadChat('admin', sid);
     document.getElementById('mc-input')?.setAttribute('aria-label','Message to teacher');
   }).catch(function(e){ if(current())document.getElementById('modal-body').innerHTML='<div style="color:#c1443a;padding:12px">'+esc((e&&e.message)||'Could not load')+'</div>'; });
 }
 async function amcReview(sid, decision){
-  var payload={decision:decision,
+  const actions=document.querySelector('#modal .amc11-actions');
+  if(!actions||actions.dataset.busy||Number(window._amcCur?.id)!==Number(sid))return;
+  actions.dataset.busy='1';
+  actions.querySelectorAll('button').forEach(btn=>btn.disabled=true);
+  var payload={decision:decision,expected_version:window._amcCur.current_version,
     remarks:(document.getElementById('amc-remarks')||{}).value||'',
     deadline:(document.getElementById('amc-deadline')||{}).value||'',
     priority:(document.getElementById('amc-priority')||{}).value||'normal'};
   try{ await api('/api/admin/material-submissions/'+sid+'/review','POST',payload);
+    if(!actions.isConnected||!document.getElementById('modal')?.classList.contains('open')){
+      if(ROLE==='admin'&&adminAllowed('matcheck'))loadAMatCheck();
+      return;
+    }
     if(decision==='changes_required'||decision==='rejected'){
       // status set ho gaya — modal khula rakho, status pill update karo, aur conversation
       // pe le jao taaki admin reason likh ke bhej de
@@ -63638,9 +64381,13 @@ async function amcReview(sid, decision){
       var inp=document.getElementById('mc-input'); if(inp){ setTimeout(function(){ try{ inp.focus(); }catch(e){} },350); }
       loadAMatCheck();   // background list refresh
     } else {
-      closeModal(); toast(decision==='approved'?'Approved \uD83C\uDF89':'Review saved'); loadAMatCheck();
+      closeModal(); toast(decision==='approved'?'Approved':'Review saved'); loadAMatCheck();
     }
   }catch(e){ toast((e&&e.message)||'Could not save',true); }
+  finally{
+    delete actions.dataset.busy;
+    actions.querySelectorAll('button').forEach(btn=>btn.disabled=false);
+  }
 }
 function _mcToggleOpts(btn){
   var d=btn.parentNode.querySelector('.mc-opts'); if(!d) return;
@@ -63710,6 +64457,28 @@ function _mcChatCss(){
   document.head.appendChild(s);
 }
 function _mcChatHostHtml(role, sid){
+  if(role==='admin')return `<div class="mc-chat-hdr">
+      <div class="mc-chat-av" id="mc-chat-av">T</div>
+      <div class="amc12-heading"><div class="mc-chat-nm" id="mc-chat-nm">${esc(window._amcCur?.teacher||'Teacher')}</div>
+        <div class="mc-chat-sub" id="mc-chat-status">Review chat</div></div>
+      <button type="button" class="btn btn-ghost" aria-label="Refresh conversation" title="Refresh conversation" onclick="_mcPollTick()">${ic('refresh')}</button>
+    </div>
+    <div id="mc-chat-msgs" class="mc-chat-msgs" role="log" aria-label="Submission messages" aria-live="polite"><div class="spinner"></div></div>
+    <div class="mc-comp" id="mc-comp">
+      <div class="amc12-phrases" aria-label="Quick replies">
+        <button type="button" data-text="Please add a cover page with the subject, chapter and class.">Cover page</button>
+        <button type="button" data-text="Please check the question numbering and upload the corrected file.">Numbering</button>
+        <button type="button" data-text="Please verify the answers and upload a revised version.">Answers</button>
+      </div>
+      <div id="mc-pend" class="mc-pend"></div>
+      <textarea id="mc-input" class="form-control" rows="2" placeholder="Write feedback or paste an image" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+      <div class="amc12-send">
+        <input id="mc-file" type="file" multiple accept="image/*,application/pdf" hidden onchange="_mcPickFiles(this.files);this.value=''">
+        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('mc-file').click()">${ic('upload')} Attach</button>
+        <small>Image or PDF</small>
+        <button type="button" class="btn btn-primary btn-sm" id="mc-send" onclick="mcChatSend('admin',${Number(sid)})">${ic('send')} Send</button>
+      </div>
+    </div>`;
   var otherLabel=(role==='admin')?'Teacher':'MVS Foundation';
   var ini=(role==='admin')?'T':'M';
   return '<div class="mc-chat-hdr"><div class="mc-chat-av" id="mc-chat-av">'+ini+'</div>'
@@ -63727,10 +64496,19 @@ function _mcChatHostHtml(role, sid){
 function _mcLoadChat(role, sid){
   _mcChatCss();
   var host=document.getElementById('mc-chat-host'); if(!host) return;
+  _mcReleaseImages(window._mcChatCtx);
   host.innerHTML=_mcChatHostHtml(role, sid);
-  window._mcChatPend=[]; window._mcChatCtx={role:role,sid:sid}; window._mcLastSig=null;
+  (window._mcChatPend||[]).forEach(p=>{if(p.url)URL.revokeObjectURL(p.url)});
+  window._mcChatPend=[]; window._mcChatCtx={role:role,sid:sid,host:host,session:_sessionEpoch,images:new Map()}; window._mcLastSig=null;
   if(window._mcPollTimer){ clearInterval(window._mcPollTimer); window._mcPollTimer=null; }
   var comp=document.getElementById('mc-comp'), input=document.getElementById('mc-input');
+  if(input&&role==='admin'){
+    host.querySelectorAll('.amc12-phrases button').forEach(b=>b.onclick=()=>{
+      input.value+=(input.value.trim()?'\n':'')+b.dataset.text;
+      input.focus();
+    });
+    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();mcChatSend(role,sid)}};
+  }
   if(input){ input.addEventListener('paste', function(e){
     var items=((e.clipboardData||{}).items)||[]; var got=false;
     for(var i=0;i<items.length;i++){ if((items[i].type||'').indexOf('image')===0){ var f=items[i].getAsFile(); if(f){ _mcAddPend(f); got=true; } } }
@@ -63747,17 +64525,28 @@ function _mcLoadChat(role, sid){
   window._mcPollTimer=setInterval(_mcPollTick, 3000);
 }
 function _mcPollTick(){
-  var ctx=window._mcChatCtx; if(!ctx) return;
-  if(!document.getElementById('mc-chat-msgs')){ if(window._mcPollTimer){ clearInterval(window._mcPollTimer); window._mcPollTimer=null; } return; }
-  if(ctx.role==='admin' && (document.hidden || !document.getElementById('mc-chat-msgs').getClientRects().length)) return;
-  api('/api/'+ctx.role+'/material-submissions/'+ctx.sid+'/messages').then(function(r){
-    if(ctx.role==='admin' && ctx!==window._mcChatCtx) return;
+  const ctx=window._mcChatCtx;
+  if(!ctx)return;
+  const alive=()=>ctx===window._mcChatCtx&&ctx.session===_sessionEpoch&&ctx.host?.isConnected;
+  if(!alive()||!ctx.host.closest('.open')&&ctx.role==='admin'&&!ctx.host.getClientRects().length){
+    clearInterval(window._mcPollTimer);window._mcPollTimer=null;
+    (window._mcChatPend||[]).forEach(p=>{if(p.url)URL.revokeObjectURL(p.url)});
+    _mcReleaseImages(ctx);window._mcChatPend=[];window._mcChatCtx=null;return;
+  }
+  if(document.hidden||ctx.busy||ctx.role==='admin'&&!adminAllowed('matcheck'))return;
+  ctx.busy=true;
+  return api('/api/'+ctx.role+'/material-submissions/'+ctx.sid+'/messages').then(function(r){
+    if(!alive())return;
     var msgs=(r&&r.messages)||[];
     // signature: sirf tab re-render jab kuch badla (flicker/scroll-jump se bachao)
     var sig=msgs.map(function(m){ return m.id+':'+(m.read_by_teacher?1:0)+(m.read_by_admin?1:0)+':'+((m.attachments||[]).length); }).join(',');
     if(sig!==window._mcLastSig){ window._mcLastSig=sig; _mcRenderMsgs(ctx.role, msgs); }
     _mcUpdateStatus(ctx.role, (r&&r.status)||{});
-  }).catch(function(e){ var el=document.getElementById('mc-chat-msgs'); if(el && el.querySelector('.spinner')) el.innerHTML='<div style="color:#c1443a;font-size:.82rem">'+esc((e&&e.message)||'Could not load chat')+'</div>'; });
+  }).catch(function(e){
+    if(!alive())return;
+    const el=document.getElementById('mc-chat-msgs');
+    if(el?.querySelector('.spinner'))el.innerHTML='<div role="alert">Could not load messages. <button type="button" class="btn btn-ghost" onclick="_mcPollTick()">Retry</button></div>';
+  }).finally(()=>{ctx.busy=false;if(alive()&&ctx.reload){ctx.reload=false;_mcPollTick()}});
 }
 var _mcTypingLast=0;
 function _mcTypingPing(role, sid){
@@ -63769,20 +64558,28 @@ function _mcUpdateStatus(role, st){
   if(nm && st.other_name){ nm.textContent=st.other_name; }
   if(av && st.other_name && !av._photo){ av.textContent=(st.other_name.trim().charAt(0)||'?').toUpperCase(); }
   // admin view: teacher ki photo (agar hai) avatar me
-  if(av && !av._photo && role==='admin' && st.other_tid){
+  if(av && !av._photo && role==='admin' && st.other_tid && adminAllowed('teachers')){
     av._photo=1;
-    fetch(API+'/api/admin/teacher/'+st.other_tid,{headers:{Authorization:'Bearer '+TOKEN}}).then(function(r){ return r.ok?r.blob():null; }).then(function(b){ if(b&&b.size){ var u=URL.createObjectURL(b); av.innerHTML='<img src="'+u+'" alt="">'; } }).catch(function(){});
+    fetch(API+'/api/admin/teacher/'+Number(st.other_tid)+'/photo',{headers:{Authorization:'Bearer '+TOKEN}})
+      .then(r=>r.ok?r.blob():null).then(blob=>{
+        if(!av.isConnected||!blob?.size)return;
+        const img=new Image(),url=URL.createObjectURL(blob);
+        img.alt='';
+        img.onload=()=>{URL.revokeObjectURL(url);if(av.isConnected)av.replaceChildren(img)};
+        img.onerror=()=>URL.revokeObjectURL(url);
+        img.src=url;
+      }).catch(()=>{});
   }
   if(sub){
     if(st.other_typing){ sub.innerHTML='<span class="mc-typing">typing<span class="dot">.</span><span class="dot">.</span><span class="dot">.</span></span>'; }
     else if(st.other_online){ sub.innerHTML='<span class="mc-online">\u25cf online</span>'; }
     else if(st.other_last_seen){ sub.textContent='last seen '+st.other_last_seen; }
-    else{ sub.innerHTML='\u00a0'; }
+    else{ sub.textContent=role==='admin'?'Review chat':'\u00a0'; }
   }
 }
 function _mcRenderMsgs(role, msgs){
   var el=document.getElementById('mc-chat-msgs'); if(!el) return;
-  if(!msgs.length){ el.innerHTML='<div style="color:#9c8f6e;font-size:.82rem;padding:6px">No messages yet. Start the conversation below.</div>'; return; }
+  if(!msgs.length){ el.innerHTML='<div class="mc12-empty">No messages yet. Start the conversation below.</div>'; return; }
   var other=(role==='admin')?'teacher':'admin';
   // Mera message "seen" tab jab DOOSNE ne padha: admin ka message -> read_by_teacher,
   // teacher ka message -> read_by_admin. (Backend GET pe read mark + commit karta hai.)
@@ -63794,13 +64591,15 @@ function _mcRenderMsgs(role, msgs){
     var mine=(m.sender_role===role);
     var _dic=(typeof ic==='function'?ic('download'):'\u2913');
     var atts=(m.attachments||[]).map(function(a){
-      var nm=esc((a.filename||(a.is_image?'image':'file')).replace(/'/g,''));
-      if(a.is_image){ var id='mcimg-'+a.id; imgJobs.push([id, role, a.id]);
-        return '<div class="mc-img-wrap"><img loading="lazy" id="'+id+'" alt="'+esc(a.filename||'image')+'" onclick="_mcAttView(\''+id+'\',\''+nm+'\')">'
-          +'<button class="mc-img-dl" title="Download" onclick="event.stopPropagation();_mcAttDownload(\''+role+'\','+a.id+',\''+nm+'\')">'+_dic+'</button></div>';
+      const nm=esc(a.filename||(a.is_image?'image':'file')),aid=Number(a.id);
+      const download=`data-file="${nm}" onclick="event.stopPropagation();_mcAttDownload('${role}',${aid},this.dataset.file)"`;
+      if(a.is_image){
+        const id='mcimg-'+aid;
+        imgJobs.push([id,role,aid]);
+        return `<div class="mc-img-wrap"><img loading="lazy" id="${id}" alt="${nm}" onclick="_mcAttView(this.id,this.alt)">
+          <button type="button" class="mc-img-dl" title="Download" ${download}>${_dic}</button></div>`;
       }
-      return '<div class="mc-file" onclick="_mcAttDownload(\''+role+'\','+a.id+',\''+nm+'\')">'+_dic
-        +'<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+esc(a.filename||'file')+'</span></div>';
+      return `<button type="button" class="mc-file" ${download}>${_dic}<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${nm}</span></button>`;
     }).join('');
     var seen=mine&&_seenOf(m);
     var tick=mine?('<span class="tick'+(seen?' seen':'')+'">\u2713\u2713</span>'):'';
@@ -63813,10 +64612,23 @@ function _mcRenderMsgs(role, msgs){
   if(_nb) el.scrollTop=el.scrollHeight;
   imgJobs.forEach(function(j){ _mcLoadImg(j[0], '/api/'+j[1]+'/material-attachments/'+j[2]+'/view'); });
 }
+function _mcReleaseImages(ctx){
+  ctx?.images?.forEach(promise=>promise.then(url=>{if(url)URL.revokeObjectURL(url)}).catch(()=>{}));
+  ctx?.images?.clear();
+}
 async function _mcLoadImg(imgId, url){
-  try{ var r=await fetch(API+url,{headers:{Authorization:'Bearer '+TOKEN}}); if(!r.ok) return;
-    var u=URL.createObjectURL(await r.blob()); var im=document.getElementById(imgId); if(im) im.src=u;
-  }catch(e){}
+  const ctx=window._mcChatCtx,im=document.getElementById(imgId);
+  if(!im||!ctx)return;
+  try{
+    if(!ctx.images.has(url)){
+      ctx.images.set(url,fetch(API+url,{headers:{Authorization:'Bearer '+TOKEN}}).then(async r=>{
+        if(!r.ok)throw new Error('Image unavailable');
+        return URL.createObjectURL(await r.blob());
+      }));
+    }
+    const src=await ctx.images.get(url);
+    if(im.isConnected&&ctx===window._mcChatCtx)im.src=src;
+  }catch(e){ctx.images.delete(url)}
 }
 function _mcPickFiles(files){ for(var i=0;i<files.length;i++) _mcAddPend(files[i]); }
 function _mcAddPend(file){
@@ -63828,10 +64640,10 @@ function _mcAddPend(file){
 function _mcRenderPend(){
   var el=document.getElementById('mc-pend'); if(!el) return;
   el.innerHTML=(window._mcChatPend||[]).map(function(p,i){
-    return '<span class="mc-chip">'+(p.url?'<img loading="lazy" src="'+p.url+'">':'\uD83D\uDCCE ')+esc(p.file.name||'file')+' <span class="x" onclick="_mcRemovePend('+i+')">\u00d7</span></span>';
+    return '<span class="mc-chip">'+(p.url?'<img loading="lazy" src="'+p.url+'">':ic('clipboard'))+esc(p.file.name||'file')+' <span class="x" onclick="_mcRemovePend('+i+')">\u00d7</span></span>';
   }).join('');
 }
-function _mcRemovePend(i){ (window._mcChatPend||[]).splice(i,1); _mcRenderPend(); }
+function _mcRemovePend(i){ const [p]=(window._mcChatPend||[]).splice(i,1); if(p?.url)URL.revokeObjectURL(p.url);_mcRenderPend(); }
 
 /* ===================== HOMEWORK CHECKER (student <-> teacher) ===================== */
 function _hwCss(){
@@ -64312,19 +65124,28 @@ async function tHwStudent(sid){
   }catch(e){ if(active()) host.innerHTML=(typeof errHtml==='function'?errHtml(e):esc((e&&e.message)||'Error')); }
 }
 async function mcChatSend(role, sid){
-  var input=document.getElementById('mc-input'); var txt=(input&&input.value||'').trim();
-  var pend=window._mcChatPend||[];
-  if(!txt && !pend.length){ toast('Type a message or attach a file',true); return; }
-  var btn=document.getElementById('mc-send'); if(btn){ btn.disabled=true; btn.textContent='Sending...'; }
+  const ctx=window._mcChatCtx;
+  const valid=()=>ctx&&ctx===window._mcChatCtx&&ctx.session===_sessionEpoch&&ctx.host.isConnected&&ctx.role===role&&Number(ctx.sid)===Number(sid);
+  if(!valid()||ctx.sending||role==='admin'&&!adminAllowed('matcheck'))return;
+  const input=ctx.host.querySelector('#mc-input'),raw=input.value,pend=[...window._mcChatPend];
+  if(!raw.trim()&&!pend.length){toast('Type a message or attach a file',true);return}
+  const btn=ctx.host.querySelector('#mc-send'),label=btn.innerHTML;
+  ctx.sending=true;
+  btn.disabled=true;btn.textContent='Sending…';
   try{
-    var fd=new FormData(); fd.append('message', txt);
-    pend.forEach(function(p){ fd.append('files', p.file, p.file.name||'file'); });
-    var r=await fetch(API+'/api/'+role+'/material-submissions/'+sid+'/messages',{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
-    if(!r.ok){ var d=null; try{d=await r.json();}catch(e){} throw new Error((d&&d.detail)||'Send failed'); }
-    if(input) input.value=''; window._mcChatPend=[]; _mcRenderPend();
-    window._mcLastSig=''; _mcPollTick();
-  }catch(e){ toast(e.message||'Could not send',true); }
-  finally{ if(btn){ btn.disabled=false; btn.textContent='Send'; } }
+    const fd=new FormData();fd.append('message',raw.trim());
+    pend.forEach(p=>fd.append('files',p.file,p.file.name||'file'));
+    const r=await fetch(API+'/api/'+role+'/material-submissions/'+sid+'/messages',{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
+    if(!r.ok){const d=await r.json().catch(()=>null);throw new Error(d?.detail||'Send failed')}
+    if(!valid())return;
+    if(input.value===raw)input.value='';
+    pend.forEach(p=>{if(p.url)URL.revokeObjectURL(p.url)});
+    window._mcChatPend=window._mcChatPend.filter(p=>!pend.includes(p));
+    _mcRenderPend();
+    window._mcLastSig=null;
+    if(ctx.busy)ctx.reload=true;else _mcPollTick();
+  }catch(e){if(valid())toast(e.message||'Could not send',true)}
+  finally{ctx.sending=false;btn.disabled=false;btn.innerHTML=label}
 }
 function _mcAttView(imgId, name){
   // open the already-loaded image blob in the full-screen viewer (it has its own
@@ -64905,7 +65726,9 @@ function initAdminSupport(){
 }
 function _asupBadges(){
   if(ROLE!=='admin'||(!adminAllowed('complaints')&&!adminAllowed('feedback')))return;
+  const epoch=_sessionEpoch;
   api('/api/admin/support-badges').then(function(r){
+    if(epoch!==_sessionEpoch)return;
     var b=document.getElementById('a-cmp-badge'), f=document.getElementById('a-fb-badge');
     if(b){ var n=(r&&r.complaints)||0; b.textContent=n; b.style.display=n>0?'':'none'; }
     if(f){ var m=(r&&r.feedback)||0; f.textContent=m; f.style.display=m>0?'':'none'; }
@@ -65333,8 +66156,8 @@ async function _supDrawer(sid){
     const feedback=(r.feedback||[]).map(f=>`<div class="ac9-case"><small>${esc(f.rating)}/5 · ${esc(f.created_at)}</small>${esc(f.review)}</div>`).join('');
     document.getElementById('modal-title').textContent=s.name||'Student';
     box.innerHTML=`<span>${[s.student_id,s.batch,s.phone].filter(Boolean).map(esc).join(' · ')}</span>
-      <div class="ac9-summary">${data.map(([label,n])=>`<div><b>${esc(n||0)}</b> ${label}</div>`).join('')}</div>
-      <h3>Complaint history</h3>${history||'No complaints yet.'}${feedback?'<h3>Feedback</h3>'+feedback:''}`;
+      ${adminAllowed('complaints')?`<div class="ac9-summary">${data.map(([label,n])=>`<div><b>${esc(n||0)}</b> ${label}</div>`).join('')}</div>
+      <h3>Complaint history</h3>${history||'No complaints yet.'}`:''}${feedback?'<h3>Feedback</h3>'+feedback:''}`;
   }catch(e){if(valid())box.textContent=e.message||'Could not load student history.'}
 }
 
@@ -67032,7 +67855,7 @@ function openDataControlRoom(){
     <div class="dcr-sum" aria-live="polite"></div>
     <div class="sv11-toolbar">
       ${_svSegments11('Response','response',[['all','All'],['yes','Purchased'],['no','Not yet']])}
-      ${_svSegments11('Period','range',[['','All time'],['today','Today'],['week','Weekly'],['month','Monthly'],['custom','Custom']])}
+      ${_svSegments11('Period','range',[['','All time'],['today','Today'],['week','Last 7 days'],['month','Last 30 days'],['custom','Custom']])}
     </div>
     <form class="sv11-dates" hidden oninput="window._dcr.editing=true;_svChoices11(this.parentElement,window._dcr)" onsubmit="event.preventDefault();_dcrApplyCustom()">
       <label>From<input id="dcr-frm" type="date" required></label><label>To<input id="dcr-to" type="date" required></label>
@@ -67042,7 +67865,7 @@ function openDataControlRoom(){
       <summary><span class="dcr-lbl">Services</span><span class="sv11-selection">All services</span>${ic('chev-down')}</summary>
       <div class="dcr-chips"></div>
     </details>
-    <div class="sv11-exports"><div><b>Download</b><small>All matching records</small></div>
+    <div class="sv11-exports"><div><b>Download</b><small role="status">All matching records</small></div>
       <div class="dcr-dl">${[['xlsx','Excel'],['pdf','PDF'],['png','Image']].map(([fmt,name])=>
         `<button disabled type="button" class="dcr-dl-btn dcr-dl-${fmt}" title="Download ${name} (.${fmt})" onclick="_dcrDl('${fmt}',this)">${ic('download')}${name}</button>`).join('')}</div>
     </div>
@@ -67062,7 +67885,7 @@ function _svChoices11(panel,s){
   }
   panel.querySelector('.sv11-selection').textContent=s.services.length?`${s.services.length} selected`:'All services';
   panel.querySelector('.sv11-dates').hidden=!s.editing&&s.range!=='custom';
-  panel.querySelector('.sv11-exports small').textContent=s.editing?'Apply dates to update results':'All matching records';
+  panel.querySelector('.sv11-exports small').textContent=s.downloading?'Preparing report…':s.editing?'Apply dates to update results':'All matching records';
   for(const btn of panel.querySelectorAll('.dcr-dl-btn'))btn.disabled=!s.ready||!!s.downloading||!!s.editing;
 }
 function _dcrQS(){
@@ -67159,11 +67982,34 @@ function _dcrToggleSvc(id){
   _dcrLoad();
 }
 async function _dcrDl(fmt,btn){
-  const s=window._dcr,panel=document.querySelector('#modal.open #dcr-panel');
-  if(!panel||!s?.ready||s.downloading||s.editing||!['xlsx','pdf','png'].includes(fmt))return;
+  const s=window._dcr,panel=document.querySelector('#modal.open #dcr-panel'),session=_sessionEpoch;
+  const allowed=()=>session===_sessionEpoch&&ROLE==='admin'&&adminAllowed('services');
+  if(!allowed()||!panel||!s?.ready||s.downloading||s.editing||!['xlsx','pdf','png'].includes(fmt))return;
   s.downloading=true;_svChoices11(panel,s);btn?.setAttribute('aria-busy','true');
-  try{await _dlPdf('/api/admin/services/data-room/export?fmt='+fmt+'&'+_dcrQS(),'MVS_Data_Control_Room.'+fmt)}
-  finally{s.downloading=false;btn?.removeAttribute('aria-busy');if(panel.isConnected)_svChoices11(panel,s)}
+  const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),120000);
+  try{
+    const path='/api/admin/services/data-room/export?fmt='+fmt+'&'+_dcrQS();
+    const res=await fetch(API+path,{headers:{Authorization:'Bearer '+TOKEN},signal:ctrl.signal,cache:'no-store'});
+    if(!res.ok){
+      if(res.status===401||res.status===403)throw new Error('Access expired. Sign in again to download the report.');
+      throw new Error(`Report unavailable (${res.status}). Please try again.`);
+    }
+    const blob=await res.blob();
+    const sig={pdf:'%PDF-',png:'\x89PNG\r\n\x1a\n',xlsx:'PK\x03\x04'}[fmt];
+    const head=new Uint8Array(await blob.slice(0,sig.length).arrayBuffer());
+    if(!allowed())return;
+    if(String.fromCharCode(...head)!==sig)throw new Error('Invalid report. Please retry the download.');
+    const url=URL.createObjectURL(blob),link=document.createElement('a');
+    link.href=url;link.download='MVS_Data_Control_Room.'+fmt;
+    document.body.appendChild(link);link.click();link.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),60000);
+    toast('Report download started.');
+  }catch(e){
+    if(allowed())toast(e.name==='AbortError'?'Download timed out. Try a shorter date range.':e.message||'Download failed. Please retry.',true);
+  }finally{
+    clearTimeout(timer);s.downloading=false;btn?.removeAttribute('aria-busy');
+    if(panel.isConnected&&s===window._dcr)_svChoices11(panel,s);
+  }
 }
 
 // Community group directory and drafts live only for this admin session.
@@ -68999,3 +69845,5 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
 // Exam Tutor Administration · R11
 (()=>{const css=document.createElement('style');css.id='et-admin11';css.textContent="/* Admin teacher activity. Reuse the dashboard's light and dark theme tokens. */\nbody.et-admin9 #a-dashboard-content .a11-rollup:not([hidden]){\n  display:flex;align-items:center;flex-wrap:wrap;gap:8px 22px;grid-column:1/-1;\n  margin:0 20px 14px;padding:11px 15px;border-radius:11px;background:var(--a9-soft);\n  color:var(--a9-ink);font-size:.79rem;font-weight:550;line-height:1.45\n}\nbody.et-admin9 #a-dashboard-content .a11-rollup span{display:flex;align-items:center;gap:5px}\nbody.et-admin9 #a-dashboard-content .a11-rollup span:first-child{font-weight:750;color:var(--a9-accent);gap:8px;margin-right:auto}\nbody.et-admin9 #a-dashboard-content .a11-rollup svg{width:16px;height:16px}\nbody.et-admin9 #a-dashboard-content .a11-rollup b{font-size:.92rem;font-weight:800}\nbody.et-admin9 #a-dashboard-content .a9d-team{font-variant-numeric:tabular-nums}\nbody.et-admin9 #a-dashboard-content .a9d-status [data-level=\"Unknown\"]{color:var(--a9-muted);background:var(--a9-bg)}\nbody.et-admin9 #a-dashboard-content .a9d-list .a9d-done b{color:var(--a9-accent);font-size:.96rem;font-weight:800}\nbody.et-admin9 #a-dashboard-content .a9d-done i{background:linear-gradient(90deg,var(--a9-brand),var(--a9-accent))}\nbody.et-admin9 #a-dashboard-content .a9d-gridhead{font-size:.74rem}\nbody.et-admin9 #a-dashboard-content .a11-method{\n  grid-column:1/-1;color:var(--a9-muted);border-top:1px solid var(--a9-line);font-size:.78rem;line-height:1.55\n}\nbody.et-admin9 #a-dashboard-content .a11-method summary{cursor:pointer;font-weight:650;padding:13px 20px}\nbody.et-admin9 #a-dashboard-content .a11-method summary:focus-visible{outline:2px solid var(--a9-accent);outline-offset:-3px}\nbody.et-admin9 #a-dashboard-content .a11-method p{margin:0 20px 12px;max-width:85ch}\n@container a9overview (max-width:795px){\n  body.et-admin9 #a-dashboard-content .a11-rollup:not([hidden]){margin:0 14px 4px;gap:6px 14px;padding:11px 12px;font-size:.74rem}\n  body.et-admin9 #a-dashboard-content .a9d-team .a9d-row{border-top:none;padding:14px 15px;gap:6px 10px}\n  body.et-admin9 #a-dashboard-content .a9d-row+.a9d-row{border-top:1px solid var(--a9-line)}\n  body.et-admin9 #a-dashboard-content .a9d-person :is(strong,span){overflow-wrap:anywhere}\n  body.et-admin9 #a-dashboard-content .a9d-done{margin-top:2px}\n  body.et-admin9 #a-dashboard-content .a9d-resched{margin-top:-3px}\n}\n@container a9overview (max-width:520px){\n  body.et-admin9 #a-dashboard-content .a11-rollup:not([hidden]){display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;padding:11px 10px}\n  body.et-admin9 #a-dashboard-content .a11-rollup span:first-child{grid-column:1/-1}\n  body.et-admin9 #a-dashboard-content .a11-rollup span:not(:first-child){display:block;overflow-wrap:anywhere}\n  body.et-admin9 #a-dashboard-content .a11-rollup b{display:block;line-height:1.3}\n}\n@container a9overview (max-width:330px){\n  body.et-admin9 #a-dashboard-content .a11-rollup:not([hidden]){grid-template-columns:.9fr 1.36fr .94fr;gap:4px;font-size:.69rem}\n  body.et-admin9 #a-dashboard-content .a9d-done::before{display:block}\n}\n\n/* Teacher cards and class reports */\nbody.et-admin9 #admin-app .tcard2 .a11-teacher-stats{\n  display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;font-variant-numeric:tabular-nums\n}\nbody.et-admin9 #admin-app .a11-teacher-stats .mini-stat{min-width:0;padding:10px 4px;background:var(--a9-hover);overflow-wrap:anywhere}\nbody.et-admin9 #admin-app .a11-teacher-stats .mini-stat .n{color:var(--a9-ink);letter-spacing:-.015em}\nbody.et-admin9 #admin-app .a11-teacher-stats .mini-stat:nth-child(2){background:var(--a9-soft);border-color:var(--a9-soft)}\nbody.et-admin9 #admin-app .a11-teacher-stats .mini-stat:nth-child(2) .n{color:var(--a9-accent)}\nbody.et-admin9 #admin-app .a11-teacher-stats .mini-stat .l{color:var(--a9-muted);font-size:.7rem;text-transform:none;font-weight:600;line-height:1.28;margin-top:6px}\nbody.et-admin9 #a-reports-content{container:report11 / inline-size;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}\nbody.et-admin9 #a-reports-content :is(.rpdl-card,.rp-stat,.rp-tchip){background:var(--a9-paper);border-color:var(--a9-line);color:var(--a9-ink)}\nbody.et-admin9 #a-reports-content :is(.rpdl-sub,.rp-meta,.rp-lbl,.rp-hrs,.rp-dur){color:var(--a9-muted);line-height:1.5}\nbody.et-admin9 #a-reports-content .rpdl-sub{font-size:.81rem}\nbody.et-admin9 #a-reports-content .rp-tchip{font-weight:600;border-radius:10px;min-height:38px}\nbody.et-admin9 #a-reports-content .rp-tchip:has(:checked){background:var(--a9-soft);color:var(--a9-accent);border-color:var(--a9-accent)}\nbody.et-admin9 #a-reports-content .rp-tchip input{accent-color:var(--a9-brand);flex:none}\nbody.et-admin9 #a-reports-content .rpdl-tsel{max-height:177px;overflow-y:auto;padding:2px}\nbody.et-admin9 #a-reports-content .rpdl-pbtn{min-height:40px}\nbody.et-admin9 #a-reports-content .rpdl-pbtn.on{background:var(--a9-brand);color:white}\nbody.et-admin9 #a-reports-content .rp-num.good{color:var(--a9-good)}\nbody.et-admin9 #a-reports-content .rp-num.bad{color:var(--a9-danger)}\nbody.et-admin9 #a-reports-content .rp-num.warn{color:#97520a}\nbody.et-admin9.dark #a-reports-content .rp-num.warn{color:#ffcf89}\nbody.et-admin9 #a-reports-content .rp-list-scroll::-webkit-scrollbar-thumb{background:var(--a9-line)}\nbody.et-admin9 #a-reports-content .rp-sub-row{gap:5px 10px;flex-wrap:wrap}\nbody.et-admin9 #a-reports-content .rp-hrs{white-space:normal}\nbody.et-admin9 #a-reports-content .rp-row .rp-main{min-width:0}\nbody.et-admin9 #a-reports-content .rp-row :is(.rp-title,.rp-meta){white-space:normal;line-height:1.5}\nbody.et-admin9 #a-reports-content .rp-row .rp-badge.ontime{background:var(--a9-good-bg);color:var(--a9-good)}\nbody.et-admin9 #a-reports-content .rp-row .rp-badge.late{background:var(--a9-danger-bg);color:var(--a9-danger)}\nbody.et-admin9 #a-reports-content .rp-row .rp-badge.minor{background:#fff0ce;color:#91500c}\nbody.et-admin9.dark #a-reports-content .rp-row .rp-badge.minor{background:#483523;color:#ffcf89}\n@container report11 (max-width:650px){\n  body.et-admin9 #a-reports-content .rp-row{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px 10px}\n  body.et-admin9 #a-reports-content .rp-row .rp-main{grid-column:1/-1;grid-row:1}\n  body.et-admin9 #a-reports-content .rp-badge{justify-self:start}\n  body.et-admin9 #a-reports-content .rp-dur{white-space:normal;text-align:right}\n  body.et-admin9 #a-reports-content .rp-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}\n  body.et-admin9 #a-reports-content .rp-stat{padding:14px 6px}\n  body.et-admin9 #a-reports-content :is(.rpdl-actions button,.rpdl-period,#a-rp-filter){width:100%;max-width:100%!important;min-height:42px}\n  body.et-admin9 #a-reports-content .rpdl-pbtn{flex:1}\n  body.et-admin9 #a-reports-content .rpdl-top{gap:10px}\n  body.et-admin9 #a-reports-content .rp-tchip{font-size:.76rem}\n}\nbody.et-admin9 #a-reports-content .a11-reported{max-height:min(480px,62vh);overflow-y:auto;scrollbar-width:thin;scrollbar-color:var(--a9-line) transparent}\nbody.et-admin9 #a-reports-content .a11-reported:focus-visible{outline:2px solid var(--a9-accent);outline-offset:-3px}\nbody.et-admin9 #a-reports-content .rpdl-actions .btn-primary svg,body.et-admin9 #a-teachers-content .tcard2-actions .btn-primary svg{color:inherit;stroke:currentColor}\n\n/* Monthly payroll · admin palette, scoped to its page and owned dialogs */\nbody.et-admin9 #a-payouts-content,body.et-admin9 .pay11-dialog{--muted:var(--a9-muted);--bg-soft:var(--a9-hover);--hover:var(--a9-hover);--pay11-warn:#8c4b0d;--pay11-warm:#fff0d8;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}\nbody.et-admin9.dark #a-payouts-content,body.et-admin9.dark .pay11-dialog{--pay11-warn:#ffce8d;--pay11-warm:#443125}\n#admin-app #a-payouts-content{container:payroll / inline-size;padding-bottom:15px;line-height:1.5}\n#admin-app #a-payouts-content .pay11-gate{position:relative;overflow:hidden;isolation:isolate;width:min(100%,440px);margin:clamp(16px,9vh,104px) auto 0;border:1px solid var(--a9-line);border-radius:23px;box-shadow:0 10px 32px -14px #25206433;background:var(--a9-paper);padding:clamp(20px,5cqi,34px)}\n#admin-app #a-payouts-content .pay11-gate::before{content:\"\";position:absolute;z-index:-1;inset:0;background:radial-gradient(circle at 95% 0%,var(--a9-soft),transparent 47%)}\n#admin-app #a-payouts-content .pay11-gate::after{content:\"\";position:absolute;z-index:-1;inset:0;background:radial-gradient(circle at 100% 0%,transparent 72px,#7864ef13 73px 87px,#7864ef0d 88px 103px,#7864ef08 104px 119px,transparent 120px)}\n#admin-app #a-payouts-content .pay11-shield{width:48px;height:48px;display:grid;place-items:center;background:linear-gradient(130deg,#4334b6,#7868f2);border-radius:16px;color:white;margin-bottom:18px;box-shadow:0 4px 12px #584bdf2e}\n#admin-app #a-payouts-content .pay11-shield svg{width:25px;height:25px;stroke:currentColor;color:inherit}\n#admin-app #a-payouts-content .pay11-gate :is(input,button){min-height:45px}\n#admin-app #a-payouts-content .pay11-gate a{color:var(--a9-accent)!important;font-weight:700;display:inline-flex;padding:5px 0}\n#admin-app #a-payouts-content h2{font-size:1.38rem;line-height:1.3;font-weight:800;letter-spacing:-.035em;color:var(--a9-ink);margin:0}\n#admin-app #a-payouts-content h3{font-size:1rem;line-height:1.4;letter-spacing:-.02em;color:var(--a9-ink);margin:0}\n#admin-app #a-payouts-content .pay11-head p{margin:4px 0 0;color:var(--a9-muted);font-size:.86rem}\n#admin-app #a-payouts-content :is(.pay11-head,.pay11-actions,.pay11-tools,.pay11-listhead){display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:space-between}\n#admin-app #a-payouts-content .pay11-head{margin-bottom:18px}\n#admin-app #a-payouts-content .pay11-actions{gap:7px;justify-content:flex-start}\n#admin-app #a-payouts-content .pay11-actions .btn{min-height:41px;padding-inline:14px}\n#admin-app #a-payouts-content .pay11-tools{margin:0 0 24px}\n#admin-app #a-payouts-content .pay11-tools select,#admin-app #a-payouts-content input.pay11-month{width:auto;min-width:0;max-width:100%;padding:7px 10px;min-height:41px;background-color:var(--a9-paper);font-weight:650}\n#admin-app #a-payouts-content .pay11-listhead{justify-content:flex-start;margin-bottom:12px}\n#admin-app #a-payouts-content #pay11-found{font-size:.75rem;font-weight:650;color:var(--a9-muted)}\n#admin-app #a-payouts-content .pay11-listhead label{display:flex;align-items:center;gap:8px;max-width:100%;width:260px;margin-left:auto;border:1px solid var(--a9-line);border-radius:11px;padding:0 12px;background:var(--a9-paper);color:var(--a9-muted)}\n#admin-app #a-payouts-content #pay11-search{padding:0;min-height:39px;background:transparent;border:none;outline:none;min-width:0;width:100%;color:var(--a9-ink);font-size:.83rem}\n#admin-app #a-payouts-content .pay11-listhead label:focus-within{outline:2px solid var(--a9-accent)}\n#admin-app #a-payouts-content .ae-stats{grid-template-columns:repeat(4,minmax(0,1fr))!important;gap:12px}\n#admin-app #a-payouts-content .ae-stat{padding:16px;gap:11px;background:var(--a9-paper);box-shadow:var(--a9-sh);border:1px solid var(--a9-line)}\n#admin-app #a-payouts-content .ae-stat:before{display:none}\n#admin-app #a-payouts-content .ae-stat-ic{width:36px;height:36px;display:grid;place-items:center;background:var(--a9-soft);color:var(--a9-accent)}\n#admin-app #a-payouts-content .ae-stat:nth-child(3) .ae-stat-ic{background:var(--a9-good-bg);color:var(--a9-good)}\n#admin-app #a-payouts-content .ae-stat-v{font-size:1.28rem;line-height:1.35;color:var(--a9-ink);letter-spacing:-.04em;font-weight:800}\n#admin-app #a-payouts-content .ae-stat:nth-child(3) .ae-stat-v{color:var(--a9-good)}\n#admin-app #a-payouts-content .ae-stat-l{font-size:.76rem;letter-spacing:0;text-transform:none;color:var(--a9-muted);margin-top:1px}\n#admin-app #a-payouts-content .ae-grid{grid-template-columns:repeat(auto-fill,minmax(min(390px,100%),1fr));gap:14px}\n#admin-app #a-payouts-content .ae-tcard[hidden]{display:none!important}\n#admin-app #a-payouts-content :is(.ae-tcard,.card){margin:0;border:1px solid var(--a9-line)!important;box-shadow:var(--a9-sh);background:var(--a9-paper)!important;border-radius:17px}\n#admin-app #a-payouts-content .ae-tcard:hover{transform:none;border-color:var(--a9-accent)!important}\n#admin-app #a-payouts-content .ae-tcard .card-body{display:flex;flex-direction:column;height:100%}\n#admin-app #a-payouts-content .ae-tcard .card-body>div:last-child{margin-top:auto}\n#admin-app #a-payouts-content .ae-tcard .card-body>div:first-child>div:last-child{flex:none}\n#admin-app #a-payouts-content .ae-ava{box-shadow:none;background:var(--a9-soft);color:var(--a9-accent);border-radius:14px;width:42px;height:42px}\n#admin-app #a-payouts-content .ae-mini{border:0;background:var(--a9-hover);border-radius:12px;padding:10px 0}\n#admin-app #a-payouts-content .ae-mini>div{min-width:0;padding:1px 5px}\n#admin-app #a-payouts-content .ae-mini span{font-size:.72rem;letter-spacing:0;text-transform:none}\n#admin-app #a-payouts-content .ae-mini b{font-weight:800;font-size:.96rem;letter-spacing:-.02em}\n#admin-app #a-payouts-content .ae-mini div:last-child b{color:var(--a9-good)!important}\n#admin-app #a-payouts-content .btn{white-space:normal;min-height:36px;font-size:.8rem;line-height:1.35}\n#admin-app #a-payouts-content .btn svg,body.et-admin9 #modal:has(.pay11-dialog) .btn svg{color:inherit!important;stroke:currentColor!important}\n#admin-app #a-payouts-content .card-header{background:var(--a9-hover);border-bottom:1px solid var(--a9-line);flex-wrap:wrap;gap:10px;padding:15px 18px}\n#admin-app #a-payouts-content .card-header>*{max-width:100%;flex-shrink:0}\n#admin-app #a-payouts-content :is(#ded-panel,#sal-panel,#pee-panel,#pes-panel){margin-top:18px;scroll-margin-top:90px}\n#admin-app #a-payouts-content :is(.card-body,.card-header,.sm-head) div{max-width:100%}\n#admin-app #a-payouts-content .pay11-salary{display:grid!important;grid-template-columns:minmax(150px,1fr) minmax(120px,1fr) minmax(256px,1.6fr);font-size:.85rem;padding:13px 0!important}\n#admin-app #a-payouts-content .pay11-salary>div:last-child{justify-content:flex-end}\n#admin-app #a-payouts-content .pay11-salary:last-child{border-bottom:none!important}\n#admin-app #a-payouts-content :is(.card-body,.card-header,.sm-head) [style*=\"min-width:\" i]:not(span){min-width:0!important}\n#admin-app #a-payouts-content :is(.card-body,.card-header,.sm-head) [style*=\"display:flex\" i]:not(.ae-tcard div,.ae-mini){flex-wrap:wrap!important}\n#admin-app #a-payouts-content :is(.form-control,.btn){max-width:100%}\n#admin-app #a-payouts-content .chip{font-size:.72rem;font-weight:700;line-height:1.3;display:inline-flex;align-items:center;gap:4px;padding:5px 10px;border-radius:999px;white-space:normal}\n#admin-app #a-payouts-content :is(.chip,[style*=\"background:#e0e7ff\" i]){background:var(--a9-soft)!important;color:var(--a9-accent)!important}\n#admin-app #a-payouts-content :is([style*=\"color:#6b7280\" i],[style*=\"color:#374151\" i]){color:var(--a9-muted)!important}\n#admin-app #a-payouts-content .chip[style*=\"#f3f4f6\" i]{background:var(--a9-bg)!important}\n#admin-app #a-payouts-content :is([style*=\"color:#166534\" i],[style*=\"color:#047857\" i],[style*=\"color:#15803d\" i],[style*=\"color:#1b7a3e\" i]){color:var(--a9-good)!important;border-color:transparent!important;background:var(--a9-good-bg)!important}\n#admin-app #a-payouts-content :is([style*=\"color:#92400e\" i],[style*=\"color:#b45309\" i],[style*=\"color:#d97706\" i],[style*=\"color:#9a3412\" i]){color:var(--pay11-warn)!important;border-color:transparent!important;background:var(--pay11-warm)!important}\n#admin-app #a-payouts-content :is([style*=\"color:#b91c1c\" i],[style*=\"color:#c0392b\" i],[style*=\"color:#991b1b\" i]){color:var(--a9-danger)!important;background:var(--a9-danger-bg)!important;border-color:transparent!important}\nbody.et-admin9 #modal .pay11-dialog :is(#pc-contract-box,#pc-standard-box>div:first-child,[style*=\"background:#f4f0fc\" i],[style*=\"background:linear-gradient(135deg,#e9f8ee\" i],[style*=\"background:linear-gradient(135deg,#fff4e5\" i],[style*=\"background:#fff;\" i]){background:var(--a9-hover)!important;border-color:var(--a9-line)!important}\nbody.et-admin9 #modal .pay11-dialog :is([style*=\"color:#7a5c00\" i],[style*=\"color:#8a6d1a\" i],[style*=\"color:#6b4ca0\" i],[style*=\"color:#5b3aa6\" i],[style*=\"color:#8a5a12\" i],[style*=\"color:#0f2a54\" i],[style*=\"color:#d97706\" i]){color:var(--a9-accent)!important}\nbody.et-admin9 #modal .pay11-dialog :is([style*=\"color:#1f7a44\" i],[style*=\"color:#166534\" i]){color:var(--a9-good)!important}\nbody.et-admin9 #modal .pay11-dialog :is([style*=\"color:#c0392b\" i],[style*=\"color:#9a3328\" i]){color:var(--a9-danger)!important}\nbody.et-admin9 #modal .pay11-dialog :is([style*=\"font-size:.6\"],[style*=\"font-size:.7\"]){font-size:.76rem!important;line-height:1.48}\n@container payroll (max-width:825px){\n #admin-app #a-payouts-content .ae-stat-ic{display:none}\n #admin-app #a-payouts-content .ae-stat{padding:13px}\n #admin-app #a-payouts-content .ae-stat-v{font-size:1.15rem}\n #admin-app #a-payouts-content .pay11-salary{grid-template-columns:minmax(0,1fr) auto}\n #admin-app #a-payouts-content .pay11-salary>div:last-child{grid-column:1/-1;justify-content:flex-start}\n}\n@container payroll (max-width:670px){\n #admin-app #a-payouts-content .ae-stats{grid-template-columns:repeat(2,minmax(0,1fr))!important;gap:9px;margin-bottom:12px}\n #admin-app #a-payouts-content .pay11-head .pay11-actions{width:100%;display:grid;grid-template-columns:1fr auto}\n #admin-app #a-payouts-content .pay11-actions .btn{padding-inline:10px;min-height:44px}\n #admin-app #a-payouts-content .pay11-listhead label,#admin-app #a-payouts-content .pay11-tools select{width:100%}\n #admin-app #a-payouts-content .pay11-tools .pay11-actions{width:100%}\n #admin-app #a-payouts-content .pay11-tools .pay11-actions button{flex:1 0 auto}\n #admin-app #a-payouts-content .pay11-tools{margin-bottom:16px}\n #admin-app #a-payouts-content input.pay11-month{font-size:.9rem;min-height:44px}\n #admin-app #a-payouts-content .btn{min-height:41px}\n #admin-app #a-payouts-content .card-header,#admin-app #a-payouts-content .card-body{padding:14px!important}\n #admin-app #a-payouts-content #sal-panel .card-header>div{width:100%;display:grid!important;grid-template-columns:auto 1fr auto}\n #admin-app #a-payouts-content #sal-panel .card-header>div .btn{padding-inline:6px;min-width:0}\n}\n@container payroll (max-width:390px){\n #admin-app #a-payouts-content .ae-tcard .card-body>div:first-child{flex-wrap:wrap;gap:9px!important}\n #admin-app #a-payouts-content .ae-tcard .card-body>div:first-child>div:last-child{width:100%;flex-direction:row!important;align-items:center!important}\n #admin-app #a-payouts-content .ae-tcard .card-body>div:last-child .btn{flex:1 1 auto}\n #admin-app #a-payouts-content .ae-mini b{font-size:.85rem}\n #admin-app #a-payouts-content .ae-mini span{font-size:.66rem}\n #admin-app #a-payouts-content .ae-stat-l{font-size:.71rem}\n #admin-app #a-payouts-content input.pay11-month{font-size:.84rem;padding:6px}\n #admin-app #a-payouts-content .card-header,#admin-app #a-payouts-content .card-body{padding:11px!important}\n #admin-app #a-payouts-content #pee-panel .card-body>div>div:first-child>div{flex:auto!important;align-items:start!important}\n #admin-app #a-payouts-content #sal-panel .pay11-salary>div:nth-child(2){max-width:130px}\n}\n\n#admin-app #a-payouts-content #ded-newform>div:first-child{display:grid!important;grid-template-columns:repeat(auto-fit,minmax(min(170px,100%),1fr))}\n#admin-app #a-payouts-content #ded-newform .form-control{width:100%!important}\n#admin-app #a-payouts-content .card-header{border-radius:16px 16px 0 0}\n#admin-app #a-payouts-content .btn .ripple{display:none}\n#admin-app #a-payouts-content .ae-tcard .card-body span>svg{color:inherit!important;stroke:currentColor!important}\n#admin-app #a-payouts-content :is(#inc-rules,#inc-ledger,.sm-head p){font-size:.85rem}\nbody.et-admin9 #modal .pay11-dialog .po-hero{background:linear-gradient(130deg,#232258,#413b91)!important;color:#fff!important;padding:20px}\nbody.et-admin9 #modal .pay11-dialog .po-hero [style*=\"opacity:.62\"]{opacity:.85!important}\nbody.et-admin9 #modal .pay11-dialog .act-tile{background:var(--a9-hover)!important;border-color:var(--a9-line)!important}\nbody.et-admin9 #modal .pay11-dialog .act-tile .act-ic{color:var(--a9-accent)!important;background:var(--a9-soft)!important}\nbody.et-admin9 #modal .pay11-dialog .act-tile .act-v{color:var(--a9-ink)!important}\nbody.et-admin9 #modal .pay11-dialog .act-tile :is(.act-l,.act-s){color:var(--a9-muted)!important}\nbody.et-admin9 #modal .pay11-dialog #sal-fin-amt{background:var(--a9-soft)!important}\n@media(max-width:460px){\n body.et-admin9 #modal .pay11-dialog .act-grid{grid-template-columns:repeat(auto-fit,minmax(min(138px,100%),1fr))!important}\n}\n\n/* Teacher ranking details */\nbody.et-admin9 #modal>.modal:has(#pf11){max-width:830px;height:min(850px,calc(100dvh - 42px))}\nbody.et-admin9 #modal #modal-body:has(#pf11){padding-block:0 15px;scroll-padding-top:68px}\nbody.et-admin9 #pf11{font-size:.84rem;line-height:1.42;font-variant-numeric:tabular-nums}\nbody.et-admin9 #pf11 [hidden],body.et-admin9 #a-page-categories [hidden]{display:none!important}\nbody.et-admin9 #pf11 nav{position:sticky;top:0;z-index:2;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;background:var(--a9-paper);padding:10px 0}\nbody.et-admin9 #pf11 nav button{border:none;background:var(--a9-bg);font-size:.82rem;font-weight:750;color:var(--a9-muted);border-radius:10px;padding:9px 3px;min-width:0}\nbody.et-admin9 #pf11 nav button:is(:hover,[aria-pressed=true]){background:var(--a9-soft);color:var(--a9-accent)}\nbody.et-admin9 #pf11 nav button[aria-pressed=true]{background:var(--a9-brand);color:white}\nbody.et-admin9 #pf11 :is(small,p,time){color:var(--a9-muted);font-size:.76rem;font-weight:500;line-height:1.45}\nbody.et-admin9 #pf11 small{display:block}\nbody.et-admin9 #pf11 p{margin:10px 0}\nbody.et-admin9 #pf11 h3{font-size:.96rem;margin:12px 0 8px}\nbody.et-admin9 #pf11 .r11-hero{background:var(--a9-soft);border-radius:13px;display:grid;align-items:center;grid-template-columns:1fr 1.15fr 1.35fr;gap:10px;padding:15px 18px}\nbody.et-admin9 #pf11 .r11-hero>div{display:grid;gap:3px;align-content:center}\nbody.et-admin9 #pf11 .r11-hero strong{font-size:1.72rem;line-height:1.18;color:var(--a9-accent);font-weight:800}\nbody.et-admin9 #pf11 .r11-hero strong small{display:inline;font-weight:700}\nbody.et-admin9 #pf11 .r11-hero b{font-size:1rem;font-weight:800}\nbody.et-admin9 #pf11 .r11-hero .pf-chg{vertical-align:middle;margin-left:4px;font-size:.74rem}\nbody.et-admin9 #pf11 :is(.pf-chg.new,.pf-chg.flat){background:var(--a9-paper);color:var(--a9-accent)}\nbody.et-admin9 #pf11 .pf-chg.up{background:var(--a9-good-bg);color:var(--a9-good)}\nbody.et-admin9 #pf11 .pf-chg.dn{background:var(--a9-danger-bg);color:var(--a9-danger)}\nbody.et-admin9 #pf11 table{width:100%;border-collapse:collapse;text-align:right;table-layout:fixed;margin-top:5px}\nbody.et-admin9 #pf11 :is(th,td){border-bottom:1px solid var(--a9-line);line-height:1.26;padding:7px 5px;vertical-align:middle;color:var(--a9-ink);text-align:right;white-space:normal!important;overflow-wrap:anywhere;background:transparent}\nbody.et-admin9 #pf11 th:first-child{text-align:left;width:53%}\nbody.et-admin9 #pf11 th:nth-child(2){width:15%}\nbody.et-admin9 #pf11 thead th{font-size:.74rem;color:var(--a9-muted);font-weight:700;text-transform:none}\nbody.et-admin9 #pf11 tbody tr:not(.r11-na):has(details[open]){background:var(--a9-hover)}\nbody.et-admin9 #pf11 tbody tr:has(details[open]) td{vertical-align:top}\nbody.et-admin9 #pf11 tbody td:nth-child(2){color:var(--a9-muted);font-size:.8rem;font-weight:650}\nbody.et-admin9 #pf11 th small{margin-top:2px;font-size:.73rem;line-height:1.32}\nbody.et-admin9 #pf11 .r11-meter{display:flex;align-items:center;gap:12px;justify-content:flex-end}\nbody.et-admin9 #pf11 .r11-meter b{min-width:4em;color:var(--a9-accent);text-align:right}\nbody.et-admin9 #pf11 .r11-na .r11-meter b{color:var(--a9-muted);font-size:.77rem;font-weight:600}\nbody.et-admin9 #pf11 .r11-meter i{background:var(--a9-line);display:block;border-radius:4px;height:7px;flex:1}\nbody.et-admin9 #pf11 .r11-meter i i{background:var(--a9-brand)}\nbody.et-admin9 #pf11 summary{cursor:pointer;color:var(--a9-accent);font-weight:700}\nbody.et-admin9 #pf11 .r11-unit{font-size:.76rem;background:var(--a9-hover);display:flex;justify-content:space-between;gap:8px;padding:6px;margin-top:3px;border-radius:6px}\nbody.et-admin9 #pf11 .r11-unit span:last-child{flex:none}\nbody.et-admin9 #pf11 .r11-areas{display:flex;gap:10px;flex-wrap:wrap}\nbody.et-admin9 #pf11 .r11-areas>div{flex:1 1 240px}\nbody.et-admin9 #pf11 .r11-areas strong{display:block;font-size:.79rem}\nbody.et-admin9 #pf11 .r11-areas span{display:inline-block;border-radius:8px;font-size:.73rem;padding:5px 8px;color:var(--a9-accent);background:var(--a9-soft);margin:6px 5px 0 0;font-weight:650}\nbody.et-admin9 #pf11 .r11-counts{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}\nbody.et-admin9 #pf11 .r11-counts>button{background:var(--a9-soft);color:var(--a9-muted);font-weight:650;text-align:center;border-radius:10px;padding:10px 4px;font-size:.77rem;border:1px solid transparent}\nbody.et-admin9 #pf11 .r11-counts>button:hover{border-color:var(--a9-accent)}\nbody.et-admin9 #pf11 .r11-counts b{display:block;font-size:1.25rem;color:var(--a9-accent)}\nbody.et-admin9 #pf11 .r11-options{display:flex;gap:8px;flex-wrap:wrap}\nbody.et-admin9 #pf11 .r11-options select{flex:1 1 180px;min-width:0}\nbody.et-admin9 #pf11 .r11-item{display:flex;align-items:center;gap:10px 16px;padding:12px 0;border-bottom:1px solid var(--a9-line)}\nbody.et-admin9 #pf11 .r11-item>div:first-child{flex:1;min-width:0}\nbody.et-admin9 #pf11 .r11-item>div:nth-child(2){font-size:.78rem;color:var(--a9-accent);text-align:right}\nbody.et-admin9 #pf11 .r11-item time{max-width:38%;text-align:right}\nbody.et-admin9 #pf11 .r11-item .btn{flex:none}\n\n/* Teacher categories */\nbody.et-admin9 #a-page-categories :is(.cat-top,.cat11-tools){display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:16px}\nbody.et-admin9 #a-page-categories .cat-top{justify-content:space-between}\nbody.et-admin9 #a-page-categories .cat-top h2{font-size:1.24rem;margin:0;font-weight:800;letter-spacing:-.025em}\nbody.et-admin9 #a-page-categories .cat-top p,body.et-admin9 #modal .cat11-form p{color:var(--a9-muted);font-size:.84rem;margin:4px 0 0}\nbody.et-admin9 #a-page-categories .cat-add{border:0;min-height:42px;padding:10px 16px;font-size:.86rem}\nbody.et-admin9 #a-page-categories .cat11-tools{font-size:.79rem;font-weight:650;color:var(--a9-muted);gap:9px}\nbody.et-admin9 #a-page-categories .cat11-tools label{flex:1 1 220px;display:flex;align-items:center;gap:9px;background:var(--a9-paper);border:1px solid var(--a9-line);border-radius:11px;padding:0 12px;margin:0}\nbody.et-admin9 #a-page-categories .cat11-tools label:focus-within{border-color:var(--a9-accent);box-shadow:0 0 0 3px var(--a9-focus)}\nbody.et-admin9 #a-page-categories .cat11-tools svg{width:18px;height:18px;flex:none}\nbody.et-admin9 #a-page-categories .cat11-tools input{background:transparent;border:none;outline:none;font-size:.86rem;width:100%;min-width:0;height:41px;color:var(--a9-ink)}\nbody.et-admin9 #a-page-categories .cat11-tools select{width:156px;min-height:43px;font-size:.84rem;flex:none}\nbody.et-admin9 #a-page-categories .cat11-tools [role=status]{padding-inline:6px}\nbody.et-admin9 #a-page-categories .cat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(320px,100%),1fr));gap:15px}\nbody.et-admin9 #a-page-categories .empty-state{grid-column:1/-1}\nbody.et-admin9 #a-page-categories .cat-card{display:flex;flex-direction:column;min-width:0;gap:14px;border-radius:17px;padding:17px;border:1px solid var(--a9-line);background:var(--a9-paper);box-shadow:var(--a9-sh);container-type:inline-size}\nbody.et-admin9 #a-page-categories .cat-hd{display:grid;grid-template-columns:39px minmax(0,1fr) auto;gap:11px;align-items:start}\nbody.et-admin9 #a-page-categories .cat11-icon{display:grid;place-items:center;background:var(--a9-soft);color:var(--a9-accent);border-radius:11px;height:39px;width:39px}\nbody.et-admin9 #a-page-categories .cat11-icon svg{width:21px;height:21px}\nbody.et-admin9 #a-page-categories .cat-nm{font-weight:800;font-size:1.04rem;line-height:1.28;margin:0;letter-spacing:-.015em}\nbody.et-admin9 #a-page-categories .cat-key{font:500 .74rem/1.4 ui-monospace,monospace;color:var(--a9-muted);margin-top:3px}\nbody.et-admin9 #a-page-categories .cat-desc{color:var(--a9-muted);font-size:.82rem;line-height:1.5}\nbody.et-admin9 #a-page-categories .cat-pill{background:var(--a9-bg);color:var(--a9-muted);font-weight:750;font-size:.72rem;border-radius:99px;padding:4px 10px}\nbody.et-admin9 #a-page-categories .cat-pill.on{color:var(--a9-good);background:var(--a9-good-bg)}\nbody.et-admin9 #a-page-categories .cat-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));border-radius:11px;background:var(--a9-bg);margin-top:auto;padding:11px 0}\nbody.et-admin9 #a-page-categories .cat-stat{text-align:center;color:var(--a9-muted);font-size:.74rem;font-weight:600}\nbody.et-admin9 #a-page-categories .cat-stat+.cat-stat{border-left:1px solid var(--a9-line)}\nbody.et-admin9 #a-page-categories .cat-stat b{display:block;font-size:1.08rem;color:var(--a9-ink);font-weight:800}\nbody.et-admin9 #a-page-categories .cat-acts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}\nbody.et-admin9 #a-page-categories .cat-acts .cat-btn{color:var(--a9-ink);background:var(--a9-paper);border:1px solid var(--a9-line);font-weight:700;font-size:.76rem;min-width:0;min-height:39px;border-radius:9px;padding:7px 2px}\nbody.et-admin9 #a-page-categories .cat-btn.danger{color:var(--a9-danger)}\nbody.et-admin9 #a-page-categories .cat-btn.enable{color:var(--a9-good)}\nbody.et-admin9 #a-page-categories .cat-btn:is(:hover,:focus-visible){color:var(--a9-accent);background:var(--a9-soft);border-color:currentColor}\nbody.et-admin9 #a-page-categories .cat-btn.danger:is(:hover,:focus-visible){color:var(--a9-danger);background:var(--a9-danger-bg)}\n@container (max-width:285px){body.et-admin9 #a-page-categories .cat-acts{grid-template-columns:repeat(2,minmax(0,1fr))}}\n\n/* Admin category dialogs use the shared focus trap, footer and scroll region. */\nbody.et-admin9 #modal>.modal:has(.cat11-form :is(.cat11-add,.cat11-upload,.cat11-features)){max-width:730px}\nbody.et-admin9 #modal .cat11-form .catf-list{display:grid;gap:2px;margin:0;max-height:none!important;overflow:visible}\nbody.et-admin9 #modal .cat11-form .cat11-features{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;margin-top:13px}\nbody.et-admin9 #modal .cat11-form .catf-row{display:flex;align-items:center;gap:10px;cursor:pointer;border:1px solid var(--a9-line);border-radius:11px;padding:12px;margin:0;font-size:.85rem;font-weight:650}\nbody.et-admin9 #modal .cat11-form .catf-row:has(:checked){background:var(--a9-soft);border-color:var(--a9-focus);color:var(--a9-accent)}\nbody.et-admin9 #modal .cat11-form .catf-row input{width:18px;height:18px;flex:none}\nbody.et-admin9 #modal .cat11-form .cat11-row{font-size:.87rem;line-height:1.52}\nbody.et-admin9 #modal .cat11-form .cat11-row>div{min-width:0}\nbody.et-admin9 #modal .cat11-form .cat11-row .btn{min-height:37px;min-width:75px;font-size:.78rem}\nbody.et-admin9 #modal .cat11-form .cat11-add{display:flex;flex-wrap:wrap;align-items:stretch;gap:9px}\nbody.et-admin9 #modal .cat11-form .cat11-upload{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\nbody.et-admin9 #modal .cat11-form .form-control{min-width:0}\nbody.et-admin9 #modal .cat11-form :is(input,select){min-height:43px}\nbody.et-admin9 #modal .cat11-form input[type=checkbox]{min-height:0}\n@media(max-width:720px){\n  body.et-admin9 #modal>.modal:has(#pf11){height:100dvh}\n  body.et-admin9 #a-page-categories .cat-acts .cat-btn{min-height:43px}\n  body.et-admin9 #a-page-categories .cat11-tools label{flex-basis:100%}\n  body.et-admin9 #a-page-categories .cat11-tools select{flex:1;width:auto;min-width:115px}\n  body.et-admin9 #a-page-categories .cat11-tools [role=status]{padding:0}\n  body.et-admin9 #a-page-categories .cat11-tools :is(select,input){font-size:16px}\n  body.et-admin9 #a-page-categories .cat-card{padding:15px}\n  body.et-admin9 #pf11 nav button{min-height:42px}\n  body.et-admin9 #pf11 .r11-hero{grid-template-columns:1fr 1.3fr;padding:13px}\n  body.et-admin9 #pf11 .r11-hero>div:last-child{grid-column:1/-1;display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 8px;padding-top:6px;border-top:1px solid var(--a9-focus)}\n  body.et-admin9 #pf11 .r11-hero>div:last-child b{font-size:.85rem}\n  body.et-admin9 #pf11 .r11-counts{grid-template-columns:repeat(3,minmax(0,1fr))}\n  body.et-admin9 #pf11 .r11-item{flex-wrap:wrap}\n  body.et-admin9 #pf11 .r11-item .btn{flex-basis:100%;min-height:40px}\n}\n@media(max-width:580px){\n  body.et-admin9 #modal .cat11-form :is(.cat11-features,.cat11-upload){grid-template-columns:minmax(0,1fr)}\n  body.et-admin9 #modal .cat11-form .cat11-row{flex-wrap:wrap}\n  body.et-admin9 #modal .cat11-form .cat11-row>div{flex-basis:100%!important}\n  body.et-admin9 #modal .cat11-form :is(.cat11-add,.cat11-row)>:is(.form-control,.btn){flex:1 1 45%!important;min-width:0!important;min-height:42px}\n  body.et-admin9 #modal .cat11-form .cat11-add>.form-control{flex-basis:100%!important}\n  body.et-admin9 #pf11 .r11-meter i{display:none}\n  body.et-admin9 #pf11 :is(th,td){padding:8px 2px}\n  body.et-admin9 #pf11 th:first-child{width:57%}\n  body.et-admin9 #pf11 th:nth-child(2){width:19%}\n  body.et-admin9 #pf11 .r11-unit{flex-wrap:wrap;gap:4px}\n}\nbody.et-admin9 #pf11 .r11-areas .r11-good span{background:var(--a9-good-bg);color:var(--a9-good)}\nbody.et-admin9 #pf11 .r11-unit span:last-child{flex:0 1 auto;overflow-wrap:anywhere}\nbody.et-admin9 #modal .cat11-form input::file-selector-button{border:0;border-radius:6px;background:var(--a9-soft);color:var(--a9-accent);font:inherit;font-size:.8rem;padding:4px 7px;cursor:pointer}\n\n/* Admin documents. The single toolbar wraps under the title on narrow phones. */\nbody.et-admin9 #docviewer.d11-reader{\n --paper:var(--a9-paper);--ink:var(--a9-ink);--desk:var(--a9-bg);--muted:var(--a9-muted);--rule:var(--a9-line);--tint:var(--a9-soft);--accent:var(--a9-accent);\n font-family:inherit\n}\nbody.et-admin9 #docviewer.d11-reader header{\n display:grid;grid-template-columns:minmax(0,1fr) auto minmax(max-content,1fr);gap:14px;\n padding:calc(12px + env(safe-area-inset-top)) max(20px,var(--pad)) 12px;\n background:linear-gradient(105deg,#20224f,#353289 61%,#5043c5);\n box-shadow:0 4px 14px #15164314;z-index:1\n}\n#docviewer.d11-reader .et8-brand{grid-column:1;grid-row:1}\n#docviewer.d11-reader .et8-logo{width:40px;border-radius:12px;background:#ffffff19;box-shadow:none}\n#docviewer.d11-reader .et8-logo svg{width:22px;height:22px;stroke-width:1.7}\n#docviewer.d11-reader #et8-name{margin:0;font-size:1rem;line-height:1.3;letter-spacing:-.02em;font-weight:700}\n#docviewer.d11-reader .et8-actions{justify-self:end;grid-column:3;grid-row:1}\n#docviewer.d11-reader .et8-tools{grid-column:2;grid-row:1;position:relative;border:0;background:none;box-shadow:none;padding:0;gap:8px}\n#docviewer.d11-reader .et8-tools>div:not(.et8-progress){background:#11153c40;border-radius:13px;padding:3px;gap:1px}\n#docviewer.d11-reader .et8-tools .et8-zoom:before,#docviewer.d11-reader .et8-tools .et8-progress{display:none}\n#docviewer.d11-reader header button{padding:0;min-width:40px;min-height:40px}\n#docviewer.d11-reader header .et8-tools button{background:none;border:0}\n#docviewer.d11-reader .et8-seek label{font-size:.82rem;gap:6px;color:#e5e5ff}\n#docviewer.d11-reader .et8-seek input{background:#ffffff18;color:white;border-color:#ffffff29;min-width:37px;font-size:16px}\n#docviewer.d11-reader .et8-tools [data-act=fit]{min-width:53px;background:#ffffff18;color:white}\n#docviewer.d11-reader header #dv-dl{background:white;color:#37308e;padding:0 13px}\n#docviewer.d11-reader #dv-open{padding:0 11px}\n#docviewer.d11-reader header button:enabled:hover{background:#ffffff20;box-shadow:inset 0 0 0 1px #ffffff7f}\n#docviewer.d11-reader header #dv-dl:hover{background:#e8e6ff}\n#docviewer.d11-reader header :focus-visible{outline:2px solid white;outline-offset:1px}\n#docviewer.d11-reader .et8-scroll{background:var(--a9-bg);scrollbar-color:var(--a9-accent) transparent;outline-color:var(--a9-accent)}\n#docviewer.d11-reader .et8-sheet{box-shadow:0 3px 18px #191e3814,0 0 0 1px var(--a9-line);border-radius:5px}\n@media(max-width:970px){\n #docviewer.d11-reader .et8-actions span{display:none}\n #docviewer.d11-reader header :is(#dv-open,#dv-dl){padding:0}\n body.et-admin9 #docviewer.d11-reader header{grid-template-columns:minmax(0,1fr) auto auto;padding-inline:var(--pad);gap:10px}\n #docviewer.d11-reader #et8-name{font-size:.91rem}\n}\n@media(max-width:740px){\n #docviewer.d11-reader .et8-logo{display:none}\n #docviewer.d11-reader header button{min-width:37px}\n #docviewer.d11-reader .et8-actions{gap:4px}\n #docviewer.d11-reader .et8-tools>div:not(.et8-progress){padding:1px}\n #docviewer.d11-reader .et8-tools{gap:5px}\n}\n@media(orientation:landscape) and (max-height:500px){\n body.et-admin9 #docviewer.d11-reader header{padding-block:calc(5px + env(safe-area-inset-top)) 5px}\n #docviewer.d11-reader .et8-scroll{padding-top:7px}\n}\n@media(max-width:630px) and (min-height:501px),(max-width:535px){\n body.et-admin9 #docviewer.d11-reader header{grid-template-columns:minmax(0,1fr) auto;gap:8px;padding-block:calc(8px + env(safe-area-inset-top)) 8px}\n #docviewer.d11-reader .et8-logo{display:grid;width:34px}\n #docviewer.d11-reader .et8-actions{grid-column:2}\n #docviewer.d11-reader .et8-tools{grid-column:1/-1;grid-row:2;justify-content:center;gap:10px}\n #docviewer.d11-reader .et8-tools>div:not(.et8-progress){justify-content:center;flex:1 1 auto;max-width:210px}\n #docviewer.d11-reader header button{min-width:40px}\n #docviewer.d11-reader .et8-seek label{gap:4px}\n}\n@media(max-width:358px){\n #docviewer.d11-reader .et8-logo{display:none}\n #docviewer.d11-reader header button{min-width:34px}\n #docviewer.d11-reader .et8-tools{gap:4px}\n #docviewer.d11-reader .et8-tools [data-act=fit]{min-width:43px}\n #docviewer.d11-reader .et8-seek label{gap:2px;font-size:.75rem}\n #docviewer.d11-reader .et8-seek input{width:36px}\n}\n\n/* Material review queue */\nbody.et-admin9 #a-matcheck-content{container:amc11 / inline-size;min-width:0;overflow-wrap:anywhere}\n.et-admin9 #a-matcheck-content [hidden]{display:none!important}\n.et-admin9 #a-matcheck-content :is(button,select){font-family:inherit;min-width:0}\n.et-admin9 #a-matcheck-content .amc-topbar{gap:12px;margin:0 0 16px}\n.et-admin9 #a-matcheck-content .amc-title{gap:8px}\n.et-admin9 #a-matcheck-content h3{font-size:1.12rem;letter-spacing:-.035em;margin:0}\n.et-admin9 #a-matcheck-content .amc-badge{font-size:.76rem;line-height:1.5;font-weight:700;padding:4px 10px;color:var(--a9-accent);background:var(--a9-soft)}\n.et-admin9 #a-matcheck-content .amc-storage-btn{order:0;flex:none;min-height:40px;font-size:.8rem}\n.et-admin9 #a-matcheck-content .amc-tools{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-bottom:18px}\n.et-admin9 #a-matcheck-content .amc-tools label{font-weight:650;display:grid;gap:6px;font-size:.77rem;color:var(--a9-muted);min-width:0;margin:0}\n.et-admin9 #a-matcheck-content .amc-sel{width:100%;max-width:100%;color:var(--a9-ink);min-height:43px;background-color:var(--a9-paper)!important;border-color:var(--a9-line);padding:8px 30px 8px 12px;font-size:.84rem;line-height:1.3;text-overflow:ellipsis}\n.et-admin9 #a-matcheck-content .amc-tgrid{gap:10px}\n.et-admin9 #a-matcheck-content .amc-tcard{background:var(--a9-paper);border:1px solid var(--a9-line);border-radius:16px;box-shadow:var(--a9-sh)}\n.et-admin9 #a-matcheck-content .amc-tcard.open{border-color:var(--a9-focus);box-shadow:0 5px 22px #14154c08}\n.et-admin9 #a-matcheck-content :is(.amc-tc-head,.amc11-open,.mc-del){border:0;background:none;color:var(--a9-ink);font:inherit;text-align:left;line-height:1.4;box-shadow:none}\n.et-admin9 #a-matcheck-content .amc-tc-head{width:100%;display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;gap:14px;padding:16px 18px}\n.et-admin9 #a-matcheck-content :is(.amc-tc-head,.amc11-open,.mc-del):focus-visible{outline-offset:-3px}\n.et-admin9 #a-matcheck-content :is(.amc-tc-head:hover,.open .amc-tc-head,.mc-row:hover){background:var(--a9-hover)}\n.et-admin9 #a-matcheck-content .amc-tc-av{background:var(--a9-soft);color:var(--a9-accent);font-size:.88rem;border-radius:14px;line-height:1}\n.et-admin9 #a-matcheck-content .amc-tc-name{font-size:.96rem;font-weight:750;letter-spacing:-.016em;flex-wrap:wrap;gap:5px 9px}\n.et-admin9 #a-matcheck-content .amc11-count{font-size:.77rem;color:var(--a9-muted);font-weight:550}\n.et-admin9 #a-matcheck-content .amc-new{font-size:.69rem;font-weight:700;letter-spacing:0;border-radius:7px;padding:3px 7px;background:var(--a9-brand);color:#fff;animation:none}\n.et-admin9 #a-matcheck-content .amc-tc-stats{margin:0;gap:6px 16px;align-items:center}\n.et-admin9 #a-matcheck-content .amc-stat{font-size:.77rem;display:inline-flex;align-items:center;gap:4px;padding:0;background:none;font-weight:550;color:var(--a9-muted)}\n.et-admin9 #a-matcheck-content .amc-stat b{font-variant-numeric:tabular-nums;font-weight:750}\n.et-admin9 #a-matcheck-content .amc-stat:before{content:\"\";width:7px;height:7px;border-radius:50%;background:var(--a9-accent);margin-right:2px}\n.et-admin9 #a-matcheck-content .appr:before{background:var(--a9-good)}\n.et-admin9 #a-matcheck-content .rej:before{background:var(--a9-danger)}\n.et-admin9 #a-matcheck-content .amc-tc-caret{display:grid;place-items:center;width:32px;height:32px;border-radius:9px;color:var(--a9-muted);background:var(--a9-hover)}\n.et-admin9 #a-matcheck-content .open .amc-tc-caret{color:var(--a9-accent);background:var(--a9-soft);transform:rotate(180deg)}\n.et-admin9 #a-matcheck-content svg{width:18px;height:18px;margin:0;flex:none}\n.et-admin9 #a-matcheck-content .amc-tc-rows{padding:0}\n.et-admin9 #a-matcheck-content .mc-row{gap:4px;box-shadow:none;transform:none;background:none;margin:0;padding:0 12px 0 0;border-radius:0;border:none;border-top:1px solid var(--a9-line);cursor:default}\n.et-admin9 #a-matcheck-content .mc-row:before{display:none}\n.et-admin9 #a-matcheck-content .amc11-open{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;flex:1;gap:12px;padding:14px 8px 14px 20px}\n.et-admin9 #a-matcheck-content .amc11-open:hover .mc-ttl{color:var(--a9-accent)}\n.et-admin9 #a-matcheck-content .mc-ttl{font-size:.88rem;font-weight:700}\n.et-admin9 #a-matcheck-content .mc-ttl .amc-new{margin-left:7px}\n.et-admin9 #a-matcheck-content .mc-meta{font-weight:520;color:var(--a9-muted)}\n.et-admin9 #a-matcheck-content .mc-ic{width:38px;height:38px;color:var(--a9-accent);background:var(--a9-hover)}\n.et-admin9 #a-matcheck-content .amc11-details{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;max-width:335px}\n.et-admin9 #a-matcheck-content :is(.amc11-high,.mc-due){padding:0;font-size:.73rem;font-weight:680;background:none;color:var(--a9-muted)}\n.et-admin9 #a-matcheck-content :is(.amc11-high,.mc-due.over){color:var(--a9-danger)}\n.et-admin9 :is(#a-matcheck-content,#amc-status-pill) .amc11-status{display:inline-flex;background:var(--a9-soft);color:var(--a9-accent);font-size:.74rem;font-weight:700;padding:5px 9px;border-radius:9px;white-space:normal}\n.et-admin9 :is(#a-matcheck-content,#amc-status-pill) .amc11-status.ok{background:var(--a9-good-bg);color:var(--a9-good)}\n.et-admin9 :is(#a-matcheck-content,#amc-status-pill) .amc11-status.bad,.et-admin9 #a-matcheck-content .mc-del:hover{background:var(--a9-danger-bg);color:var(--a9-danger)}\n.et-admin9 #a-matcheck-content .mc-del{display:grid;place-items:center;width:40px;height:40px;color:var(--a9-muted);border-radius:10px}\n.et-admin9 #a-matcheck-content .amc11-empty{border-radius:16px;background:var(--a9-paper);border:1px solid var(--a9-line);padding:32px 16px;text-align:center;font-size:.88rem;color:var(--a9-muted)}\n@container amc11 (max-width:740px){\n .et-admin9 #a-matcheck-content .amc-tc-head{grid-template-columns:auto minmax(0,1fr) auto;padding:14px;gap:10px}\n .et-admin9 #a-matcheck-content .amc-tc-stats{grid-row:2;grid-column:2/-1}\n .et-admin9 #a-matcheck-content .amc11-open{grid-template-columns:auto minmax(0,1fr);padding:13px 0 13px 14px;gap:8px 10px}\n .et-admin9 #a-matcheck-content .amc11-details{grid-column:2}\n .et-admin9 #a-matcheck-content .mc-row{align-items:flex-start;gap:3px;padding-right:6px}\n .et-admin9 #a-matcheck-content .mc-del{margin-top:10px}\n}\n@container amc11 (max-width:490px){\n .et-admin9 #a-matcheck-content .amc-title{flex-direction:column;align-items:start;gap:2px}\n .et-admin9 #a-matcheck-content .amc-badge{padding:0;background:transparent}\n .et-admin9 #a-matcheck-content .amc-storage-btn{padding:8px;font-size:.76rem}\n .et-admin9 #a-matcheck-content .amc-tools{gap:8px;margin-bottom:14px}\n .et-admin9 #a-matcheck-content .amc-sel{font-size:.79rem;padding-inline:8px 21px}\n .et-admin9 #a-matcheck-content .amc-tc-stats{grid-column:1/-1;gap:5px 11px}\n .et-admin9 #a-matcheck-content .amc-stat{font-size:.71rem}\n .et-admin9 #a-matcheck-content .amc-tc-av{width:39px;min-width:39px;height:39px;border-radius:12px}\n .et-admin9 #a-matcheck-content .amc-tc-head{padding:13px}\n .et-admin9 #a-matcheck-content .mc-ic{display:none}\n .et-admin9 #a-matcheck-content .amc11-open{grid-template-columns:minmax(0,1fr)}\n .et-admin9 #a-matcheck-content .amc11-details{grid-column:1}\n}\n\n@container amc11 (max-width:325px){\n .et-admin9 #a-matcheck-content .amc-tools{grid-template-columns:minmax(0,1fr)}\n}\n/* Review details, decisions and conversation. Keep shared teacher chat untouched. */\nbody.et-admin9 #modal>.modal:has(.amc11-review){max-width:680px}\n.et-admin9 #modal .amc11-review{background:var(--a9-hover);border-color:var(--a9-line);display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px 12px}\n.et-admin9 #modal .amc11-review .mc-ic,.et-admin9 #modal .amc11-review~.mc-v .mc-v-ic{background:var(--a9-soft);color:var(--a9-accent);border-radius:11px}\n.et-admin9 #modal .amc11-review :is(.mc-meta,.mc-chip){color:var(--a9-muted)}\n.et-admin9 #modal .amc11-review .mc-chip{border:0;background:transparent;padding:0;display:inline;font-size:.77rem;font-weight:580}\n.et-admin9 #modal .amc11-review .mc-chip+.mc-chip:before{content:\"·\";margin-right:6px}\n.et-admin9 #modal .amc11-review~.mc-v{background:var(--a9-paper);border-radius:12px;padding:13px;border:1px solid var(--a9-line)}\n.et-admin9 #modal .amc11-review~.mc-v b{font-size:.89rem}\n.et-admin9 #modal .amc11-review~.mc-v .mc-ver{display:block;font-family:inherit;font-size:.78rem;margin-top:3px;color:var(--a9-muted)}\n.et-admin9 #modal .amc11-review~.mc-v .btn{display:inline-flex;justify-content:center;align-items:center;gap:6px;min-height:39px}\n.et-admin9 #modal .amc11-review~.mc-v .btn svg{width:16px;height:16px;stroke:currentColor;color:inherit}\n.et-admin9 #modal .amc11-review~.mc-opts-wrap .mc-opts-tog{background:var(--a9-hover);color:var(--a9-ink);border-color:var(--a9-line);min-height:44px}\n.et-admin9 #modal .amc11-review~.mc-opts-wrap .mc-opts-tog[aria-expanded=true]{color:var(--a9-accent);background:var(--a9-soft)}\n.et-admin9 #modal .amc11-review~.mc-opts-wrap .mc-opts-tog svg{height:18px;width:18px;color:var(--a9-accent);flex:none}\n.et-admin9 #modal .amc11-review~.mc-opts-wrap .form-label{color:var(--a9-muted)}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-chat-hdr{background:linear-gradient(110deg,#222451,#5148bd);box-shadow:none}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-chat-msgs{background:var(--a9-hover);border:1px solid var(--a9-line);border-top:none}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-chat-msgs>div:not(.mc-b),.et-admin9 #modal .amc11-review~#mc-chat-host .mc-b .at{color:var(--a9-muted)!important;opacity:1;font-size:.7rem}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-b{background:var(--a9-paper);color:var(--a9-ink);border:1px solid var(--a9-line);padding:8px 12px;border-radius:12px;box-shadow:none}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-b:before{display:none}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-b.me{background:var(--a9-soft);border-color:transparent}\n.et-admin9 #modal .amc11-review~#mc-chat-host :is(.who,.tick.seen,.mc-chip){color:var(--a9-accent)}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-comp.drag{background:var(--a9-soft);border-color:var(--a9-accent)}\n.et-admin9 #modal .amc11-review~#mc-chat-host .mc-pend .mc-chip{max-width:100%}\n.et-admin9 #modal #modal-footer .amc11-actions{display:grid;gap:9px;grid-template-columns:auto auto auto auto;justify-content:end}\n.et-admin9 #modal #modal-footer .amc11-actions [data-amc-changes]{color:var(--a9-accent)!important;background:var(--a9-soft)!important;border-color:transparent!important}\n.et-admin9 #modal #modal-footer .amc11-actions .btn-danger{background:var(--a9-danger-bg)!important;color:var(--a9-danger)!important;border:0}\n.et-admin9 #modal #modal-footer .amc11-actions .btn-danger:enabled:hover{background:#b22752!important;color:white!important}\n@media (max-width:640px){\n .et-admin9 #modal #modal-footer .amc11-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:7px}\n .et-admin9 #modal .amc11-review{grid-template-columns:minmax(0,1fr);padding:13px}\n .et-admin9 #modal .amc11-review .mc-ic{display:none}\n .et-admin9 #modal .amc11-review~.mc-v{padding:10px}\n}\n@media (max-height:480px) and (min-width:520px){\n .et-admin9 #modal #modal-footer .amc11-actions{grid-template-columns:auto auto auto auto}\n .et-admin9 #modal #modal-footer:has(.amc11-actions){padding-block:7px calc(7px + env(safe-area-inset-bottom))}\n .et-admin9 #modal>.modal:has(.amc11-review) .modal-header{padding:7px 16px}\n}\n\n/* Admin production · task and project navigation */\nbody.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-card{display:grid;grid-template-columns:auto minmax(0,1fr) auto;padding:16px;gap:12px}\nbody.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-go{display:grid;place-items:center;border:none;width:34px;height:34px;border-radius:50%;transform:none}\nbody.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-card.on :is(.vtm-go,.vtm-ic){color:white!important;background:#ffffff26!important}\nbody.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-card.on .vtm-go svg{transform:rotate(180deg)}\nbody.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-card.on .vtm-main :is(.vtm-l,.vtm-s,.vtm-n,.vtm-n span){color:white!important;opacity:1}\n#admin-app #avt-summary .vtm-main{display:flex;flex-direction:column;gap:4px}\n#admin-app #avt-summary .vtm-l{order:-1;font-size:.98rem;letter-spacing:-.02em;margin:0}\n#admin-app #avt-summary .vtm-n{font-size:1.15rem;line-height:1.4}\n#admin-app #avt-summary .vtm-s{line-height:1.5;margin:0}\nbody.et-admin9 #admin-app #a-page-vtasks :is(#avt-summary,#avt-projects) .vt-new{border-radius:7px;border:0;background:var(--a9-danger-bg)!important;color:var(--a9-danger)!important;font-size:.71rem;padding:4px 8px;animation:none!important;box-shadow:none;letter-spacing:0;font-weight:750;vertical-align:middle;line-height:1.4}\nbody.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-card.on .vt-new{background:#fff!important;color:#a82651!important}\n#admin-app #avt-projects{container:projects / inline-size}\n#admin-app #avt-projects .a11-projects{padding:16px;border:1px solid var(--a9-line);border-radius:17px;background:var(--a9-paper);box-shadow:var(--a9-sh);min-width:0}\n#admin-app #avt-projects .a11-project-head,#admin-app #avt-projects .a11-result,#admin-app #avt-projects .a11-tallies{display:flex;flex-wrap:wrap;gap:8px;align-items:center}\n#admin-app #avt-projects .a11-collapse{display:inline-flex;align-items:center;gap:8px;background:none;border:0;color:var(--a9-ink);font-size:.98rem;font-weight:770;letter-spacing:-.015em;padding:6px 0}\n#admin-app #avt-projects svg{flex:none}\n#admin-app #avt-projects .a11-collapse svg{color:var(--a9-accent);width:18px;height:18px}\n#admin-app #avt-projects .a11-collapse[aria-expanded=true] svg:last-child{transform:rotate(180deg)}\n#admin-app #avt-projects .a11-tallies{margin-left:auto;font-size:.75rem;color:var(--a9-muted)}\n#admin-app #avt-projects .a11-tallies span{background:var(--a9-hover);border-radius:9px;padding:7px 10px;line-height:1.4}\n#admin-app #avt-projects .a11-tallies b{color:var(--a9-ink);margin-right:3px}\n#admin-app #avt-spec-b{scroll-margin-block-start:84px}\n#admin-app #avt-spec-b .vtm-filter{display:grid;grid-template-columns:1.1fr .8fr 1.05fr 1fr 1.25fr;gap:10px;padding:14px 0 10px;border:none;border-radius:0;border-top:1px solid var(--a9-line);background:none;margin:14px 0 0;align-items:start}\n#admin-app #avt-spec-b .a11-field{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px}\n#admin-app #avt-spec-b .vtm-fl{font-size:.74rem;font-weight:700;letter-spacing:0;text-transform:none;color:var(--a9-muted);margin:0}\n#admin-app #avt-spec-b .ssel{min-width:0;display:block}\n#admin-app #avt-spec-b :is(select,.ssel-field,.ssel-search){max-width:100%!important;width:100%;height:42px;margin:0;border:1px solid var(--a9-line);border-radius:10px;font-size:.81rem;font-weight:600;color:var(--a9-ink);background:var(--a9-hover);box-shadow:none;padding:0 10px;text-align:left;text-overflow:ellipsis}\n#admin-app #avt-spec-b select{appearance:auto;padding-right:4px}\n#admin-app #avt-spec-b :is(select,.ssel-field,.ssel-search):is(:hover,:focus-visible){border-color:var(--a9-accent);box-shadow:0 0 0 3px var(--a9-focus)}\n#admin-app #avt-spec-b .ssel-field svg{width:16px;height:16px}\n#admin-app #avt-spec-b .ssel-pop{width:max(100%,210px);background:var(--a9-paper);border-color:var(--a9-line)}\n#admin-app #avt-spec-b .ssel-opt{width:100%;display:block;border:0;text-align:left;white-space:normal;overflow-wrap:anywhere;background:transparent;color:var(--a9-ink);font-size:.8rem}\n#admin-app #avt-spec-b .ssel-opt:is(:hover,.on){color:var(--a9-accent);background:var(--a9-soft)}\n#admin-app #avt-spec-b .a11-result{font-size:.76rem;color:var(--a9-muted);line-height:1.5;margin:2px 0 12px}\n#admin-app #avt-spec-b .a11-result strong{color:var(--a9-ink)}\n#admin-app #avt-spec-b .a11-result button{background:none;color:var(--a9-accent);border:0;font:inherit;font-weight:700;padding:4px 0;margin-left:auto}\n#admin-app #avt-spec-b .hide-scroll{padding:0!important;max-height:none!important;overflow:visible!important}\n#admin-app #avt-spec-b .vtm-sec-cap{font-size:.85rem;letter-spacing:0;padding:7px 0;color:var(--a9-muted);background:none;border:0;box-shadow:none;text-transform:none}\n#admin-app #avt-spec-b .vtm-sec-cap::before{display:none}\n#admin-app #avt-spec-b .vtm-sec-cap::after{background:var(--a9-line)}\n#admin-app #avt-spec-b .vt-os{border:1px solid var(--a9-line);border-radius:14px;background:var(--a9-paper);margin:0 0 12px}\n#admin-app #avt-spec-b .vt-os.open{border-color:var(--a9-accent)}\n#admin-app #avt-spec-b .vt-os-h{color:var(--a9-ink);background:none;border:none;padding:15px;display:grid;width:100%;text-align:left;gap:14px;grid-template-columns:minmax(0,1fr) minmax(176px,22%) auto;align-items:center}\n#admin-app #avt-spec-b .vt-os-h:hover{background:var(--a9-hover)}\n#admin-app #avt-spec-b .a11-pj-main{display:flex;flex-direction:column;align-items:flex-start;gap:6px;min-width:0;overflow-wrap:anywhere}\n#admin-app #avt-spec-b .a11-pj-main strong{font-size:1rem;line-height:1.38;letter-spacing:-.012em}\n#admin-app #avt-spec-b .vt-os-kind{font-size:.66rem;font-weight:750;padding:5px 8px;letter-spacing:.04em;color:var(--a9-accent);background:var(--a9-soft);border:0;border-radius:7px}\n#admin-app #avt-spec-b :is(.os-sub,.a11-week){display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;font-weight:550;color:var(--a9-muted);font-size:.78rem;line-height:1.5;margin:0}\n#admin-app #avt-spec-b .os-sub span+span{border-left:1px solid var(--a9-line);padding-left:12px}\n#admin-app #avt-spec-b .a11-week{gap:6px;color:var(--a9-accent)}\n#admin-app #avt-spec-b .a11-week svg{width:14px;height:14px}\n#admin-app #avt-spec-b .vt-os-prog{width:100%;display:grid;grid-template-columns:1fr auto;gap:7px;font-size:.77rem;line-height:1.45;font-weight:600;color:var(--a9-muted);font-variant-numeric:tabular-nums}\n#admin-app #avt-spec-b .vt-os-prog b{color:var(--a9-accent)}\n#admin-app #avt-spec-b .vt-os-bar{grid-column:1/-1;background:var(--a9-line);width:100%}\n#admin-app #avt-spec-b .vt-os-bar i{background:var(--a9-brand)}\n#admin-app #avt-spec-b .vt-os-chev{color:var(--a9-accent);background:var(--a9-soft);border-radius:10px;width:34px;height:34px;display:grid;place-items:center}\n#admin-app #avt-spec-b .vt-os-chev svg{height:18px;width:18px}\n#admin-app #avt-spec-b .a11-actions{display:flex;gap:7px;align-items:center;flex-wrap:wrap;padding:10px 14px;background:var(--a9-hover);border-top:1px solid var(--a9-line)}\n#admin-app #avt-spec-b .vt-os-hbtn{margin:0;justify-content:center;font-size:.76rem;line-height:1.4;white-space:normal;font-weight:700;color:var(--a9-ink);background:var(--a9-paper);border:1px solid var(--a9-line);border-radius:9px;box-shadow:none;min-height:36px;padding:6px 12px}\n#admin-app #avt-spec-b .vt-os-hbtn svg{width:15px;height:15px}\n#admin-app #avt-spec-b .vt-os-hbtn-live{background:var(--a9-brand);color:white;border-color:transparent}\n#admin-app #avt-spec-b .vt-os-hbtn.a11-delete{color:var(--a9-danger);margin-left:auto}\n#admin-app #avt-spec-b .vt-os-hbtn:hover{filter:none;border-color:var(--a9-accent);box-shadow:0 0 0 2px var(--a9-focus)}\n#admin-app #avt-spec-b .vt-os-h:focus-visible{outline-offset:-4px}\n#admin-app #avt-spec-b .vt-os-b .ptc-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,286px),1fr))}\n@container projects (max-width:920px){\n #admin-app #avt-spec-b .vtm-filter{grid-template-columns:repeat(6,minmax(0,1fr))}\n #admin-app #avt-spec-b .a11-field{grid-column:span 2}\n #admin-app #avt-spec-b .a11-field:nth-child(n+4){grid-column:span 3}\n #admin-app #avt-projects .a11-tallies{width:100%}\n #admin-app #avt-spec-b .a11-actions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}\n #admin-app #avt-spec-b .vt-os-hbtn{margin:0!important;height:100%;min-height:40px;padding:6px}\n #admin-app #avt-spec-b #avt-spec-sub .ssel-pop{left:auto;right:0}\n}\n@container projects (max-width:590px){\n #admin-app #avt-projects .a11-projects{padding:12px}\n #admin-app #avt-spec-b .vtm-filter{grid-template-columns:repeat(2,minmax(0,1fr))}\n #admin-app #avt-spec-b .a11-field:nth-child(n){grid-column:span 1}\n #admin-app #avt-spec-b .a11-field:last-child{grid-column:1/-1}\n #admin-app #avt-spec-b #avt-spec-sub .ssel-pop{left:0;right:auto}\n #admin-app #avt-spec-b .vt-os-h{padding:12px;grid-template-columns:minmax(0,1fr) auto;gap:9px;align-items:start}\n #admin-app #avt-spec-b .vt-os-prog{grid-area:2/1/3/-1}\n #admin-app #avt-spec-b .a11-actions{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:9px}\n #admin-app #avt-spec-b .vt-os-hbtn{font-size:.73rem;gap:4px}\n #admin-app #avt-spec-b .os-sub span+span{border:0;padding:0}\n #admin-app #avt-spec-b .vt-os-b{padding:7px}\n}\n@container projects (max-width:340px){\n #admin-app #avt-spec-b .a11-field:nth-child(n){grid-column:1/-1}\n}\n@media(max-width:540px){\n body.et-admin9 #admin-app #a-page-vtasks #avt-summary .vtm-card{gap:9px;padding:12px}\n #admin-app #avt-summary .vtm-ic{width:36px;height:36px}\n}\n/* Task detail */\nbody.et-admin9 #prod-drawer .pd-panel{width:min(670px,100%);display:flex;flex-direction:column}\nbody.et-admin9 #prod-drawer .pd-head{max-height:24dvh;overflow:auto;align-items:start;border:none!important;padding:18px 20px 10px}\nbody.et-admin9 #prod-drawer .h-title{line-height:1.4;font-size:1.08rem;overflow-wrap:anywhere}\nbody.et-admin9 #prod-drawer .h-meta{gap:6px}\nbody.et-admin9 #prod-drawer .h-meta span{font-size:.73rem;line-height:1.5;padding:4px 8px;border-radius:7px;white-space:normal;overflow-wrap:anywhere;min-width:0;letter-spacing:0;word-break:normal}\nbody.et-admin9 #prod-drawer .h-meta .pt-badge{background:var(--a9-good-bg);color:var(--a9-good);border:none}\nbody.et-admin9 #prod-drawer .pd-tabs{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));padding:9px 15px 12px;gap:4px;overflow:visible;background:var(--a9-paper)!important}\nbody.et-admin9 #prod-drawer .pd-tab{min-width:0;padding:10px 3px;border:0!important;border-radius:9px;background:none!important;color:var(--a9-muted)!important;font-size:.8rem;line-height:1.4}\nbody.et-admin9 #prod-drawer .pd-tab:is(.on,:hover){color:var(--a9-accent)!important;background:var(--a9-soft)!important}\nbody.et-admin9 #prod-drawer .a11-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;background:var(--a9-bg);flex:1}\nbody.et-admin9 #prod-drawer #pd-body{overflow:visible;padding:15px 18px}\nbody.et-admin9 #prod-drawer :is(.pd-kv,.pd-collab-card,.pd-tl){background:var(--a9-paper)!important;border:1px solid var(--a9-line);border-radius:14px;padding:7px 15px;line-height:1.5}\nbody.et-admin9 #prod-drawer .pd-kv{gap:0;grid-template-columns:minmax(110px,27%) minmax(0,1fr);font-size:.84rem}\nbody.et-admin9 #prod-drawer .pd-kv :is(.k,.v){padding:7px 0;min-width:0;border-bottom:1px solid var(--a9-line);color:var(--a9-ink)!important;align-content:center;overflow-wrap:anywhere}\nbody.et-admin9 #prod-drawer .pd-kv .k{font-size:.78rem;font-weight:600;padding-right:10px;color:var(--a9-muted)!important}\nbody.et-admin9 #prod-drawer .pd-kv div:nth-last-child(-n+2){border-bottom:0}\nbody.et-admin9 #prod-drawer :is(a,.pd-hot,.pd-edit-timer.live,.recfb-chip-cta,.recfb-chip-m b,.cbr-sc-cta){color:var(--a9-accent)!important;animation:none!important}\nbody.et-admin9 #prod-drawer .pd-progress{background:var(--a9-line)}\nbody.et-admin9 #prod-drawer .pd-progress span{background:var(--a9-brand)}\nbody.et-admin9 #prod-drawer :is(.pd-hot-link,.pd-hot,.pd-collab-tag){background:var(--a9-soft);border:none;color:var(--a9-accent)}\nbody.et-admin9 #prod-drawer :is(.pd-empty,.pd-tl .at,.pd-tl .ac,.recfb-chip-m,.cbr-sc-m){color:var(--a9-muted)}\nbody.et-admin9 #prod-drawer .vt-rates{display:flex;gap:6px;flex-wrap:wrap}\nbody.et-admin9 #prod-drawer .vt-rate-btn{display:inline-flex;align-items:center;gap:8px;min-height:34px;font-size:.75rem;letter-spacing:0;color:var(--a9-ink)!important;background:var(--a9-hover)!important;border:1px solid var(--a9-line);box-shadow:none;border-radius:9px;padding:6px 9px}\nbody.et-admin9 #prod-drawer .vt-rate-btn .vr-k{color:var(--a9-ink);font-size:.72rem;text-transform:none;letter-spacing:0}\nbody.et-admin9 #prod-drawer .vt-rate-btn .vr-st{color:var(--a9-accent);letter-spacing:1px;font-size:.8rem;text-shadow:none}\nbody.et-admin9 #prod-drawer .vt-rate-btn .vr-off{color:var(--a9-muted);opacity:.42}\nbody.et-admin9 #prod-drawer .vt-rate-btn .vr-i{background:var(--a9-soft);color:var(--a9-accent)}\nbody.et-admin9 #prod-drawer :is(.recfb-chip,.cbr-sumchip){border:1px solid var(--a9-line);background:var(--a9-paper);padding:13px 15px;border-radius:13px;color:var(--a9-ink);line-height:1.5;box-shadow:none;white-space:normal}\nbody.et-admin9 #prod-drawer :is(.recfb-chip-ic,.cbr-sc-ic){background:var(--a9-soft)!important;color:var(--a9-accent)!important;width:35px;height:35px}\nbody.et-admin9 #prod-drawer :is(.recfb-chip-t,.cbr-sc-t){color:var(--a9-ink);font-size:.82rem}\nbody.et-admin9 #prod-drawer :is(.recfb-chip,.vt-rate-btn,button.cbr-sumchip):hover{border-color:var(--a9-accent)}\nbody.et-admin9 #prod-drawer #pd-foot{border-color:var(--a9-line);padding:13px 18px max(env(safe-area-inset-bottom),13px);background:var(--a9-paper);max-height:42dvh;overflow:auto}\nbody.et-admin9 #prod-drawer #pd-foot:empty{display:none}\nbody.et-admin9 #prod-drawer #p-acts:not(:has(.p-field,input,textarea,select)),body.et-admin9 #prod-drawer .a11-management>div{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(134px,100%),1fr));gap:8px;align-items:stretch}\nbody.et-admin9 #prod-drawer #p-acts>div{grid-column:1/-1;min-width:0;max-width:100%}\nbody.et-admin9 #prod-drawer #pd-foot :is(.p-btn,summary){min-width:0;min-height:40px;white-space:normal;font-size:.78rem;line-height:1.4;display:flex;align-items:center;justify-content:center;gap:6px;border-radius:10px;box-shadow:none;text-align:center;padding:7px 9px;cursor:pointer}\nbody.et-admin9 #prod-drawer #pd-foot summary{background:var(--a9-hover);font-weight:700;color:var(--a9-ink);border:1px solid var(--a9-line);list-style:none;height:100%}\nbody.et-admin9 #prod-drawer .a11-management[open]{grid-column:1/-1}\nbody.et-admin9 #prod-drawer .a11-management[open] summary{height:auto!important;margin-bottom:8px}\nbody.et-admin9 #prod-drawer summary svg{width:14px;height:14px;flex:none}\nbody.et-admin9 #prod-drawer details[open] summary svg{transform:rotate(180deg)}\nbody.et-admin9 #prod-drawer :is(.pd-collab-row,.pd-tl .ev){flex-wrap:wrap}\n@media(max-width:540px){\n body.et-admin9 #prod-drawer .pd-head{padding:12px;gap:6px}\n body.et-admin9 #prod-drawer .pd-tabs{padding:0 9px 9px;grid-template-columns:repeat(3,minmax(0,1fr))}\n body.et-admin9 #prod-drawer .pd-tab{padding:8px 2px}\n body.et-admin9 #prod-drawer #pd-body,body.et-admin9 #prod-drawer #pd-foot{padding:10px}\n body.et-admin9 #prod-drawer .pd-kv{padding:5px 10px;grid-template-columns:32% minmax(0,1fr)}\n body.et-admin9 #prod-drawer #p-acts:not(:has(.p-field,input,textarea,select)),body.et-admin9 #prod-drawer .a11-management>div{grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}\n body.et-admin9 #prod-drawer #pd-foot :is(.p-btn,summary){padding:7px 4px;font-size:.76rem}\n body.et-admin9 #prod-drawer .pd-tl .ev{display:grid;gap:2px}\n}\n@media(max-height:500px){\n body.et-admin9 #prod-drawer .pd-panel{overflow:auto}\n body.et-admin9 #prod-drawer .a11-scroll{overflow:visible;flex:0 0 auto}\n body.et-admin9 #prod-drawer #pd-foot{position:static;max-height:none}\n}\n/* Board */\n#admin-app #a-page-prodboard .a10-lanes.a11-packed{--a11-lane-min:282px;grid-template-columns:repeat(auto-fit,minmax(min(var(--a11-lane-min),100%),1fr));grid-auto-rows:4px;row-gap:0}\n#admin-app #a-page-prodboard .a10-lane{align-self:start}\n#admin-app #a-page-prodboard .a10-lane i{background:var(--a9-accent)}\n#admin-app #a-page-prodboard .a10-lane :is(.tone-0,.tone-1,.tone-6){background:#3089e3}\n#admin-app #a-page-prodboard .a10-lane :is(.tone-7,.tone-11){background:var(--a9-danger)}\n#admin-app #a-page-prodboard .a10-lane :is(.tone-8,.tone-9,.tone-10){background:var(--a9-good)}\n#admin-app #a-page-prodboard .a10-task{padding:11px;min-height:80px;gap:11px;line-height:1.4}\n#admin-app #a-page-prodboard .a10-task strong{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden;line-height:1.42;color:var(--a9-ink);font-weight:730}\n#admin-app #a-page-prodboard .a10-task small{font-size:.73rem;overflow-wrap:anywhere;line-height:1.5}\n#admin-app #a-page-prodboard .a10-task .a11-status{font-weight:700;color:var(--a9-accent)}\n#admin-app #a-page-prodboard .a11-visual{position:relative;width:70px;aspect-ratio:1.6;flex:none;border-radius:8px;overflow:hidden;background:var(--a9-soft)}\n#admin-app #a-page-prodboard .a11-visual :is(.a11-thumb,a,img){display:grid;place-items:center;color:var(--a9-accent);position:absolute;inset:0;width:100%;height:100%;object-fit:cover}\n#admin-app #a-page-prodboard .a11-visual svg{width:19px;height:19px}\n#admin-app #a-page-prodboard .a10-lanes.only .a10-lane>div{display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(min(280px,100%),1fr))}\n#admin-app #a-page-prodboard .a10-lanes.only .a10-task{margin:0}\n#admin-app #a-page-prodboard .a10-lane .a10-reveal{min-height:39px;padding:7px}\n#admin-app #a-page-prodboard .a10-lanes>.a10-empty{grid-column:1/-1}\n@media(max-width:420px){\n #admin-app #a-page-prodboard .a11-visual{width:57px}\n #admin-app #a-page-prodboard .a10-task{padding:9px;gap:8px}\n}\n/* Tracker */\nbody.et-admin9 #admin-app #a-page-prodtrack .lt-grid{align-items:stretch}\nbody.et-admin9 #admin-app #a-page-prodtrack .lt-card{display:flex;flex-direction:column;overflow-wrap:anywhere;min-width:0}\n#admin-app #a-page-prodtrack .lt-card .lt-name{white-space:normal;font-size:.97rem;line-height:1.4}\n#admin-app #a-page-prodtrack .lt-card .lt-top{margin:0 0 14px}\n#admin-app #a-page-prodtrack .lt-card .lt-idr{gap:6px;margin-top:5px}\n#admin-app #a-page-prodtrack .lt-card .lt-idr .lt-load{border:none;padding:4px 7px;font-size:.74rem;font-weight:700}\n#admin-app #a-page-prodtrack .lt-ref{display:block;margin:4px 0 0;padding:0;white-space:normal;overflow-wrap:anywhere;font-size:.7rem;font-family:ui-monospace,monospace;line-height:1.45;letter-spacing:.005em;max-width:100%;color:var(--a9-muted)!important;background:none!important}\nbody.et-admin9 #admin-app #a-page-prodtrack .lt-card .lt-rows .lt-ref{color:var(--a9-muted)!important;background:none!important}\n#admin-app #a-page-prodtrack .lt-card .lt-now{padding:12px;margin-bottom:12px;border:none;background:var(--a9-soft)}\n#admin-app #a-page-prodtrack .lt-card .lt-now-h{font-size:.71rem;letter-spacing:0;text-transform:none}\n#admin-app #a-page-prodtrack .lt-card .lt-now-h b{margin-left:auto}\n#admin-app #a-page-prodtrack .lt-card .lt-now-title{font-size:.83rem;line-height:1.5}\n#admin-app #a-page-prodtrack .lt-card .lt-prog{background:var(--a9-line);height:6px}\n#admin-app #a-page-prodtrack .lt-card .lt-timer{font-size:.85rem}\n#admin-app #a-page-prodtrack .lt-card .lt-idle{margin-bottom:12px;border:none}\n#admin-app #a-page-prodtrack .lt-card .a11-queues{display:flex;gap:4px;margin-bottom:8px}\n#admin-app #a-page-prodtrack .lt-card .a11-queues button{font-weight:700;font-size:.76rem;line-height:1.4;padding:7px 5px;min-height:36px;flex:auto;border:1px solid var(--a9-line);color:var(--a9-muted);background:var(--a9-paper);border-radius:9px}\n#admin-app #a-page-prodtrack .lt-card .a11-queues button b{font-variant-numeric:tabular-nums;margin-left:2px}\n#admin-app #a-page-prodtrack .lt-card .a11-queues button:is(:hover,[aria-pressed=true]){background:var(--a9-soft);color:var(--a9-accent);border-color:transparent}\n#admin-app #a-page-prodtrack .lt-card [hidden]{display:none!important}\n#admin-app #a-page-prodtrack .lt-card .lt-rows{margin-bottom:11px}\n#admin-app #a-page-prodtrack .lt-card .lt-row{padding:10px 11px}\n#admin-app #a-page-prodtrack .lt-card .lt-row-t{font-size:.82rem;line-height:1.45;overflow:visible;flex:0 0 auto;max-width:100%}\n#admin-app #a-page-prodtrack .lt-card .lt-row-m{max-width:100%}\n#admin-app #a-page-prodtrack .lt-card .lt-due{font-size:.72rem}\n#admin-app #a-page-prodtrack .lt-card .lt-due.od{padding:2px 6px;border-radius:6px}\n#admin-app #a-page-prodtrack .lt-card .lt-comp{margin-top:auto;gap:6px;flex-wrap:wrap;border-color:var(--a9-line)}\n#admin-app #a-page-prodtrack .lt-card .lt-comp-btn{padding:7px 10px;min-height:36px}\n#admin-app #a-page-prodtrack .lt-card .lt-comp-btn[aria-expanded=true]{box-shadow:inset 0 0 0 1px var(--a9-accent)!important}\n#admin-app #a-page-prodtrack .lt-card :is(.lt-complist,.lt-rows.a11-expanded){overflow:auto;max-height:274px;scrollbar-width:thin;overscroll-behavior:contain}\n#admin-app #a-page-prodtrack .lt-card .lt-crow{display:grid;grid-template-columns:8px minmax(0,1fr);gap:3px 6px}\n#admin-app #a-page-prodtrack .lt-card .lt-crow :is(.lt-crow-t,.lt-ref){grid-column:2;margin:0;color:var(--a9-ink)}\n#admin-app #a-page-prodtrack .lt-card :is(.p10-more,.a11-less){border:none;color:var(--a9-accent);padding:7px;background:var(--a9-paper);line-height:1.4;font-size:.76rem;font-weight:700;min-height:35px;border-radius:8px;display:block;flex:none}\n#admin-app #a-page-prodtrack .lt-card .a11-less{position:sticky;bottom:0;background:var(--a9-soft)}\n#admin-app #a-page-prodtrack .lt-card :is(.p10-more,.a11-less):hover{background:var(--a9-soft)}\n#admin-app #a-page-prodtrack .lt-card :is(.lt-row,.lt-crow){flex:none}\n#admin-app #a-page-prodtrack .lt-card:has(.lt-complist.open) .a11-work{display:none}\n#admin-app #a-page-prodtrack .lt-card:has(.lt-complist.open) .lt-comp{margin-top:0}\n#admin-app #a-page-prodtrack .lt-alert-sub{color:var(--a9-muted)}\n#admin-app #a-page-prodtrack :is(.lt-rfr,.lt-search){background:var(--a9-paper);border:1px solid var(--a9-line);color:var(--a9-ink);border-radius:10px}\n#admin-app #a-page-prodtrack .lt-bar .lt-search input{color:var(--a9-ink)}\n#admin-app #a-page-prodtrack .lt-bar .lt-search input::placeholder{color:var(--a9-muted)}\n#admin-app #avt-summary .vtm-l{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\nbody.et-admin9 #admin-app #a-page-prodtrack .lt-card .lt-row-m .lt-due.od{color:var(--a9-danger)!important}\nbody.et-admin9 #prod-drawer #pd-foot .p-btn-ok{color:var(--a9-good)!important;border-color:var(--a9-line)!important;background:var(--a9-good-bg)!important}\nbody.et-admin9 #prod-drawer #pd-foot .p-btn-danger{color:var(--a9-danger)!important;background:var(--a9-danger-bg)!important;border-color:var(--a9-line)!important}\nbody.et-admin9 #prod-drawer #pd-foot :is(.p-btn,summary):hover{border-color:var(--a9-accent)!important}\nbody.et-admin9 #prod-drawer .a11-scroll .pd-kv .vt-rates{display:grid;gap:5px;grid-template-columns:repeat(auto-fill,minmax(min(130px,100%),1fr));width:100%;max-width:100%}\nbody.et-admin9 #prod-drawer .vt-rate-btn{padding:5px 7px;gap:5px;flex-wrap:wrap}\nbody.et-admin9 #prod-drawer .vt-rate-btn .vr-st{letter-spacing:0}\nbody.et-admin9 #prod-drawer .pd-head .pd-x{position:sticky;top:0}\n/* The recording report opens above the admin task drawer. */\nbody.et-admin9 #prod-modal .rfv-hero{background:var(--a9-brand);color:white;line-height:1.45;gap:12px}\nbody.et-admin9 #prod-modal .rfv-h{font-size:1rem;line-height:1.4}\nbody.et-admin9 #prod-modal .rfv-x{width:32px;height:32px}\nbody.et-admin9 #prod-modal .rfv-crit{color:var(--a9-ink);background:var(--a9-hover);opacity:1;padding:10px;line-height:1.5}\nbody.et-admin9 #prod-modal .rfv-crit.low{background:var(--a9-danger-bg)}\nbody.et-admin9 #prod-modal .rfv-sec,body.et-admin9 #prod-modal .rfv-na{color:var(--a9-muted)}\nbody.et-admin9 #prod-modal .rfv-cl{color:var(--a9-ink)}\nbody.et-admin9 #prod-modal .rfv-st span{color:var(--a9-accent)!important}\nbody.et-admin9 #prod-modal .rfv-st span[style*=\"dcd2b8\"]{color:var(--a9-muted)!important;opacity:.44}\nbody.et-admin9 #prod-modal :is(.rfv-tag,.rfv-nts){background:var(--a9-soft);color:var(--a9-accent)}\nbody.et-admin9 #prod-modal .rfv-remark{background:var(--a9-hover);border-color:var(--a9-line);border-left-color:var(--a9-accent);color:var(--a9-ink)}\n@media(max-width:480px){\n body.et-admin9 #prod-modal .rfv-hero{display:grid;grid-template-columns:36px minmax(0,1fr);padding:14px 48px 14px 14px;gap:8px}\n body.et-admin9 #prod-modal .rfv-av{width:36px;height:36px}\n body.et-admin9 #prod-modal .rfv-score{grid-column:1/-1;display:flex;align-items:center;gap:10px;width:fit-content}\n body.et-admin9 #prod-modal .rfv-score-n{font-size:1.1rem}\n body.et-admin9 #prod-modal .rfv-crit{flex-wrap:wrap;gap:6px}\n}\n\n/* Services. The shared modal sits outside the admin application node. */\nbody.et-admin9 #modal>.modal:not(.modal-fs):has(#dcr-panel){max-width:1080px!important;width:100%!important}\nbody.et-admin9 #modal .modal:has(#dcr-panel) .modal-header{padding-block:13px}\nbody.et-admin9 #modal #modal-body:has(#dcr-panel){padding-top:16px}\nbody.et-admin9 #modal #dcr-panel{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;line-height:1.45;font-size:14px;color:var(--a9-ink)}\nbody.et-admin9 #modal #dcr-panel [hidden],body.et-admin9 #a-community-content #cmy-body [hidden]{display:none!important}\nbody.et-admin9 #modal #dcr-panel svg{width:17px;height:17px;flex:none;margin:0;vertical-align:middle}\nbody.et-admin9 #modal #dcr-panel :is(button,input){appearance:none;font:inherit;line-height:1.35;font-size:13px;font-weight:700;border-radius:10px;min-height:39px;max-width:100%;min-width:0;padding:7px 13px;border:1px solid var(--a9-line);background:var(--a9-paper);color:var(--a9-ink)}\nbody.et-admin9 #modal #dcr-panel button{display:inline-flex;align-items:center;justify-content:center;gap:6px;cursor:pointer;white-space:normal;overflow-wrap:anywhere;margin:0;box-shadow:none}\nbody.et-admin9 #modal #dcr-panel button:disabled{opacity:.55;cursor:default}\nbody.et-admin9 #modal #dcr-panel button:not(:disabled):hover{border-color:var(--a9-accent)}\nbody.et-admin9 #modal #dcr-panel .dcr-sum{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:11px}\nbody.et-admin9 #modal #dcr-panel .dcr-stat{padding:13px 16px;border:1px solid var(--a9-line);border-radius:14px;background:var(--a9-hover);color:var(--a9-accent);min-width:0}\nbody.et-admin9 #modal #dcr-panel .dcr-stat span{display:flex;gap:7px;align-items:center;font-size:13px;font-weight:700}\nbody.et-admin9 #modal #dcr-panel .dcr-stat strong{display:block;margin:4px 0 0;font-size:clamp(19px,2vw,25px);color:var(--a9-ink);font-weight:800;letter-spacing:-.035em;line-height:1.25;font-variant-numeric:tabular-nums}\nbody.et-admin9 #modal #dcr-panel .sv11-yes{background:var(--a9-good-bg);color:var(--a9-good)}\nbody.et-admin9 #modal #dcr-panel .sv11-no{background:color-mix(in srgb,var(--a9-pop-warn) 9%,var(--a9-paper));color:var(--a9-pop-warn)}\nbody.et-admin9 #modal #dcr-panel .sv11-revenue{background:var(--a9-soft)}\nbody.et-admin9 #modal #dcr-panel .sv11-toolbar{display:grid;grid-template-columns:3fr 5fr;gap:22px}\nbody.et-admin9 #modal #dcr-panel .dcr-lbl{display:block;font-size:14px;font-weight:800}\nbody.et-admin9 #modal #dcr-panel .dcr-seg{display:flex;flex-wrap:wrap;gap:5px;background:var(--a9-hover);border:1px solid var(--a9-line);border-radius:13px;padding:4px;margin-top:7px}\nbody.et-admin9 #modal #dcr-panel .dcr-seg button{flex:auto;background:none;border:1px solid transparent;padding:7px 8px;color:var(--a9-muted);min-height:36px;border-radius:9px}\nbody.et-admin9 #modal #dcr-panel :is(.dcr-seg button.on,.sv11-dates button,.dcr-dl-xlsx){background:var(--a9-brand);color:#fff;border-color:var(--a9-brand)}\nbody.et-admin9 #modal #dcr-panel .sv11-dates{display:flex;gap:8px;align-items:end;flex-wrap:wrap;justify-content:end}\nbody.et-admin9 #modal #dcr-panel .sv11-dates label{display:grid;gap:5px;color:var(--a9-muted);font-size:12px;font-weight:700}\nbody.et-admin9 #modal #dcr-panel .sv11-choose{min-width:0;padding:0;margin:0}\nbody.et-admin9 #modal #dcr-panel .sv11-choose summary{display:flex;align-items:center;gap:10px;cursor:pointer;list-style:none;min-height:32px}\nbody.et-admin9 #modal #dcr-panel summary::-webkit-details-marker{display:none}\nbody.et-admin9 #modal #dcr-panel .sv11-selection{font-size:12px;font-weight:700;color:var(--a9-muted)}\nbody.et-admin9 #modal #dcr-panel .sv11-choose[open] summary svg{transform:rotate(180deg)}\nbody.et-admin9 #modal #dcr-panel .dcr-chips{display:flex;flex-wrap:wrap;gap:7px;margin-top:7px;max-height:136px;overflow:auto;scrollbar-width:thin}\nbody.et-admin9 #modal #dcr-panel .dcr-chip{font-size:12px;min-height:35px;padding:5px 11px}\nbody.et-admin9 #modal #dcr-panel .dcr-chip small{padding:2px 6px;font-weight:750;border-radius:6px;background:var(--a9-hover);color:var(--a9-muted);font-size:11px}\nbody.et-admin9 #modal #dcr-panel .dcr-chip.on{background:var(--a9-soft);border-color:var(--a9-focus);color:var(--a9-accent)}\nbody.et-admin9 #modal #dcr-panel .dcr-chip.on::before{content:'';width:10px;height:6px;transform:rotate(-45deg);border:solid currentColor;border-width:0 0 2px 2px;flex:none;margin-top:-3px}\nbody.et-admin9 #modal #dcr-panel :is(.sv11-exports,.sv11-preview-head){display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap;align-items:center}\nbody.et-admin9 #modal #dcr-panel .sv11-exports{padding:13px 15px;background:var(--a9-hover);border:1px solid var(--a9-line);border-radius:14px}\nbody.et-admin9 #modal #dcr-panel b{font-weight:800}\nbody.et-admin9 #modal #dcr-panel :is(.sv11-exports small,.sv11-preview-head span,td small){font-size:12px;color:var(--a9-muted);font-weight:550}\nbody.et-admin9 #modal #dcr-panel .sv11-exports small{margin-left:10px}\nbody.et-admin9 #modal #dcr-panel .dcr-dl{display:flex;gap:7px}\nbody.et-admin9 #modal #dcr-panel .dcr-dl button{min-width:94px}\nbody.et-admin9 #modal #dcr-panel .sv11-preview-head{margin:0 0 10px}\nbody.et-admin9 #modal #dcr-panel .sv11-preview-head span{margin-left:7px}\nbody.et-admin9 #modal #dcr-panel .sv11-pages{display:flex;gap:9px;align-items:center;font-size:13px;font-weight:600;color:var(--a9-muted)}\nbody.et-admin9 #modal #dcr-panel .sv11-pages button{width:39px;padding:0}\nbody.et-admin9 #modal #dcr-panel .sv11-pages button:last-child svg{transform:rotate(180deg)}\nbody.et-admin9 #modal #dcr-panel .sv11-pages input{width:54px;padding:5px;text-align:center;appearance:textfield}\nbody.et-admin9 #modal #dcr-panel input[type=number]::-webkit-inner-spin-button{appearance:none}\nbody.et-admin9 #modal #dcr-panel .sv11-status{display:flex;gap:10px;align-items:center;justify-content:center;flex-wrap:wrap;padding:22px;color:var(--a9-muted)}\nbody.et-admin9 #modal #dcr-panel #sv11-preview[aria-busy]{opacity:.55}\nbody.et-admin9 #modal #dcr-panel .dcr-prevwrap{overflow:auto;max-height:40dvh;border:1px solid var(--a9-line);border-radius:14px;scrollbar-width:thin}\nbody.et-admin9 #modal #dcr-panel table{width:100%;border:0;border-spacing:0;table-layout:fixed;text-align:left;font-size:13px;border-collapse:separate;color:var(--a9-ink)}\nbody.et-admin9 #modal #dcr-panel :is(td,th){border:none;border-bottom:1px solid var(--a9-line);padding:10px 12px;vertical-align:middle;text-align:left;white-space:normal;overflow-wrap:anywhere}\nbody.et-admin9 #modal #dcr-panel th{position:sticky;top:0;background:var(--a9-hover);color:var(--a9-muted);font-size:12px;font-weight:750}\nbody.et-admin9 #modal #dcr-panel th:first-child{width:22%}\nbody.et-admin9 #modal #dcr-panel th:nth-child(2){width:9%}\nbody.et-admin9 #modal #dcr-panel th:nth-child(3){width:24%}\nbody.et-admin9 #modal #dcr-panel th:nth-child(4){width:13%}\nbody.et-admin9 #modal #dcr-panel th:nth-child(5){width:13%}\nbody.et-admin9 #modal #dcr-panel tr:last-child td{border:none}\nbody.et-admin9 #modal #dcr-panel tbody tr:hover{background:var(--a9-hover)}\nbody.et-admin9 #modal #dcr-panel td small{display:block;margin-top:2px}\nbody.et-admin9 #modal #dcr-panel td span{display:inline-flex;align-items:center;padding:4px 10px;font-size:12px;border-radius:8px;font-weight:800}\n@media(max-width:925px){\n  body.et-admin9 #modal #dcr-panel .sv11-toolbar{grid-template-columns:minmax(0,1fr);gap:11px}\n  body.et-admin9 #modal #dcr-panel :is(td,th){padding:9px 6px}\n}\n@media(max-width:760px){\n  body.et-admin9 #modal #modal-body:has(#dcr-panel){padding:13px 12px calc(16px + env(safe-area-inset-bottom))}\n  body.et-admin9 #modal #dcr-panel{gap:13px}\n  body.et-admin9 #modal #dcr-panel .dcr-sum{gap:8px;grid-template-columns:repeat(2,minmax(0,1fr))}\n  body.et-admin9 #modal #dcr-panel .dcr-stat{padding:10px 12px}\n  body.et-admin9 #modal #dcr-panel .dcr-stat span{font-size:12px}\n  body.et-admin9 #modal #dcr-panel .dcr-seg{gap:4px}\n  body.et-admin9 #modal #dcr-panel .dcr-seg button{font-size:12px;padding:7px 5px;min-height:39px}\n  body.et-admin9 #modal #dcr-panel .sv11-dates label{flex:1 1 150px;min-width:0}\n  body.et-admin9 #modal #dcr-panel .sv11-dates input{font-size:16px;width:100%;padding-inline:5px}\n  body.et-admin9 #modal #dcr-panel .sv11-choose summary{border:1px solid var(--a9-line);padding:11px;border-radius:11px}\n  body.et-admin9 #modal #dcr-panel .sv11-selection{margin-left:auto}\n  body.et-admin9 #modal #dcr-panel .dcr-chip{min-height:41px}\n  body.et-admin9 #modal #dcr-panel .sv11-exports{padding:12px}\n  body.et-admin9 #modal #dcr-panel .dcr-dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:6px}\n  body.et-admin9 #modal #dcr-panel .dcr-dl button{width:100%;min-width:0;min-height:43px;padding-inline:3px;font-size:12px;gap:4px}\n  body.et-admin9 #modal #dcr-panel .sv11-pages{gap:6px}\n  body.et-admin9 #modal #dcr-panel .sv11-pages input{font-size:16px;width:43px}\n  body.et-admin9 #modal #dcr-panel .dcr-prevwrap{max-height:52dvh}\n  body.et-admin9 #modal #dcr-panel :is(table,tbody){display:block}\n  body.et-admin9 #modal #dcr-panel thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}\n  body.et-admin9 #modal #dcr-panel tbody tr{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 10px;align-items:center;border-bottom:1px solid var(--a9-line);padding:13px}\n  body.et-admin9 #modal #dcr-panel tbody tr:last-child{border:none}\n  body.et-admin9 #modal #dcr-panel td{padding:0;border:0}\n  body.et-admin9 #modal #dcr-panel td:nth-child(2){grid-area:3/2;color:var(--a9-muted);font-size:12px;text-align:right}\n  body.et-admin9 #modal #dcr-panel td:nth-child(2)::before{content:'Class '}\n  body.et-admin9 #modal #dcr-panel td:nth-child(4){grid-area:1/2;text-align:right}\n  body.et-admin9 #modal #dcr-panel td:nth-child(5){grid-area:2/2;max-width:110px;text-align:right;font-weight:800}\n  body.et-admin9 #modal #dcr-panel td:nth-child(6){color:var(--a9-muted);font-size:12px}\n}\n@media(max-width:424px){\n  body.et-admin9 #modal #dcr-panel .sv11-toolbar>div:nth-child(2) button{flex:1 1 27%}\n  body.et-admin9 #modal #dcr-panel .sv11-preview-head>div:first-child{display:grid}\n  body.et-admin9 #modal #dcr-panel .sv11-preview-head span{margin:0}\n}\n\n/* Community group directory */\nbody.et-admin9 #a-community-content #cmy-body .sv11-gtools{display:flex;align-items:center;gap:9px;flex-wrap:wrap;margin:0 0 14px}\nbody.et-admin9 #cmy-body .sv11-gtools h2{display:flex;align-items:center;gap:9px;margin:0 auto 0 0;font-size:18px;font-weight:800;letter-spacing:-.03em}\nbody.et-admin9 #cmy-body .sv11-gtools h2 span{padding:3px 9px;border-radius:12px;background:var(--a9-soft);color:var(--a9-accent);font-size:13px;letter-spacing:0}\nbody.et-admin9 #a-community-content #cmy-body .sv11-gtools button{width:auto;display:flex;align-items:center;justify-content:center;gap:6px;min-height:42px;padding:8px 12px;border-radius:11px;margin:0;font-size:13px}\nbody.et-admin9 #a-community-content #cmy-body .sv11-gtools svg{width:16px;height:16px;margin:0}\nbody.et-admin9 #a-community-content #cmy-body .cmy-2p{display:grid;grid-template-columns:minmax(278px,34%) minmax(0,1fr);gap:16px;height:max(460px,calc(100dvh - 249px));min-height:0}\nbody.et-admin9 #a-community-content #cmy-body .cmy-glist{width:100%;display:flex;flex-direction:column;overflow:hidden;max-height:none}\nbody.et-admin9 #cmy-body .sv11-gfilter{display:grid;gap:9px;padding:13px;border-bottom:1px solid var(--a9-line)}\nbody.et-admin9 #cmy-body .sv11-gfilter label{display:flex;gap:8px;align-items:center;background:var(--a9-hover);border-radius:10px;border:1px solid var(--a9-line);padding:0 11px;color:var(--a9-muted);min-width:0}\nbody.et-admin9 #cmy-body .sv11-gfilter label:focus-within{border-color:var(--a9-accent)}\nbody.et-admin9 #a-community-content #cmy-body .sv11-gfilter input{min-width:0;width:100%;min-height:41px;background:none!important;color:var(--a9-ink)!important;font-size:14px;margin:0;padding:0!important;border:none!important;box-shadow:none!important;outline:none!important}\nbody.et-admin9 #cmy-body .sv11-gfilter>div{display:flex;justify-content:space-between;align-items:center;gap:6px;font-size:12px;font-weight:650;color:var(--a9-muted)}\nbody.et-admin9 #a-community-content #cmy-body :is(.sv11-gfilter button,.sv11-none button,.sv11-reload,.sv11-switch){display:inline-flex;gap:5px;align-items:center;justify-content:center;cursor:pointer;font-size:12px;font-weight:700;color:var(--a9-muted);background:var(--a9-paper);border:1px solid var(--a9-line);padding:6px 10px;border-radius:9px;min-height:34px}\nbody.et-admin9 #a-community-content #cmy-body .sv11-gfilter button[aria-pressed=true]{color:var(--a9-accent);background:var(--a9-soft);border-color:var(--a9-focus)}\nbody.et-admin9 #cmy-body .sv11-gfilter button[aria-pressed=true]:before{content:'✓'}\nbody.et-admin9 #cmy-body .sv11-list{overflow:auto;min-height:0;scrollbar-width:thin;padding:6px}\nbody.et-admin9 #cmy-body .sv11-none{padding:22px;display:grid;gap:10px;text-align:center;font-size:14px}\nbody.et-admin9 #a-community-content #cmy-body .cmy-grow{display:flex;gap:12px;width:100%;margin:0;align-items:flex-start;padding:13px 11px;text-align:left;white-space:normal;line-height:1.4;border-radius:11px;border:0;font:inherit;background:transparent;color:var(--a9-ink)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-grow:hover{background:var(--a9-hover)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-grow.on{background:var(--a9-soft);box-shadow:inset 3px 0 var(--a9-brand)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-grav{height:40px;width:40px;flex:none;border-radius:14px;font-size:14px;font-weight:800;letter-spacing:-.02em;background:var(--a9-soft);color:var(--a9-accent)}\nbody.et-admin9 #a-community-content #cmy-body .sv11-mark2{color:var(--a9-good);background:var(--a9-good-bg)}\nbody.et-admin9 #a-community-content #cmy-body .sv11-mark3{color:var(--a9-pop-warn);background:color-mix(in srgb,var(--a9-pop-warn) 11%,var(--a9-paper))}\nbody.et-admin9 #a-community-content #cmy-body :is(.on,.cmy-ghead) .cmy-grav{background:var(--a9-brand);color:white}\nbody.et-admin9 #a-community-content #cmy-body .cmy-grmid{min-width:0;flex:1;display:grid;gap:4px}\nbody.et-admin9 #a-community-content #cmy-body :is(.cmy-grn,.cmy-ghn){display:block;font-size:14px;line-height:1.45;font-weight:800;white-space:normal;overflow-wrap:anywhere;overflow:visible;text-overflow:clip;color:var(--a9-ink)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-ghn{font-size:16px}\nbody.et-admin9 #a-community-content #cmy-body .cmy-grcount{display:flex;gap:5px;align-items:center;color:var(--a9-muted);font-weight:650;line-height:1.4}\nbody.et-admin9 #cmy-body .cmy-grcount svg{height:13px;width:13px;margin:0}\nbody.et-admin9 #a-community-content #cmy-body :is(.cmy-grl,.cmy-ghm){color:var(--a9-muted);font-size:12px;line-height:1.45;margin:0}\nbody.et-admin9 #a-community-content #cmy-body .cmy-gchat{height:auto;min-height:0;border-color:var(--a9-line)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-ghead{padding:15px 17px;background:var(--a9-paper);border-color:var(--a9-line);flex:none;max-height:30%;overflow:auto}\nbody.et-admin9 #a-community-content #cmy-body .sv11-switch{display:none}\nbody.et-admin9 #a-community-content #cmy-body .sv11-reload{margin-left:auto;min-width:38px;min-height:38px;padding:6px}\nbody.et-admin9 #a-community-content #cmy-body :is(.sv11-reload,.sv11-switch):hover{background:var(--a9-soft);color:var(--a9-accent)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-thread{background:var(--a9-hover);min-height:0;scrollbar-width:thin;overflow-anchor:none}\nbody.et-admin9 #a-community-content #cmy-body .cmy-thread>*{flex-shrink:0}\nbody.et-admin9 #a-community-content #cmy-body .sv11-first{margin:auto;display:grid;justify-items:center;text-align:center;gap:9px;color:var(--a9-muted);font-size:14px;line-height:1.55;max-width:280px}\nbody.et-admin9 #a-community-content #cmy-body .sv11-first svg{background:var(--a9-soft);color:var(--a9-accent);padding:16px;width:62px;height:62px;border-radius:22px;stroke-width:1.7;margin:0 0 4px}\nbody.et-admin9 #cmy-body .sv11-first b{font-size:18px;letter-spacing:-.025em;color:var(--a9-ink)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-bub{background:var(--a9-paper);border-color:var(--a9-line);padding:13px 16px;box-shadow:var(--a9-sh);max-width:88%}\nbody.et-admin9 #a-community-content #cmy-body .cmy-bub.pinned{border-color:var(--a9-focus)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-bub .b-t{font-size:12px;margin-top:8px}\nbody.et-admin9 #a-community-content #cmy-body .cmy-bub a{color:var(--a9-accent)!important}\nbody.et-admin9 #a-community-content #cmy-body .cmy-reply{flex:none;padding:13px;gap:9px;border-color:var(--a9-line);background:var(--a9-paper)}\nbody.et-admin9 #a-community-content #cmy-reply-in{min-width:0;max-height:110px;padding:10px 13px;border:1px solid var(--a9-line);border-radius:13px;background:var(--a9-hover);line-height:1.4;color:var(--a9-ink)}\nbody.et-admin9 #a-community-content #cmy-reply-in:focus{border-color:var(--a9-accent)}\nbody.et-admin9 #a-community-content #cmy-body .cmy-reply>button{padding:0!important;justify-content:center;width:44px;height:44px;margin:0;border-radius:13px}\nbody.et-admin9 #a-community-content #cmy-body .cmy-reply #cmy-amenu{background:var(--a9-paper)!important;border-color:var(--a9-line)!important;bottom:66px!important;max-height:min(230px,36dvh);overflow:auto}\nbody.et-admin9 #a-community-content #cmy-body .cmy-reply :is(.cmy-amenu-opt,.cmy-amenu-ic){color:var(--a9-ink)}\nbody.et-admin9 #cmy-body #cmy-prev:empty{display:none}\nbody.et-admin9 #cmy-body .cmy-gchat #cmy-prev{max-height:100px;overflow:auto;overflow-wrap:anywhere;flex:none}\n@media(max-width:1060px){\n  body.et-admin9 #a-community-content #cmy-body .cmy-2p{grid-template-columns:minmax(252px,36%) minmax(0,1fr);gap:11px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-grow{gap:9px;padding:11px 9px}\n}\n@media(max-width:780px){\n  body.et-admin9 #a-community-content #cmy-body .cmy-2p{display:flex;flex-direction:column;height:auto}\n  body.et-admin9 #a-community-content #cmy-body .cmy-glist{flex:none;max-height:298px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-gchat{flex:none;height:clamp(435px,67dvh,720px)}\n  body.et-admin9 #a-community-content #cmy-body .sv11-selected .cmy-glist{display:none}\n  body.et-admin9 #a-community-content #cmy-body .sv11-selected .sv11-switch{display:inline-flex;padding:6px;min-height:38px;min-width:38px}\n  body.et-admin9 #a-community-content #cmy-body .sv11-selected .cmy-grav{display:none}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gfilter{padding:9px 11px;gap:7px}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gfilter input{font-size:16px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-ghead{padding:12px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-thread{padding:11px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-bub{max-width:97%;padding:12px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-reply{gap:5px;padding:9px}\n  body.et-admin9 #a-community-content #cmy-body .cmy-reply>button{width:40px;height:42px}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gtools{gap:7px;display:grid;grid-template-columns:auto auto}\n  body.et-admin9 #cmy-body .sv11-gtools h2{font-size:16px}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gtools button{padding:6px 7px;font-size:12px;gap:4px}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gtools button:last-child{grid-area:1/2}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gtools button:nth-child(3){grid-area:2/1}\n}\n@media(max-width:355px){\n  body.et-admin9 #a-community-content #cmy-body .sv11-gtools button{font-size:11px;padding-inline:3px}\n  body.et-admin9 #a-community-content #cmy-body .sv11-gtools button:nth-child(3) svg{display:none}\n}\nbody.et-admin9 #modal #dcr-panel .sv11-choose[open] .sv11-selection{display:none}\nbody.et-admin9 #a-community-content #cmy-body .cmy-2p .cmy-ghead .sv11-switch{display:none}\nbody.et-admin9 #cmy-body .sv11-gfilter button[aria-pressed=false]::before{content:'';display:block;width:13px;height:13px;border:1px solid var(--a9-muted);border-radius:4px}\n@media(max-width:780px){\n body.et-admin9 #a-community-content #cmy-body .cmy-2p.sv11-selected .cmy-ghead .sv11-switch{display:inline-flex}\n body.et-admin9 #a-community-content #cmy-body .cmy-2p:not(.sv11-selected) .cmy-gchat:has(.sv11-first){height:278px}\n body.et-admin9 #a-community-content #cmy-body .cmy-2p:not(.sv11-selected) .sv11-first{gap:4px;font-size:13px}\n body.et-admin9 #a-community-content #cmy-body .cmy-2p:not(.sv11-selected) .sv11-first svg{padding:8px;width:37px;height:37px;border-radius:11px}\n body.et-admin9 #a-community-content #cmy-body .cmy-gchat:has(.cmy-mic.rec,#cmy-prev:not(:empty),#cmy-amenu[style*=\"display: flex\"]){min-height:445px}\n}\n\n/* Feedback */\nbody.et-admin9 #a-feedback-content{container:reviews11/inline-size}\n.rv11-insights{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:16px;margin-bottom:19px}\n.rv11-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}\n.rv11-stat,.rv11-dist,.rv11-review{background:var(--a9-paper);border-radius:16px;border:1px solid var(--a9-line);box-shadow:var(--a9-sh);padding:18px;min-width:0}\n.rv11-stat{display:flex;flex-direction:column;justify-content:space-between;gap:15px}\n.rv11-stat i{display:grid;place-items:center;width:38px;height:38px;border-radius:12px;background:var(--a9-soft);color:var(--a9-accent)}\n.rv11-stat.fresh i,.rv11-new{background:var(--a9-danger-bg);color:var(--a9-danger)}\n.rv11-stat strong{display:block;font-size:clamp(1.25rem,2.35vw,1.85rem);line-height:1.25;letter-spacing:-.03em;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}\n.rv11-stat small,.rv11-stat span,.rv11-only,.rv11-review time,.rv11-review header div span{font-size:.79rem;color:var(--a9-muted);font-weight:550}\n.rv11-stat span{display:block;margin-top:4px}\n.rv11-dist h3{font-size:.91rem;margin:0 0 7px}\n.rv11-line{display:grid;grid-template-columns:34px minmax(0,1fr) auto 58px;gap:10px;line-height:1.65;font-variant-numeric:tabular-nums;font-size:.78rem;align-items:center}\n.rv11-line>span:first-child{display:flex;align-items:center;gap:5px;color:var(--a9-accent);font-weight:750}\n.rv11-line svg{width:13px;height:13px;fill:currentColor}\n.rv11-line>span:last-child{text-align:right;color:var(--a9-muted)}\n.rv11-line>b{text-align:right;min-width:3.7em}\n.rv11-line>i,.rv11-line>i>i{display:block;background:var(--a9-bg);height:7px;border-radius:12px}\n.rv11-line>i>i{background:linear-gradient(90deg,var(--a9-brand),#948aff)}\n.rv11-toolbar{display:flex;align-items:center;flex-wrap:wrap;justify-content:space-between;gap:10px;margin:0 0 14px}\n.rv11-toolbar select{font-size:.83rem;font-weight:650;color:var(--a9-ink);padding:9px 14px;background-color:var(--a9-paper);border-radius:11px;border:1px solid var(--a9-line)}\n#admin-app #a-page-feedback .rv11-toolbar .a10-fb-nav{margin:0;flex-wrap:wrap}\n.rv11-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,305px),1fr));gap:14px}\n.rv11-review{display:flex;flex-direction:column;gap:10px;overflow-wrap:anywhere;min-width:0}\n.rv11-review header,.rv11-review footer div{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;min-width:0}\n.rv11-review header div{display:grid;gap:3px;min-width:0}\n.rv11-review header div span{font-size:.73rem;font-variant-numeric:tabular-nums}\n.rv11-author,.rv11-more{appearance:none;border:0;background:none;text-align:left;font-size:.95rem;line-height:1.35;padding:0;color:var(--a9-ink);font-weight:800;align-self:flex-start;overflow-wrap:anywhere}\n.rv11-author:hover,.rv11-more:hover{text-decoration:underline}\n.rv11-new{font-size:.72rem;font-weight:750;border-radius:12px;padding:4px 10px}\n.rv11-rating{display:flex;gap:4px;color:var(--a9-muted)}\n.rv11-rating i{display:flex}\n.rv11-rating svg{width:15px;height:15px}\n.rv11-rating .filled svg{color:var(--a9-accent);fill:currentColor}\n.rv11-text{white-space:pre-line;font-size:.88rem;line-height:1.6}\n.rv11-text:not(.expanded){display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;overflow:hidden}\n.rv11-more{color:var(--a9-accent);font-size:.8rem;font-weight:700;margin-top:-6px;min-height:26px}\n.rv11-more[hidden]{display:none}\n.rv11-review footer{margin-top:auto;padding-top:2px}\n.rv11-review time{font-size:.73rem;display:block;margin-bottom:12px}\n.rv11-review footer div{border-top:1px solid var(--a9-line);padding-top:12px;align-items:center}\n#admin-app #a-page-feedback .rv11-review .af-del{color:var(--a9-danger);margin-left:auto;min-width:36px;min-height:36px;padding:7px;flex:none;border-color:transparent;background:var(--a9-danger-bg)}\n#admin-app #a-page-feedback .rv11-review .af-testi{min-height:36px;white-space:normal;font-size:.78rem;line-height:1.4;padding:6px 11px}\n#admin-app #a-page-feedback .rv11-review .af-testi:not(.on){color:var(--a9-accent);background:var(--a9-soft);border-color:transparent}\n@container reviews11 (max-width:905px){.rv11-insights{grid-template-columns:1fr;gap:11px}.rv11-stat{gap:9px;padding:14px}.rv11-stat i{width:32px;height:32px}.rv11-stat strong{font-size:1.36rem}}\n@container reviews11 (max-width:510px){.rv11-stats{gap:6px}.rv11-stat{padding:10px 7px;justify-content:flex-start;border-radius:12px}.rv11-stat strong{font-size:1.08rem}.rv11-stat span,.rv11-stat small{font-size:.71rem}.rv11-review,.rv11-dist{padding:14px}.rv11-line{gap:6px}.rv11-grid{grid-template-columns:1fr}#admin-app #a-page-feedback .rv11-toolbar .a10-fb-nav{justify-content:space-between;font-size:.75rem;gap:6px;width:100%}#a-feedback-content .a10-fb-nav button{padding:8px 10px;font-size:.78rem;min-height:36px}}\n\n/* Admin-only navigation and messaging */\nbody.et-admin9 #admin-app .sidebar-nav #a-team-link.active{background:var(--a9-brand)!important;color:white!important}\n#admin-app #a-page-teamchat .mtc-admin{--mt-panel:var(--a9-paper);--mt-ink:var(--a9-ink);--mt-sub:var(--a9-muted);--mt-line:var(--a9-line);--mt-bg:var(--a9-bg);--mt-dot:var(--a9-focus);--mt-tint:var(--a9-soft);--mt-accent:var(--a9-accent);--mt-own:var(--a9-brand);--mt-red:var(--a9-danger);max-width:none;box-shadow:var(--a9-sh);border-radius:17px}\n#admin-app #a-page-teamchat .mtc-head{background:linear-gradient(116deg,#2c2c64,#5145c9)}\n#admin-app #a-page-teamchat .mtc-head :is(small,.mtc-mark){color:#efedff;border-color:#ffffff2a}\n#admin-app #a-page-teamchat .mtc-mark{background:#ffffff1a}\n#admin-app #a-page-teamchat .mtc-avatar{background:var(--a9-soft);color:var(--a9-accent);border-radius:14px}\n#admin-app #a-page-teamchat .mtc-contact[aria-pressed=true] .mtc-avatar,#admin-app #a-page-teamchat .mtc-compose button.mtc-send{background:var(--a9-brand);color:white}\n#admin-app #a-page-teamchat .mtc-contact:not([aria-pressed=true]):hover{background:var(--a9-hover)}\n#admin-app #a-page-teamchat .mtc-contact .mtc-flex span{margin-top:3px}\n#admin-app #a-page-teamchat .mtc-room{background-image:radial-gradient(var(--a9-line) .85px,transparent .85px);background-size:21px 21px}\n#admin-app #a-page-teamchat .mtc-own .mtc-meta,#admin-app #a-page-teamchat .mtc-own .mtc-meta span{color:#f4f4ff}\n#admin-app #a-page-teamchat :is(.mtc-compose,.mtc-find):focus-within{outline-color:var(--a9-accent)}\n#admin-app #a-page-teamchat .mtc-inbox-msg{min-height:0;margin:auto 0}\n#admin-app #a-page-teamchat .mtc-sidebar{overflow-y:auto}\n#admin-app #a-page-teamchat .mtc-list:not(:empty){min-height:80px}\n#admin-app #a-page-teamchat .mtc-empty h3{color:var(--a9-ink)}\n/* Admin management */\n#admin-app #a-admins-content{container:admins11/inline-size}\n#a-admins-content .adm-row{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:12px;align-items:center;padding:17px 0}\n#a-admins-content .adm-row.off,#a-admins-content .sdd-row.dis{opacity:1}\n#a-admins-content .adm-main,#a-admins-content .aa-grid>*{min-width:0;overflow-wrap:anywhere}\n#a-admins-content .adm-ava{border-radius:13px;color:var(--a9-accent);background:var(--a9-soft);box-shadow:none}\n#a-admins-content .adm-row.off .adm-ava{color:var(--a9-muted);background:var(--a9-bg)}\n#a-admins-content .adm-name{display:flex;flex-wrap:wrap;gap:6px;align-items:center;color:var(--a9-ink)}\n#a-admins-content :is(.adm-badge-full,.adm-badge-secs,.adm-badge-off,.sdd-count){margin:0;background:var(--a9-soft);color:var(--a9-accent);border:0;white-space:nowrap;line-height:1.4;padding:3px 8px;font-size:.68rem}\n#a-admins-content .adm-badge-off{background:var(--a9-danger-bg);color:var(--a9-danger)}\n#a-admins-content .adm-badge-full{color:var(--a9-good);background:var(--a9-good-bg)}\n#a-admins-content .adm-meta{font-size:.79rem;color:var(--a9-muted);margin-top:4px}\n.aa11-controls{display:flex;gap:7px;flex-wrap:wrap}\n.aa11-scope summary{color:var(--a9-accent);font-size:.81rem;cursor:pointer;font-weight:650;margin-top:5px;width:fit-content}\n.aa11-scope>div{display:flex;flex-wrap:wrap;gap:6px;padding-block:9px 1px}\n.aa11-scope span{font-size:.75rem;background:var(--a9-bg);font-weight:600;border:1px solid var(--a9-line);border-radius:7px;padding:4px 7px}\n#a-admins-content :is(.adm-edit,.adm-cred){background:var(--a9-hover);border:1px solid var(--a9-line);grid-column:1/-1;width:auto;min-width:0}\n#a-admins-content .adm-edit .ae-title,#a-admins-content .adm-cred h4{color:var(--a9-accent)}\n#a-admins-content .sdd-trig{background:var(--a9-bg);text-align:left;font-size:.86rem;line-height:1.35;white-space:normal}\n#a-admins-content .sdd-chev{color:var(--a9-accent);display:inline-flex;flex:none}\n#a-admins-content .sdd-chev svg{width:15px;height:15px}\n#a-admins-content .sdd .tt{min-width:0;white-space:normal;overflow-wrap:anywhere}\n#a-admins-content .sdd.open .sdd-trig,#a-admins-content .sdd-trig:hover{border-color:var(--a9-accent);box-shadow:0 0 0 3px var(--a9-focus)}\n#a-admins-content .sdd-row:hover{background:var(--a9-hover)}\n#a-admins-content .sdd-row .sdd-cb.on{background:var(--a9-brand);color:white;border-color:var(--a9-brand)}\n#a-admins-content .sdd-panel{position:relative;inset:auto;max-height:min(345px,45dvh);margin-top:8px;box-shadow:var(--a9-sh);z-index:1}\n#a-admins-content .sdd-row:focus-visible{outline:2px solid var(--a9-accent);outline-offset:-2px}\n@container admins11 (max-width:730px){#a-admins-content .adm-row{grid-template-columns:auto minmax(0,1fr)}.aa11-controls{grid-column:1/-1}.aa11-controls .btn{flex:auto}#a-admins-content .aa-grid{grid-template-columns:minmax(0,1fr)}#a-admins-content .adm-edit{padding:12px}}\n@container admins11 (max-width:420px){#a-admins-content .adm-row{align-items:start;gap:10px}#a-admins-content .adm-ava{width:33px;height:33px;font-size:.76rem}#a-admins-content .sdd-trig{flex-wrap:wrap;padding:9px}#a-admins-content .sdd-row{font-size:.78rem;gap:6px;padding:9px 4px}.aa11-controls .btn{padding:7px 10px;font-size:.77rem}}\n/* Cloud status & performance */\nbody.et-admin9 #modal :is(.a10-speedview,#r2-panel){container:panel11/inline-size;font-variant-numeric:tabular-nums}\nbody.et-admin9 #modal .modal:has(:is(.a10-speedview,#r2-panel)){width:min(710px,100%);max-width:100%}\n.sp11-summary,#r2-panel .r2-tiles{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:0 0 17px}\n.sp11-summary>div,#r2-panel .r2-tiles>div{display:flex;flex-direction:column;gap:5px;justify-content:space-between;padding:14px;border:1px solid var(--a9-line);border-radius:13px;background:var(--a9-hover);font-size:.77rem;font-weight:650;color:var(--a9-muted)}\n.sp11-summary strong,#r2-panel strong{color:var(--a9-ink);font-size:1.4rem;overflow-wrap:anywhere;line-height:1.3}\n.sp11-summary>div:first-child strong,#r2-panel .r2-tiles>div:first-child strong{color:var(--a9-accent)}\n.sp11-grid>div{display:grid;grid-template-columns:minmax(0,1fr) 56px 76px 74px 55px;align-items:center;padding:12px 10px;gap:6px;border-bottom:1px solid var(--a9-line);font-size:.81rem;text-align:right}\n.sp11-grid>div>:first-child{text-align:left;overflow-wrap:anywhere}\n.sp11-grid .sp11-head{background:var(--a9-soft);color:var(--a9-accent);border-radius:10px;font-weight:700;border:none;font-size:.76rem}\n.a10-speedview .bad,#r2-panel .err{color:var(--a9-danger);font-weight:700}\n#r2-panel .r2-badge,#r2-panel .r2-host{display:flex;align-items:center;gap:10px;overflow-wrap:anywhere;margin-bottom:16px;font-size:.88rem}\n#r2-panel .r2-badge{padding:14px;border-radius:12px;background:var(--a9-soft);color:var(--a9-accent);font-weight:650}\n#r2-panel .r2-badge.err{color:var(--a9-danger);background:var(--a9-danger-bg)}\n#r2-panel .r2-host{font-size:.81rem;color:var(--a9-muted)}\n#r2-panel h3{font-size:.92rem;margin:18px 0 8px}\n#r2-panel svg{flex-shrink:0}\n#r2-panel .r2-list{padding:0 14px;border:1px solid var(--a9-line);border-radius:13px}\n#r2-panel .r2-row{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:11px 0;font-size:.84rem;overflow-wrap:anywhere}\n#r2-panel .r2-row+.r2-row{border-top:1px solid var(--a9-line)}\n#r2-panel .r2-row span{color:var(--a9-muted);text-align:right}\n@container panel11 (max-width:506px){.sp11-summary,#r2-panel .r2-tiles{gap:6px}.sp11-summary>div,#r2-panel .r2-tiles>div{padding:10px 7px;font-size:.7rem}.sp11-summary strong,#r2-panel strong{font-size:1.05rem}.sp11-grid .sp11-head{display:none}.sp11-grid>div{grid-template-columns:repeat(4,minmax(0,1fr));text-align:left;padding:12px 0;font-size:.77rem}.sp11-grid strong{grid-column:1/-1}.sp11-grid span::before{display:block;content:attr(data-label);font-size:.7rem;color:var(--a9-muted);margin-bottom:4px}#r2-panel .r2-row{flex-wrap:wrap;gap:4px}#r2-panel .r2-row span{text-align:left}}\n@container panel11 (max-width:320px){.sp11-summary,#r2-panel .r2-tiles{grid-template-columns:1fr}.sp11-summary>div,#r2-panel .r2-tiles>div{flex-direction:row;align-items:center}.sp11-grid>div{grid-template-columns:repeat(2,minmax(0,1fr))}}\n\n";document.head.appendChild(css)})();
+
+;(()=>{const style=document.createElement('style');style.id='et-admin12';style.textContent="body.et-admin9 #admin-app :is(#a-live-ind,.sdd-row,#a10-pin,#a10-quick)[hidden],\nbody.et-admin9 #admin-app .nav-noaccess,\nbody.et-admin9 #a-dashboard-content :is(.a9d-stats,.ad12-queue):empty{display:none!important}\nbody.et-admin9 #a-dashboard-content .a9d-stats:not(:has(>:nth-child(6))){grid-template-columns:repeat(auto-fit,minmax(min(155px,100%),1fr))}\nbody.et-admin9 #a-dashboard-content .ad12-queue{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px;padding:15px 17px;border:1px solid var(--a9-line);background:var(--a9-paper);border-radius:16px}\nbody.et-admin9 #a-dashboard-content .ad12-queue h3{font-size:.94rem;margin:0}\nbody.et-admin9 .ad12-queue>div{display:flex;flex-wrap:wrap;gap:8px;flex:auto;min-width:0}\nbody.et-admin9 .ad12-queue button{display:inline-flex;align-items:center;gap:8px;padding:8px 10px;min-height:38px;color:var(--a9-accent);background:var(--a9-soft);border:1px solid transparent;border-radius:11px;font:inherit;font-size:.82rem;font-weight:700;cursor:pointer}\nbody.et-admin9 .ad12-queue svg{width:16px;height:16px}\nbody.et-admin9 .ad12-queue button b{border-radius:16px;min-width:21px;padding:3px 6px;font-size:.75rem;background:var(--a9-paper);color:var(--a9-danger);font-variant-numeric:tabular-nums}\nbody.et-admin9 .ad12-queue button:hover{border-color:var(--a9-accent)}\nbody.et-admin9 #admin-app #whats-new-card{background:var(--a9-paper);color:var(--a9-ink);border:1px solid var(--a9-line);border-radius:15px;overflow:hidden}\nbody.et-admin9 #admin-app #whats-new-card .ad12-recent{border:0;display:flex;align-items:baseline;gap:.7rem;padding:10px 5px;cursor:pointer;text-align:left;width:100%;font:inherit;font-size:.86rem;color:var(--a9-muted);background:transparent;border-bottom:1px solid var(--a9-line)}\nbody.et-admin9 .ad12-recent b{flex-shrink:0;max-width:38%;color:var(--a9-ink);overflow-wrap:anywhere}\nbody.et-admin9 .ad12-recent span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}\nbody.et-admin9 #admin-app #whats-new-card .ad12-recent:hover{background:var(--a9-bg)}\nbody.et-admin9 #a-admins-content .sdd-panel .ad12-find{background:var(--a9-paper);position:sticky;top:0;z-index:2;padding:6px}\nbody.et-admin9 .ad12-find input{width:100%;min-width:0}\nbody.et-admin9 #a-admins-content .aa11-controls .ad12-trash{min-width:36px;flex:0 0 auto;display:inline-flex;align-items:center;justify-content:center;background:var(--a9-danger-bg);color:var(--a9-danger);border:1px solid transparent}\nbody.et-admin9 #a-admins-content .aa11-controls .ad12-trash:hover{border-color:currentColor}\nbody.et-admin9 #a-admins-content .aa11-controls .ad12-trash svg{height:16px;width:16px}\nbody.et-admin9 .ad12-delete{display:grid;gap:12px;overflow-wrap:anywhere;color:var(--a9-ink)}\nbody.et-admin9 .ad12-delete p{color:var(--a9-muted);margin:0;line-height:1.55}\nbody.et-admin9 .ad12-delete [role=alert]{color:var(--a9-danger)}\nbody.et-admin9 #modal .modal:has(.ad12-notices){width:min(645px,96vw)!important;max-height:90dvh}\nbody.et-admin9 #modal #modal-body:has(.ad12-notices){padding:0!important;scroll-padding-top:65px}\nbody.et-admin9 #modal .ad12-notices{background:var(--a9-paper);color:var(--a9-ink)}\nbody.et-admin9 .ad12-notices button{appearance:none;font:inherit;border:none;background:none;color:inherit;cursor:pointer}\nbody.et-admin9 .ad12-notices .ad12-tabs{display:flex;gap:6px;align-items:center;position:sticky;top:0;z-index:1;padding:12px clamp(10px,3vw,23px);background:var(--a9-paper);border-bottom:1px solid var(--a9-line)}\nbody.et-admin9 .ad12-tabs button{padding:9px 13px;min-height:38px;display:inline-flex;gap:6px;align-items:center;justify-content:center;font-weight:700;font-size:.83rem;border-radius:10px;color:var(--a9-muted)}\nbody.et-admin9 .ad12-tabs button[aria-pressed=true]{color:var(--a9-on);background:var(--a9-brand)}\nbody.et-admin9 .ad12-notices .ad12-mark{margin-left:auto;color:var(--a9-accent)}\nbody.et-admin9 .ad12-mark:disabled{opacity:.6;cursor:default}\nbody.et-admin9 .ad12-feed .ad12-row{display:grid;width:100%;grid-template-columns:36px minmax(0,1fr) 12px;align-items:start;gap:13px;padding:17px clamp(12px,3vw,24px);text-align:left;border-radius:0;border-bottom:1px solid var(--a9-line);font-size:.9rem;line-height:1.48;overflow-wrap:anywhere}\nbody.et-admin9 .ad12-row>i{width:36px;height:36px;display:grid;place-items:center;border-radius:12px;color:var(--a9-accent);background:var(--a9-soft)}\nbody.et-admin9 .ad12-row>i svg{width:18px;height:18px}\nbody.et-admin9 .ad12-row small{display:flex;flex-wrap:wrap;gap:4px 12px;align-items:center;justify-content:space-between;font-size:.76rem;font-weight:650;color:var(--a9-accent)}\nbody.et-admin9 .ad12-row :is(time,.ad12-body){color:var(--a9-muted);font-weight:500}\nbody.et-admin9 .ad12-row strong{display:block;margin:4px 0 2px;font-size:.96rem}\nbody.et-admin9 .ad12-row .ad12-body{display:block;white-space:pre-line;font-size:.85rem}\nbody.et-admin9 .ad12-row>b{width:8px;height:8px;border-radius:50%;margin-top:5px;background:var(--a9-brand)}\nbody.et-admin9 .ad12-notices .ad12-row.is-new{background:var(--a9-bg)}\nbody.et-admin9 .ad12-notices .ad12-row:hover{background:var(--a9-soft)}\nbody.et-admin9 .ad12-notices :is(.ad12-empty,[role=status]){padding:45px 20px;display:grid;place-items:center;gap:12px;color:var(--a9-muted)}\nbody.et-admin9 .ad12-notices button:focus-visible{outline:2px solid var(--a9-accent);outline-offset:-3px}\n@media(max-width:600px){\n body.et-admin9 #a-dashboard-content .ad12-queue>div{display:grid;grid-template-columns:1fr;width:100%}\n body.et-admin9 .ad12-queue b{margin-left:auto}\n body.et-admin9 .ad12-feed .ad12-row{gap:9px;grid-template-columns:30px minmax(0,1fr) 9px}\n body.et-admin9 .ad12-row>i{width:30px;height:30px}\n body.et-admin9 .ad12-tabs button{padding:8px;font-size:.78rem}\n body.et-admin9 #admin-app #whats-new-card .ad12-recent{display:grid;grid-template-columns:minmax(0,1fr);gap:.24rem}\n body.et-admin9 .ad12-recent b{max-width:none}\n body.et-admin9 #a-admins-content .aa11-controls{flex-wrap:wrap;gap:6px}\n}\nbody.et-admin9 #admin-app:has(#a-page-dashboard.active #whats-new-card) #notif-pop{display:none!important}\nbody.et-admin9 #a-admins-content .sdd-row[aria-checked=true]:not(.dis){background:var(--a9-soft);color:var(--a9-accent);opacity:1}\nbody.et-admin9 #a-admins-content .sdd-row[aria-checked=true] .sdd-cb.on{background:var(--a9-brand);color:white}\nbody.et-admin9 #admin-app #notif-pop .np-dot{background:var(--a9-accent);box-shadow:none}\nbody.et-admin9 .ad12-counts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px}\nbody.et-admin9 .ad12-counts>*{padding:16px;background:var(--a9-bg);min-width:0;overflow-wrap:anywhere;border:1px solid var(--a9-line);display:grid;grid-template-rows:1fr auto auto;gap:7px;color:var(--a9-ink);font:inherit;font-size:.9rem;font-weight:650;text-align:left;border-radius:14px}\nbody.et-admin9 .ad12-counts button{cursor:pointer}\nbody.et-admin9 .ad12-counts button:hover{border-color:var(--a9-accent)}\nbody.et-admin9 .ad12-counts strong{color:var(--a9-accent);font-size:1.6rem}\nbody.et-admin9 .ad12-counts small{color:var(--a9-muted)}\n";document.head.appendChild(style)})();

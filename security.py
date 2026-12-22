@@ -240,6 +240,10 @@ def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: 
         raise
     except Exception:
         pass
+    if _role_val(user) == "admin" and getattr(user, "allowed_sections", ()) is not None:
+        # Shared by the admin, production, support, and standalone feature routers.
+        from admin_routes import check_admin_request
+        check_admin_request(request, user)
     return user
 
 def require_role(*roles):

@@ -6,10 +6,11 @@ aggregation service feeds every KPI/chart/table so numbers can never disagree. M
 integer paise end-to-end; responses expose both *_minor (paise) and rupees.
 """
 import io
+import re
 import json
 from datetime import datetime, date, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Body, Query
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Body, Query, Request
 from fastapi.responses import Response
 from sqlalchemy import func, and_, or_
 from sqlalchemy.orm import Session
@@ -20,7 +21,35 @@ import sales_import as SI
 from sales_models import (SalesImport, SalesTransaction, SalesBatchMapping,
                           SalesAlert, SalesAdjustment)
 
-router = APIRouter(prefix="/api/admin/sales", tags=["Sales Intelligence"])
+# Sales is a separate router. It does not inherit admin_routes' section guard.
+_SALES_SECTIONS = {
+    "overview": "sales_overview", "growth": "sales_overview", "month-compare": "sales_overview",
+    "batches": "sales_batches", "daily": "sales_daily", "transactions": "sales_txns",
+    "low-price": "sales_txns", "imports": "sales_imports", "mappings": "sales_imports",
+    "alerts": "sales_alerts",
+}
+_SALES_EXPORTS = {name: _SALES_SECTIONS[name] for name in ("overview", "daily", "batches", "transactions")}
+
+
+def _sales_access(request: Request, admin=Depends(get_admin)):
+    # Use the matched route template, not the raw URL or a client-provided scope.
+    allowed = getattr(admin, "allowed_sections", None)
+    route = request.scope["route"].path.split("/sales/")[-1].split("/")[0]
+    if route == "export":
+        section = _SALES_EXPORTS.get(request.query_params.get("kind", "overview"))
+        if not section:
+            raise HTTPException(400, "Unknown sales export")
+    else:
+        section = _SALES_SECTIONS.get(route)
+    if allowed is None:
+        return
+    permitted = _SALES_EXPORTS.values() if route == "years" else (section,)
+    if not isinstance(allowed, (list, tuple, set)) or not any(s and s in allowed for s in permitted):
+        raise HTTPException(403, "You do not have access to this sales section.")
+
+
+router = APIRouter(prefix="/api/admin/sales", tags=["Sales Intelligence"],
+                   dependencies=[Depends(_sales_access)])
 
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024   # 25 MB
 
@@ -504,10 +533,10 @@ def sales_overview(start: str = Query(""), end: str = Query(""), currency: str =
     if comp_status == "no_baseline":
         insights.append({"type": "no_baseline", "severity": "info",
                          "text": "No historical baseline for the comparison period. Upload earlier data to enable comparisons."})
-    low_n = db.query(SalesTransaction).filter(SalesTransaction.validation_status.in_(("low_amount", "review"))).count()
+    low_n = _base_q(db, start, end, currency or None).filter(SalesTransaction.validation_status.in_(("low_amount", "review"))).count()
     if low_n:
         insights.append({"type": "low_amount", "severity": "warning",
-                         "text": "%d low/anomalous paid-amount row(s) need review — nothing was auto-adjusted." % low_n})
+                         "text": "%d imported rows flagged for review in this period (below 100 or negative)." % low_n})
     # Unmapped labels are intentionally NOT surfaced as an insight — mapping is optional and the
     # sales are fully counted regardless. (Shown only as a soft "(unmapped)" tag on batch rows.)
     # where does the user's data actually sit? (helps when selected period is empty)
@@ -682,34 +711,144 @@ def sales_years(db: Session = Depends(get_db), _=Depends(get_admin)):
                            "end": (hi.date().isoformat() if hi else None)}}
 
 
+def _txn_scope(query, batch_key="", q=""):
+    tx = SalesTransaction
+    if batch_key:
+        if re.fullmatch(r"b:[1-9][0-9]{0,17}", batch_key):
+            query = query.filter(tx.internal_batch_id == int(batch_key[2:]))
+        elif batch_key.startswith("l:"):
+            # The same source label may also belong to a mapped batch.
+            query = query.filter(tx.internal_batch_id.is_(None),
+                                 func.lower(func.trim(func.coalesce(tx.source_item_label, ""))) == _norm_label(batch_key[2:]))
+        else:
+            raise HTTPException(422, "Unknown batch filter")
+    if q.strip():
+        needle = q.strip()
+        query = query.filter(or_(tx.source_invoice_no.contains(needle, autoescape=True),
+                                 tx.source_item_label.contains(needle, autoescape=True),
+                                 tx.source_item_id.contains(needle, autoescape=True)))
+    return query
+
+
+def _low_price_rows(db, start, end, currency, batch_key, q, ceiling_minor):
+    # Amount is per paid line. The importer's review threshold is a separate rule.
+    if currency != "INR":
+        raise HTTPException(422, "Choose INR for the low-price report")
+    try:
+        lo = date.fromisoformat(start) if start else None
+        hi = date.fromisoformat(end) if end else None
+        if (lo and start != lo.isoformat()) or (hi and end != hi.isoformat()) or hi == date.max or (lo and hi and lo > hi):
+            raise ValueError
+    except ValueError:
+        raise HTTPException(422, "Choose a valid date range")
+    tx = SalesTransaction
+    query = _base_q(db, start, end, currency).filter(
+        tx.paid_amount_minor > 0, tx.paid_amount_minor <= ceiling_minor,
+        tx.purchase_at.isnot(None),
+        func.lower(func.trim(func.coalesce(tx.refund_status, ""))).notin_(
+            ("refunded", "full refund", "fully refunded", "refund successful", "refund completed",
+             "yes", "true", "1", "reversed", "cancelled", "canceled", "chargeback")))
+    return _txn_scope(query, batch_key, q)
+
+
+def _buyer_contact(phone, email):
+    # Purchase exports have no stable student ID. Never manufacture one from an
+    # invoice or name. Normalize Indian local/country-code variants and use
+    # an email only for a missing or unusable number.
+    raw = re.sub(r"\.0+$", "", (phone or "").strip().lstrip("'"))
+    digits = re.sub(r"[^0-9]", "", raw) if re.fullmatch(r"[+0-9() .-]+", raw) else ""
+    for prefix in ("0091", "91", "0"):
+        if len(digits) == len(prefix) + 10 and digits.startswith(prefix):
+            digits = digits[len(prefix):]
+            break
+    if not 10 <= len(digits) <= 15 or len(set(digits)) == 1:
+        digits = ""
+    addr = (email or "").strip().casefold()
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", addr):
+        addr = ""
+    return digits, addr
+
+
+@router.get("/low-price")
+def sales_low_price(start: str = "", end: str = "", currency: str = "INR",
+                    batch_key: str = "", q: str = "", ceiling_minor: int = Query(2000, ge=1, le=100000000),
+                    db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Read-only whole-period report. No contact information leaves the server."""
+    tx = SalesTransaction
+    base = _low_price_rows(db, start, end, currency, batch_key, q, ceiling_minor)
+    # Stream only the narrow, qualifying projection, not buyer details or all sales.
+    # Resolve email-only records to a single known matching phone if possible.
+    contacts, email_only = {}, {}
+    groups = {}
+
+    def record(day, paise, phone, email):
+        for period in ("total", day[:7], day):
+            group = groups.setdefault(period, {"orders": 0, "minor": 0, "missing": 0, "keys": set()})
+            group["orders"] += 1
+            group["minor"] += paise
+            if phone:
+                group["keys"].add(phone)
+            elif email:
+                lookup = email_only.setdefault(period, {})
+                lookup[email] = lookup.get(email, 0) + 1
+            else:
+                group["missing"] += 1
+
+    for when, paise, raw_phone, raw_mail in base.with_entities(
+            tx.purchase_at, tx.paid_amount_minor, tx.buyer_phone, tx.buyer_email).yield_per(1000):
+        phone, mail = _buyer_contact(raw_phone, raw_mail)
+        if phone and mail and contacts.setdefault(mail, phone) != phone:
+            contacts[mail] = None  # Shared email cannot identify one of several phones.
+        record(when.date().isoformat(), int(paise), phone, mail)
+
+    def result(period):
+        group = groups.get(period, {"orders": 0, "minor": 0, "missing": 0, "keys": set()})
+        keys = group.pop("keys")
+        for email, count in email_only.get(period, {}).items():
+            key = contacts.get(email, email)
+            if key:
+                keys.add(key)
+            else:
+                group["missing"] += count
+        return dict(group, students=len(keys), period=period)
+
+    # Batch picker must still work when the currently selected batch has no matches.
+    names = _batch_name_map(db)
+    batches = {}
+    for bid, label in _base_q(db, start, end, currency).with_entities(
+            tx.internal_batch_id, tx.source_item_label).distinct():
+        key = "b:%d" % bid if bid else "l:" + _norm_label(label)
+        batches[key] = names.get(bid) or label or "Unmapped"
+    periods = sorted(groups.keys(), reverse=True)
+    return {"ceiling_minor": ceiling_minor, "total": result("total"),
+            "daily": [result(d) for d in periods if len(d) == 10],
+            "monthly": [result(m) for m in periods if len(m) == 7],
+            "batches": [{"key": k, "name": v} for k, v in sorted(batches.items(), key=lambda p: p[1].casefold())]}
+
+
 @router.get("/transactions")
 def sales_transactions(start: str = Query(""), end: str = Query(""), q: str = Query(""),
                        batch_key: str = Query(""), status: str = Query(""), currency: str = Query(""),
                        page: int = Query(1), size: int = Query(50),
+                       ceiling_minor: int = Query(0, ge=0, le=100000000),
                        db: Session = Depends(get_db), _=Depends(get_admin)):
-    qy = db.query(SalesTransaction)
-    s, end_excl = _date_bounds(start, end)
-    if s is not None:
-        qy = qy.filter(SalesTransaction.purchase_at >= s)
-    if end_excl is not None:
-        qy = qy.filter(SalesTransaction.purchase_at < end_excl)
-    if currency:
-        qy = qy.filter(SalesTransaction.currency == currency)
+    if ceiling_minor:
+        qy = _low_price_rows(db, start, end, currency, batch_key, q, ceiling_minor)
+    else:
+        qy = _txn_scope(db.query(SalesTransaction), batch_key, q)
+        s, end_excl = _date_bounds(start, end)
+        if s is not None:
+            qy = qy.filter(SalesTransaction.purchase_at >= s)
+        if end_excl is not None:
+            qy = qy.filter(SalesTransaction.purchase_at < end_excl)
+        if currency:
+            qy = qy.filter(SalesTransaction.currency == currency)
     if status:
         qy = qy.filter(SalesTransaction.validation_status == status)
-    if q:
-        like = "%" + q.strip() + "%"
-        qy = qy.filter(or_(SalesTransaction.source_invoice_no.like(like),
-                           SalesTransaction.source_item_label.like(like),
-                           SalesTransaction.source_item_id.like(like)))
-    if batch_key:
-        if batch_key.startswith("b:"):
-            qy = qy.filter(SalesTransaction.internal_batch_id == int(batch_key[2:] or 0))
-        elif batch_key.startswith("l:"):
-            qy = qy.filter(func.lower(SalesTransaction.source_item_label) == batch_key[2:])
     total = qy.count()
     page = max(1, int(page or 1)); size = min(200, max(10, int(size or 50)))
-    rows = qy.order_by(SalesTransaction.purchase_at.desc()).offset((page - 1) * size).limit(size).all()
+    page = min(page, max(1, (total + size - 1) // size))
+    rows = qy.order_by(SalesTransaction.purchase_at.desc(), SalesTransaction.id.desc()).offset((page - 1) * size).limit(size).all()
     nm = _batch_name_map(db)
 
     def _mask_phone(p):
@@ -728,7 +867,7 @@ def sales_transactions(start: str = Query(""), end: str = Query(""), q: str = Qu
         "buyer_name_masked": ((t.buyer_name[:1] + "***") if t.buyer_name else ""),
         "buyer_phone_masked": _mask_phone(t.buyer_phone),
     } for t in rows]
-    return {"transactions": out, "total": total, "page": page, "size": size,
+    return {"transactions": out, "ceiling_minor": ceiling_minor, "total": total, "page": page, "size": size,
             "pages": ((total + size - 1) // size)}
 
 

@@ -230,7 +230,9 @@ def _payload_with_portal(pj, portal):
         # tap karne par backend '{"detail":"Not Found"}' 404 deta tha). Isliye student -> '/',
         # baaki portals -> '/<portal>'. (deeplink_url bhi yahi rule follow karta hai.)
         root = "/" if portal == "student" else ("/" + portal)
-        if link and str(link) not in ("/", ""):
+        if portal == "admin" and str(link).startswith(("/?nt=", "/admin?nt=")):
+            d["url"] = "/admin?" + _up.urlsplit(link).query
+        elif link and str(link) not in ("/", ""):
             sep = "&" if "?" in root else "?"
             d["url"] = root + sep + "n=" + _up.quote(str(link), safe="")
         else:
@@ -263,9 +265,22 @@ def _process(batch):
             try:
                 from models import User
                 for i in range(0, len(uids), 900):
-                    for uid, role in db.query(User.id, User.role).filter(
+                    for uid, role, enabled, access in db.query(
+                            User.id, User.role, User.is_active, User.allowed_sections).filter(
                             User.id.in_(uids[i:i + 900])):
-                        role_map[uid] = _role_portal(role)
+                        portal = _role_portal(role)
+                        if not enabled:
+                            continue
+                        if portal == "admin" and access is not None:
+                            from urllib.parse import parse_qs, urlsplit
+                            from admin_routes import admin_alert_allowed
+                            link = json.loads(pj).get("url") or ""
+                            if not link.startswith(("/?nt=", "/admin?nt=")):
+                                continue
+                            kind = parse_qs(urlsplit(link).query).get("nt", [""])[0]
+                            if not admin_alert_allowed(access, kind):
+                                continue
+                        role_map[uid] = portal
             except Exception:
                 try: db.rollback()
                 except Exception: pass
@@ -276,7 +291,9 @@ def _process(batch):
                 try:
                     for s in db.query(PushSubscription).filter(
                             PushSubscription.user_id.in_(chunk)).all():
-                        p = role_map.get(s.user_id, "")
+                        if s.user_id not in role_map:
+                            continue
+                        p = role_map[s.user_id]
                         by_portal.setdefault(p, []).append((s.id, s.endpoint, s.p256dh, s.auth))
                 except Exception:
                     try: db.rollback()

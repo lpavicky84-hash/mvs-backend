@@ -44,24 +44,8 @@ def _safe_name(name, fallback="file"):
 # auth helpers
 # ---------------------------------------------------------------------------
 def admin_guard(request: Request, current_user=Depends(get_admin)):
-    """Section-aware admin gate (reuses admin_routes' map). Full admins pass;
-    restricted sub-admins need the section the path maps to."""
-    try:
-        from admin_routes import (ADMIN_SECTION_MAP, ADMIN_SECTION_ALIASES,
-                                  admin_allowed_sections)
-    except Exception:
-        return current_user
-    allowed = admin_allowed_sections(current_user)
-    path = request.url.path
-    if allowed is not None and path.startswith("/api/admin/"):
-        parts = path.split("/")
-        first = parts[3] if len(parts) > 3 else ""
-        sec = ADMIN_SECTION_MAP.get(first)
-        if sec is not None:
-            acceptable = ADMIN_SECTION_ALIASES.get(sec, {sec})
-            if allowed.isdisjoint(acceptable):
-                raise HTTPException(status_code=403,
-                                    detail="You do not have access to this section.")
+    from admin_routes import check_admin_request
+    check_admin_request(request, current_user)
     return current_user
 
 
@@ -84,14 +68,8 @@ def _admin_user_ids(db):
 
 
 def _admin_ids_for_section(db, section):
-    """Full admins + jin sub-admins ko ye section allowed hai — unhi ke ids.
-    admin_routes ka section-aware helper use karta hai; kabhi fail ho to safe
-    fallback = sabhi admins (koi notification miss na ho)."""
-    try:
-        from admin_routes import admins_for_section
-        return [u.id for u in admins_for_section(db, section)]
-    except Exception:
-        return _admin_user_ids(db)
+    from admin_routes import admins_for_section
+    return [u.id for u in admins_for_section(db, section)]
 
 
 def _log(db, complaint_id, actor_id, actor_role, action, detail=None):
@@ -716,12 +694,16 @@ def admin_complaint_analytics(rng: str = "30", db: Session = Depends(get_db),
 
 @router.get("/api/admin/students/{sid}/support")
 def admin_student_support(sid: int, db: Session = Depends(get_db), _=Depends(admin_guard)):
+    from admin_routes import admin_allowed_sections
+    allowed = admin_allowed_sections(_)
+    def can(key):
+        return allowed is None or key in allowed
     sp = db.query(StudentProfile).filter(StudentProfile.id == sid).first()
     if not sp:
         raise HTTPException(status_code=404, detail="Student not found.")
     u = db.query(User).filter(User.id == sp.user_id).first()
     C = SM.Complaint
-    comps = db.query(C).filter(C.student_id == sid).order_by(C.created_at.desc()).all()
+    comps = db.query(C).filter(C.student_id == sid).order_by(C.created_at.desc()).all() if can("complaints") else []
     total = len(comps)
     open_n = sum(1 for c in comps if c.status in SM.OPEN_STATUSES)
     resolved_n = sum(1 for c in comps if c.status == "resolved")
@@ -731,8 +713,8 @@ def admin_student_support(sid: int, db: Session = Depends(get_db), _=Depends(adm
     avg = int(sum(secs) / len(secs)) if secs else 0
     fbs = db.query(SM.Feedback).filter(SM.Feedback.student_id == sid,
                                        SM.Feedback.status == "active").order_by(
-        SM.Feedback.created_at.desc()).all()
-    return {"student": {"id": sp.id, "name": (u.name if u else "Student"),
+        SM.Feedback.created_at.desc()).all() if can("feedback") else []
+    result = {"student": {"id": sp.id, "name": (u.name if u else "Student"),
                         "student_id": (u.user_id if u else ""), "phone": sp.phone or "",
                         "batch": sp.batch_name or "", "email": sp.email or "",
                         "verified": bool(sp.is_verified)},
@@ -741,6 +723,15 @@ def admin_student_support(sid: int, db: Session = Depends(get_db), _=Depends(adm
             "complaints": _serialize_list(db, comps),
             "feedback": [{"id": f.id, "rating": f.rating, "review": f.review or "",
                           "created_at": str(f.created_at or "")[:19]} for f in fbs]}
+    if not can("students"):
+        for field in ("phone", "email", "batch", "verified"):
+            result["student"].pop(field, None)
+    if not can("feedback"):
+        result.pop("feedback")
+    if not can("complaints"):
+        result.pop("complaints")
+        result.pop("summary")
+    return result
 
 
 @router.get("/api/admin/complaint-resolvers")
@@ -903,8 +894,13 @@ def student_badges(db: Session = Depends(get_db), me=Depends(get_student)):
 
 @router.get("/api/admin/support-badges")
 def admin_badges(db: Session = Depends(get_db), _=Depends(admin_guard)):
-    comp = db.query(func.count(SM.Complaint.id)).filter(
-        SM.Complaint.read_by_admin == False).scalar() or 0  # noqa: E712
-    fb = db.query(func.count(SM.Feedback.id)).filter(
-        SM.Feedback.status == "active", SM.Feedback.read_by_admin == False).scalar() or 0  # noqa: E712
-    return {"complaints": int(comp), "feedback": int(fb)}
+    from admin_routes import admin_allowed_sections
+    allowed = admin_allowed_sections(_)
+    out = {}
+    if allowed is None or "complaints" in allowed:
+        out["complaints"] = db.query(func.count(SM.Complaint.id)).filter(
+            SM.Complaint.read_by_admin.is_(False)).scalar() or 0
+    if allowed is None or "feedback" in allowed:
+        out["feedback"] = db.query(func.count(SM.Feedback.id)).filter(
+            SM.Feedback.status == "active", SM.Feedback.read_by_admin.is_(False)).scalar() or 0
+    return out
