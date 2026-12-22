@@ -714,7 +714,7 @@ window.addEventListener('popstate',e=>{
 // Instant re-visit: agar ye section abhi-abhi (TTL ke andar) load hua tha to dobara
 // spinner + refetch mat karo — persisted DOM turant dikhao. Live pages hamesha fresh.
 window._pgLoadedAt = window._pgLoadedAt || {};
-var _PG_ALWAYS_FRESH = {teacher:{doubts:1,notifications:1,tchatmgr:1},admin:{live:1,notifications:1,chatmgr:1,prodtrack:1,prodboard:1,prodmon:1},student:{doubts:1,notifications:1}};
+var _PG_ALWAYS_FRESH = {teacher:{doubts:1,notifications:1,tchatmgr:1},admin:{live:1,notifications:1,chatmgr:1,prodtrack:1,prodboard:1,prodmon:1},student:{doubts:1,notifications:1,downloads:1,tutorial:1,live:1}};
 function _pgSkipLoad(scope,page,ttl){
   try{
     if((_PG_ALWAYS_FRESH[scope]||{})[page]) return false;
@@ -1243,7 +1243,11 @@ const a9Gate=(()=>{
     function resetError(){err.textContent='';for(const f of fields)f.removeAttribute('aria-invalid')}
     function problem(msg,f){err.textContent=msg;if(f){f.setAttribute('aria-invalid','true');f.focus()}}
     function wait(on){view.busy=btn.disabled=pw.readOnly=id.readOnly=on;btn.setAttribute('aria-busy',String(on));btn.textContent=on?'Signing in…':'Sign in'}
+    // Keep the retry token in this form only. Changing account or leaving erases it.
     const view=gate={id,pw,touched:false,busy:false,
+      report(message){if(view.valid())problem(message)},
+      stage(message){if(view.valid())btn.textContent=message},
+      signal:ctrl.signal,
       valid:()=>gate===view&&CURRENT_PORTAL==='admin'&&root.classList.contains('active'),
       start(){if(view.busy)return false;view.touched=true;resetError();
         if(!id.value.trim()){problem('Enter your user ID.',id);return false}
@@ -1251,7 +1255,7 @@ const a9Gate=(()=>{
         wait(true);return true},
       reject(reason){if(view.valid())problem(words[reason]||words.retry)},
       resume(){wait(true)},finish(){if(view===gate)wait(false)},
-      detach(){ctrl.abort();wait(false);resetError();fields.forEach(f=>f.removeAttribute('aria-describedby'));
+      detach(){adminEndRetry(view);ctrl.abort();wait(false);resetError();fields.forEach(f=>f.removeAttribute('aria-describedby'));
         root.classList.remove('a9-signin','a9-night');host.querySelectorAll('.a9-field').forEach(s=>s.remove());
         tools.remove();err.remove();brand.remove();pw.type='password';pw.value=id.value='';
         btn.onclick=original[0];pw.onkeydown=original[1];btn.textContent=original[2];btn.removeAttribute('aria-busy');
@@ -1259,7 +1263,7 @@ const a9Gate=(()=>{
         id.placeholder='User ID';pw.placeholder='Password';if(eye){eye.tabIndex=-1;eye.innerHTML=ic('eye');eye.removeAttribute('aria-label')}}
     };
     wait(false);pw.onkeydown=null;
-    on(host,'input',()=>{view.touched=true;resetError()});
+    on(host,'input',()=>{view.touched=true;adminEndRetry(view);resetError()});
     on(host,'keydown',e=>{if(e.key==='Enter'&&fields.includes(e.target)&&!e.isComposing){e.preventDefault();doLogin()}});
   }
   return {mount,clear,active:()=>gate,touched:()=>!!(gate&&(gate.touched||gate.id.value||gate.pw.value))};
@@ -2339,7 +2343,7 @@ function _authReset(){
   window._edtCapCache=window._tActiveCat=window._tProfile=null;
   for(const key of ['_sTtCdTimer','_sEvTimer']){ clearInterval(window[key]); window[key]=null; }
   window._sTtRO?.disconnect(); window._sTtRO=null;
-  window._sHomeSub=''; window._sVidCache=window._sTeachMap=window._sSocial=null;
+  window._sHomeSub=''; window._sDownloads=[]; window._sVidCache=window._sTeachMap=window._sSocial=null;
   window._sTodayPlan=window._tcPlan=[]; window._sCalMonth=null; window._sTodayTmap={};
   _tcMode='today'; _tcDate=null;
   const studentApp=document.getElementById('student-app');
@@ -2546,6 +2550,14 @@ async function _restoreSession(){
       if(cs&&cs.access_token&&cs.role&&ROLE_PORTAL(cs.role)===want){ s={t:cs.access_token,r:cs.role,n:cs.name||''}; recovered=true; } }catch(e){}finally{clearTimeout(reveal);}
   }
   if(!s||!s.t||!s.r||ROLE_PORTAL(s.r)!==want) return false;
+  // Check restored admin access once, before saving or showing any workspace.
+  if(want==='admin'){
+    if(a9Gate.touched()||TOKEN||(CURRENT_PORTAL&&CURRENT_PORTAL!==want)) return true;
+    if(!a9Gate.active())goLogin('admin',true);
+    const gate=a9Gate.active();
+    if(!gate?.valid())return false;
+    return adminSignIn(gate,{access_token:s.t,role:s.r,name:s.n,restore:true,recovered});
+  }
   // Keep the form in place while a recovered cookie is checked. A slow
   // teacher profile request must never leave the page blank or allow two logins.
   const resumingTeacher=recovered?(want==='teacher'?etTeacherGate.active():want==='admin'?a9Gate.active():null):null;
@@ -2579,7 +2591,6 @@ async function _restoreSession(){
   _restoringPortal=want;
   try{
     if(ROLE==='teacher') await openTeacher(teacherBoot);
-    else if(ROLE==='admin') await openAdmin();
     else if(_PROD_PORTALS && _PROD_PORTALS[want]) await openProdPortal(want);
     else await openStudent();
     return true;
@@ -2878,8 +2889,135 @@ function _attachPwEye(input){
   }catch(e){}
 }
 function _setupStaffLoginEye(){ try{ _attachPwEye(document.getElementById('login-pass')); }catch(e){} }
+// Admin R12.1. Each phase has its own network abort and UI deadline. A late
+// result cannot change session state. No automatic retries of credential POSTs.
+function adminEndRetry(view){
+  clearTimeout(view.retryTimer);
+  view.pending=null;
+  if(view.valid()&&!view.busy)view.stage('Sign in');
+}
+async function adminGateRequest(view,base,path,opts,ms){
+  const ctl=new AbortController();
+  let timer;
+  const cancel=()=>ctl.abort();
+  view.signal.addEventListener('abort',cancel,{once:true});
+  try{
+    const result=(async()=>{
+      const response=await fetch(base+path,{...opts,signal:ctl.signal,redirect:'error',cache:'no-store'});
+      if(!response.ok)throw Object.assign(new Error('Service response'),{status:response.status});
+      try{return await response.json()}
+      catch(_){throw Object.assign(new Error('Invalid response'),{badResponse:true})}
+    })();
+    const limit=new Promise((_,reject)=>{
+      timer=setTimeout(()=>{reject(Object.assign(new Error('Timeout'),{timedOut:true}));cancel()},ms);
+    });
+    return await Promise.race([result,limit]);
+  }finally{
+    clearTimeout(timer);
+    view.signal.removeEventListener('abort',cancel);
+  }
+}
+async function adminSignIn(view,restored=null){
+  if(!view.valid()||view.busy)return true;
+  let candidate=restored||view.pending;
+  if(candidate){
+    adminEndRetry(view);
+    view.resume();view.report('');
+  }else if(!view.start())return true;
+  const session=_sessionEpoch,base=API;
+  const current=()=>session===_sessionEpoch&&view.valid();
+  let step='login',anim;
+  const stage=(label,seconds)=>{
+    clearInterval(anim);
+    const until=Date.now()+seconds*1000;
+    view.stage(label+'…');
+    anim=setInterval(()=>{
+      if(current())view.stage(label+'… '+Math.max(1,Math.ceil((until-Date.now())/1000))+'s');
+    },1000);
+  };
+  try{
+    if(!candidate){
+      stage('Signing in',18);
+      candidate=await adminGateRequest(view,base,'/api/auth/login',{
+        method:'POST',headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({user_id:view.id.value.trim(),password:view.pw.value})
+      },18000);
+    }
+    if(!current())return true;
+    if(typeof candidate?.access_token!=='string'||!candidate.access_token.trim()){
+      view.report('Incomplete sign-in response. Refresh and try again.');return true;
+    }
+    if(candidate.role!=='admin'){view.reject('roleError');return true;}
+    step='access';
+    view.pw.value='';view.pw.type='password';
+    stage('Checking access',10);
+    const me=await adminGateRequest(view,base,'/api/admin/me',{
+      method:'GET',headers:{Authorization:'Bearer '+candidate.access_token}
+    },10000);
+    if(!current())return true;
+    if(!me?.id||typeof me.full_access!=='boolean'||(!me.full_access&&!Array.isArray(me.sections))||
+       (candidate.user_db_id!=null&&String(candidate.user_db_id)!==String(me.id))){
+      throw Object.assign(new Error('Invalid access profile'),{badResponse:true});
+    }
+    step='workspace';
+    clearInterval(anim);
+    view.stage('Opening workspace…');
+    _apiBust();_freshSessionPhotos();
+    TOKEN=candidate.access_token;ROLE='admin';NAME=me.name||candidate.name||'';
+    _auth401=0;
+    if(candidate.restore)_restoringPortal='admin';
+    try{
+      if(candidate.restore&&!candidate.recovered)_plantAuthCookie();
+      await openAdmin(me);
+    }finally{if(candidate.restore)_restoringPortal='';}
+  }catch(error){
+    if(!current())return true;
+    const status=error?.status||0;
+    if(step==='workspace'){
+      view.report('Unable to open the workspace. Reload the page and try again.');
+    }else if(step==='access'){
+      if(status===401||status===403||error?.badResponse){
+        if(candidate.restore){
+          try{
+            for(const key of ['mvs_sess_admin','mvs_sess']){
+              const stored=JSON.parse(localStorage.getItem(key)||'null');
+              if(stored?.r==='admin'&&stored.t===candidate.access_token)localStorage.removeItem(key);
+            }
+          }catch(_){}
+        }
+        view.report(status===401?'Session expired. Sign in again.':status===403?'Admin access denied. Check your permissions.':'Invalid access response. Refresh and sign in again.');
+      }else{
+        // Do not persist an unverified login. A deliberate retry only reads
+        // the profile. Credentials are never submitted a second time here.
+        view.pending=candidate;
+        view.retryTimer=setTimeout(()=>{
+          if(view.valid()&&view.pending===candidate){
+            adminEndRetry(view);view.report('Access check expired. Sign in again.');
+          }
+        },60000);
+        view.report('Could not confirm admin access'+(status?' (HTTP '+status+')':error?.timedOut?' within 10 seconds':'')+'. Retry access or enter your password again.');
+      }
+    }else if([401,403,429].includes(status))view.reject(({401:'wrong',403:'locked',429:'limit'})[status]);
+    else if(navigator.onLine===false)view.report('You are offline. Reconnect and sign in again.');
+    else if(error?.timedOut)view.report('Sign-in timed out after 18 seconds. Please try again.');
+    else if(status)view.report('Sign-in service returned HTTP '+status+'. Please try again.');
+    else view.report(error?.badResponse?'Incomplete sign-in response. Refresh and try again.':'Could not reach the sign-in service. Check your connection and try again.');
+  }finally{
+    clearInterval(anim);
+    view.finish();
+    if(current()&&view.pending)view.stage('Retry access');
+  }
+  return true;
+}
+
 async function doLogin(){
-  const faculty=CURRENT_PORTAL==='teacher'?etTeacherGate.active():CURRENT_PORTAL==='admin'?a9Gate.active():null;
+  if(CURRENT_PORTAL==='admin'){
+    const view=a9Gate.active();
+    if(view?.valid())return adminSignIn(view);
+    goLogin('admin',true);
+    return;
+  }
+  const faculty=CURRENT_PORTAL==='teacher'?etTeacherGate.active():null;
   if(faculty && (!faculty.valid()||!faculty.start())) return;
   const uid=document.getElementById('login-uid').value.trim();
   const pass=faculty?faculty.pw.value:document.getElementById('login-pass').value.trim();
@@ -2907,7 +3045,6 @@ async function doLogin(){
  _freshSessionPhotos();  // v165: cross-user photo leak fix
  if(ROLE!=='admin') document.getElementById('login-screen').classList.remove('active');
  if(ROLE==='teacher') openTeacher();
- else if(ROLE==='admin') await openAdmin();
  else if(_PROD_PORTALS && _PROD_PORTALS[ROLE_PORTAL(ROLE)]) openProdPortal(ROLE_PORTAL(ROLE));
  else openStudent();
   }catch(e){
@@ -4821,10 +4958,36 @@ function parseClassDT(dateStr,timeStr){
   }
   d.setHours(h,m,0,0); return d;
 }
+// Display only. Leave the original timetable strings available to the clock and sorter.
+function _sHomeTime(value){
+  const text=String(value||'').trim();
+  return /^(?:[01]?\d|2[0-3]):[0-5]\d(?:\s*[ap]m)?$/i.test(text) ? _to12h(_to24h(text)) : text;
+}
+const _sJoinLabel='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M9.5 7.8v8.4l7-4.2z"/></svg>Join Live';
 function _ytWatch(link){ if(link){ try{ window.open(link,'_blank','noopener'); }catch(e){ location.href=link; } } }
 function _ytBtn(link,blink){ if(!link) return ''; return '<button class="btn btn-primary btn-sm lb-join'+(blink?' ytw-blink':'')+'" data-yt="'+esc(link)+'" onclick="_ytWatch(this.dataset.yt)" style="background:linear-gradient(135deg,#ef4444,#dc2626);border-color:#dc2626">'+ic('play')+' Watch on YouTube</button>'; }
 (function(){ if(document.getElementById('ytw-css')) return; var s=document.createElement('style'); s.id='ytw-css';
   s.textContent='@keyframes ytwPulse{0%,100%{opacity:1}50%{opacity:.62}}.ytw-blink{animation:ytwPulse 1.2s ease-in-out infinite}';
+  s.textContent+=`
+    #student-app :is(#s-live-banner,#s-tt) .et-join-live{
+      display:inline-flex;align-items:center;justify-content:center;gap:9px;position:relative;z-index:1;
+      flex:0 0 auto;min-height:46px;padding:10px 20px 10px 16px;border:1px solid #fff;border-radius:13px;
+      background:#fff;color:#06483f;box-shadow:0 2px 3px #031c1c1c,0 6px 15px #031c1c2e;
+      font:inherit;font-size:15px;font-weight:800;line-height:1.25;white-space:nowrap;
+      cursor:pointer;touch-action:manipulation;animation:none;transition:background .15s,box-shadow .15s;
+    }
+    #student-app :is(#s-live-banner,#s-tt) .et-join-live svg{width:23px;height:23px;flex:none;fill:currentColor;stroke:none;color:inherit}
+    #student-app :is(#s-live-banner,#s-tt) .et-join-live path{fill:#fff}
+    #student-app :is(#s-live-banner,#s-tt) .et-join-live:hover{background:#ecfff8;transform:none}
+    #student-app :is(#s-live-banner,#s-tt) .et-join-live:active{background:#d4f9ed;box-shadow:0 1px 4px #031c1c21}
+    #student-app :is(#s-live-banner,#s-tt) .et-join-live:focus-visible{outline:3px solid #fff;outline-offset:3px;box-shadow:0 0 0 3px #063f3b}
+    #student-app #s-tt .s-ttc.live .live-cd{padding:7px;gap:7px;flex-wrap:wrap}
+    #student-app #s-tt .s-ttc.live .et-join-live{min-height:44px;font-size:14px;gap:6px;padding:8px 12px;flex:1 0 auto}
+    #student-app #s-tt .s-ttc.live .et-join-live svg{width:20px;height:20px}
+    #student-app #s-tt .s-ttc.live .cd-timer{gap:5px;margin:auto}
+    #student-app #s-tt .s-ttc.live .cd-unit{min-width:36px;padding-inline:5px}
+    @media(max-width:620px){#student-app #s-live-banner .et-join-live{width:100%}}
+  `;
   document.head.appendChild(s); })();
 let _cdTimer=null;
 function startLiveCountdown(entries){
@@ -4886,11 +5049,14 @@ function startLiveCountdown(entries){
      _bTag=`<span class="lb-tag"><span class="live-dot"></span>Test Live</span>`;
      _bAct=`<button class="btn btn-primary btn-sm lb-join lb-starttest" onclick="sStartTestFromTT('${encodeURIComponent(live.subject||'')}',${live.test_id})">${ic('edit')||ic('play')} Start Test</button>`;
    } else {
+     banner.classList.add('et-class-live');
      _bTag=`<span class="lb-tag"><span class="live-dot"></span>Live Now</span>`;
-     _bAct=live.youtube_link?_ytBtn(live.youtube_link,true):`<button class="btn btn-primary btn-sm lb-join" onclick="openMVC()">${ic('play')} Join Class</button>`;
+     _bAct=live.youtube_link
+       ? `<button type="button" class="lb-join et-join-live" data-yt="${esc(live.youtube_link)}" onclick="_ytWatch(this.dataset.yt)" title="Join live on YouTube">${_sJoinLabel}</button>`
+       : `<button type="button" class="lb-join et-join-live" onclick="openMVC()">${_sJoinLabel}</button>`;
    }
  }
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div>${_bTag}<h3>${esc(live.subject)}</h3><small>${esc(live.part||live.chapter||'')} ${live.time?'• '+esc(live.time):''}</small></div></div>${_bAct}`);
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div>${_bTag}<h3>${esc(live.subject)}</h3><small>${esc(live.part||live.chapter||'')} ${live.time?'• '+esc(_sHomeTime(live.time)):''}</small></div></div>${_bAct}`);
  return;
  }
  if(next){
@@ -4900,11 +5066,11 @@ function startLiveCountdown(entries){
  if(mins<=60){
  banner.className='live-banner soon';
  const tot=Math.floor(diff/1000), hh=Math.floor(tot/3600), mi=Math.floor((tot%3600)/60), ss=tot%60;
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Starting Soon</span><h3>${esc(next.subject)}</h3><small>${esc(next.chapter||next.part||'')} • ${dstr} ${next.time?'• '+esc(next.time):''}</small></div></div><div class="countdown">${hh>0?`<div class="cd-box"><div class="num">${hh}</div><div class="lbl">hrs</div></div>`:''}<div class="cd-box"><div class="num">${String(mi).padStart(2,'0')}</div><div class="lbl">min</div></div><div class="cd-box"><div class="num">${String(ss).padStart(2,'0')}</div><div class="lbl">sec</div></div></div>${_ytBtn(next.youtube_link,true)}`);
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Starting Soon</span><h3>${esc(next.subject)}</h3><small>${esc(next.chapter||next.part||'')} • ${dstr} ${next.time?'• '+esc(_sHomeTime(next.time)):''}</small></div></div><div class="countdown">${hh>0?`<div class="cd-box"><div class="num">${hh}</div><div class="lbl">hrs</div></div>`:''}<div class="cd-box"><div class="num">${String(mi).padStart(2,'0')}</div><div class="lbl">min</div></div><div class="cd-box"><div class="num">${String(ss).padStart(2,'0')}</div><div class="lbl">sec</div></div></div>${_ytBtn(next.youtube_link,true)}`);
  }else{
  if(next.date===istDateKey() && !next.youtube_link){banner.style.display='none';return;}
  banner.className='live-banner upcoming';
- setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Next Class</span><h3>${esc(next.subject)}</h3><small>${esc(next.chapter||next.part||'')} • ${dstr} ${next.time?'• '+esc(next.time):''}</small></div></div>${_ytBtn(next.youtube_link,false)}`);
+ setIf(banner,`<div class="lb-left"><div class="lb-icon">${ic('calendar')}</div><div><span class="lb-tag"><span class="live-dot"></span>Next Class</span><h3>${esc(next.subject)}</h3><small>${esc(next.chapter||next.part||'')} • ${dstr} ${next.time?'• '+esc(_sHomeTime(next.time)):''}</small></div></div>${_ytBtn(next.youtube_link,false)}`);
  }
  return;
  }
@@ -11687,7 +11853,7 @@ function _dlOvShow(fname){
   return {
     pct:function(p,t){ p=Math.max(0,Math.min(100,p)); var fi=document.getElementById('dlov-fill'); if(fi) fi.style.width=p+'%'; var pc=document.getElementById('dlov-pct'); if(pc) pc.textContent=Math.round(p)+'%'; if(t){ var tt=document.getElementById('dlov-t'); if(tt) tt.textContent=t; } },
     done:function(title,actsHtml,note){ this.pct(100); var t=document.getElementById('dlov-t'); if(t) t.textContent=title||'Download complete ✓'; var ic=document.getElementById('dlov-ic'); if(ic) ic.classList.add('ok'); var fi=document.getElementById('dlov-fill'); if(fi) fi.classList.add('ok'); var a=document.getElementById('dlov-acts'); if(a&&actsHtml){ a.style.display='flex'; a.innerHTML=actsHtml; } var n=document.getElementById('dlov-note'); if(n&&note){ n.style.display='block'; n.textContent=note; } },
-    fail:function(msg){ var t=document.getElementById('dlov-t'); if(t) t.textContent=msg||'Download nahi ho paya'; var ic=document.getElementById('dlov-ic'); if(ic) ic.classList.add('err'); var a=document.getElementById('dlov-acts'); if(a){ a.style.display='flex'; a.innerHTML='<button class="dlov-b primary" onclick="_dlOvClose()">Theek hai</button>'; } }
+    fail:function(msg){ var t=document.getElementById('dlov-t'); if(t) t.textContent=msg||'Download failed. Please try again.'; var ic=document.getElementById('dlov-ic'); if(ic) ic.classList.add('err'); var a=document.getElementById('dlov-acts'); if(a){ a.style.display='flex'; a.innerHTML='<button class="dlov-b primary" onclick="_dlOvClose()">Theek hai</button>'; } }
   };
 }
 function _dlOvClose(){ var ov=document.getElementById('dlov'); if(ov){ ov.classList.remove('show'); setTimeout(function(){ try{ov.remove();}catch(e){} },260); } }
@@ -11711,15 +11877,15 @@ async function _appPdfFlow(html, fname){
     window._sLastPdf={ url:URL.createObjectURL(blob), name:fname, blob:blob };
     if(_isIOSDev()){
       // iOS: system download/notification possible nahi -> yahin se Open / Save karo (Hindi sahi).
-      ov.done('PDF taiyaar ✓',
+      ov.done('Your PDF is ready',
         '<button class="dlov-b primary" onclick="_dlOpenLast()">Open PDF</button><button class="dlov-b" onclick="_dlShareLast()">Save / Share</button>',
-        'Open karke PDF dekho, ya Save/Share se "Files" me save karo. Downloads section me bhi record rahega.');
+        'Open the PDF or choose Save / Share to save it to Files.');
     }else{
       // Android/wrapper: seedha phone storage me download + upar notification.
       _savePdfBlobApp(blob, fname);
       ov.done('Download complete ✓',
         '<button class="dlov-b" onclick="_dlOpenLast()">Open</button><button class="dlov-b primary" onclick="_dlOvClose()">Done</button>',
-        'Phone ke Downloads / notification me mil jayegi.');
+        'Find the file in your device’s Downloads folder.');
     }
   }catch(e){ _dlOvClose(); throw e; }
 }
@@ -21491,12 +21657,13 @@ function applyAdminAccess(){
     s.classList.toggle('nav-noaccess', !vis);
   });
 }
-async function openAdmin(){
+async function openAdmin(checkedProfile){
   try{_saveSession();}catch(e){}
   try{ _loadBatchCfg(); }catch(e){}   // admin-set batch-compulsory flag fetch (preview parity)
   try{ _initDownloadAppBtns(); _hideBootSplash(); }catch(e){}
   const epoch=_sessionEpoch;
-  await fetchAdminMe();
+  if(checkedProfile){++_a9AccessSeq;window._adminMe=checkedProfile;applyAdminAccess();}
+  else await fetchAdminMe();
   if(epoch!==_sessionEpoch||ROLE!=='admin') return;
   document.getElementById('login-screen').classList.remove('active');a9Gate.clear();a9Portal.enter();
   document.getElementById('admin-app').classList.add('active');
@@ -34482,6 +34649,7 @@ function selectMedium(m){
 }
 function enterStudentApp(){
   _etEnterTheme();
+  initStudentResources();
   document.getElementById('subject-screen').style.display='none';
   document.getElementById('teacher-app').classList.remove('active');
   document.getElementById('student-app').classList.add('active');
@@ -35036,6 +35204,7 @@ function _sRefreshSection(btn){
     dashboard:['profile','timetable-plan','my-teachers','workspace','performance','batch-board','doubts','materials-v2','exams','dpp-packs','testimonials','events','my-batches'],
     timetable:['timetable-plan','my-teachers','my-subjects-mode','batch-archives','my-batches'],
     materials:['materials-v2','dpp-packs','my-batches'],qbank:['question-bank','profile'],
+    downloads:['downloads'],tutorial:['app-videos'],live:['app-videos'],
     services:['services'],mybatches:['my-batches'],teachers:['my-teachers'],
     homework:['hw','homework'],dpp:['dpp-list','dpp-packs','my-batches','batch-archives'],
     tests:['exams','my-batches','batch-archives'],doubts:['doubts','doubt-rate-status','profile'],
@@ -35087,7 +35256,7 @@ function sPage(page,el){
     if(main) main.scrollTop=0;
     if(_sPhone() && window.scrollY) window.scrollTo(0,0);
   }
-  const titles={dashboard:'Home',teamchat:'Support chat',mybatches:'My batches',timetable:'Timetable',materials:'Class materials',services:'MVS Services',teachers:'My teachers',dpp:'DPP practice',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
+  const titles={dashboard:'Home',downloads:'Downloads',tutorial:'App tutorial',live:'Live events',teamchat:'Support chat',mybatches:'My batches',timetable:'Timetable',materials:'Class materials',services:'MVS Services',teachers:'My teachers',dpp:'DPP practice',tests:'Tests',doubts:'Doubts',progress:'Progress',syllabus:'Syllabus Tracker',resultcard:'Predicted Report Card',notifications:'Notifications',profile:'My Profile',qbank:'Study Material',complaints:'Complaints',feedback:'Feedback & Ratings',homework:'Homework Check',community:'Community',acalendar:'Academic Calendar'};
   _setPage(titles[page]||page);
   document.getElementById('s-title').textContent=titles[page]||page;
   workspace._studentRail?.sync(el);
@@ -35105,6 +35274,7 @@ function sPage(page,el){
   return page;
 }
 function _sLoadPage(page){
+  if(['downloads','tutorial','live'].includes(page))return _etLoadResources(page);
   if(page==='teamchat')return mvsTeam.load();
   if(page==='dashboard') loadSDashboard();
   else if(page==='timetable') loadSTimetable();
@@ -36483,7 +36653,7 @@ function _tcPaint(){
       else if(selDate<todayStr) chip='<span class="tc-chip held" title="The class slot is over. It turns Done as soon as the teacher submits the class report.">Class Held On</span>';
       else chip='<span class="tc-chip blink">Upcoming</span>';
       // report ke asli start-end time bhi slot ke neeche dikhao
-      const actualTm=(c.class_done&&c.start_time&&c.end_time)?`<span class="tc-ta">${esc(c.start_time)} \u2013 ${esc(c.end_time)}</span>`:'';
+      const actualTm=(c.class_done&&c.start_time&&c.end_time)?`<span class="tc-ta">${esc(_sHomeTime(c.start_time))} \u2013 ${esc(_sHomeTime(c.end_time))}</span>`:'';
       // class materials shortcut — report ke baad Class Notes ka seedha download button
       let matBtn='';
       if(c.class_done&&c.lecture_id&&(c.has_notes||c.has_dpp)){
@@ -36504,7 +36674,7 @@ function _tcPaint(){
       const _rowClick = (isTest&&c.test_id)
         ? `sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})`
         : (isTest?`sWaitTestPopup()`:"sPage('timetable',null)");
-      return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest?(c.test_id?'Start Test':'Waiting for teacher upload'):'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(c.time||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
+      return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest?(c.test_id?'Start Test':'Waiting for teacher upload'):'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(_sHomeTime(c.time)||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
     }).join('');
   }
   setIf(wrap,`<div class="card"><div class="card-header" style="flex-wrap:wrap;gap:8px"><h3>${title}</h3><span class="tc-date">${dStr}</span><span class="tc-count">${list.length} class${list.length===1?'':'es'}</span>${dd}</div>${calHtml}<div class="card-body">${rows}</div></div>`);
@@ -66447,66 +66617,104 @@ function _appVidSeenSave(set){
 }
 function _appVidMarkSeen(videos){ var s=_appVidSeenLoad(); (videos||[]).forEach(function(v){ if(v&&v.id!=null) s.add(v.id); }); _appVidSeenSave(s); }
 function _appVidUnseen(videos){ var s=_appVidSeenLoad(); var n=0; (videos||[]).forEach(function(v){ if(v&&v.id!=null&&!s.has(v.id)) n++; }); return n; }
-function _svidCss(){
-  if(document.getElementById('svid-css')) return;
-  var s=document.createElement('style'); s.id='svid-css'; s.textContent=[
-    '.svid-list{display:flex;flex-direction:column;gap:14px}',
-    '.svid-card{border:1px solid var(--border);border-radius:16px;overflow:hidden;background:var(--card);cursor:pointer;box-shadow:0 6px 16px -10px rgba(18,20,45,.3);transition:transform .12s}',
-    '.svid-card:active{transform:scale(.98)}',
-    '.svid-thumb{width:100%;aspect-ratio:16/9;background:#0f1722 center/cover no-repeat;position:relative}',
-    '.svid-play{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}',
-    '.svid-play svg{width:52px;height:52px;filter:drop-shadow(0 2px 10px rgba(0,0,0,.6))}',
-    '.svid-t{padding:12px 14px;font-weight:800;font-size:.95rem;color:var(--text);line-height:1.4}',
-    '.svid-empty{display:flex;flex-direction:column;align-items:center;justify-content:center;text-align:center;padding:48px 24px;min-height:300px}',
-    '.svid-empty-ic{width:88px;height:88px;border-radius:50%;background:linear-gradient(135deg,rgba(124,58,237,.14),rgba(37,99,235,.14));display:flex;align-items:center;justify-content:center;margin-bottom:18px}',
-    '.svid-empty-ic svg{width:40px;height:40px;stroke:#2563eb;fill:none;stroke-width:1.8}',
-    '.svid-empty-t{font-weight:800;font-size:1.25rem;color:var(--text);margin-bottom:8px}',
-    '.svid-empty-badge{display:inline-block;background:linear-gradient(135deg,#7c3aed,#2563eb);color:#fff;font-size:.68rem;font-weight:800;letter-spacing:.5px;padding:4px 12px;border-radius:999px;margin-bottom:14px;text-transform:uppercase}',
-    '.svid-empty-s{font-size:.92rem;color:var(--text-muted);line-height:1.6;max-width:360px}'
-  ].join(''); document.head.appendChild(s);
-}
-function _svidEmptyHtml(section){
-  _svidCss();
-  var sub=(section==='live')
-    ? 'Live events ki video links jaise hi add hongi, woh turant yahan dikhne lagengi. Thodi der baad check karein.'
-    : 'App tutorial videos jaldi yahan add ki jayengi, taaki aap app ka har feature aasani se seekh sakein.';
-  return '<div class="svid-empty">'
-    +'<div class="svid-empty-ic"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="M10 9l5 3-5 3z"/></svg></div>'
-    +'<div class="svid-empty-badge">Coming soon</div>'
-    +'<div class="svid-empty-t">Abhi koi video nahi</div>'
-    +'<div class="svid-empty-s">'+sub+'</div></div>';
-}
-async function openAppVideos(section){
-  section=section==='live'?'live':'tutorial';
-  const title=section==='live'?'Live Events':'App Tutorial';
-  showModal(title,'<div id="svid-body" aria-live="polite"><div class="spinner" role="status" aria-label="Loading videos"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  const body=document.getElementById('svid-body'), epoch=_sessionEpoch;
-  body.closest('.modal')?.classList.add('modal-fs');
-  body.parentElement.scrollTop=0;
-  const active=()=>epoch===_sessionEpoch && !!body.closest('#modal.open') && body.isConnected;
-  _svidCss();
-  try{
-    const r=await api('/api/student/app-videos?section='+section);
-    if(!active()) return;
-    const list=Array.isArray(r?.videos)?r.videos:[];
-    body.innerHTML=!list.length?_svidEmptyHtml(section):'<div class="svid-list">'+list.map(v=>{
-      const url=String(v.youtube_url||'').trim();
-      const thumb=v.thumb||('https://i.ytimg.com/vi/'+encodeURIComponent(v.video_id||'')+'/hqdefault.jpg');
-      const label=esc(v.title||title);
-      if(!/^https?:\/\//i.test(url)) return '<div class="etlib-empty">'+label+' — video unavailable</div>';
-      return '<a class="svid-card" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"><div class="svid-thumb"><img alt="" loading="lazy" decoding="async" src="'+esc(thumb)+'" onerror="this.remove()"><span class="svid-play"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="rgba(0,0,0,.45)"/><path d="M10 8l6 4-6 4z" fill="#fff"/></svg></span></div><div class="svid-t">'+label+'</div></a>';
-    }).join('')+'</div>';
-    _appVidMarkSeen(list);
-    window._sVidCache=window._sVidCache||{};
-    window._sVidCache[section]=list;
-    try{window._sRefreshVidRows?.();}catch(e){}
-  }catch(e){
-    if(active()){
-      body.innerHTML='<div class="etlib-empty">Could not load videos. <button class="etlib-action">Retry</button></div>';
-      body.querySelector('button').onclick=()=>openAppVideos(section);
-    }
+// Register these pages before the session restores the last section.
+// Existing portal shells include legacy action links in the Resources menu.
+function initStudentResources(){
+  const app=document.getElementById('student-app'), anchor=app.querySelector('#s-page-services');
+  if(!anchor)return;
+  if(!document.getElementById('et-resource-css')){
+    const style=document.createElement('style');
+    style.id='et-resource-css';
+    style.textContent="#student-app .et-resource{--er-ink:#102c40;--er-sub:#516879;--er-line:#dce7e7;--er-card:white;--er-soft:#f5f9f9;--er-tint:#ddf5ef;--er-teal:#06685f;--er-danger:#ac3347;--er-shadow:0 5px 18px -10px #18384621;min-width:0;max-width:100%;color:var(--er-ink);scroll-margin-top:88px}\nbody.dark #student-app .et-resource{--er-ink:#ebf5f7;--er-sub:#b2c7d3;--er-line:#2d4b5b;--er-card:#112b3b;--er-soft:#143344;--er-tint:#15463f;--er-teal:#8fe8d6;--er-danger:#ffa4ae;--er-shadow:none}\n#student-app .etr-panel{border-radius:18px;border:1px solid var(--er-line);background:var(--er-card);box-shadow:var(--er-shadow);min-width:0;color:var(--er-ink)}\n#student-app .etr-load,#student-app .etr-empty{display:flex;flex-direction:column;align-items:center;text-align:center;gap:14px;justify-content:center;padding:40px 18px;min-height:180px;font-size:15px;color:var(--er-sub)}\n#student-app .etr-load .spinner{margin:0}\n#student-app .etr-empty{padding:clamp(30px,7vh,84px) 22px;background:radial-gradient(ellipse 70% 100% at 50% 0%,#2ec7ac10,transparent),var(--er-card);min-height:min(56vh,510px)}\n#student-app .etr-art{width:160px;max-width:65%;height:auto;flex-shrink:0}\n#student-app .etr-panel h2{margin:0;color:var(--er-ink);font-size:clamp(20px,2vw,25px);font-weight:800;letter-spacing:-.035em;line-height:1.3}\n#student-app .etr-empty p{color:var(--er-sub);line-height:1.65;font-size:15px;max-width:430px;margin:-4px 0 8px}\n#student-app .etr-btn{background:var(--er-card);color:var(--er-ink);border:1px solid var(--er-line);display:inline-flex;align-items:center;justify-content:center;gap:8px;border-radius:11px;font:inherit;font-size:14px;line-height:1.35;font-weight:700;padding:10px 14px;min-height:44px;min-width:44px;cursor:pointer;transition:background-color .15s,border-color .15s;touch-action:manipulation}\n#student-app .etr-btn svg,#student-app .etr-search svg{width:18px;height:18px;flex-shrink:0;color:inherit;stroke:currentColor}\n#student-app .etr-btn:hover{background:var(--er-soft);border-color:var(--er-sub)}\n#student-app .etr-btn:disabled{opacity:.55;cursor:default}\n#student-app .etr-primary{background:#08766a;color:#fff;border-color:#08766a}\n#student-app .etr-primary:hover{background:#075d55;border-color:#075d55}\n#student-app .etr-remove{color:var(--er-danger)}\n#student-app .etr-remove:hover{border-color:var(--er-danger);background:#db314710}\n#student-app .et-resource :is(button,a):focus-visible,#student-app .etr-search:focus-within{outline:2px solid var(--er-teal);outline-offset:3px}\n#student-app .etr-videos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:18px}\n#student-app .etr-video{display:flex;flex-direction:column;text-decoration:none;overflow:hidden;transition:box-shadow .18s,border-color .18s}\n#student-app a.etr-video:hover{box-shadow:0 9px 24px -9px #083f4926;border-color:var(--er-teal)}\n#student-app .etr-cover{position:relative;display:grid;place-items:center;aspect-ratio:16/9;background:linear-gradient(125deg,#113351,#08766a);overflow:hidden}\n#student-app .etr-cover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}\n#student-app .etr-cover span{position:relative;display:grid;place-items:center;width:46px;height:46px;border-radius:50%;background:#fffffff5;box-shadow:0 3px 20px #06162460}\n#student-app .etr-cover svg{width:22px;height:22px;stroke:#09574f;fill:#09574f;margin-left:3px}\n#student-app .etr-caption{display:flex;flex-direction:column;gap:12px;padding:18px;flex:1;overflow-wrap:anywhere}\n#student-app .etr-caption strong{font-size:16px;line-height:1.45}\n#student-app .etr-caption span{font-size:13px;color:var(--er-teal);font-weight:700;margin-top:auto}\n#student-app .etr-toolbar,#student-app .etr-item{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:18px clamp(16px,2vw,26px)}\n#student-app .etr-toolbar{padding-block:20px;border-bottom:1px solid var(--er-line);flex-wrap:wrap}\n#student-app .etr-toolbar>div,#student-app .etr-actions,#student-app .etr-pager,#student-app .etr-info,#student-app .etr-search{display:flex;align-items:center;gap:10px}\n#student-app .etr-toolbar h2{font-size:19px}\n#student-app .etr-toolbar>div{flex-wrap:wrap}\n#student-app .etr-total{background:var(--er-tint);color:var(--er-teal);font-size:12px;padding:5px 10px;border-radius:20px;font-weight:700}\n#student-app .etr-search{margin:0;color:var(--er-sub);background:var(--er-soft);padding:0 14px;border:1px solid var(--er-line);border-radius:11px;width:min(360px,100%);cursor:text}\n#student-app .etr-search input{background:none!important;color:var(--er-ink);font:inherit;font-size:15px;font-weight:500;border:none!important;box-shadow:none!important;outline:none!important;min-width:0;width:100%;height:42px;margin:0;padding:0}\n#student-app .etr-search input::placeholder{color:var(--er-sub);opacity:1}\n#student-app .etr-list{list-style:none;margin:0;padding:0}\n#student-app .etr-item{display:grid;grid-template-columns:minmax(0,1fr) minmax(170px,25%) auto}\n#student-app .etr-item+.etr-item,#student-app .etr-pager{border-top:1px solid var(--er-line)}\n#student-app .etr-item:hover{background:var(--er-soft)}\n#student-app .etr-item:last-child{border-radius:0 0 18px 18px}\n#student-app .etr-info{gap:14px;min-width:0;overflow-wrap:anywhere}\n#student-app .etr-icon{display:grid;place-items:center;flex:0 0 44px;height:44px;border-radius:13px;background:var(--er-tint);color:var(--er-teal)}\n#student-app .etr-icon svg{width:22px;height:22px;color:inherit;stroke:currentColor}\n#student-app .etr-book{background:#e6f0ff;color:#235bab}\n#student-app .etr-clipboard{background:#f1ecff;color:#6a45a7}\nbody.dark #student-app .etr-book{background:#1c4060;color:#abd5ff}\nbody.dark #student-app .etr-clipboard{background:#373260;color:#d1c4ff}\n#student-app .etr-info strong{font-size:15px;line-height:1.45;font-weight:750}\n#student-app .etr-date,#student-app .etr-type,#student-app .etr-pager{font-size:13px;color:var(--er-sub);line-height:1.5;font-variant-numeric:tabular-nums}\n#student-app .etr-type{display:block;margin-top:3px}\n#student-app .etr-actions .etr-btn:not(.etr-primary){padding:8px}\n#student-app .etr-pager{padding:16px 12px;justify-content:center;gap:16px;flex-wrap:wrap}\n@media(max-width:1150px){\n #student-app .etr-item{grid-template-columns:minmax(0,1fr) auto;gap:3px 14px}\n #student-app .etr-actions{grid-area:1/2/3/3}\n #student-app .etr-date{padding-left:58px}\n}\n@media(max-width:680px){\n #student-app .etr-item{display:flex;align-items:stretch;flex-direction:column;gap:4px}\n #student-app .etr-actions{margin-top:10px;gap:8px}\n #student-app .etr-actions .etr-primary{flex:1;padding-inline:6px}\n #student-app .etr-toolbar{gap:14px;padding:16px}\n #student-app .etr-toolbar h2{font-size:17px}\n #student-app .etr-search{width:100%}\n #student-app .etr-search input{font-size:16px}\n #student-app .etr-pager{gap:8px}\n #student-app .etr-pager .etr-btn{padding:8px;font-size:13px}\n #student-app .etr-empty{min-height:min(56vh,390px)}\n}\n/* Replace the old red glow on live classes. Keep the test banner separate. */\n#student-app #s-live-banner.now.et-class-live{animation:none;box-shadow:0 6px 20px -10px #06483f66}\n#student-app #s-live-banner.now.et-class-live .lb-left{min-width:0;overflow-wrap:anywhere}\n#student-app #s-live-banner.now.et-class-live .lb-icon{flex-shrink:0}\n#student-app #s-tt .s-ttc.live{box-shadow:0 12px 26px -14px #06483f88}\n#student-app #s-tt .s-ttc.live .s-ttc-cd.live-cd{border-color:#e2fff54d}\n";
+    document.head.append(style);
+  }
+  for(const page of ['downloads','tutorial','live']){
+    if(app.querySelector('#s-page-'+page)) continue;
+    const node=document.createElement('div');
+    node.className='page';node.id='s-page-'+page;
+    node.innerHTML='<div class="et-resource" id="s-'+page+'-content"></div>';
+    anchor.before(node);
+  }
+  for(const link of app.querySelectorAll('.sidebar-nav .nav-item')){
+    const fn=link.getAttribute('onclick')||'';
+    const page=fn.includes('openDownloads')?'downloads':fn.match(/openAppVideos\(\s*['"](tutorial|live)['"]/)?.[1];
+    if(page)link.setAttribute('onclick',"sPage('"+page+"',this)");
   }
 }
+function openDownloads(){return sPage('downloads');}
+function openAppVideos(section){return sPage(section==='live'?'live':'tutorial');}
+
+async function _etLoadResources(page){
+  const body=document.getElementById('s-'+page+'-content');
+  if(!body)return;
+  const valid=_sRenderGuard(body), current=()=>valid() && body.isConnected && _sCurrentPage()===page;
+  const files=page==='downloads', label=files?'download history':page==='live'?'live events':'tutorials';
+  if(!current())return;
+  const filter=files?body.querySelector('input[type="search"]')?.value||'':'';
+  body.innerHTML='<div class="etr-panel etr-load" role="status"><div class="spinner"></div>Loading '+label+'…</div>';
+  try{
+    const res=await api(files?'/api/student/downloads':'/api/student/app-videos?section='+page);
+    if(!current())return;
+    const list=files?res?.downloads:res?.videos;
+    if(!Array.isArray(list))throw new Error('Invalid resource list');
+    if(files){
+      window._sDownloads=list;
+      _slDownloads(body,list,filter);
+    }else{
+      if(!list.length) _etResourceEmpty(body,page);
+      else body.innerHTML='<div class="etr-videos">'+list.map(v=>_etVideoTile(v,page)).join('')+'</div>';
+      _appVidMarkSeen(list);
+      window._sVidCache=window._sVidCache||{};
+      window._sVidCache[page]=list;
+      window._sRefreshVidRows?.();
+    }
+  }catch(error){
+    if(!current())return;
+    body.innerHTML='<div class="etr-panel etr-load" role="alert">We couldn’t load your '+label+'.<button class="etr-btn etr-primary" type="button">Try again</button></div>';
+    body.querySelector('button').onclick=()=>_sRefreshSection();
+  }
+}
+
+function _etResourceEmpty(body,page){
+  const [title,detail,action,dest]={
+    live:['No live events scheduled','Event details and links to join will appear here. For your regular classes, check your timetable.','View timetable','timetable'],
+    tutorial:['No tutorials available yet','Video guides will appear here once published. For help using Exam Tutor, contact our support team.','Contact support','teamchat'],
+    downloads:['No downloads yet','Download a file from your study materials, class notes or practice sets to find it here.','Browse study materials','qbank']
+  }[page];
+  const picture={
+    live:'<path d="M46 36h84v14H46z" fill="#12776e"/><path d="M63 31v11m50-11v11" stroke="#103953" stroke-width="6"/><path d="M60 62h7m12 0h7m12 0h7m-45 12h7m12 0h7m12 0h7" stroke="#81bbb7" stroke-width="5"/>',
+    tutorial:'<rect x="44" y="34" width="88" height="54" rx="7" fill="#103953"/><circle cx="88" cy="59" r="16" fill="#96ead6"/><path d="M84 51v16l13-8z" fill="#103953"/><path d="M54 81h66" stroke="#80a4b2" stroke-width="3"/><path d="M54 81h26" stroke="#96ead6" stroke-width="3"/>',
+    downloads:'<path d="M45 50V40q0-4 5-4h23l9 8h46q5 0 5 6" fill="#1b7880"/><rect x="44" y="47" width="88" height="40" rx="6" fill="#a7e8da"/><path d="M88 54v23m-9-9 9 9 9-9" fill="none" stroke="#103953" stroke-width="4"/>'
+  }[page];
+  body.innerHTML=`<div class="etr-panel etr-empty">
+    <svg class="etr-art" viewBox="0 0 176 120" aria-hidden="true" stroke-linecap="round" stroke-linejoin="round">
+      <ellipse cx="88" cy="61" rx="75" ry="50" fill="#17b899" opacity=".09"/>
+      <ellipse cx="88" cy="96" rx="53" ry="5" fill="#2a746f" opacity=".13"/>
+      <g fill="#efb74d"><path d="M32 24l3 8 8 3-8 3-3 8-3-8-8-3 8-3zM140 11l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/><circle cx="22" cy="74" r="3"/></g>
+      <rect x="40" y="30" width="96" height="62" rx="11" fill="#fff" stroke="#41978e" stroke-width="2"/>
+      ${picture}
+      <circle cx="133" cy="83" r="17" fill="#ffd675" stroke="#fff" stroke-width="3"/>
+      <path d="M133 73v10l6 4" stroke="#103953" stroke-width="3" fill="none"/>
+    </svg>
+    <h2>${title}</h2><p>${detail}</p>
+    <button type="button" class="etr-btn etr-primary">${ic(dest==='timetable'?'calendar':dest==='teamchat'?'chat':'book')}${action}</button>
+  </div>`;
+  body.querySelector('button').onclick=()=>sPage(dest);
+}
+function _etVideoTile(video,page){
+  const live=page==='live', title=esc(video.title||(live?'Live event':'App tutorial'));
+  const url=String(video.youtube_url||'').trim();
+  const thumb=video.thumb||(video.video_id?'https://i.ytimg.com/vi/'+encodeURIComponent(video.video_id)+'/hqdefault.jpg':'');
+  const linked=/^https?:\/\//i.test(url);
+  const tag=linked?'a':'div';
+  return `<${tag} class="etr-panel etr-video" ${linked?'href="'+esc(url)+'" target="_blank" rel="noopener noreferrer"':''}>
+    <div class="etr-cover">${/^https?:\/\//i.test(thumb)?'<img src="'+esc(thumb)+'" loading="lazy" decoding="async" alt="" onerror="this.remove()">':''}
+      ${linked?'<span>'+ic('play')+'</span>':''}</div>
+    <div class="etr-caption"><strong>${title}</strong>
+      <span>${linked?(live?'Open event on YouTube':'Watch tutorial on YouTube'):'Video unavailable'}</span>
+    </div></${tag}>`;
+}
+
 
 /* ---- STUDENT: Downloads history + share (app + portal) ---- */
 // Jo bhi download ho, history me track (best-effort). kind: material|lecture_notes|lecture_dpp|dpp
@@ -66522,65 +66730,86 @@ function _dlUrlFor(d){
   return null;
 }
 function _dlKindLabel(k){ return ({material:'Study material',lecture_notes:'Class notes',lecture_dpp:'DPP (class)',dpp:'DPP'})[k]||'File'; }
-function _sdlCss(){
-  if(document.getElementById('sdl-css')) return;
-  var s=document.createElement('style'); s.id='sdl-css'; s.textContent=[
-    '.sdl-list{display:flex;flex-direction:column;gap:11px}',
-    '.sdl-item{display:flex;align-items:center;gap:12px;border:1px solid var(--border);border-radius:14px;background:var(--card);padding:12px 13px;min-width:0}',
-    '.sdl-ic{width:42px;height:42px;border-radius:11px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#e2554e,#b91c1c);color:#fff;font-weight:800;font-size:.64rem}',
-    '.sdl-ic svg{width:20px;height:20px;stroke:#fff;fill:none;stroke-width:2}',
-    '.sdl-mid{flex:1;min-width:0}',
-    '.sdl-t{font-weight:800;font-size:.92rem;color:var(--text);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}',
-    '.sdl-m{font-size:.72rem;color:var(--text-muted);margin-top:2px}',
-    '.sdl-acts{display:flex;gap:7px;flex:0 0 auto}',
-    '.sdl-b{width:38px;height:38px;border-radius:10px;border:1px solid var(--border);background:var(--card);color:var(--text);display:flex;align-items:center;justify-content:center;cursor:pointer;flex:0 0 auto}',
-    '.sdl-b svg{width:17px;height:17px;stroke:currentColor;fill:none;stroke-width:2}',
-    '.sdl-b.share{border-color:transparent;background:linear-gradient(135deg,#b8941f,#e7bf55);color:#2a2200}',
-    '.sdl-b.rm{color:#c0392b}'
-  ].join(''); document.head.appendChild(s);
+function _etFileDate(at){
+  const raw=String(at||'').trim();
+  if(!raw)return '';
+  // The portal's download log uses the same UTC timestamps as fmtDT.
+  const iso=raw.replace(' ','T'), when=new Date(/^\d{4}-\d\d-\d\dT[\d:.]+$/.test(iso)?iso+'Z':iso);
+  if(!Number.isFinite(when.getTime()))return raw;
+  const zone={timeZone:'Asia/Kolkata'};
+  return when.toLocaleDateString('en-GB',{...zone,day:'numeric',month:'short',year:'numeric'})+' · '+
+    when.toLocaleTimeString('en-US',{...zone,hour:'numeric',minute:'2-digit',hour12:true});
 }
 function _sdlItemHtml(d){
-  return '<div class="sdl-item"><div class="sdl-ic"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/></svg></div>'
-    +'<div class="sdl-mid"><div class="sdl-t">'+esc(d.title||'Download')+'</div><div class="sdl-m">'+esc(_dlKindLabel(d.kind))+' · '+esc(d.at||'')+'</div></div>'
-    +'<div class="sdl-acts">'
-    +'<button class="sdl-b share" aria-label="Share" title="Share" onclick="dlShare('+d.id+')"><svg viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg></button>'
-    +'<button class="sdl-b" aria-label="Download again" title="Download again" onclick="dlRedownload('+d.id+')"><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 21h16"/></svg></button>'
-    +'<button class="sdl-b rm" aria-label="Remove" title="Remove" onclick="dlRemove('+d.id+')"><svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg></button>'
-    +'</div></div>';
+  const kind=_dlKindLabel(d.kind), name=esc(d.title||d.filename||kind), when=_etFileDate(d.at);
+  const icon=d.kind==='material'?'book':d.kind==='lecture_notes'?'folder':'clipboard';
+  const share='<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 13.5l6.8 4M15.4 6.5l-6.8 4"/></svg>';
+  return `<li class="etr-item">
+    <div class="etr-info">
+      <div class="etr-icon etr-${icon}" aria-hidden="true">${ic(icon)}</div>
+      <div><strong>${name}</strong><span class="etr-type">${esc(kind)}</span></div>
+    </div>
+    <span class="etr-date">${esc(when)}</span>
+    <div class="etr-actions">
+      <button type="button" data-file="download" class="etr-btn etr-primary" aria-label="Download ${name} again">${ic('download')}Download</button>
+      <button type="button" data-file="share" class="etr-btn" aria-label="Share ${name}" title="Share file">${share}</button>
+      <button type="button" data-file="remove" class="etr-btn etr-remove" aria-label="Remove ${name} from history" title="Remove from history">${ic('trash')}</button>
+    </div>
+  </li>`;
 }
-function _slDownloads(body,list){
-  if(!list.length){body.innerHTML='<div class="etlib-empty">No downloads yet. Download a class note, study file or DPP to find it here.</div>';return;}
-  if(!body.querySelector('.etlib-search')){
-    body.innerHTML='<div class="etlib-toolbar">'+_slSearch('Search downloads')+'</div><div class="sdl-list"></div>';
+function _slDownloads(body,list,filter=''){
+  if(!list.length){_etResourceEmpty(body,'downloads');return;}
+  if(!body.querySelector('.etr-files')){
+    body.innerHTML=`<section class="etr-panel etr-files" aria-label="Download history">
+      <div class="etr-toolbar"><div><h2>Recent downloads</h2><span class="etr-total" role="status"></span></div>
+        <label class="etr-search">${ic('search')}<input type="search" placeholder="Search downloads" aria-label="Search downloads"></label>
+      </div>
+      <div class="etr-results"></div>
+    </section>`;
+    body.querySelector('input').value=filter;
   }
-  const input=body.querySelector('input'), out=body.querySelector('.sdl-list');
-  let page=0;
+  const input=body.querySelector('input'),out=body.querySelector('.etr-results');
+  const total=body.querySelector('.etr-total'), size=20;
+  let page=Number(out.dataset.page)||0;
   function paint(){
     const q=input.value.trim().toLowerCase();
     const items=q?list.filter(d=>[d.title,d.filename,_dlKindLabel(d.kind),d.at].join(' ').toLowerCase().includes(q)):list;
-    const start=page*20;
-    out.innerHTML=items.length?items.slice(start,start+20).map(_sdlItemHtml).join(''):'<p class="etlib-empty">No matching files.</p>';
-    if(items.length>20){
-      out.insertAdjacentHTML('beforeend','<div class="etlib-pager"><button class="etlib-action" '+(!page?'disabled':'')+'>Previous</button><span>'+(start+1)+'–'+Math.min(start+20,items.length)+' / '+items.length+'</span><button class="etlib-action" '+(start+20>=items.length?'disabled':'')+'>Next</button></div>');
-      out.querySelectorAll('.etlib-pager button').forEach((b,i)=>b.onclick=()=>{page+=i?1:-1;paint();input.scrollIntoView({block:'center'});});
+    page=Math.max(0,Math.min(page,Math.ceil(items.length/size)-1));
+    out.dataset.page=String(page);
+    total.textContent=items.length+(items.length===1?' file':' files');
+    if(!items.length){
+      out.innerHTML='<div class="etr-load">No files match your search.<button type="button" class="etr-btn">Clear search</button></div>';
+      out.querySelector('button').onclick=()=>{input.value='';paint();input.focus();};
+      return;
+    }
+    const start=page*size, visible=items.slice(start,start+size);
+    out.innerHTML='<ul class="etr-list">'+visible.map(_sdlItemHtml).join('')+'</ul>';
+    out.querySelectorAll('.etr-item').forEach((row,i)=>{
+      const id=visible[i].id;
+      row.querySelectorAll('[data-file]').forEach(btn=>{
+        btn.onclick=async()=>{
+          btn.disabled=true;
+          try{
+            const handler={download:dlRedownload,share:dlShare,remove:dlRemove}[btn.dataset.file];
+            await handler(id);
+          }finally{btn.disabled=false;}
+        };
+      });
+    });
+    if(items.length>size){
+      out.insertAdjacentHTML('beforeend',`<div class="etr-pager"><button type="button" class="etr-btn" ${page?'':'disabled'}>Previous</button>
+        <span>${start+1}–${start+visible.length} of ${items.length}</span>
+        <button type="button" class="etr-btn" ${start+size>=items.length?'disabled':''}>Next</button></div>`);
+      out.querySelectorAll('.etr-pager button').forEach((btn,i)=>btn.onclick=()=>{
+        page+=i?1:-1;paint();input.focus({preventScroll:true});body.scrollIntoView({block:'start'});
+      });
     }
   }
   input.oninput=()=>{page=0;paint();};
   paint();
 }
-async function openDownloads(){
-  showModal('Downloads','<div id="sdl-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  const target=document.getElementById('sdl-body'), session=_sessionEpoch;
-  target.closest('.modal')?.classList.add('modal-fs');
-  target.parentElement.scrollTop=0;
-  try{
-    const r=await api('/api/student/downloads');
-    if(!target?.isConnected || !target.closest('#modal.open') || session!==_sessionEpoch) return;
-    window._sDownloads=Array.isArray(r?.downloads)?r.downloads:[];
-    _sdlCss();
-    _slDownloads(target,window._sDownloads);
-  }catch(e){ var b=document.getElementById('sdl-body'); if(b===target && b?.isConnected && session===_sessionEpoch) b.innerHTML='<div style="padding:28px;text-align:center;color:var(--danger)">Could not load your downloads. <button class="etlib-action" onclick="openDownloads()">Retry</button></div>'; }
-}
+
+
 function _dlSaveBlob(bl,fname){ try{ var u=URL.createObjectURL(bl); var a=document.createElement('a'); a.href=u; a.download=fname||'file.pdf'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(function(){URL.revokeObjectURL(u);},60000); }catch(e){} }
 // Material ka DIRECT public R2 URL (cross-origin). /download endpoint R2 par 302 redirect karta
 // hai, isliye same-origin fetch().blob() CORS se fail hota tha — isiliye share/redownload material
@@ -66601,7 +66830,7 @@ async function _dlShareBlob(d){
 }
 async function dlShare(id){
   var d=(window._sDownloads||[]).find(function(x){return x.id===id;}); if(!d) return;
-  toast('Share ke liye ready kar rahe hain…');
+  toast('Preparing the file to share…');
   // 1) FILE share (native share sheet) — mobile pe best
   var blob=null;
   try{ blob=await _dlShareBlob(d); }catch(e){ if(e&&e.name==='AbortError') return; }
@@ -66616,13 +66845,13 @@ async function dlShare(id){
     var link2=await _dlPublicUrl(d);
     if(link2){
       if(navigator.share){ try{ await navigator.share({title:(d.title||'MVS Foundation'), text:(d.title||''), url:link2}); return; }catch(e){ if(e&&e.name==='AbortError') return; } }
-      window.open(link2,'_blank'); toast('Link khul gaya — yahan se share kar sakte ho.'); return;
+      window.open(link2,'_blank','noopener,noreferrer'); toast('Use your browser’s Share option to share the file.'); return;
     }
   }catch(e){ if(e&&e.name==='AbortError') return; }
   // 3) Last resort: file download (taaki manually share kar sako)
-  if(blob){ _dlSaveBlob(blob, d.filename); toast('Direct share yahan available nahi — file download ho gayi, ab manually share kar do.'); return; }
-  try{ await dlRedownload(id); toast('File download ho gayi — ab share kar do.'); }
-  catch(e){ toast('Abhi share nahi ho pa raha — file download karke share karein.',true); }
+  if(blob){ _dlSaveBlob(blob, d.filename); toast('Direct sharing is unavailable. Share the saved file from your downloads.'); return; }
+  try{ await dlRedownload(id); }
+  catch(e){ toast('Could not share this file. Download it and try again.',true); }
 }
 async function dlRedownload(id){
   var d=(window._sDownloads||[]).find(function(x){return x.id===id;}); if(!d) return;
@@ -66640,13 +66869,16 @@ async function dlRedownload(id){
   catch(e){ toast('Could not download. Try again.',true); }
 }
 async function dlRemove(id){
-  const body=document.getElementById('sdl-body'), session=_sessionEpoch;
+  const body=document.getElementById('s-downloads-content'), session=_sessionEpoch;
+  if(!body || _sCurrentPage()!=='downloads' || !confirm('Remove this item from your download history? Your saved file will stay on your device.'))return;
   try{ await api('/api/student/downloads/'+id,'DELETE'); }
   catch(e){ if(body?.isConnected && session===_sessionEpoch) toast('Could not remove this download.',true); return; }
   if(!body?.isConnected || session!==_sessionEpoch) return;
   const list=window._sDownloads=(window._sDownloads||[]).filter(d=>d.id!==id);
-  _slDownloads(body,list);
-
+  if(_sCurrentPage()==='downloads'){
+    if(body.querySelector('.etr-files')) _slDownloads(body,list);
+    else _etLoadResources('downloads');
+  }
 }
 
 /* ============================================================
@@ -68458,6 +68690,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>',
     _def:'<circle cx="12" cy="12" r="9"/><path d="M12 8v4l3 2"/>'
   };
+  IC.downloads=IC.download;
   var COLORS=['g1','g2','g3','g4','g5','g6','g7','g8','g9','g10','g11','g12'];
   function svg(id){ return '<svg viewBox="0 0 24 24" fill="none" stroke-width="2">'+(IC[id==='teamchat'?'doubts':id]||IC._def)+'</svg>'; }
   function esc(s){ return (s==null?'':String(s)).replace(/[&<>"']/g,function(c){return{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];}); }
@@ -68923,7 +69156,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var sheet=app.querySelector('.s-sheet'); if(!sheet) return;
     var nm=navMap(app);
     var grp={'My Stuff':[], 'Community & Help':[]};
-    readNav(app).forEach(function(it){ if(MAIN.indexOf(it.id)>=0 || it.id==='dashboard') return; var g=MORE_GRP[it.id]||'My Stuff'; (grp[g]=grp[g]||[]).push(it); });
+    readNav(app).forEach(function(it){ if(MAIN.indexOf(it.id)>=0 || ['dashboard','downloads','tutorial','live'].includes(it.id)) return; var g=MORE_GRP[it.id]||'My Stuff'; (grp[g]=grp[g]||[]).push(it); });
     var name=(window._sHomeName||'Student');
     var sub=(window._sHomeSub||'MVS Student');
     var h='<div class="s-sin"><button class="s-grab" onclick="_sCloseSheet()" aria-label="Close"></button>';
@@ -68937,7 +69170,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     h+='<div class="s-glab">App</div><div class="s-box">'+
        '<div class="s-row" onclick="(window.toggleDark&&toggleDark());_sCloseSheet()"><div class="ri c-teal">'+svg('theme')+'</div><div class="rl">Dark / Light Theme</div><svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>'+
        '<div id="s-videos-tutorial">'+vidRow('tutorial','App Tutorial')+'</div><div id="s-videos-live">'+vidRow('live','Live Events')+'</div>'+
-       '<div class="s-row" onclick="(window.openDownloads&&openDownloads());_sCloseSheet()"><div class="ri '+colStyle('download')+'">'+svg('download')+'</div><div class="rl">Downloads</div><svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>'+'</div>';
+       '<div class="s-row" onclick="_sGo(\'downloads\')"><div class="ri '+colStyle('download')+'">'+svg('download')+'</div><div class="rl">Downloads</div><svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>'+'</div>';
     // NOTE: duplicate rating row hata diya — "Feedback" (Community & Help) wahi kaam karta hai (same
     // feedback form). Do same-kaam ke buttons confusing the, isliye ek hi rakha.
     h+='<div class="s-glab">Support MVS</div><div class="s-box">'+
@@ -69020,7 +69253,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     var cache=null; try{ cache=(window._sVidCache||{})[section]; }catch(e){}
     var unseen=0; try{ unseen=(typeof window._appVidUnseen==='function')?window._appVidUnseen(cache):0; }catch(e){}
     var badge=cache && !cache.length?'<span class="rtag soon">SOON</span>':unseen>0?'<span class="rtag newblink">NEW</span>':'';
-    return '<div class="s-row" onclick="(window.openAppVideos&&openAppVideos(\''+section+'\'));_sCloseSheet()"><div class="ri '+colStyle(section)+'">'+svg(section)+'</div><div class="rl">'+esc(lab)+'</div>'+badge+'<svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>';
+    return '<div class="s-row" onclick="_sGo(\''+section+'\')"><div class="ri '+colStyle(section)+'">'+svg(section)+'</div><div class="rl">'+esc(lab)+'</div>'+badge+'<svg class="rc" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></div>';
   }
   function updateVideoRow(section){
     const row=document.getElementById('s-videos-'+section);
@@ -69229,7 +69462,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       if(tid && c.has_teacher_photo!==false && (!look || look.teacher_id!==tid || look.has_photo)) photos.push([pid, tid]);
       var meta='';
       if(done){
-        var _rng=''; if(c.start_time && c.end_time) _rng=esc(String(c.start_time))+' – '+esc(String(c.end_time));
+        var _rng=''; if(c.start_time && c.end_time) _rng=esc(_sHomeTime(c.start_time))+' – '+esc(_sHomeTime(c.end_time));
         var _dm=(c.duration_min!=null)?(parseInt(c.duration_min,10)||0):0;
         if(_rng){ meta='<div class="s-ttc-meta"><span class="s-ttc-rng"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>'+_rng+'</span></div>'; }
         else if(_dm>0){ meta='<div class="s-ttc-meta"><span class="s-ttc-dur">'+_dm+' min</span></div>'; }
@@ -69239,7 +69472,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       // Starting-soon -> COUNT-DOWN timer (MM:SS ghat-ta hua, "live kab start hogi").
       var cdHtml=soon?('<div class="s-ttc-cd" data-tgt="'+_sClassEpoch(c.time)+'"><div class="cd-timer"><span class="cd-unit"><b class="cd-mm">--</b><i>MIN</i></span><span class="cd-colon">:</span><span class="cd-unit"><b class="cd-ss">--</b><i>SEC</i></span></div><span class="cd-note"><span class="cd-live"></span>Live starting soon</span></div>'):'';
       // LIVE -> COUNT-UP elapsed timer (class start hue kitna time ho gaya). data-up se tick count-up karta hai.
-      var liveHtml=live?('<div class="s-ttc-cd live-cd" data-up="'+_sClassEpoch(c.time)+'"><div class="cd-timer"><span class="cd-unit"><b class="cd-mm">--</b><i>MIN</i></span><span class="cd-colon">:</span><span class="cd-unit"><b class="cd-ss">--</b><i>SEC</i></span></div><span class="cd-note"><span class="cd-live"></span>Live • running now</span></div>'):'';
+      var liveHtml=live?('<div class="s-ttc-cd live-cd" data-up="'+_sClassEpoch(c.time)+'"><div class="cd-timer"><span class="cd-unit"><b class="cd-mm">--</b><i>MIN</i></span><span class="cd-colon">:</span><span class="cd-unit"><b class="cd-ss">--</b><i>SEC</i></span></div><button type="button" class="et-join-live" aria-label="Join Live · '+esc(rawSub)+'">'+_sJoinLabel+'</button></div>'):'';
       var foot=(meta||noteBtn)?('<div class="s-ttc-foot">'+meta+noteBtn+'</div>'):'';
       var stateCls=done?' done':(live?' live':(soon?' soon':(up?' up':' over')));
       var isTestC=!!(c.is_test || String(c.type||'').toLowerCase()==='test' || /test|exam|mission|mock|pyq|assessment/i.test(c.chapter||''));
@@ -69261,12 +69494,12 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         _clk=live?"_sClassJoin(this)":done?"_sGo('materials')":"_sGo('classes')";
       }
       const joinUrl=/^https?:\/\//i.test(c.youtube_link||'')?String(c.youtube_link):'';
-      return '<div class="s-ttc'+stateCls+'" data-ln="'+esc(joinUrl)+'" style="cursor:pointer" onclick="'+_clk+'">'+(done&&!isTestC?'<span class="s-ttc-check"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></span>':'')+'<div class="ttc-top"><div class="s-tph" id="'+pid+'">'+esc(ini)+'</div>'+chip+'</div><div class="tm">'+esc(c.time||'')+'</div><div class="sb">'+esc(rawSub)+'</div><div class="tr">'+trline+'</div>'+(cdHtml||liveHtml)+foot+'</div>';
+      return '<div class="s-ttc'+stateCls+'" data-ln="'+esc(joinUrl)+'" style="cursor:pointer" onclick="'+_clk+'">'+(done&&!isTestC?'<span class="s-ttc-check"><svg viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg></span>':'')+'<div class="ttc-top"><div class="s-tph" id="'+pid+'">'+esc(ini)+'</div>'+chip+'</div><div class="tm">'+esc(_sHomeTime(c.time))+'</div><div class="sb">'+esc(rawSub)+'</div><div class="tr">'+trline+'</div>'+(cdHtml||liveHtml)+foot+'</div>';
     }).join('');
     if(wrap.__sCards===cards && wrap.firstElementChild) return;
     const pos=wrap.scrollLeft;
     wrap.__sCards=cards; wrap.innerHTML=cards;
-    wrap.querySelectorAll('.s-ttc').forEach(_etActivate);
+    wrap.querySelectorAll('.s-ttc:not(.live)').forEach(_etActivate);
     wrap.scrollLeft=pos;
     photos.forEach(function(p){ try{ if(typeof window._loadPhotoInto==='function') window._loadPhotoInto(p[0], '/api/student/teacher/'+p[1]+'/photo'); }catch(e){} });
   }
@@ -69770,7 +70003,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     if(q && _sAvailable('materials')){ var mats=(window._sSearchMats||[]).filter(function(m){ return m.title.toLowerCase().indexOf(q)>=0 || (m.subject||'').toLowerCase().indexOf(q)>=0; }).slice(0,25);
       if(mats.length){ html+='<div class="s-sr-grp">Class materials</div>'; mats.forEach(function(m){ html+='<div class="s-sr" onclick="_sChooseNote('+window._sSearchMats.indexOf(m)+')"><div class="si c-gold">'+svg('materials')+'</div><div><div class="st">'+esc(m.title)+'</div><div class="ss">'+esc(m.subject||'Class Material')+'</div></div></div>'; }); }
     }
-    if(!html) html='<div class="s-sr-empty">Kuch nahi mila. Doosra naam ya section try karo.</div>';
+    if(!html) html='<div class="s-sr-empty">No results found. Try a different name or section.</div>';
     setIf(body,html);
     body.querySelectorAll('.s-sr').forEach(_etActivate);
   }
