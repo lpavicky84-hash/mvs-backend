@@ -3957,9 +3957,12 @@ def prod_refresh_views(db: Session = Depends(get_db), me=Depends(get_pm_or_admin
 
 
 def _prod_active_students(db):
-    from models import StudentProfile
-    return (db.query(StudentProfile).join(User, StudentProfile.user_id == User.id)
-            .filter(User.is_active == True, User.role == "student").all())  # noqa: E712
+    from models import StudentProfile as S
+    # Never load profile photos, login data or unrelated student fields.
+    return (db.query(S.id, S.user_id, S.class_level, S.subjects)
+            .join(User, S.user_id == User.id)
+            .filter(User.is_active.is_(True), User.role == "student", S.blocked.isnot(True))
+            .yield_per(500))
 
 
 def _teacher_students(db, teacher_id):
@@ -4002,10 +4005,26 @@ def auto_notify_students_video(db, teacher_id, link, title, channel_name="", act
     return sent
 
 
+def _prod_notify_task(db, tid):
+    t = (db.query(VideoTask.id, VideoTask.youtube_url, VideoTask.title, VideoTask.channel_name)
+         .filter(VideoTask.id == tid).first())
+    if not t:
+        raise HTTPException(404, "Task not found")
+    return t
+
+
+def _prod_subjects(sp):
+    # JSON should contain a list. Never turn a malformed string into single-character subjects.
+    if isinstance(sp.subjects, list):
+        for name in sp.subjects:
+            if isinstance(name, str) and name.strip():
+                yield name.strip()
+
+
 @router.get("/tasks/{tid}/notify-targets")
 def prod_notify_targets(tid: int, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    """Recipient options for 'Send to Students' — all / by class / by subject, with live counts."""
-    _task(db, tid)
+    """Recipient options for 'Send to Students' with live counts."""
+    _prod_notify_task(db, tid)
     students = _prod_active_students(db)
     cls_ids, subj, all_ids = {}, {}, set()
     for sp in students:
@@ -4014,10 +4033,7 @@ def prod_notify_targets(tid: int, db: Session = Depends(get_db), me=Depends(get_
         all_ids.add(sp.id)
         cl = str(getattr(sp, "class_level", "") or "").strip() or "?"
         cls_ids.setdefault(cl, set()).add(sp.id)
-        for s in (sp.subjects or []):
-            nm = str(s or "").strip()
-            if not nm:
-                continue
+        for nm in _prod_subjects(sp):
             key = nm + "|" + cl
             d = subj.get(key)
             if not d:
@@ -4031,53 +4047,79 @@ def prod_notify_targets(tid: int, db: Session = Depends(get_db), me=Depends(get_
     return {"classes": classes, "subjects": subjects, "all_count": len(all_ids)}
 
 
+def _prod_audience(payload):
+    # Only an explicit "all" can broadcast. Existing clients send singular
+    # mode names with plural selection fields. Accept both spellings.
+    mode = payload.get("mode")
+    if not isinstance(mode, str):
+        raise HTTPException(400, "Choose an audience.")
+    mode = mode.strip().lower()
+    mode = {"class": "classes", "subject": "subjects"}.get(mode, mode)
+    fields = {"classes": "classes", "subjects": "subjects", "custom": "student_ids", "all": None}
+    if mode not in fields or set(payload) - {"mode", "message", "classes", "subjects", "student_ids"}:
+        raise HTTPException(400, "Invalid notification audience.")
+    field = fields[mode]
+    for key in ("classes", "subjects", "student_ids"):
+        if key != field and payload.get(key) not in (None, []):
+            raise HTTPException(400, "The selection does not match the audience.")
+    if mode == "all":
+        return mode, []
+    values = payload.get(field)
+    if not isinstance(values, list) or not values:
+        raise HTTPException(400, "Select at least one recipient group or student.")
+    selected = {}
+    for value in values:
+        if type(value) not in (int, str) or not str(value).strip():
+            raise HTTPException(400, "Invalid recipient selection.")
+        key = str(value).strip()
+        if mode == "custom" and (len(key) > 19 or not key.isascii() or not key.isdigit() or int(key) < 1):
+            raise HTTPException(400, "Invalid student selection.")
+        selected[int(key) if mode == "custom" else key] = None
+    return mode, list(selected)
+
+
 @router.post("/tasks/{tid}/notify-students")
 def prod_notify_students(tid: int, payload: dict = Body(default={}),
                          db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    """Send the PUBLISHED YouTube link to selected students (all / class / subject / custom).
-    Only the YouTube link is ever sent — never the teacher/editor raw upload. Tracked per batch."""
+    """Send the published YouTube link to an explicit, verified audience."""
     import uuid
-    t = _task(db, tid)
+    mode, selected = _prod_audience(payload)
+    if payload.get("message") is not None and not isinstance(payload["message"], str):
+        raise HTTPException(400, "The message must be text.")
+    t = _prod_notify_task(db, tid)
     link = (t.youtube_url or "").strip()
     if not link:
-        raise HTTPException(400, "Post the YouTube link first — students receive the published video, not the raw upload.")
-    mode = (payload.get("mode") or "all").strip()
-    classes = [str(c).strip() for c in (payload.get("classes") or []) if str(c).strip()]
-    subj_keys = [str(s).strip() for s in (payload.get("subjects") or []) if str(s).strip()]
-    student_ids = set(int(x) for x in (payload.get("student_ids") or []) if str(x).strip().isdigit())
-    students = _prod_active_students(db)
-    picked, label = {}, ""
+        raise HTTPException(400, "Publish the YouTube link before notifying students.")
+    wanted, matched, picked = set(selected), set(), {}
+    for sp in _prod_active_students(db):
+        if not sp.user_id:
+            continue
+        cl = str(sp.class_level or "").strip() or "?"
+        if mode == "all":
+            picked[sp.user_id] = sp
+            continue
+        if mode == "classes":
+            keys = {cl}
+        elif mode == "subjects":
+            keys = {name + "|" + cl for name in _prod_subjects(sp)}
+        else:  # validated custom selection of student profile IDs
+            keys = {sp.id}
+        overlap = wanted.intersection(keys)
+        if overlap:
+            matched.update(overlap)
+            picked[sp.user_id] = sp
+    if not picked or matched != wanted:
+        raise HTTPException(400, "Some recipients are unavailable. Refresh and check your selection.")
     if mode == "classes":
-        cset = set(classes)
-        for sp in students:
-            if (str(getattr(sp, "class_level", "") or "").strip()) in cset:
-                picked[sp.id] = sp
-        label = ("Class " + ", ".join(classes)) if classes else "Selected classes"
+        label = "Class " + ", ".join(selected)
     elif mode == "subjects":
-        kset = set(subj_keys)
-        for sp in students:
-            cl = str(getattr(sp, "class_level", "") or "").strip() or "?"
-            for s in (sp.subjects or []):
-                if (str(s).strip() + "|" + cl) in kset:
-                    picked[sp.id] = sp
-                    break
-        _names = []
-        for k in subj_keys:
-            nm = k.split("|")[0]
-            if nm not in _names:
-                _names.append(nm)
-        label = (", ".join(_names[:3]) + (" +%d more" % (len(_names) - 3) if len(_names) > 3 else "")) or "Selected subjects"
+        names = list(dict.fromkeys(k.rsplit("|", 1)[0] for k in selected))
+        label = ", ".join(names[:3]) + (" +%d more" % (len(names) - 3) if len(names) > 3 else "")
     elif mode == "custom":
-        for sp in students:
-            if sp.id in student_ids:
-                picked[sp.id] = sp
         label = "%d selected student%s" % (len(picked), "" if len(picked) == 1 else "s")
-    else:  # all
-        for sp in students:
-            picked[sp.id] = sp
+    else:
         label = "All Students"
-    if not picked:
-        raise HTTPException(400, "No students matched your selection.")
+    label = label[:160]
     msg = (payload.get("message") or "").strip() or \
         ('New video "%s" is now live%s. Tap to watch on YouTube.' %
          (t.title or "", (" on %s" % t.channel_name) if t.channel_name else ""))
@@ -4103,60 +4145,81 @@ def prod_notify_students(tid: int, payload: dict = Body(default={}),
     return {"ok": True, "count": sent, "batch_key": batch, "label": label}
 
 
+def _prod_video_campaigns(db, *scope):
+    from sqlalchemy import case
+    from models import _notif_clean, ist_iso
+    n = Notification
+    # Summarize per send first. Read the shared text once per batch, never per recipient.
+    counts = (db.query(n.batch_key.label("batch_key"), func.max(n.id).label("sample_id"),
+                       func.max(n.created_at).label("sent_at"), func.count().label("sent"),
+                       func.count(case((n.is_read.is_(True), 1))).label("viewed"),
+                       func.count(n.clicked_at).label("clicked"))
+              .filter(n.notif_type == "video_link", n.batch_key.isnot(None), *scope)
+              .group_by(n.batch_key).subquery())
+    c = counts.c
+    rows = (db.query(c.batch_key, c.sent, c.viewed, c.clicked, c.sent_at,
+                     n.batch_label, n.title, n.message)
+            .select_from(counts).join(n, n.id == c.sample_id)
+            .order_by(c.sent_at.desc(), c.sample_id.desc()))
+    return [
+        {"batch_key": r.batch_key, "label": r.batch_label or "Students",
+         "title": _notif_clean(r.title), "message": _notif_clean(r.message),
+         "sent": r.sent, "viewed": r.viewed, "clicked": r.clicked,
+         "created_at": ist_iso(r.sent_at), "has_link": True}
+        for r in rows]
+
+
 @router.get("/tasks/{tid}/notify-log")
 def prod_notify_log(tid: int, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    """All 'Send to Students' batches for this task's published video, with reached/viewed/clicked."""
-    t = _task(db, tid)
+    """All 'Send to Students' batches for this task's published video."""
+    t = _prod_notify_task(db, tid)
     link = (t.youtube_url or "").strip()
-    if not link:
-        return {"campaigns": []}
-    rows = (db.query(Notification)
-            .filter(Notification.notif_type == "video_link", Notification.link == link,
-                    Notification.batch_key.isnot(None))
-            .order_by(Notification.created_at.desc()).all())
-    batches = {}
-    for n in rows:
-        b = batches.get(n.batch_key)
-        if not b:
-            from models import _notif_clean
-            b = {"batch_key": n.batch_key, "label": n.batch_label or "Students", "title": _notif_clean(n.title),
-                 "message": _notif_clean(n.message), "sent": 0, "viewed": 0, "clicked": 0,
-                 "created_at": n.created_at.isoformat() if n.created_at else None}
-            batches[n.batch_key] = b
-        b["sent"] += 1
-        if n.is_read:
-            b["viewed"] += 1
-        if n.clicked_at:
-            b["clicked"] += 1
-    out = sorted(batches.values(), key=lambda b: b["created_at"] or "", reverse=True)
-    return {"campaigns": out}
+    return {"campaigns": _prod_video_campaigns(db, Notification.link == link) if link else []}
 
 
 @router.get("/notify-log/{batch_key}")
-def prod_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
-    """Recipient list for one batch — who it reached, who viewed, who clicked the link."""
-    from models import StudentProfile
-    rows = (db.query(Notification)
-            .filter(Notification.batch_key == batch_key, Notification.notif_type == "video_link")
-            .order_by(Notification.created_at.asc()).all())
-    if not rows:
+def prod_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Depends(get_pm_or_admin),
+                           status: str = "", offset: int = 0, limit: int = 0):
+    """Whole-batch counts and a filtered page. Older clients request the full recipient list."""
+    from models import StudentProfile as S, ist_iso
+    if offset < 0 or limit < 0:
+        raise HTTPException(400, "Invalid page.")
+    if status not in ("", "all", "viewed", "pending", "clicked"):
+        raise HTTPException(400, "Unknown view status.")
+    n = Notification
+    campaigns = _prod_video_campaigns(db, n.batch_key == batch_key)
+    if not campaigns:
         raise HTTPException(404, "Batch not found")
-    uids = list({n.user_id for n in rows if n.user_id})
-    umap, clsmap = {}, {}
-    if uids:
-        for uid, nm in db.query(User.id, User.name).filter(User.id.in_(uids)):
-            umap[uid] = nm or "Student"
-        for sp in db.query(StudentProfile).filter(StudentProfile.user_id.in_(uids)).all():
-            clsmap[sp.user_id] = str(getattr(sp, "class_level", "") or "")
-    out = []
-    for n in rows:
-        out.append({"name": umap.get(n.user_id, "Student"), "class": clsmap.get(n.user_id, ""),
-                    "read": bool(n.is_read), "read_at": n.read_at.isoformat() if n.read_at else None,
-                    "clicked": bool(n.clicked_at), "clicked_at": n.clicked_at.isoformat() if n.clicked_at else None})
-    out.sort(key=lambda r: (r["clicked"], r["read"], r["name"].lower()), reverse=True)
-    return {"batch_key": batch_key, "title": rows[0].title, "label": rows[0].batch_label or "Students",
-            "sent": len(out), "viewed": sum(1 for r in out if r["read"]),
-            "clicked": sum(1 for r in out if r["clicked"]), "recipients": out}
+    result = campaigns[0]
+    filters = [n.batch_key == batch_key, n.notif_type == "video_link"]
+    if status == "viewed":
+        filters.append(n.is_read.is_(True))
+    elif status == "pending":
+        filters.append(n.is_read.isnot(True))
+    elif status == "clicked":
+        filters.append(n.clicked_at.isnot(None))
+    # Select IDs before joining. Pagination doesn't touch unrelated profile fields
+    # or load every student's name to display one page of results.
+    order = ((n.clicked_at.desc(), n.id.desc()) if status == "clicked" else
+             (n.is_read.is_(True).desc(), n.read_at.desc(), n.id.desc()))
+    page = db.query(n.id.label("nid")).filter(*filters)
+    if limit or offset:
+        page = page.order_by(*order).limit(min(limit or 100, 100)).offset(offset)
+    page = page.subquery()
+    rows = (db.query(User.name, S.class_level, n.is_read, n.read_at, n.clicked_at)
+            .select_from(page).join(n, n.id == page.c.nid)
+            .outerjoin(User, User.id == n.user_id)
+            .outerjoin(S, S.user_id == n.user_id))
+    if limit or offset:
+        rows = rows.order_by(*order)
+    out = [{"name": name or "Student", "class": str(level or ""), "role": "student",
+            "read": bool(read), "read_at": ist_iso(read_at), "clicked": clicked_at is not None,
+            "clicked_at": ist_iso(clicked_at)}
+           for name, level, read, read_at, clicked_at in rows.yield_per(500)]
+    if not limit and not offset:
+        out.sort(key=lambda r: (r["clicked"], r["read"], r["name"].lower()), reverse=True)
+    result["recipients"] = out
+    return result
 
 
 # ============================================================ PROPOSALS + URGENT QUEUE

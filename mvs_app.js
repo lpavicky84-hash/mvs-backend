@@ -1638,7 +1638,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -3292,8 +3292,10 @@ function _dlRouteFromQS(role, qs){
                     editor:{warning:'dashboard',_def:'tasks'},
                     youtuber:{warning:'dashboard',_def:'videos'},
                     graphics:{warning:'dashboard',_def:'tasks'} };
-      var pm=PROD_GO[role]||{}; var ppg=pm[nt]||pm._def||'tasks';
-      setTimeout(function(){ try{ if(typeof prodNav==='function') prodNav(role, ppg); }catch(e){} }, 300);
+      var pm=PROD_GO[role]||{};
+      var ppg=pm[nt]||(['announce','announcement','admin_message','admin_broadcast','broadcast','notification','event'].includes(nt)?'notifs':pm._def);
+      var session=_sessionEpoch;
+      setTimeout(function(){ try{ if(session===_sessionEpoch&&document.getElementById(role+'-app')?.classList.contains('active')&&typeof prodNav==='function')prodNav(role,ppg); }catch(e){} }, 300);
       return true;
     }
     var page=''; try{ page=_notifResolvePage(role, nt, '', ''); }catch(e){}
@@ -3750,7 +3752,7 @@ async function a12Read(id){
     return true;
   }catch(e){if(epoch===_sessionEpoch)toast('Could not update read status. Please retry.',true);return false;}
 }
-function a12Open(n){
+function a12Open(n,readHandled=false){
   if(ROLE!=='admin'||!_notifVisible('admin',n))return;
   const kind=n.notif_type||'',link=String(n.link||'');
   const page=n.section||_notifResolvePage('admin',kind,'dashboard',n.title);
@@ -3758,7 +3760,7 @@ function a12Open(n){
   const ref=link.startsWith('mvsnav:')?link.slice(7):'';
   if(page==='teamchat')mvsTeam.target(ref);
   if(!ref&&link&&(/^(?:\/support\/|chap:|\d+)/.test(link)||kind==='creative_brief')){
-    return notifLinkOpen('admin',n.id,encodeURIComponent(link),kind,page,n.title);
+    return notifLinkOpen('admin',n.id,encodeURIComponent(link),kind,page,n.title,readHandled);
   }
   if(/^https?:\/\//i.test(link)){
     window.open(link,'_blank','noopener,noreferrer');
@@ -3768,54 +3770,9 @@ function a12Open(n){
     aPage(page,null);
     if(ref&&page!=='teamchat')_notifOpenItem('admin',kind,ref,n.title,n.message);
   }
-  if(!n.is_read&&n.id)a12Read(n.id);
+  if(!readHandled&&!n.is_read&&n.id)a12Read(n.id);
 }
-async function a12Notices(){
-  if(ROLE!=='admin'||!window._adminMe)return;
-  const epoch=_sessionEpoch;
-  showModal('Notifications','<section class="ad12-notices"><div role="status">Loading updates…</div></section>',
-    '<button type="button" class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  const root=document.querySelector('#modal .ad12-notices');
-  const live=()=>root?.isConnected&&epoch===_sessionEpoch&&ROLE==='admin'&&root.closest('.open');
-  let list=[],only=false;
-  const draw=()=>{
-    if(!live())return;
-    const unread=list.filter(n=>!n.is_read),rows=only?unread:list;
-    root.innerHTML='<div class="ad12-tabs"><button aria-pressed="'+!only+'">All</button><button aria-pressed="'+only+'">Unread <b>'+unread.length+'</b></button>'+
-      '<button class="ad12-mark" '+(unread.length?'':'disabled')+'>Mark all read</button></div><div class="ad12-feed"></div>';
-    const [all,filter,mark]=root.querySelectorAll('button');
-    all.onclick=()=>{only=false;draw();};
-    filter.onclick=()=>{only=true;draw();};
-    mark.onclick=async()=>{
-      mark.disabled=true;
-      if(await a12Read()&&live()){list.forEach(n=>n.is_read=true);draw();}else mark.disabled=false;
-    };
-    const feed=root.querySelector('.ad12-feed');
-    if(!rows.length)feed.innerHTML='<div class="ad12-empty">'+ic('bell')+(only?'You’re all caught up.':'No notifications yet.')+'</div>';
-    for(const n of rows){
-      const page=n.section||_notifResolvePage('admin',n.notif_type,'dashboard',n.title);
-      const sid=page==='teamchat'&&/^mvsnav:\d+$/.test(n.link)?n.link.slice(7):'';
-      const image=({teamchat:'chat',requests:'users',complaints:'help',feedback:'star',matcheck:'clipboard',doubts:'help',timetable:'calendar',vtasks:'play',approvals:'check'})[page]||'bell';
-      const row=document.createElement('button');
-      row.type='button';row.className='ad12-row'+(n.is_read?'':' is-new');
-      row.innerHTML='<i>'+ic(image)+'</i><span><small>'+esc(ADMIN_PAGE_TITLES[page]||'Admin')+'<time>'+esc(_istFmt(n.created_at)||'')+'</time></small>'+
-        '<strong>'+esc(n.title||'Update')+(sid?' · #'+esc(sid):'')+'</strong><span class="ad12-body">'+esc(n.message||'')+'</span></span>'+
-        (n.is_read?'<span aria-hidden="true">›</span>':'<b aria-label="Unread"></b>');
-      row.onclick=()=>{if(live())a12Open(n);};
-      feed.appendChild(row);
-    }
-  };
-  try{
-    list=await fetchNotifs('admin',true);
-    if(!Array.isArray(list))throw Error();
-    draw();
-  }catch(e){
-    if(live()){
-      root.innerHTML='<div class="ad12-empty">Updates could not be loaded.<button class="btn btn-ghost">Retry</button></div>';
-      root.querySelector('button').onclick=a12Notices;
-    }
-  }
-}
+async function a12Notices(){return etStaffInbox.admin();}
 async function openNotifPanel(role){
   if(role==='admin')return a12Notices();
   // STUDENT: ek hi notification section — bell/popup/"View all" sab ISI premium PAGE ko kholein
@@ -3828,48 +3785,13 @@ async function openNotifPanel(role){
     }catch(e){}
     return;
   }
-  let list;
-  const freshNotice=role==='teacher'?etTeach.stamp():null;
-  try{ list=await fetchNotifs(role); }catch(e){ if(e&&e.status===401){ _authFail(); return; } list=[]; }
-  if(freshNotice&&!freshNotice())return;
-  _ensureNotifCss();
-  const fbPage=role==='admin'?'dashboard':'notifications';
-  const html=list.length?('<div class="npnl">'+list.map(n=>{
-    // "mvsnav:<ref>" = INTERNAL deep-link (doubt/DPP item) — external URL nahi. Isko alag
-    // data-nref me rakho; hasLink sirf ASLI external link (video) ke liye true rahe.
-    const navRef=(typeof n.link==='string'&&n.link.indexOf('mvsnav:')===0)?n.link.slice(7):'';
-    const hasLink=!!n.link&&!navRef;
-    const _da=`data-nrole="${role}" data-nid="${n.id}" data-ntype="${esc(n.notif_type||'')}" data-ntitle="${esc(n.title||'')}" data-nmsg="${esc(n.message||'')}" data-nfb="${fbPage}" data-nhas="${hasLink?1:0}" data-nlink="${hasLink?esc(encodeURIComponent(n.link)):''}" data-nref="${esc(navRef)}"`;
-    const unread=!n.is_read;
-    const ico=_notifIconFor(n);
-    const isBroadcast=(n.notif_type==='admin_broadcast');
-    const _isClsN=(n.notif_type==='class_live'||n.notif_type==='class_soon');  // teacher photo avatar
-    const avatar=((isBroadcast||_isClsN)&&n.image_url)?`<div class="npnl-ic notif-av" data-nimg="${esc(n.image_url)}" style="background:var(--primary-50,rgba(201,162,39,.14))"></div>`:`<div class="npnl-ic" style="background:linear-gradient(135deg,${ico.c},${ico.c}cc)">${ic(ico.ic)||ic('bell')}</div>`;
-    const imgPrev=(isBroadcast&&n.image_url)?`<img loading="lazy" data-nimg-full="${esc(n.image_url)}" alt="" class="npnl-img">`:'';
-    const dot=unread?'<span class="npnl-dot"></span>':'';
-    const openPill=hasLink?'<span class="npnl-open">Open &#8250;</span>':'';
-    return `<div class="npnl-it ${unread?'unread':''}" data-go="1" ${_da} onclick="_notifItemClick(event,this)" title="${hasLink?'Tap to open the link':'Tap to open this section'}">${avatar}<div class="npnl-bd"><div class="npnl-tl"><span class="t">${esc(n.title)}</span>${openPill}</div><div class="npnl-msg">${_msgHtml(n.message)}</div>${imgPrev}<div class="npnl-tm">${_istFmt(n.created_at)}</div></div>${dot}</div>`;
-  }).join('')+'</div>'):`<div class="npnl-empty"><div class="ne-ic">${ic('bell')}</div><p>No notifications yet</p></div>`;
-  showModal(' Notifications',html,`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  _notifImgs(document.getElementById('modal-body'));
-  // SMART: panel khulte hi sab read -> badge/count clear, bell blink band, dobara na dikhe
-  // jab tak koi naya notification na aaye. (Items is view me highlighted rehte hain jisse
-  // pata chale kaunse naye the.)
-  if(list.some(n=>!n.is_read)){
-    api(notifEp(role,'/notifications/read-all'),'PATCH').catch(()=>{});
-    list.forEach(n=>n.is_read=true);
-    _lastUnread[role]=0;
-    const b=document.getElementById((role==='teacher'?'t':role==='admin'?'a':'s')+'-notif-badge');
-    if(b) b.style.display='none';
-    _setBellUnread(role,false);
-    const np=document.getElementById('notif-pop'); if(np) np.remove();
-  }
+  if(role==='teacher'&&ROLE==='teacher')return tPage('notifications',null);
 }
 function _setBellUnread(role,on){
   const b=document.getElementById((role==='teacher'?'t':role==='admin'?'a':'s')+'-notif-badge');
   const w=b&&b.closest('.bell-wrap'); if(w) w.classList.toggle('has-unread',!!on);
 }
-async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint){
+async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint,readHandled=false){
   const link=decodeURIComponent(encLink||'');
   if(role==='student' && /^https?:\/\//i.test(link)){
     // Mobile pop-up permission lasts only for the user gesture.
@@ -3877,27 +3799,27 @@ async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint){
     if(id) api(notifEp(role,'/notifications/'+id+'/click'),'PATCH').catch(()=>{});
     return;
   }
-  try{ await api(notifEp(role,'/notifications/'+id+'/read'),'PATCH'); }catch(e){}
-  try{ refreshNotifBadge(role); }catch(e){}
+  if(!readHandled)try{ await api(notifEp(role,'/notifications/'+id+'/read'),'PATCH'); }catch(e){}
+  if(!readHandled)try{ refreshNotifBadge(role); }catch(e){}
   // Real URL -> open in a new tab
-  if(/^https?:\/\//i.test(link)){ if(link) window.open(link,'_blank','noopener'); openNotifPanel(role); return; }
+  if(/^https?:\/\//i.test(link)){ if(link) window.open(link,'_blank','noopener'); return; }
   // Recording feedback (Editor -> Teacher) -> open the feedback panel directly (link = "taskId" or "taskId:chapterId")
   if(role==='teacher' && (ntype||'')==='recording_feedback'){
     try{ closeModal(); }catch(e){}
     var _rp=(link||'').split(':'); var _rtid=parseInt(_rp[0],10)||0; var _rcid=(_rp.length>1)?(parseInt(_rp[1],10)||0):0;
-    try{ if(typeof tRecFbOpen==='function' && _rtid){ tRecFbOpen(_rtid, _rcid); openNotifPanel(role); return; } }catch(e){}
+    try{ if(typeof tRecFbOpen==='function' && _rtid){ tRecFbOpen(_rtid, _rcid); return; } }catch(e){}
   }
   // Creative editing brief updated -> open the teacher's brief panel directly
   if(role==='teacher' && (ntype||'')==='creative_brief'){
     try{ closeModal(); }catch(e){}
     var _bp=(link||'').split(':'); var _btid=parseInt(_bp[0],10)||0; var _bcid=(_bp.length>1)?(parseInt(_bp[1],10)||0):0;
-    try{ if(typeof tBriefOpen==='function' && _btid){ tBriefOpen(_btid, _bcid); openNotifPanel(role); return; } }catch(e){}
+    try{ if(typeof tBriefOpen==='function' && _btid){ tBriefOpen(_btid, _bcid); return; } }catch(e){}
   }
   // Creative editing brief added by teacher -> admin sees it directly on click
   if(role==='admin' && (ntype||'')==='creative_brief'){
     try{ closeModal(); }catch(e){}
     var _ap=(link||'').split(':'); var _atid=parseInt(_ap[0],10)||0; var _acid=(_ap.length>1)?(parseInt(_ap[1],10)||0):0;
-    try{ if(typeof window.admBriefOpen==='function' && (_atid||_acid)){ window.admBriefOpen(_atid, _acid); openNotifPanel(role); return; } }catch(e){}
+    try{ if(typeof window.admBriefOpen==='function' && (_atid||_acid)){ window.admBriefOpen(_atid, _acid); return; } }catch(e){}
   }
   // Support deep links -> open the exact record INSIDE the portal
   if(link.indexOf('/support/')===0){
@@ -3938,10 +3860,10 @@ async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint){
       // GRAPHICS: project thumbnails page pe le jao (wahan ye chapter dikhega).
       if(role==='graphics'){
         try{ if(typeof prodNav==='function') prodNav('graphics','projectthumbs'); }catch(e){}
-        openNotifPanel(role); return;
+        return;
       }
       // PM / Admin: chapter drawer seedha kholo.
-      try{ if(typeof window.prodOpenChapter==='function'){ window.prodOpenChapter((role==='admin')?'admin':'production', _cc); openNotifPanel(role); return; } }catch(e){}
+      try{ if(typeof window.prodOpenChapter==='function'){ window.prodOpenChapter((role==='admin')?'admin':'production', _cc); return; } }catch(e){}
     }
   }
   // Numeric task id -> navigate INSIDE the app to that task and highlight it
@@ -3963,7 +3885,7 @@ async function notifLinkOpen(role,id,encLink,ntype,fbPage,hint){
   // BULLETPROOF fallback: koi specific handler match nahi hua. http link -> naye tab me.
   // warna (relative/unknown link) notif_type se SAHI section pe in-app navigate karo —
   // pehle yahan relative link window.open ho jaata tha aur user dashboard pe atak jaata tha.
-  if(/^https?:\/\//i.test(link)){ if(link) window.open(link,'_blank','noopener'); openNotifPanel(role); return; }
+  if(/^https?:\/\//i.test(link)){ if(link) window.open(link,'_blank','noopener'); return; }
   try{ closeModal(); }catch(e){}
   var _fpage=_notifResolvePage(role,ntype,fbPage,hint);
   if(_fpage){
@@ -4137,6 +4059,10 @@ async function pollNotifs(role){
   if(unread.length>prev){ showNotifPop(role,unread); try{ window._silentAutoSync(); }catch(e){} }   // new activity -> refresh the open list silently, right away
   _lastUnread[role]=unread.length;
   if(role==='admin') _avtBadgePoll();   // v115: Task Manager badge bhi saath refresh
+  if((role==='admin'||role==='teacher')&&unread.length){
+    const root=document.querySelector(role==='admin'?'#modal.open .et-msg-root':'#t-page-notifications.active .et-msg-root');
+    root?.querySelector('.en-inbox')?._newItems?.(unread);
+  }
   if(role==='student' && unread.length){
     const inbox=document.querySelector('#s-page-notifications.active .en-inbox');
     inbox?._newItems?.(unread);
@@ -4196,7 +4122,7 @@ function startNotifPolling(role){ stopNotifPolling(); _notifInt=setInterval(()=>
 function stopNotifPolling(){ if(_notifInt){ clearInterval(_notifInt); _notifInt=null; } }
 // ===== SEND NOTIFICATIONS (admin + teacher) =====
 // ===== v93: notify modals — recipient clarity + live student counts =====
-async function openAdminNotify(){
+async function openAdminNotify(draft=null){
   if(!adminAllowed('notify')){ toast('You do not have access to this section.',true); return; }
   showModal('Send Notification','<div class="spinner" id="an-loading"></div>','');
   const marker=document.getElementById('an-loading'), epoch=_sessionEpoch;
@@ -4233,118 +4159,159 @@ async function openAdminNotify(){
    `<button class="btn btn-ghost" onclick="openAdminSentLog()">${ic('chart')} Sent &amp; Views</button><button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" onclick="submitAdminNotify()">${ic('bell')} Send Notification</button>`);
   anScope();
   const batch=document.getElementById('an-batch');
-  batches.then(list=>{if(epoch===_sessionEpoch&&batch?.isConnected)batch.innerHTML=_batchOptsHtml(list,'')});
-}
-// Sent notifications. Shared modal ownership guards against late network responses.
-function _svSentStyles(){
-  if(document.getElementById('sv12-style'))return;
-  const css=document.createElement('style');
-  css.id='sv12-style';
-  css.textContent=`
-    #modal #sv12-sent{font-size:14px;line-height:1.45;color:var(--a9-ink);overflow-wrap:anywhere}
-    #modal #sv12-reload svg{color:inherit!important;stroke:currentColor}
-    #modal #sv12-sent time{white-space:nowrap}
-    #modal #sv12-sent .sv10-tools label{max-width:none}
-    #modal #sv12-sent .sv10-filters:empty,#modal #sv12-sent .sv10-pages:has(button[hidden]){display:none}
-    #modal #sv12-sent .sv10-results{gap:10px}
-    #modal #sv12-sent :is(.sv12-item,.sv12-line){display:flex;align-items:center;gap:12px;text-align:left;width:100%;padding:13px}
-    #modal #sv12-sent .sv12-item{font:inherit;border:1px solid var(--a9-line);border-radius:14px;background:var(--a9-paper);color:inherit;cursor:pointer}
-    #modal #sv12-sent .sv12-item:hover{background:var(--a9-hover);border-color:var(--a9-accent)}
-    #modal #sv12-sent .sv12-avatar{display:grid;place-items:center;flex:none;border-radius:12px;width:36px;height:36px;background:var(--a9-soft);color:var(--a9-accent);font-weight:750}
-    #modal #sv12-sent .sv12-avatar svg{width:18px;height:18px}
-    #modal #sv12-sent .sv12-name{min-width:0;flex:1}
-    #modal #sv12-sent small{display:block;font-size:12px;color:var(--a9-muted);font-weight:500;margin-top:3px}
-    #modal #sv12-sent .sv12-count{color:var(--a9-accent);text-align:right;min-width:70px;max-width:42%;font-variant-numeric:tabular-nums}
-    #modal #sv12-sent .sv12-meter{display:block;height:5px;border-radius:4px;background:var(--a9-line);margin-top:6px}
-    #modal #sv12-sent .sv12-meter i{display:block;height:100%;border-radius:inherit;background:var(--a9-accent)}
-    #modal #sv12-sent .sv12-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:14px 0 8px}
-    #modal #sv12-sent .sv12-bar button{flex:1;min-height:40px;padding:7px 10px;border-radius:10px;font:inherit;font-size:13px;font-weight:650;background:var(--a9-hover);border:1px solid var(--a9-line);color:var(--a9-muted);cursor:pointer}
-    #modal #sv12-sent .sv12-bar button[aria-pressed=true]{background:var(--a9-soft);border-color:var(--a9-accent);color:var(--a9-accent)}
-    #modal #sv12-sent .sv12-line{padding-inline:0;border-bottom:1px solid var(--a9-line)}
-    #modal #sv12-sent .sv12-state{font-size:13px;text-align:right;color:var(--a9-muted);max-width:45%}
-    #modal #sv12-sent .sv12-state b{color:var(--a9-accent)}
-    #modal #sv12-sent .sv12-error{background:var(--a9-hover);padding:16px;border-radius:12px}
-    @media(max-width:500px){
-      #modal #sv12-sent .sv12-item{padding:12px;gap:9px}
-      #modal #sv12-sent .sv12-item .sv12-avatar{display:none}
-      #modal #sv12-sent .sv12-line{gap:8px}
-      #modal #sv12-sent .sv12-bar button{padding:7px 4px}
-    }`;
-  document.head.appendChild(css);
-}
-async function _svSentRequest(title,scope,path,back,retry,render){
-  const allowed=()=>ROLE==='admin'&&adminAllowed(scope||'notify');
-  if(!allowed())return;
-  _svSentStyles();
-  const left=back?`<button id="sv12-back" class="btn btn-ghost">${ic('back')} Back</button>`:'<button class="btn btn-ghost" onclick="closeModal()">Close</button>';
-  showModal(title,'<div id="sv12-sent"><div role="status" aria-label="Loading" class="spinner"></div></div>',
-    left+`<button id="sv12-reload" class="btn btn-primary" disabled>${ic('refresh')} Refresh</button>`);
-  const el=document.getElementById('sv12-sent'),reload=document.getElementById('sv12-reload');
-  if(back)document.getElementById('sv12-back').onclick=back;
-  reload.onclick=retry;
-  const owns=_a9ModalRequest();
-  try{
-    const data=await api(path);
-    if(!owns()||!allowed())return;
-    render(el,data);
-  }catch(e){
-    if(!owns()||!allowed())return;
-    el.innerHTML=`<div class="sv12-error" role="alert">${esc(e?.message||'Could not load notification views. Please try again.')}</div>`;
-    reload.textContent='Retry';
-  }finally{if(owns()&&allowed())reload.disabled=false}
-}
-function openAdminSentLog(scope='',state={}){
-  const path='/api/admin/notify-log'+(scope==='services'?'?scope=services':'');
-  const showList=()=>openAdminSentLog(scope,state);
-  return _svSentRequest(scope==='services'?'Service notification views':'Sent notifications',scope,path,
-    scope?null:()=>openAdminNotify(),showList,(el,log)=>{
-      if(!Array.isArray(log))throw new Error('Notification list unavailable. Please try again.');
-      _svList(el,log,{kind:'sent',size:8,state,text:b=>[b.title,b.label,b.message].join(' '),
-        placeholder:'Find a notification',empty:'No notifications have been sent yet.',
-        render:b=>{
-          const count=Math.max(0,Number(b.sent)||0), views=Math.max(0,Number(b.viewed)||0);
-          const percent=count?Math.min(100,Math.round(views/count*100)):0;
-          return `<button type="button" class="sv12-item" data-batch="${esc(b.batch_key)}">
-            <span class="sv12-avatar">${ic('bell')}</span>
-            <span class="sv12-name"><b>${esc(_noEmoji(b.title)||'Notification')}</b>
-            <small>${esc(b.label||'Everyone')}${b.created_at?' <time>'+esc(_istTime(b.created_at))+'</time>':''}</small></span>
-            <span class="sv12-count"><b>${_dcrInr(views)} / ${_dcrInr(count)}</b><small>Viewed · ${percent}%</small>
-            <span class="sv12-meter" aria-hidden="true"><i style="width:${percent}%"></i></span></span></button>`;
-        },after:out=>out.querySelectorAll('[data-batch]').forEach(btn=>{
-          btn.onclick=()=>openANtViews(btn.dataset.batch,scope,'',0,state);
-        })
-      });
-    });
-}
-function openANtViews(batch,scope='',status='',offset=0,state={}){
-  const limit=25;
-  const params=new URLSearchParams({scope,status,limit,offset});
-  const path='/api/admin/notify-log/'+encodeURIComponent(batch)+'?'+params;
-  const go=(filter,first)=>openANtViews(batch,scope,filter,first,state);
-  return _svSentRequest('Notification views',scope,path,()=>openAdminSentLog(scope,state),()=>go(status,offset),(el,d)=>{
-    const seen=Number(d.viewed),sent=Number(d.sent);
-    if(!Array.isArray(d.recipients)||!Number.isFinite(seen)||!Number.isFinite(sent))throw new Error('Viewer details unavailable. Please try again.');
-    const total=status==='viewed'?seen:status==='pending'?sent-seen:sent;
-    if(offset&&offset>=total)return go(status,Math.max(0,Math.ceil(total/limit)-1)*limit);
-    const tabs=[['','All',sent],['viewed','Viewed',seen],['pending','Unseen',sent-seen]];
-    const rows=d.recipients.map(r=>`<div class="sv12-line">
-      <span class="sv12-avatar">${esc(initials(r.name))}</span>
-      <span class="sv12-name"><b>${esc(r.name)}</b><small>${esc(r.role)}</small></span>
-      <span class="sv12-state">${r.read?`<b>Viewed</b><small>${esc(_istTime(r.read_at))}</small>`:'Not viewed'}</span></div>`).join('');
-    el.innerHTML=`<b>${esc(_noEmoji(d.title)||'Notification')}</b><small>${esc(d.label||'Everyone')}</small>
-      <small>Views count notifications marked as read, including “Mark all read”.</small>
-      <div class="sv12-bar" role="group" aria-label="View status">${tabs.map(([key,label,n])=>
-        `<button type="button" data-status="${key}" aria-pressed="${key===status}">${label} ${_dcrInr(n)}</button>`).join('')}</div>
-      ${total>limit?`<div class="sv10-tools"><div class="sv10-pages"><span>${offset+1}–${offset+d.recipients.length} of ${_dcrInr(total)}</span>
-        <button type="button" aria-label="Previous page" ${offset?'':'disabled'}>‹</button>
-        <button type="button" aria-label="Next page" ${offset+limit>=total?'disabled':''}>›</button></div></div>`:''}
-      ${rows||'<div class="sv10-empty">No recipients in this group.</div>'}`;
-    el.querySelectorAll('[data-status]').forEach(btn=>btn.onclick=()=>go(btn.dataset.status,0));
-    const [prev,next]=el.querySelectorAll('.sv10-pages button');
-    if(prev)prev.onclick=()=>go(status,Math.max(0,offset-limit));
-    if(next)next.onclick=()=>go(status,offset+limit);
+  etRestoreCompose(draft);
+  batches.then(list=>{
+    if(epoch!==_sessionEpoch||!batch?.isConnected)return;
+    batch.innerHTML=_batchOptsHtml(list,'');
+    if(draft?.batch){
+      batch.value=draft.batch;
+      if(!batch.value){
+        const missing=new Option('Unavailable — select a batch',draft.batch,true,true);
+        missing.dataset.unavailable='true';batch.add(missing);
+      }
+      anScope();
+    }
   });
 }
+// Delivery reports are read-only. Opening or refreshing one never posts a notification.
+const etDelivery=(()=>{
+  const fmt=n=>Number(n).toLocaleString('en-IN');
+  const clock=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true});
+  const date=v=>{const d=v&&etStudentNotices.stamp(v);return d?clock.format(d):'';};
+  const allowed=s=>s.production?(ROLE==='production_manager'||(ROLE==='admin'&&adminAllowed('vtasks'))):s.teacher?etStaffInbox.canReport():ROLE==='admin'&&adminAllowed(s.scope==='services'?'services':'notify');
+  function stats(b){
+    const sent=Number(b.sent),viewed=Number(b.viewed),clicked=Number(b.clicked||0);
+    if(![sent,viewed,clicked].every(v=>Number.isSafeInteger(v)&&v>=0&&v<=sent))throw Error();
+    return {sent,viewed,pending:sent-viewed,clicked,hasLink:!!(b.has_link||b.link||clicked),pct:sent?Math.round(1000*viewed/sent)/10:0};
+  }
+  function pager(total,offset,size,count){
+    return `<div class="ev-pages"><span>${total?fmt(offset+1)+'–'+fmt(offset+count)+' of '+fmt(total):'No results'}</span>${total>size?`<button type="button" data-page="${offset-size}" aria-label="Previous page" ${offset?'':'disabled'}>‹</button><button type="button" data-page="${offset+size}" aria-label="Next page" ${offset+size<total?'':'disabled'}>›</button>`:''}</div>`;
+  }
+  function summary(b){
+    const v=stats(b);
+    return `<span class="ev-info">${esc(b.label||'Notification')} · ${esc(date(b.created_at))}</span>
+      <strong>${esc(b.title||'Notification')}</strong>
+      <span class="ev-copy">${esc(b.message||'')}</span>
+      <span class="ev-progress"><span style="width:${v.pct}%"></span></span>
+      <span class="ev-stats"><b>${fmt(v.viewed)} of ${fmt(v.sent)} viewed (${v.pct}%)</b>
+        <span>${fmt(v.pending)} unseen</span>${v.hasLink?`<span>${fmt(v.clicked)} opened a link</span>`:''}</span>`;
+  }
+  function shell(s,title,back,header){
+    if(!allowed(s))return;
+    etStudentNotices.styleInbox();
+    showModal(title,`<section class="et-outbox">${header}<div class="ev-report"></div></section>`,
+      `<button type="button" class="btn btn-ghost" id="sv12-back">${back?ic('back')+' Back':'Close'}</button><button type="button" id="sv12-reload" class="btn btn-primary">${ic('refresh')} Refresh</button>`);
+    const box=document.querySelector('#modal-body>.et-outbox'),report=box.querySelector('.ev-report');
+    const epoch=_sessionEpoch,refresh=document.getElementById('sv12-reload');
+    const live=()=>epoch===_sessionEpoch&&!!box.closest('#modal.open')&&allowed(s);
+    document.getElementById('sv12-back').onclick=()=>{if(live())back?back():closeModal();};
+    let seq=0;
+    const busy=()=>{
+      seq++;refresh.disabled=true;refresh.innerHTML=ic('refresh')+' Refresh';
+      report.innerHTML='<div class="ev-empty" role="status"><span class="spinner"></span> Loading report…</div>';
+    };
+    async function get(path,render){
+      if(!live())return;
+      busy();
+      const ticket=seq;
+      try{
+        const base=s.production?'/api/production/notify-log':s.teacher?'/api/teacher/notify-log':'/api/admin/notify-log';
+        const result=await api(base+path,'GET',null,true);
+        if(!live()||seq!==ticket)return;
+        render(report,result);
+      }catch(e){
+        if(!live()||ticket!==seq)return;
+        const text=e?.status===403?'You do not have permission to view this report.':e?.status===404?'This report is no longer available.':'Could not load this report. Try again without resending the notification.';
+        report.innerHTML=`<div class="ev-empty" role="alert"><b>Report unavailable</b>${esc(text)}</div>`;
+        refresh.textContent='Retry';
+      }finally{if(live()&&ticket===seq)refresh.disabled=false;}
+    }
+    return {box,refresh,get,busy,live};
+  }
+  function list(s={}){
+    const limit=10,services=s.scope==='services';
+    const ui=shell(s,services?'Service notification views':'Sent notifications',
+      s.draft?()=>openAdminNotify(s.draft):s.inbox?()=>etStaffInbox.admin():null,
+      `<label class="ev-search">${ic('search')}<input type="search" aria-label="Search sent notifications" maxlength="200" placeholder="Search sent notifications"></label>
+      <p class="ev-note">Viewed includes “Mark all read”. Link opens are counted separately for each recipient.</p>`);
+    if(!ui)return;
+    const input=ui.box.querySelector('input');
+    input.value=s.search||'';
+    let delay;
+    const run=(offset=0)=>{
+      clearTimeout(delay);
+      if(!ui.live())return;
+      s.search=input.value;s.offset=offset;
+      const search=s.search.trim(),params=new URLSearchParams({limit,offset});
+      if(search)params.set('search',search);
+      if(services)params.set('scope','services');
+      return ui.get('?'+params,(out,data)=>{
+        if(Array.isArray(data)){
+          const filtered=data.filter(b=>[b.title,b.message,b.link,b.label].join(' ').toLowerCase().includes(search.toLowerCase()));
+          data={items:filtered.slice(offset,offset+limit),total:filtered.length};
+        }
+        if(!Array.isArray(data?.items)||!Number.isSafeInteger(data.total)||data.total<0)throw Error();
+        const {items,total}=data;
+        if(offset&&offset>=total)return run(0);
+        out.innerHTML=pager(total,offset,limit,items.length)+(items.length?items.map((b,i)=>
+          `<button type="button" class="ev-batch" data-entry="${i}"><span>${summary(b)}</span><span class="ev-view">View report <span aria-hidden="true">→</span></span></button>`).join(''):
+          `<div class="ev-empty">${search?'No matching notifications.':'No sent notifications yet. If a send was just queued, refresh in a moment.'}</div>`);
+        out.querySelectorAll('[data-entry]').forEach(btn=>btn.onclick=()=>{if(ui.live())detail(s,items[Number(btn.dataset.entry)].batch_key);});
+        out.querySelectorAll('[data-page]').forEach(btn=>btn.onclick=()=>run(Number(btn.dataset.page)));
+        ui.box.parentElement.scrollTop=0;
+      });
+    };
+    input.oninput=()=>{clearTimeout(delay);ui.busy();delay=setTimeout(()=>run(),280);};
+    input.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();run();}};
+    ui.refresh.onclick=()=>run(s.offset||0);
+    return run(s.offset||0);
+  }
+  function detail(s,batch,status='',offset=0){
+    if(!batch||!allowed(s))return;
+    const limit=25,ui=shell(s,'Notification views',s.production?null:()=>list(s),'');
+    if(!ui)return;
+    const run=(filter,first)=>{
+      if(!ui.live())return;
+      status=filter;offset=first;
+      const params=new URLSearchParams({limit,offset,status});
+      if(s.scope==='services')params.set('scope','services');
+      return ui.get('/'+encodeURIComponent(batch)+'?'+params,(out,b)=>{
+        if(!Array.isArray(b?.recipients))throw Error();
+        const v=stats(b),total=status?v[status]:v.sent;
+        if(!Number.isSafeInteger(total))throw Error();
+        if(offset&&offset>=total)return run(status,Math.max(0,Math.ceil(total/limit)-1)*limit);
+        const tabs=[['','All',v.sent],['viewed','Viewed',v.viewed],['pending','Unseen',v.pending]];
+        if(v.hasLink)tabs.push(['clicked','Link opened',v.clicked]);
+        const rows=b.recipients.map(r=>`<div class="ev-person">
+          <span class="ev-avatar" aria-hidden="true">${esc(initials(r.name||'User'))}</span>
+          <span><b>${esc(r.name||'User')}</b><small>${esc(r.class?'Class '+r.class:r.role||'')}</small></span>
+          <span class="ev-state"><b>${r.read?'Viewed':'Unseen'}</b>${r.read_at?`<small>${esc(date(r.read_at))}</small>`:''}
+          ${r.clicked?`<small class="ev-click">Link opened · ${esc(date(r.clicked_at))}</small>`:''}</span></div>`).join('');
+        out.innerHTML=`<div class="ev-lead">${summary(b)}</div>
+          <p class="ev-note">Viewed includes “Mark all read”. Link opens count recipients who opened a link in the app.</p>
+          <div class="ev-tabs" role="group" aria-label="View status">${tabs.map(([k,l,n])=>`<button type="button" data-status="${k}" aria-pressed="${status===k}">${l} <b>${fmt(n)}</b></button>`).join('')}</div>
+          ${pager(total,offset,limit,b.recipients.length)}<section class="ev-people">${rows||'<div class="ev-empty">No recipients in this group.</div>'}</section>`;
+        out.querySelectorAll('[data-page]').forEach(btn=>btn.onclick=()=>run(status,Number(btn.dataset.page)));
+        out.querySelectorAll('[data-status]').forEach(btn=>btn.onclick=()=>run(btn.dataset.status,0));
+        ui.box.parentElement.scrollTop=0;
+      });
+    };
+    ui.refresh.onclick=()=>run(status,offset);
+    return run(status,offset);
+  }
+  return {list,detail};
+})();
+function openAdminSentLog(scope=''){
+  if(ROLE!=='admin')return;
+  const form=!scope&&document.querySelector('#modal.open #an-target');
+  const draft=form?Object.fromEntries(['target','class','subject','batch','title','msg','link'].map(k=>[k,document.getElementById('an-'+k)?.value||''])):null;
+  if(draft)draft.image=window._anImg;
+  return etDelivery.list({scope,draft});
+}
+function openANtViews(batch,scope='',status='',offset=0,state={}){
+  return etDelivery.detail({...state,scope},batch,status,offset);
+}
+
 function anClassChange(){
   const cl=val('an-class');
   const sel=document.getElementById('an-subject');
@@ -4383,6 +4350,7 @@ async function anPickImg(inp){
     let file=f;
     if(typeof smartCompress==='function'){ try{ const r=await smartCompress(f,()=>{}); if(r&&r.ok&&r.file) file=r.file; }catch(e){} }
     const b64=await new Promise((res,rej)=>{ const rd=new FileReader(); rd.onload=()=>res(rd.result); rd.onerror=rej; rd.readAsDataURL(file); });
+    if(!inp.closest('#modal.open'))return;
     window._anImg=b64;
     const box=document.getElementById('an-imgbox');
     if(box) box.innerHTML=`<div style="display:flex;align-items:center;gap:10px"><img loading="lazy" src="${b64}" style="width:72px;height:72px;object-fit:cover;border-radius:10px;border:1px solid var(--border)"><button class="btn btn-ghost btn-sm" onclick="anClearImg()">${ic('trash')} Remove</button></div>`;
@@ -4393,17 +4361,57 @@ function anClearImg(){
   const box=document.getElementById('an-imgbox');
   if(box) box.innerHTML=`<button class="btn btn-ghost btn-sm" onclick="document.getElementById('an-imgfile').click()">${ic('upload')} Choose image</button>`;
 }
-async function submitAdminNotify(){
-  const title=val('an-title'), message=document.getElementById('an-msg').value.trim(), target=val('an-target');
-  if(!title||!message){ toast('Title and message are required.',true); return; }
-  const body={title,message,target};
-  if(target==='students'){ body.class_name=val('an-class')||''; body.subject=val('an-subject')||''; body.batch_id=val('an-batch')||''; }
-  const link=val('an-link'); if(link) body.link=link;
-  if(window._anImg) body.image_b64=window._anImg;
-  const btns=document.querySelectorAll('.modal-footer .btn'); btns.forEach(b=>b.disabled=true);
-  try{ const r=await api('/api/admin/notify','POST',body); closeModal(); toast(r.message); }
-  catch(e){ toast(e.message,true); btns.forEach(b=>b.disabled=false); }
+function etRestoreCompose(draft){
+  if(!draft)return;
+  const field=k=>document.getElementById('an-'+k);
+  for(const k of ['target','class','subject','title','msg','link']){
+    const input=field(k);
+    if(k==='subject')anClassChange();
+    input.value=draft[k]||'';
+    if(draft[k]&&input.tagName==='SELECT'&&!input.value){
+      input.add(new Option('Unavailable — select again',draft[k],true,true));
+      input.selectedOptions[0].dataset.unavailable='true';
+    }
+  }
+  if(draft.batch)field('batch').add(new Option('Loading batch…',draft.batch,true,true));
+  if(draft.image){
+    window._anImg=draft.image;
+    const box=field('imgbox');
+    box.innerHTML=`<img alt="Notification attachment" width="72" height="72" style="object-fit:cover;border-radius:10px;margin-right:10px"><button type="button" class="btn btn-ghost btn-sm">${ic('trash')} Remove</button>`;
+    box.querySelector('img').src=draft.image;
+    box.querySelector('button').onclick=anClearImg;
+  }
+  anScope();
 }
+async function submitAdminNotify(){
+  const form=document.querySelector('#modal.open #an-target');
+  if(ROLE!=='admin'||!adminAllowed('notify')||!form||form._pending)return;
+  const epoch=_sessionEpoch;
+  const title=val('an-title'),message=document.getElementById('an-msg').value.trim(),target=form.value;
+  if(!title||!message)return toast('Title and message are required.',true);
+  if(!['all','teachers','students'].includes(target))return toast('Select an audience.',true);
+  const body={title,message,target};
+  if(target==='students'){
+    if(document.querySelector('#an-filters option[data-unavailable]:checked'))return toast('Review the selected audience before sending.',true);
+    body.class_name=val('an-class')||'';body.subject=val('an-subject')||'';body.batch_id=val('an-batch')||'';
+  }
+  const link=val('an-link');if(link)body.link=link;
+  if(window._anImg)body.image_b64=window._anImg;
+  form._pending=true;
+  const controls=document.querySelectorAll('#modal-body :is(button,input,textarea,select):enabled,#modal-footer button:enabled');
+  controls.forEach(b=>b.disabled=true);
+  try{
+    const r=await api('/api/admin/notify','POST',body);
+    if(epoch!==_sessionEpoch||!form.closest('#modal.open'))return;
+    if(r.count===0)return toast('No active recipients matched your selection.',true);
+    window._anImg=null;
+    showModal('Notification queued',`<p>${esc(r.message||'Your notification is being sent.')}</p><p style="margin-top:10px">The report will appear in Sent &amp; views once processing finishes.</p>`,
+      `<button class="btn btn-ghost" onclick="closeModal()">Done</button><button class="btn btn-primary" onclick="openAdminSentLog()">${ic('chart')} Sent &amp; views</button>`);
+  }catch(e){
+    if(epoch===_sessionEpoch&&form.closest('#modal.open'))toast(e?.status>=400&&e.status<500?e.message:'Send status unknown. Check Sent & views before trying again.',true);
+  }finally{form._pending=false;controls.forEach(b=>b.disabled=false);}
+}
+
 async function openTeacherNotify(){
   showModal(' Notify Students','<div class="spinner"></div>','');
   let tg={subjects:[],all_count:0,scoped:false};
@@ -21579,36 +21587,8 @@ async function loadTReschedule(){
 }
 
 // ===== v93: teacher notifications — Sent by Me (views tracking) =====
-async function loadTNotif(){
-  const el=document.getElementById('t-notif-content');
-  softSpin(el);
-  const ticket=el._read={}, epoch=_sessionEpoch;
-  const current=()=>el.isConnected && el._read===ticket && epoch===_sessionEpoch;
-  const incoming=loadNotif('/api/teacher/notifications','t-notif-content');
-  const outgoing=window._tCanSeeStudents ? api('/api/teacher/notify-log').catch(()=>null) : [];
-  const [,log]=await Promise.all([incoming,outgoing]);
-  if(!current()) return;
-  if(!log){ el.insertAdjacentHTML('beforeend','<p role="alert">Sent notifications unavailable. Use Refresh to retry.</p>'); return; }
-  // "Sent by Me" views-tracking sirf un teachers ko jinke pass My Students section ON hai
-  // (warna student counts/views leak na ho — baaki teachers notification bhej to sakte hain).
-  if(log.length && window._tCanSeeStudents){
-    const sentHtml=`<div class="card" style="margin-bottom:16px"><div class="card-header"><h3> Sent by Me <span style="font-size:.72rem;color:var(--text-muted);font-weight:600">— tap Views to see exactly who read it</span></h3></div><div class="card-body">`+
-      log.map(b=>`<div class="ntlog-row"><div class="ntlog-ic"></div><div style="min-width:0;flex:1"><div style="font-weight:800;font-size:.88rem">${esc(b.title)}</div><div style="font-size:.74rem;color:var(--text-muted);margin-top:2px">${esc(b.label)} \u00b7 ${b.sent} recipient${b.sent===1?'':'s'}${b.created_at?' \u00b7 '+new Date(b.created_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}</div></div><div class="ntlog-views" onclick="openNtViews('${b.batch_key}')" title="See who viewed"><div class="nv-n">${b.viewed}/${b.sent}</div><div class="nv-t">Views</div></div></div>`).join('')+`</div></div>`;
-    el.insertAdjacentHTML('afterbegin',sentHtml);
-  }
-}
-
-async function openNtViews(batch){
-  showModal(' Notification Views','<div class="spinner"></div>','');
-  let d; try{ d=await api('/api/teacher/notify-log/'+batch); }catch(e){ showModal(' Notification Views',errHtml(e)); return; }
-  const recips=d.recipients||[];
-  const seen=recips.filter(r=>r.read).length, total=recips.length;
-  const rows=recips.map(r=>`<div class="ntv-row"><div class="ntv-ava">${esc(initials(r.name))}</div><div style="min-width:0;font-weight:700;font-size:.86rem">${esc(r.name)}</div>${r.read?`<div class="ntv-seen">\u2713 Viewed${r.read_at?' \u00b7 '+new Date(r.read_at).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):''}</div>`:'<div class="ntv-pend">Not viewed yet</div>'}</div>`).join('');
-  showModal(' Notification Views',
-   `<div class="ntf-scope"><div class="ns-n">${seen}/${total}</div><div class="ns-t"><b>${esc(d.title||'Notification')}</b><br>${esc(d.label||'')} \u2014 ${seen} of ${total} student${total===1?'':'s'} have viewed it.</div></div><div class="hide-scroll" style="max-height:320px;overflow:auto">${rows||'<div class="empty-state"><p>No recipients.</p></div>'}</div>`,
-   `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-}
-
+async function loadTNotif(){return etStaffInbox.teacher();}
+function openNtViews(batch){if(ROLE==='teacher')return etDelivery.detail({teacher:true},batch);}
 // ========================================================
 //  ADMIN PORTAL
 // ========================================================
@@ -41053,14 +41033,15 @@ const etStudentNotices=(()=>{
     const p=_notifResolvePage('student',t,'',String(n.title||''));
     return has(pages,p)?p:'';
   }
-  function describe(n,i,fresh){
+  function describe(n,i,fresh,staff){
     const t=String(n.notif_type||'').toLowerCase(), link=String(n.link||'').trim();
     const data=linkData(n),urls=data.urls, first=urls[0], date=stamp(n.created_at);
-    const route=getRoute(n,t,link), target=route?pages[route]:null;
-    const primaryRoute=!!target&&(!urls.length||(!data.direct&&(link.startsWith('mvsnav:')||link.startsWith('/support/')||link==='acalendar')));
+    const meta=staff?.describe(n);
+    const route=staff?(meta.action?'staff':''):getRoute(n,t,link), target=staff?null:route?pages[route]:null;
+    const primaryRoute=!!meta?.action||!!target&&(!urls.length||(!data.direct&&(link.startsWith('mvsnav:')||link.startsWith('/support/')||link==='acalendar')));
     const video=t==='video_link'||(!primaryRoute&&first?.yt&&!target);
-    const kind=video?'video':target?.[0]||'notice';
-    const [category,glyph,tone]=ui[kind];
+    const kind=staff?meta.category:video?'video':target?.[0]||'notice';
+    const [category,glyph,tone]=staff?[meta.category,meta.glyph,meta.tone]:ui[kind];
     let tag=t==='teacher_message'?'Teacher update':category;
     let title=data.title||category,message=data.message;
     if(video&&first?.yt){
@@ -41077,11 +41058,16 @@ const etStudentNotices=(()=>{
       if(data.direct&&!first.yt&&first.label==='Open link')first.label='Join class';
     }
     if(t==='new_test')go='Open tests';
+    if(staff){
+      title=meta.title||title;
+      tag=meta.category;
+      go=meta.action;
+    }
     const attachment=String(n.image_url||'').trim();
     const photo=/^\/api\/student\/teacher\/\d+\/photo(?:\?|$)/.test(attachment);
     const image=/^\/api\/(?:notif-image|community-file)\?/.test(attachment);
     const search=[n.title,n.message,tag,category,go,...urls.flatMap(o=>[o.href,o.label])].join(' ').toLocaleLowerCase();
-    return {n,i,t,link,urls,first,route,primaryRoute,go,kind,tag,glyph,tone,title,message,video,date,photo,image,attachment,search,fresh};
+    return {staff,n,i,t,link,urls,first,route,primaryRoute,go,kind,tag,glyph,tone,title,message,video,date,photo,image,attachment,search,fresh};
   }
   const navIcon=()=>ic('link2')||external;
   const destination=url=>`href="${esc(url.href)}" target="_blank" rel="noopener noreferrer" title="${esc(url.href)}"`;
@@ -41093,7 +41079,7 @@ const etStudentNotices=(()=>{
   function card(item){
     const {n,i,first,urls,route,primaryRoute,go,tag,kind,video,tone,title,glyph,date,fresh,attachment}=item;
     const multi=urls.length>1||primaryRoute&&urls.length>0;
-    const clickable=primaryRoute||urls.length===1;
+    const clickable=primaryRoute||urls.length===1||!!(item.staff&&item.fresh&&!urls.length&&!item.image);
     const showVideo=video&&first?.yt;
     const media=showVideo?`<a class="en-thumb" ${destination(first)} tabindex="-1" aria-label="${esc(first.label+' · '+title)}">${first.vid?`<img src="https://i.ytimg.com/vi/${first.vid}/mqdefault.jpg" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="">`:''}<span>${ic('play')}</span></a>`:
       `<div class="en-symbol" aria-hidden="true" ${item.photo?'data-nimg="'+esc(attachment)+'"':''}>${ic(glyph)}</div>`;
@@ -41104,7 +41090,8 @@ const etStudentNotices=(()=>{
     const more=message?`<p class="en-message" dir="auto">${message}</p>`:'';
     const attach=item.image?`<button class="en-attach" type="button" data-nimg="${esc(attachment)}" aria-label="View attached image">${ic('image')}<span>View image</span></button>`:'';
     const time=date?`<time datetime="${date.toISOString()}" title="${dateFmt.format(date)} · ${timeFmt.format(date)} IST">${timeFmt.format(date)}</time>`:'';
-    const action=primaryRoute?`<button type="button" class="en-action en-go">${go} ${forward}</button>`:urls.length===1?linkButton(item,first,0,false):'';
+    let action=primaryRoute?`<button type="button" class="en-action en-go">${go} ${forward}</button>`:urls.length===1?linkButton(item,first,0,false):'';
+    if(item.staff&&fresh&&!action)action='<button type="button" class="en-action en-one">'+ic('check')+' Mark read</button>';
     const host=first&&!multi&&!showVideo?`<span class="en-domain" dir="ltr">${navIcon()}${esc(first.host)}</span>`:'';
     return `<article class="en-item en-${tone}${fresh?' en-fresh':''}${clickable?' en-clickable':''}${showVideo?' en-video':''}${action?' en-actionable':''}" data-id="${idOf(n)}" data-key="${i}" data-kind="${kind}">
       ${media}
@@ -41144,6 +41131,7 @@ const etStudentNotices=(()=>{
       catch(_){}
       finally{text.remove();btn.focus({preventScroll:true});}
       if(!ok){
+        if(btn.closest('.et-msg-root'))return etStaffInbox.manual(value);
         showModal('Copy link','<input class="form-control" id="en-manual-link" aria-label="Link" readonly value="'+esc(value)+'">','<button class="btn btn-primary" type="button" onclick="closeModal()">Done</button>');
         document.getElementById('en-manual-link')?.select();
         return;
@@ -41187,14 +41175,14 @@ const etStudentNotices=(()=>{
       img.src=url;box.replaceChildren(img);
     }catch(_){if(valid())box.textContent='Could not load the attachment. Please try again.';}
   }
-  function render(root,list,visit,session){
+  function render(root,list,visit,session,staff=null){
     const prev=root.querySelector('.en-inbox');
     const old=prev&&!prev._reenter&&prev._epoch===session?prev:null;
     const oldSearch=old?.querySelector('input[type=search]'),focused=oldSearch&&oldSearch===document.activeElement;
     const oldTerm=oldSearch?.value||'',cursor=oldSearch?.selectionStart;
     const oldType=old?.querySelector('.en-type')?.value||'';
     let filter=old?.querySelector('[aria-pressed="true"]')?.dataset.filter||'all';
-    const items=list.map((n,i)=>describe(n,i,visit.has(keyOf(n))));
+    const items=list.map((n,i)=>describe(n,i,visit.has(keyOf(n)),staff));
     const days=new Map(),counts={all:items.length,new:0,links:0},byType=new Map();
     const today=dateFmt.format(new Date()),yesterday=dateFmt.format(new Date(Date.now()-86400000));
     for(const x of items){
@@ -41209,11 +41197,12 @@ const etStudentNotices=(()=>{
     const group=[...days.entries()].map(([day,rows])=>`<section class="en-day">
       <h2>${esc(day)} <span>${rows.length}</span></h2>${rows.map(card).join('')}</section>`).join('');
     const tab=(key,text,glyph)=>`<button type="button" data-filter="${key}" aria-pressed="${filter===key}">${glyph?ic(glyph):''}${text}<span>${counts[key]}</span></button>`;
-    const options=[...byType].sort((a,b)=>ui[a[0]][0].localeCompare(ui[b[0]][0])).map(([kind,count])=>`<option value="${kind}">${ui[kind][0]} (${count})</option>`).join('');
+    const labelOf=kind=>staff?kind:ui[kind][0];
+    const options=[...byType].sort((a,b)=>labelOf(a[0]).localeCompare(labelOf(b[0]))).map(([kind,count])=>`<option value="${esc(kind)}">${esc(labelOf(kind))} (${count})</option>`).join('');
     root._noticeObserver?.disconnect();
     root.innerHTML=`<div class="en-inbox">
       <div class="en-hero">
-        <div class="en-heading"><h2>Your inbox</h2>${counts.new?`<span>${counts.new} new</span>`:''}</div>
+        <div class="en-heading"><h2>${staff?esc(staff.heading):'Your inbox'}</h2>${counts.new?`<span>${counts.new} new</span>`:''}</div>
         <label class="en-search">${ic('search')}<input type="search" aria-label="Search notifications" placeholder="Search notifications or links" autocomplete="off" maxlength="200"></label>
         ${art}
       </div>
@@ -41228,11 +41217,17 @@ const etStudentNotices=(()=>{
       <div class="en-empty" hidden><span>${ic('bell')}</span><h3></h3><p></p><button type="button">Clear filters</button></div>
     </div>`;
     const inbox=root.firstElementChild;
+    if(staff)staff.toolbar(inbox,counts.new);
     inbox._epoch=session;inbox._visit=visit;
     const get=q=>inbox.querySelector(q);
     const search=get('.en-search input'),select=get('.en-type'),empty=get('.en-empty'),status=get('.en-status');
     const nodes=[...inbox.querySelectorAll('article.en-item')],daysEls=[...inbox.querySelectorAll('.en-day')];
     const ids=new Set(list.map(idOf).filter(Boolean));
+    if(staff)inbox._syncReads=()=>{
+      for(const item of items)item.fresh=!item.n.is_read;
+      counts.new=items.filter(item=>item.fresh).length;
+      apply();
+    };
     inbox._newItems=unread=>{
       if(session===_sessionEpoch&&unread.some(n=>idOf(n)&&!ids.has(idOf(n))))get('.en-arrived').hidden=false;
     };
@@ -41269,7 +41264,7 @@ const etStudentNotices=(()=>{
     select.oninput=()=>{delete select.dataset.sEdited;};
     buttons.forEach(btn=>btn.onclick=()=>{filter=btn.dataset.filter;apply();});
     get('.en-empty button').onclick=()=>{clear();search.focus({preventScroll:true});};
-    get('.en-arrived').onclick=()=>{clear();loadSNotif();};
+    get('.en-arrived').onclick=()=>{clear();if(staff)staff.reload();else loadSNotif();};
     apply();
     if(focused){search.focus({preventScroll:true});search.setSelectionRange(cursor,cursor);}
     for(const img of inbox.querySelectorAll('.en-thumb img')){
@@ -41282,15 +41277,26 @@ const etStudentNotices=(()=>{
       const node=e.target.closest('.en-item');
       if(!node||!inbox.contains(node)||session!==_sessionEpoch)return;
       const item=items[Number(node.dataset.key)];
+      if(staff&&!staff.live())return;
       const link=e.target.closest('a');
       if(link){
         const id=idOf(item.n);
+        if(staff){
+          if(e.type==='click'||e.button===1)staff.mark(item.n,true);
+          return;
+        }
         if(id&&(e.type==='click'||e.button===1))api(base+'/'+id+'/click','PATCH').catch(()=>{});
         return;
       }
       if(e.type!=='click')return;
       const btn=e.target.closest('button');
       if(btn?.matches('.en-copy'))return copy(btn,item.urls[Number(btn.dataset.url)]?.href);
+      if(staff){
+        if(btn?.matches('.en-attach')){staff.mark(item.n);return staff.picture(item);}
+        if(btn?.matches('.en-one'))return staff.mark(item.n);
+        if(btn?.matches('.en-go')){staff.mark(item.n);return staff.open(item.n);}
+        if(!btn&&!link&&!item.urls.length&&!item.primaryRoute&&!item.image&&!window.getSelection()?.toString())return staff.mark(item.n);
+      }
       if(btn?.matches('.en-attach'))return viewImage(item);
       if(btn?.matches('.en-go'))return openSection(item);
       if(e.target.closest('.en-links')||window.getSelection()?.toString())return;
@@ -41307,11 +41313,7 @@ const etStudentNotices=(()=>{
     const ticket=root._supportRead={},session=_sessionEpoch;
     const valid=()=>root._supportRead===ticket&&session===_sessionEpoch;
     const active=()=>valid()&&root.closest('.page.active');
-    if(!document.getElementById('et-notices-126')){
-      const style=document.createElement('style');
-      style.id='et-notices-126';style.textContent="#s-notif-content{container:inbox / inline-size;color:var(--et-ink);min-width:0}\n#s-notif-content [hidden]{display:none!important}\n.en-inbox{max-width:1220px;margin-inline:auto;line-height:1.45}\n.en-inbox *{box-sizing:border-box}\n#s-notif-content :is(button,select,input,.en-action){font-family:inherit;margin:0;line-height:1.3}\n#s-notif-content :is(button,select,a){cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}\n#s-notif-content :is(button,select,a):focus-visible{outline:3px solid var(--et-accent);outline-offset:3px}\n#s-notif-content :is(.nav-ic,.en-icon){width:18px;height:18px;display:inline-block;margin:0;vertical-align:middle;flex:none;color:inherit}\n.en-hero{isolation:isolate;position:relative;overflow:hidden;padding:25px clamp(20px,3cqi,38px);border-radius:22px;background:radial-gradient(ellipse at 84% 110%,#0d978c,transparent 49%),linear-gradient(112deg,#0c243f 1%,#0a3a4e 55%,#026761);box-shadow:0 6px 16px #10283a0c}\n.en-hero:before{position:absolute;inset:0;z-index:-1;content:'';background:radial-gradient(circle,#c7fff435 1px,transparent 1.4px) 0 0/17px 17px;mask-image:linear-gradient(95deg,transparent 25%,#000 79%,transparent)}\n.en-art{position:absolute;right:1.2%;top:0;width:42%;height:100%;z-index:-1;pointer-events:none}\n.en-heading,.en-search,.en-bar,.en-tabs,.en-picker,.en-tabs button,.en-meta,.en-controls,.en-destination,.en-path,.en-empty,.en-loading,.en-failed{display:flex;align-items:center}\n.en-heading{gap:13px;margin-bottom:16px}\n#s-notif-content .en-heading h2{font-size:clamp(26px,3cqi,32px);letter-spacing:-.045em;font-weight:800;line-height:1.18;color:white!important;margin:0}\n.en-heading span{font-size:12px;font-weight:800;letter-spacing:.01em;line-height:22px;padding:1px 10px;color:#caffef;border-radius:30px;background:#7ef7ce24;border:1px solid #8dfbdd42}\n#s-notif-content .en-search{gap:10px;padding:0 14px;height:45px;width:min(54%,560px);margin:0;background:#f8fcff;border-radius:12px;color:#4b6575;box-shadow:0 2px 5px #0001}\n#s-notif-content .en-search:focus-within{outline:3px solid #74ebcf;outline-offset:2px}\n#s-notif-content .en-search input[type=search]{padding:0!important;background:transparent!important;border:none!important;box-shadow:none!important;border-radius:0!important;outline:none!important;color:#0d2941!important;width:100%;min-width:0;height:100%;font-weight:500;font-size:14px;color-scheme:light}\nbody #student-app #s-notif-content .en-inbox .en-search input::placeholder{color:#52677a!important}\n.en-bar{justify-content:space-between;gap:10px;margin:16px 0 0;padding:9px 12px;border:1px solid var(--et-line);background:var(--et-card);border-radius:16px;box-shadow:0 3px 10px #0b243705}\n.en-tabs{gap:4px}\n#s-notif-content .en-tabs button,#s-notif-content .en-type{gap:7px;justify-content:center;padding:0 14px;min-height:40px;background:transparent;border:1px solid transparent;box-shadow:none;border-radius:10px;color:var(--et-muted);font-size:13.5px;font-weight:700;white-space:nowrap}\n.en-tabs button span,.en-day h2 span{display:inline-grid;place-items:center;padding:0 6px;min-width:22px;height:21px;border-radius:7px;background:var(--et-bg);color:var(--et-muted);font-variant-numeric:tabular-nums;font-size:11.5px;letter-spacing:0;font-weight:750}\n#s-notif-content .en-tabs [aria-pressed=true]{background:var(--et-accent);color:var(--et-card)}\n.en-tabs [aria-pressed=true] span{background:#fff3;color:inherit}\nbody.dark .en-tabs [aria-pressed=true] span{background:#0b4b4b22}\n#s-notif-content .en-tabs button .nav-ic{width:16px;height:16px}\n#s-notif-content .en-picker{margin:0;position:relative;max-width:100%;color:var(--et-muted)}\n#s-notif-content .en-type{appearance:none;-webkit-appearance:none;width:100%;text-overflow:ellipsis;padding:0 35px 0 38px;min-width:0;border-color:var(--et-line);background:var(--et-card);color:var(--et-ink)}\n#s-notif-content .en-picker svg{position:absolute;left:12px;pointer-events:none;width:16px}\n#s-notif-content .en-picker svg:last-child{left:auto;right:11px;width:14px}\n.en-status{font-size:13px;color:var(--et-muted);margin:12px 0 0 3px}\n.en-status:empty{display:none}\n.en-day{display:grid;gap:11px;grid-template-columns:minmax(0,1fr);margin-top:22px}\n#s-notif-content .en-day h2{display:flex;gap:9px;align-items:center;font-size:16px;font-weight:800;margin:0 2px 1px;line-height:1.4;color:var(--et-ink);letter-spacing:-.02em}\n.en-day h2 span{background:var(--et-line);color:var(--et-ink)}\n.en-day h2:after{content:'';height:1px;background:var(--et-line);flex:1;margin-left:5px}\n.en-item{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px 17px;position:relative;min-width:0;background:var(--et-card);border-radius:16px;border:1px solid var(--et-line);padding:17px 20px;box-shadow:0 3px 12px #06293f04;transition:border-color .15s,box-shadow .15s}\n.en-item.en-clickable{cursor:pointer}\n.en-fresh{border-color:color-mix(in srgb,var(--et-accent) 24%,var(--et-line))}\n.en-fresh:before{content:'';position:absolute;left:-1px;width:4px;top:20px;bottom:20px;max-height:74px;background:var(--et-accent);border-radius:0 6px 6px 0}\n.en-rose{--tone:#bb2341;--tint:#ffedf1}\n.en-amber{--tone:#985000;--tint:#fff3d9}\n.en-teal{--tone:#007065;--tint:#dcf7ef}\n.en-indigo{--tone:#5c46b3;--tint:#efedff}\n.en-blue{--tone:#1b60b4;--tint:#e6f2ff}\nbody.dark .en-rose{--tone:#ff97a4;--tint:#4b2a3b}\nbody.dark .en-amber{--tone:#ffca78;--tint:#473b2d}\nbody.dark .en-teal{--tone:#64e2c8;--tint:#164948}\nbody.dark .en-indigo{--tone:#c3b8ff;--tint:#363659}\nbody.dark .en-blue{--tone:#96caff;--tint:#1c4265}\n.en-symbol,.en-thumb{display:grid;place-items:center;position:relative;overflow:hidden}\n.en-symbol{border-radius:15px;width:49px;height:49px;background:var(--tint);color:var(--tone)}\n#s-notif-content .en-symbol .nav-ic{width:24px;height:24px}\n#student-app #s-notif-content .en-symbol[data-nimg] img{border-radius:inherit}\n.en-thumb{width:132px;aspect-ratio:16/9;border-radius:11px;background:repeating-radial-gradient(circle at 98% -6%,transparent 0 10px,#ffffff21 10.5px 11.3px,transparent 12px 15px),linear-gradient(130deg,#a31647,#de2040 52%,#ff7047)}\n.en-thumb:before{content:'';position:absolute;inset:-15%;background:linear-gradient(40deg,#ff948952,transparent 57%);clip-path:polygon(0 0,68% 100%,0 100%)}\n#s-notif-content .en-thumb img{position:absolute;width:100%;height:100%;inset:0;object-fit:cover;border-radius:0;filter:brightness(.84)}\n.en-thumb span{display:grid;place-items:center;width:36px;height:26px;background:white;box-shadow:0 2px 8px #30041630;border-radius:8px;color:#df1434;position:relative}\n#s-notif-content .en-thumb .nav-ic{width:15px;height:15px;fill:currentColor}\n.en-main{min-width:0;overflow-wrap:anywhere;grid-column:2/-1}\n.en-actionable .en-main{grid-column:2/3}\n.en-meta{flex-wrap:wrap;gap:4px 9px;font-weight:600;color:var(--et-muted);font-size:12px;line-height:1.5}\n.en-tag{color:var(--tone);font-weight:800}\n.en-meta time{font-variant-numeric:tabular-nums;font-size:11.5px}\n.en-meta time:before{display:inline-block;vertical-align:middle;content:'';width:3px;height:3px;border-radius:50%;margin-right:8px;background:currentColor;opacity:.58}\n.en-new{font-size:10.5px;line-height:18px;border-radius:6px;color:var(--et-accent);background:var(--et-soft);padding:0 7px;font-weight:800}\n#s-notif-content .en-main h3,#s-notif-content .en-empty h3{font-size:16.5px;font-weight:800;line-height:1.4;letter-spacing:-.02em;color:var(--et-ink);margin:4px 0 0}\n#s-notif-content .en-message,#s-notif-content .en-empty p{white-space:pre-wrap;color:var(--et-muted);font-size:13.6px;line-height:1.55;margin:3px 0 0;word-break:normal;overflow-wrap:anywhere}\n#s-notif-content .en-inline{font-weight:650;color:var(--et-accent);text-underline-offset:3px;text-decoration:underline}\n.en-domain{display:flex;align-items:center;gap:6px;color:var(--et-muted);font-size:12px;line-height:1.5;margin-top:6px;overflow-wrap:anywhere}\n#s-notif-content .en-domain svg{width:14px;height:14px}\n.en-controls{justify-content:flex-end}\n.en-destination{gap:8px;min-width:0}\n#s-notif-content :is(.en-action,.en-copy,.en-attach,.en-arrived,.en-empty :where(button),.en-failed :where(button)){display:inline-flex;gap:8px;align-items:center;justify-content:center;min-height:41px;padding:0 14px;background:var(--et-soft);color:var(--et-accent);border:1px solid transparent;box-shadow:none;border-radius:11px;white-space:nowrap;font-size:13px;line-height:1.35;letter-spacing:-.01em;font-weight:750;text-decoration:none;transition:background .16s,border-color .16s}\n#s-notif-content .en-action .en-icon{width:16px;height:16px}\n#s-notif-content .en-link{background:var(--et-accent);color:var(--et-card)}\n#s-notif-content .en-watch{color:#b61032;background:#ffedf1}\nbody.dark #s-notif-content .en-watch{color:#ffadba;background:#4b2a3b}\n.en-yt-icon{width:21px;height:15px}\n#s-notif-content .en-copy{width:41px;flex:none;padding:0;color:var(--et-muted);border-color:var(--et-line);background:var(--et-card)}\n#s-notif-content .en-copied{background:var(--et-soft);color:var(--et-accent);border-color:var(--et-accent)}\n.en-links{grid-column:2/-1;background:var(--et-bg);border-radius:13px;padding:0 13px}\n.en-links .en-destination{padding:11px 0}\n.en-links .en-destination+.en-destination{border-top:1px solid var(--et-line)}\n.en-path{min-width:0;gap:10px;color:var(--et-muted);margin-right:auto;padding-right:6px}\n.en-path span{display:block;min-width:0}\n.en-path span.en-index{display:inline-grid;place-items:center;min-width:25px;height:25px;flex:none;color:var(--et-accent);background:var(--et-soft);border-radius:8px;font-weight:800;font-size:12px}\n.en-path b,.en-path small{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}\n.en-path b{font-size:13px;font-weight:750;color:var(--et-ink)}\n.en-path small{font-size:12px;margin-top:1px}\n#s-notif-content .en-attach{position:relative;margin-top:10px;padding:6px 12px;min-height:44px}\n#student-app #s-notif-content .en-attach[data-nimg] img{position:static;width:36px;height:36px;object-fit:cover;border-radius:6px}\n.en-attach img+.nav-ic{display:none!important}\n#modal .en-image-view img{display:block;width:auto;height:auto;max-width:100%;max-height:70vh;margin:auto;object-fit:contain;border-radius:12px}\n.en-failed,.en-loading,.en-empty{background:var(--et-card);border:1px solid var(--et-line);color:var(--et-muted);font-size:14px;gap:10px;padding:24px;border-radius:16px;justify-content:center;text-align:center;flex-wrap:wrap;margin-bottom:16px}\n.en-empty,.en-loading{flex-direction:column;margin-top:16px;padding:clamp(30px,6cqi,74px) 16px;gap:3px}\n.en-empty>span{display:grid;place-items:center;width:60px;height:60px;background:var(--et-soft);color:var(--et-accent);border-radius:20px;margin-bottom:8px}\n#s-notif-content .en-empty>span .nav-ic{width:27px;height:27px}\n#s-notif-content :is(.en-arrived,.en-empty button){margin-top:16px}\n#s-notif-content .en-arrived{display:flex;margin-inline:auto}\n@media (hover:hover){\n .en-clickable:hover{box-shadow:0 5px 16px #0a4d5210;border-color:color-mix(in srgb,var(--et-accent) 55%,var(--et-line))}\n #s-notif-content :is(.en-tabs [aria-pressed=false],.en-copy):hover{background:var(--et-soft);color:var(--et-accent)}\n #s-notif-content :is(.en-action,.en-copy,.en-attach,.en-arrived,.en-empty :where(button),.en-failed :where(button)):hover{border-color:currentColor;box-shadow:0 2px 7px #0001}\n #s-notif-content .en-link:not(.en-watch):hover{background:color-mix(in srgb,var(--et-accent) 86%,var(--et-ink))}\n}\n@container inbox (max-width:780px){\n .en-item{padding:16px;gap:12px}\n .en-thumb{width:110px}\n .en-hero{padding-block:20px}\n .en-art{right:0}\n #s-notif-content .en-tabs button{padding:0 11px}\n .en-links{grid-column:1/-1}\n}\n@container inbox (max-width:670px){\n .en-video .en-controls{grid-column:1/-1}\n .en-video.en-actionable .en-main{grid-column:2/-1}\n .en-video .en-controls .en-destination{flex:1}\n .en-video .en-controls .en-action{flex:1}\n #s-notif-content .en-tabs button{padding:0 9px;font-size:13px}\n .en-bar{padding:8px;gap:6px}\n}\n@container inbox (max-width:565px){\n .en-item{padding:15px 14px;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start}\n .en-item.en-actionable .en-main{grid-column:2/-1}\n .en-thumb{width:92px;aspect-ratio:1.48;align-self:start;margin-top:3px}\n .en-symbol{width:43px;height:43px;border-radius:13px}\n .en-controls{grid-column:1/-1}\n .en-controls :is(.en-destination,.en-action){flex:1}\n .en-links{padding:0 10px}\n .en-links .en-destination{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}\n .en-path{grid-column:1/-1;max-width:100%;margin:0 0 2px 3px}\n #s-notif-content :is(.en-action,.en-copy,.en-attach,.en-arrived,.en-empty :where(button),.en-failed :where(button)){min-height:44px}\n #s-notif-content .en-copy{width:44px}\n .en-hero{border-radius:18px;padding:0 16px 16px}\n .en-heading{gap:9px;min-height:75px;margin:0}\n .en-art{height:84px;top:-4px;width:180px;right:0}\n #s-notif-content .en-search{width:100%;gap:8px;padding:0 12px}\n #s-notif-content .en-search input[type=search]{font-size:16px}\n .en-bar{display:grid;grid-template-columns:minmax(0,1fr);margin-top:12px;gap:8px;padding:8px}\n .en-tabs{display:grid;grid-template-columns:auto auto auto;gap:2px}\n #s-notif-content .en-tabs button{gap:6px;padding:0 3px;min-height:42px}\n .en-tabs button span{min-width:19px;font-size:11px;height:19px}\n #s-notif-content .en-type{min-height:42px;font-size:13px}\n .en-day{margin-top:17px;gap:10px}\n .en-meta{gap:5px 7px}\n #s-notif-content .en-main h3{font-size:15.5px}\n #s-notif-content .en-message{font-size:13px}\n .en-fresh:before{top:15px;bottom:15px;width:3px}\n}\n@container inbox (max-width:385px){\n .en-art{right:-1px;width:152px}\n .en-heading{min-height:66px}\n #s-notif-content .en-heading h2{font-size:23px}\n .en-heading span{font-size:11px;padding:0 8px}\n .en-hero{padding:0 13px 13px}\n .en-item{gap:10px 11px;padding:13px}\n .en-thumb{width:78px}\n #s-notif-content .en-meta time{font-size:11px}\n #s-notif-content .en-tabs button{font-size:12.5px}\n .en-new{padding:0 5px}\n .en-symbol{width:38px;height:38px}\n #s-notif-content .en-symbol .nav-ic{width:20px;height:20px}\n}\n@container inbox (max-width:339px){\n .en-art{width:125px;top:-7px}\n .en-heading{min-height:60px}\n #s-notif-content .en-heading h2{font-size:21px}\n #s-notif-content .en-tabs button .nav-ic{display:none}\n #s-notif-content .en-search input[type=search]::placeholder{font-size:13px}\n #s-notif-content .en-tabs button{gap:4px;font-size:12px}\n .en-thumb{width:63px;aspect-ratio:1.2}\n .en-thumb span{width:30px;height:22px;border-radius:6px}\n .en-meta{gap:3px 5px}\n .en-meta time:before{margin-right:5px}\n #s-notif-content .en-action{gap:5px;padding:0 7px;font-size:12px}\n}\n";
-      document.head.appendChild(style);
-    }
+    styleInbox();
     if(!root.firstElementChild)root.innerHTML='<div class="en-loading" role="status"><span class="spinner"></span>Loading notifications…</div>';
     root.setAttribute('aria-busy','true');
     root.querySelector('.en-failed')?.remove();
@@ -41360,9 +41362,231 @@ const etStudentNotices=(()=>{
       root.querySelector('.en-failed button').onclick=loadSNotif;
     }
   }
-  return {load};
+  function styleInbox(){
+    if(!document.getElementById('et-notices-126')){
+      const style=document.createElement('style');
+      style.id='et-notices-126';style.textContent=":is(#s-notif-content,.et-msg-root){container:inbox / inline-size;color:var(--et-ink);min-width:0}\n:is(#s-notif-content,.et-msg-root) [hidden]{display:none!important}\n.en-inbox{max-width:1220px;margin-inline:auto;line-height:1.45}\n.en-inbox *{box-sizing:border-box}\n:is(#s-notif-content,.et-msg-root) :is(button,select,input,.en-action){font-family:inherit;margin:0;line-height:1.3}\n:is(#s-notif-content,.et-msg-root) :is(button,select,a){cursor:pointer;-webkit-tap-highlight-color:transparent;touch-action:manipulation}\n:is(#s-notif-content,.et-msg-root) :is(button,select,a):focus-visible{outline:3px solid var(--et-accent);outline-offset:3px}\n:is(#s-notif-content,.et-msg-root) :is(.nav-ic,.en-icon){width:18px;height:18px;display:inline-block;margin:0;vertical-align:middle;flex:none;color:inherit}\n.en-hero{isolation:isolate;position:relative;overflow:hidden;padding:25px clamp(20px,3cqi,38px);border-radius:22px;background:radial-gradient(ellipse at 84% 110%,#0d978c,transparent 49%),linear-gradient(112deg,#0c243f 1%,#0a3a4e 55%,#026761);box-shadow:0 6px 16px #10283a0c}\n.en-hero:before{position:absolute;inset:0;z-index:-1;content:'';background:radial-gradient(circle,#c7fff435 1px,transparent 1.4px) 0 0/17px 17px;mask-image:linear-gradient(95deg,transparent 25%,#000 79%,transparent)}\n.en-art{position:absolute;right:1.2%;top:0;width:42%;height:100%;z-index:-1;pointer-events:none}\n.en-heading,.en-search,.en-bar,.en-tabs,.en-picker,.en-tabs button,.en-meta,.en-controls,.en-destination,.en-path,.en-empty,.en-loading,.en-failed{display:flex;align-items:center}\n.en-heading{gap:13px;margin-bottom:16px}\n:is(#s-notif-content,.et-msg-root) .en-heading h2{font-size:clamp(26px,3cqi,32px);letter-spacing:-.045em;font-weight:800;line-height:1.18;color:white!important;margin:0}\n.en-heading span{font-size:12px;font-weight:800;letter-spacing:.01em;line-height:22px;padding:1px 10px;color:#caffef;border-radius:30px;background:#7ef7ce24;border:1px solid #8dfbdd42}\n:is(#s-notif-content,.et-msg-root) .en-search{gap:10px;padding:0 14px;height:45px;width:min(54%,560px);margin:0;background:#f8fcff;border-radius:12px;color:#4b6575;box-shadow:0 2px 5px #0001}\n:is(#s-notif-content,.et-msg-root) .en-search:focus-within{outline:3px solid #74ebcf;outline-offset:2px}\n:is(#s-notif-content,.et-msg-root) .en-search input[type=search]{padding:0!important;background:transparent!important;border:none!important;box-shadow:none!important;border-radius:0!important;outline:none!important;color:#0d2941!important;width:100%;min-width:0;height:100%;font-weight:500;font-size:14px;color-scheme:light}\nbody :is(#s-notif-content,.et-msg-root) .en-inbox .en-search input::placeholder{color:#52677a!important}\n.en-bar{justify-content:space-between;gap:10px;margin:16px 0 0;padding:9px 12px;border:1px solid var(--et-line);background:var(--et-card);border-radius:16px;box-shadow:0 3px 10px #0b243705}\n.en-tabs{gap:4px}\n:is(#s-notif-content,.et-msg-root) .en-tabs button,:is(#s-notif-content,.et-msg-root) .en-type{gap:7px;justify-content:center;padding:0 14px;min-height:40px;background:transparent;border:1px solid transparent;box-shadow:none;border-radius:10px;color:var(--et-muted);font-size:13.5px;font-weight:700;white-space:nowrap}\n.en-tabs button span,.en-day h2 span{display:inline-grid;place-items:center;padding:0 6px;min-width:22px;height:21px;border-radius:7px;background:var(--et-bg);color:var(--et-muted);font-variant-numeric:tabular-nums;font-size:11.5px;letter-spacing:0;font-weight:750}\n:is(#s-notif-content,.et-msg-root) .en-tabs [aria-pressed=true]{background:var(--et-accent);color:var(--et-card)}\n.en-tabs [aria-pressed=true] span{background:#fff3;color:inherit}\nbody.dark .en-tabs [aria-pressed=true] span{background:#0b4b4b22}\n:is(#s-notif-content,.et-msg-root) .en-tabs button .nav-ic{width:16px;height:16px}\n:is(#s-notif-content,.et-msg-root) .en-picker{margin:0;position:relative;max-width:100%;color:var(--et-muted)}\n:is(#s-notif-content,.et-msg-root) .en-type{appearance:none;-webkit-appearance:none;width:100%;text-overflow:ellipsis;padding:0 35px 0 38px;min-width:0;border-color:var(--et-line);background:var(--et-card);color:var(--et-ink)}\n:is(#s-notif-content,.et-msg-root) .en-picker svg{position:absolute;left:12px;pointer-events:none;width:16px}\n:is(#s-notif-content,.et-msg-root) .en-picker svg:last-child{left:auto;right:11px;width:14px}\n.en-status{font-size:13px;color:var(--et-muted);margin:12px 0 0 3px}\n.en-status:empty{display:none}\n.en-day{display:grid;gap:11px;grid-template-columns:minmax(0,1fr);margin-top:22px}\n:is(#s-notif-content,.et-msg-root) .en-day h2{display:flex;gap:9px;align-items:center;font-size:16px;font-weight:800;margin:0 2px 1px;line-height:1.4;color:var(--et-ink);letter-spacing:-.02em}\n.en-day h2 span{background:var(--et-line);color:var(--et-ink)}\n.en-day h2:after{content:'';height:1px;background:var(--et-line);flex:1;margin-left:5px}\n.en-item{display:grid;align-items:center;grid-template-columns:auto minmax(0,1fr) auto;gap:14px 17px;position:relative;min-width:0;background:var(--et-card);border-radius:16px;border:1px solid var(--et-line);padding:17px 20px;box-shadow:0 3px 12px #06293f04;transition:border-color .15s,box-shadow .15s}\n.en-item.en-clickable{cursor:pointer}\n.en-fresh{border-color:color-mix(in srgb,var(--et-accent) 24%,var(--et-line))}\n.en-fresh:before{content:'';position:absolute;left:-1px;width:4px;top:20px;bottom:20px;max-height:74px;background:var(--et-accent);border-radius:0 6px 6px 0}\n.en-rose{--tone:#bb2341;--tint:#ffedf1}\n.en-amber{--tone:#985000;--tint:#fff3d9}\n.en-teal{--tone:#007065;--tint:#dcf7ef}\n.en-indigo{--tone:#5c46b3;--tint:#efedff}\n.en-blue{--tone:#1b60b4;--tint:#e6f2ff}\nbody.dark .en-rose{--tone:#ff97a4;--tint:#4b2a3b}\nbody.dark .en-amber{--tone:#ffca78;--tint:#473b2d}\nbody.dark .en-teal{--tone:#64e2c8;--tint:#164948}\nbody.dark .en-indigo{--tone:#c3b8ff;--tint:#363659}\nbody.dark .en-blue{--tone:#96caff;--tint:#1c4265}\n.en-symbol,.en-thumb{display:grid;place-items:center;position:relative;overflow:hidden}\n.en-symbol{border-radius:15px;width:49px;height:49px;background:var(--tint);color:var(--tone)}\n:is(#s-notif-content,.et-msg-root) .en-symbol .nav-ic{width:24px;height:24px}\n:is(#s-notif-content,.et-msg-root) .en-symbol[data-nimg] img{border-radius:inherit}\n.en-thumb{width:132px;aspect-ratio:16/9;border-radius:11px;background:repeating-radial-gradient(circle at 98% -6%,transparent 0 10px,#ffffff21 10.5px 11.3px,transparent 12px 15px),linear-gradient(130deg,#a31647,#de2040 52%,#ff7047)}\n.en-thumb:before{content:'';position:absolute;inset:-15%;background:linear-gradient(40deg,#ff948952,transparent 57%);clip-path:polygon(0 0,68% 100%,0 100%)}\n:is(#s-notif-content,.et-msg-root) .en-thumb img{position:absolute;width:100%;height:100%;inset:0;object-fit:cover;border-radius:0;filter:brightness(.84)}\n.en-thumb span{display:grid;place-items:center;width:36px;height:26px;background:white;box-shadow:0 2px 8px #30041630;border-radius:8px;color:#df1434;position:relative}\n:is(#s-notif-content,.et-msg-root) .en-thumb .nav-ic{width:15px;height:15px;fill:currentColor}\n.en-main{min-width:0;overflow-wrap:anywhere;grid-column:2/-1}\n.en-actionable .en-main{grid-column:2/3}\n.en-meta{flex-wrap:wrap;gap:4px 9px;font-weight:600;color:var(--et-muted);font-size:12px;line-height:1.5}\n.en-tag{color:var(--tone);font-weight:800}\n.en-meta time{font-variant-numeric:tabular-nums;font-size:11.5px}\n.en-meta time:before{display:inline-block;vertical-align:middle;content:'';width:3px;height:3px;border-radius:50%;margin-right:8px;background:currentColor;opacity:.58}\n.en-new{font-size:10.5px;line-height:18px;border-radius:6px;color:var(--et-accent);background:var(--et-soft);padding:0 7px;font-weight:800}\n:is(#s-notif-content,.et-msg-root) .en-main h3,:is(#s-notif-content,.et-msg-root) .en-empty h3{font-size:16.5px;font-weight:800;line-height:1.4;letter-spacing:-.02em;color:var(--et-ink);margin:4px 0 0}\n:is(#s-notif-content,.et-msg-root) .en-message,:is(#s-notif-content,.et-msg-root) .en-empty p{white-space:pre-wrap;color:var(--et-muted);font-size:13.6px;line-height:1.55;margin:3px 0 0;word-break:normal;overflow-wrap:anywhere}\n:is(#s-notif-content,.et-msg-root) .en-inline{font-weight:650;color:var(--et-accent);text-underline-offset:3px;text-decoration:underline}\n.en-domain{display:flex;align-items:center;gap:6px;color:var(--et-muted);font-size:12px;line-height:1.5;margin-top:6px;overflow-wrap:anywhere}\n:is(#s-notif-content,.et-msg-root) .en-domain svg{width:14px;height:14px}\n.en-controls{justify-content:flex-end}\n.en-destination{gap:8px;min-width:0}\n:is(#s-notif-content,.et-msg-root) :is(.en-action,.en-copy,.en-attach,.en-arrived,.en-empty :where(button),.en-failed :where(button)){display:inline-flex;gap:8px;align-items:center;justify-content:center;min-height:41px;padding:0 14px;background:var(--et-soft);color:var(--et-accent);border:1px solid transparent;box-shadow:none;border-radius:11px;white-space:nowrap;font-size:13px;line-height:1.35;letter-spacing:-.01em;font-weight:750;text-decoration:none;transition:background .16s,border-color .16s}\n:is(#s-notif-content,.et-msg-root) .en-action .en-icon{width:16px;height:16px}\n:is(#s-notif-content,.et-msg-root) .en-link{background:var(--et-accent);color:var(--et-card)}\n:is(#s-notif-content,.et-msg-root) .en-watch{color:#b61032;background:#ffedf1}\nbody.dark :is(#s-notif-content,.et-msg-root) .en-watch{color:#ffadba;background:#4b2a3b}\n.en-yt-icon{width:21px;height:15px}\n:is(#s-notif-content,.et-msg-root) .en-copy{width:41px;flex:none;padding:0;color:var(--et-muted);border-color:var(--et-line);background:var(--et-card)}\n:is(#s-notif-content,.et-msg-root) .en-copied{background:var(--et-soft);color:var(--et-accent);border-color:var(--et-accent)}\n.en-links{grid-column:2/-1;background:var(--et-bg);border-radius:13px;padding:0 13px}\n.en-links .en-destination{padding:11px 0}\n.en-links .en-destination+.en-destination{border-top:1px solid var(--et-line)}\n.en-path{min-width:0;gap:10px;color:var(--et-muted);margin-right:auto;padding-right:6px}\n.en-path span{display:block;min-width:0}\n.en-path span.en-index{display:inline-grid;place-items:center;min-width:25px;height:25px;flex:none;color:var(--et-accent);background:var(--et-soft);border-radius:8px;font-weight:800;font-size:12px}\n.en-path b,.en-path small{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}\n.en-path b{font-size:13px;font-weight:750;color:var(--et-ink)}\n.en-path small{font-size:12px;margin-top:1px}\n:is(#s-notif-content,.et-msg-root) .en-attach{position:relative;margin-top:10px;padding:6px 12px;min-height:44px}\n:is(#s-notif-content,.et-msg-root) .en-attach[data-nimg] img{position:static;width:36px;height:36px;object-fit:cover;border-radius:6px}\n.en-attach img+.nav-ic{display:none!important}\n#modal .en-image-view img{display:block;width:auto;height:auto;max-width:100%;max-height:70vh;margin:auto;object-fit:contain;border-radius:12px}\n.en-failed,.en-loading,.en-empty{background:var(--et-card);border:1px solid var(--et-line);color:var(--et-muted);font-size:14px;gap:10px;padding:24px;border-radius:16px;justify-content:center;text-align:center;flex-wrap:wrap;margin-bottom:16px}\n.en-empty,.en-loading{flex-direction:column;margin-top:16px;padding:clamp(30px,6cqi,74px) 16px;gap:3px}\n.en-empty>span{display:grid;place-items:center;width:60px;height:60px;background:var(--et-soft);color:var(--et-accent);border-radius:20px;margin-bottom:8px}\n:is(#s-notif-content,.et-msg-root) .en-empty>span .nav-ic{width:27px;height:27px}\n:is(#s-notif-content,.et-msg-root) :is(.en-arrived,.en-empty button){margin-top:16px}\n:is(#s-notif-content,.et-msg-root) .en-arrived{display:flex;margin-inline:auto}\n@media (hover:hover){\n .en-clickable:hover{box-shadow:0 5px 16px #0a4d5210;border-color:color-mix(in srgb,var(--et-accent) 55%,var(--et-line))}\n :is(#s-notif-content,.et-msg-root) :is(.en-tabs [aria-pressed=false],.en-copy):hover{background:var(--et-soft);color:var(--et-accent)}\n :is(#s-notif-content,.et-msg-root) :is(.en-action,.en-copy,.en-attach,.en-arrived,.en-empty :where(button),.en-failed :where(button)):hover{border-color:currentColor;box-shadow:0 2px 7px #0001}\n :is(#s-notif-content,.et-msg-root) .en-link:not(.en-watch):hover{background:color-mix(in srgb,var(--et-accent) 86%,var(--et-ink))}\n}\n@container inbox (max-width:780px){\n .en-item{padding:16px;gap:12px}\n .en-thumb{width:110px}\n .en-hero{padding-block:20px}\n .en-art{right:0}\n :is(#s-notif-content,.et-msg-root) .en-tabs button{padding:0 11px}\n .en-links{grid-column:1/-1}\n}\n@container inbox (max-width:670px){\n .en-video .en-controls{grid-column:1/-1}\n .en-video.en-actionable .en-main{grid-column:2/-1}\n .en-video .en-controls .en-destination{flex:1}\n .en-video .en-controls .en-action{flex:1}\n :is(#s-notif-content,.et-msg-root) .en-tabs button{padding:0 9px;font-size:13px}\n .en-bar{padding:8px;gap:6px}\n}\n@container inbox (max-width:565px){\n .en-item{padding:15px 14px;grid-template-columns:auto minmax(0,1fr);gap:12px;align-items:start}\n .en-item.en-actionable .en-main{grid-column:2/-1}\n .en-thumb{width:92px;aspect-ratio:1.48;align-self:start;margin-top:3px}\n .en-symbol{width:43px;height:43px;border-radius:13px}\n .en-controls{grid-column:1/-1}\n .en-controls :is(.en-destination,.en-action){flex:1}\n .en-links{padding:0 10px}\n .en-links .en-destination{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:8px}\n .en-path{grid-column:1/-1;max-width:100%;margin:0 0 2px 3px}\n :is(#s-notif-content,.et-msg-root) :is(.en-action,.en-copy,.en-attach,.en-arrived,.en-empty :where(button),.en-failed :where(button)){min-height:44px}\n :is(#s-notif-content,.et-msg-root) .en-copy{width:44px}\n .en-hero{border-radius:18px;padding:0 16px 16px}\n .en-heading{gap:9px;min-height:75px;margin:0}\n .en-art{height:84px;top:-4px;width:180px;right:0}\n :is(#s-notif-content,.et-msg-root) .en-search{width:100%;gap:8px;padding:0 12px}\n :is(#s-notif-content,.et-msg-root) .en-search input[type=search]{font-size:16px}\n .en-bar{display:grid;grid-template-columns:minmax(0,1fr);margin-top:12px;gap:8px;padding:8px}\n .en-tabs{display:grid;grid-template-columns:auto auto auto;gap:2px}\n :is(#s-notif-content,.et-msg-root) .en-tabs button{gap:6px;padding:0 3px;min-height:42px}\n .en-tabs button span{min-width:19px;font-size:11px;height:19px}\n :is(#s-notif-content,.et-msg-root) .en-type{min-height:42px;font-size:13px}\n .en-day{margin-top:17px;gap:10px}\n .en-meta{gap:5px 7px}\n :is(#s-notif-content,.et-msg-root) .en-main h3{font-size:15.5px}\n :is(#s-notif-content,.et-msg-root) .en-message{font-size:13px}\n .en-fresh:before{top:15px;bottom:15px;width:3px}\n}\n@container inbox (max-width:385px){\n .en-art{right:-1px;width:152px}\n .en-heading{min-height:66px}\n :is(#s-notif-content,.et-msg-root) .en-heading h2{font-size:23px}\n .en-heading span{font-size:11px;padding:0 8px}\n .en-hero{padding:0 13px 13px}\n .en-item{gap:10px 11px;padding:13px}\n .en-thumb{width:78px}\n :is(#s-notif-content,.et-msg-root) .en-meta time{font-size:11px}\n :is(#s-notif-content,.et-msg-root) .en-tabs button{font-size:12.5px}\n .en-new{padding:0 5px}\n .en-symbol{width:38px;height:38px}\n :is(#s-notif-content,.et-msg-root) .en-symbol .nav-ic{width:20px;height:20px}\n}\n@container inbox (max-width:339px){\n .en-art{width:125px;top:-7px}\n .en-heading{min-height:60px}\n :is(#s-notif-content,.et-msg-root) .en-heading h2{font-size:21px}\n :is(#s-notif-content,.et-msg-root) .en-tabs button .nav-ic{display:none}\n :is(#s-notif-content,.et-msg-root) .en-search input[type=search]::placeholder{font-size:13px}\n :is(#s-notif-content,.et-msg-root) .en-tabs button{gap:4px;font-size:12px}\n .en-thumb{width:63px;aspect-ratio:1.2}\n .en-thumb span{width:30px;height:22px;border-radius:6px}\n .en-meta{gap:3px 5px}\n .en-meta time:before{margin-right:5px}\n :is(#s-notif-content,.et-msg-root) .en-action{gap:5px;padding:0 7px;font-size:12px}\n}\n\n/* Keep the same structure across workspaces. Only the brand accent changes. */\n.et-msg-root,.et-outbox,.et-message-view{\n --et-ink:#17213e;--et-muted:#526079;--et-line:#dce2f0;--et-accent:#5145c6;--et-soft:#edebff;--et-bg:#f5f6fc;--et-card:#fff;--et-banner:#262958;--et-glow:#655bce;color:var(--et-ink);\n font-size:14px;font-family:inherit;text-align:left;min-width:0;overflow-wrap:anywhere\n}\n.et-msg-root[data-portal=teacher]{--et-banner:#123656;--et-glow:#068880;--et-accent:#006e66;--et-soft:#def7f0;--et-bg:#f3f8f9}\n.et-msg-root[data-portal=production],.et-msg-root[data-portal=editor]{--et-banner:#142d58;--et-glow:#276cb4;--et-accent:#2e59af;--et-soft:#e7efff}\n.et-msg-root[data-portal=youtuber]{--et-banner:#321e47;--et-glow:#b73d6e;--et-accent:#a12556;--et-soft:#ffe7f0}\nbody.dark :is(.et-msg-root,.et-outbox,.et-message-view){--et-ink:#f1f4ff;--et-muted:#b9c5dc;--et-line:#384765;--et-card:#19263f;--et-bg:#101a30;--et-soft:#343761;--et-accent:#c6c0ff;color-scheme:dark}\nbody.dark .et-msg-root[data-portal=teacher]{--et-soft:#164346;--et-accent:#8becd8}\nbody.dark .et-msg-root:is([data-portal=production],[data-portal=editor]){--et-soft:#233f63;--et-accent:#a0d1ff}\nbody.dark .et-msg-root[data-portal=youtuber]{--et-soft:#4b2540;--et-accent:#ffbbce}\nbody #modal .modal:has(#et-admin-inbox),body #modal .modal:has(.et-outbox){width:min(1010px,96vw)!important;max-width:min(1010px,96vw)!important;max-height:94vh!important;max-height:94dvh!important}\nbody #modal .modal:has(.et-outbox){width:min(840px,96vw)!important}\nbody #modal #modal-body:has(>#et-admin-inbox),body #modal #modal-body:has(>.et-outbox){padding:18px 22px!important;background:var(--a9-bg,#f4f6fb)!important}\nbody.dark #modal #modal-body:has(>#et-admin-inbox),body.dark #modal #modal-body:has(>.et-outbox){background:#101a30!important}\nbody #modal .modal:has(#et-admin-inbox) #modal-footer:empty{display:none!important}\nbody #modal .modal:has(:is(#et-admin-inbox,.et-outbox)) .modal-header{padding-block:12px!important}\n.et-msg-root .en-hero{background:radial-gradient(ellipse at 81% 132%,#0fa39f99,transparent 54%),linear-gradient(105deg,#101e3c,var(--et-banner) 48%,var(--et-glow))}\n.et-msg-root .en-heading{flex-wrap:wrap;gap:10px}\n.et-msg-root .en-heading h2{max-width:calc(100% - 80px)}\n.et-msg-root .en-toolbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}\n.et-msg-root .en-hero .en-heading{position:relative;align-items:center}\n:is(#et-admin-inbox,.et-msg-root) .en-toolbar button{\n min-height:36px;color:#fff!important;background:#ffffff12!important;border:1px solid #ffffff50!important;\n font-size:12px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;gap:6px;box-shadow:none;cursor:pointer;padding:6px 10px;border-radius:10px\n}\n:is(#et-admin-inbox,.et-msg-root) .en-toolbar button:disabled{opacity:.62;cursor:default}\n:is(#et-admin-inbox,.et-msg-root) .en-toolbar button:not(:disabled):hover{background:#ffffff2e!important}\n:is(#et-admin-inbox,.et-msg-root) .en-toolbar button svg{width:15px;height:15px;color:inherit!important;stroke:currentColor}\n:is(#et-admin-inbox,.et-msg-root) .en-toolbar button:focus-visible{outline-color:white}\n.et-msg-root .en-heading>span{white-space:nowrap}\nbody :is(#et-admin-inbox,.et-msg-root) .en-hero .en-search{background:#f8fcff!important;font:inherit}\nbody :is(#et-admin-inbox,.et-msg-root) .en-hero input::placeholder{color:#536781!important;opacity:1}\n.et-msg-root .en-item h3{margin:0}\n.et-msg-root .en-links{max-width:100%}\n.et-msg-root .en-attach img,.et-msg-root .en-symbol[data-nimg] img{position:absolute;inset:0;object-fit:cover;width:100%;height:100%;border-radius:inherit}\n.et-msg-root .en-thumb:focus-visible{outline-offset:2px}\nbody #teacher-app:has(#t-page-notifications.active) #notif-pop{display:none!important}\n.et-message-view{background:var(--et-card);margin:auto;max-width:min(94vw,880px);min-width:min(91vw,380px);padding:16px;color:var(--et-ink);box-shadow:0 15px 60px #08153077;border:1px solid var(--et-line);border-radius:18px}\n.et-message-view::backdrop{background:#041026b8}\n.et-message-view>div{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-bottom:12px;font-size:17px}\n.et-message-view button{width:40px;height:40px;background:var(--et-soft);color:var(--et-ink);font-size:22px;border-radius:12px;border:none;cursor:pointer}\n.et-message-view input{width:100%;border-radius:10px;padding:12px;border:1px solid var(--et-line);background:var(--et-bg);color:var(--et-ink)}\n.et-message-view img{display:block;max-width:100%;max-height:72vh;max-height:72dvh;object-fit:contain;border-radius:10px;margin:auto}\n@container inbox (min-width:1000px){\n .et-msg-root .en-toolbar{margin-inline-start:8px}\n}\n@container inbox (min-width:566px) and (max-width:999px){\n .et-msg-root .en-hero{padding-block:17px}\n .et-msg-root .en-art{right:-1%;top:0;width:36%;height:85%}\n .et-msg-root .en-heading{width:65%;margin-bottom:12px}\n .et-msg-root .en-toolbar{flex-basis:100%}\n :is(#et-admin-inbox,.et-msg-root) .en-search{width:65%}\n}\n@container inbox (max-width:565px){\n .et-msg-root .en-heading{gap:7px;padding:18px 0 10px}\n .et-msg-root .en-toolbar{flex-basis:100%;margin-top:12px;flex-wrap:nowrap;gap:5px}\n .et-msg-root .en-art{height:62px;top:0;width:130px;right:-6px}\n :is(#et-admin-inbox,.et-msg-root) .en-heading h2{font-size:22px}\n :is(#et-admin-inbox,.et-msg-root) .en-toolbar button{font-size:12px;min-height:40px;padding:6px 8px}\n :is(#et-admin-inbox,.et-msg-root) .en-toolbar button:not(.en-reload){flex:1}\n :is(#et-admin-inbox,.et-msg-root) .en-toolbar .en-reload{width:40px;flex:none}\n}\n@container inbox (max-width:386px){\n .et-msg-root .en-art{width:98px;right:-4px}\n :is(#et-admin-inbox,.et-msg-root) .en-heading h2{font-size:19px}\n :is(#et-admin-inbox,.et-msg-root) .en-toolbar button{font-size:11.5px;padding:6px}\n :is(#et-admin-inbox,.et-msg-root) .en-toolbar:has(.en-sent) button:not(.en-reload) svg{display:none}\n}\n@container inbox (max-width:314px){\n .et-msg-root .en-art{width:78px}\n .et-msg-root .en-heading span{font-size:10px;padding-inline:6px}\n :is(#et-admin-inbox,.et-msg-root) .en-heading h2{font-size:17px}\n :is(#et-admin-inbox,.et-msg-root) .en-toolbar button{font-size:11px;white-space:normal}\n}\n@media(max-width:600px){\n body #modal .modal:has(:is(#et-admin-inbox,.et-outbox)){width:100vw!important;max-width:100vw!important;max-height:100vh!important;max-height:100dvh!important}\n body #modal #modal-body:has(>#et-admin-inbox),body #modal #modal-body:has(>.et-outbox){padding:12px 10px 20px!important}\n}\n/* Sent reports */\n#modal .et-outbox{line-height:1.5;font-variant-numeric:tabular-nums;container:ev / inline-size}\n#modal .et-outbox button{appearance:none;font:inherit;cursor:pointer;letter-spacing:normal;min-width:0}\n#modal .et-outbox button:focus-visible,#modal .ev-search:focus-within{outline:3px solid var(--et-accent);outline-offset:2px}\n#modal .et-outbox button:disabled{opacity:.46;cursor:default}\n#modal .et-outbox .ev-search{display:flex;align-items:center;margin:0;gap:10px;color:var(--et-muted);background:var(--et-card);border:1px solid var(--et-line);border-radius:14px;padding:0 14px}\n#modal .ev-search input{font:inherit;letter-spacing:normal;font-size:14px;width:100%;height:46px;min-width:0;outline:none!important;border:0!important;background:none!important;box-shadow:none!important;color:var(--et-ink);padding:0}\n#modal .ev-search input::placeholder{color:var(--et-muted)}\n#modal .ev-search svg{width:19px;height:19px;flex:none}\n#modal .et-outbox .ev-note{color:var(--et-muted);margin:12px 2px;font-size:12px;line-height:1.55}\n#modal .ev-pages{display:flex;align-items:center;justify-content:flex-end;gap:8px;margin:10px 0;color:var(--et-muted);font-size:13px;font-weight:650}\n#modal .ev-pages span{margin-right:auto}\n#modal .ev-pages button{display:grid;place-items:center;width:38px;height:38px;color:var(--et-ink);border:1px solid var(--et-line);border-radius:11px;background:var(--et-card);font-size:21px;line-height:1}\n#modal .ev-report .ev-batch,#modal .ev-lead,#modal .ev-people{width:100%;display:block;margin:0 0 11px;padding:17px 18px;border-radius:16px;background:var(--et-card);border:1px solid var(--et-line);text-align:left;color:var(--et-ink);box-shadow:0 3px 12px #13275105;white-space:normal;overflow-wrap:anywhere}\n#modal .ev-report .ev-batch{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:22px}\n#modal .ev-report .ev-batch:hover{border-color:var(--et-accent)}\n#modal .et-outbox .ev-view{display:inline-flex;gap:8px;align-items:center;justify-content:center;color:var(--et-accent);background:var(--et-soft);font-weight:750;font-size:13px;padding:10px 13px;border-radius:10px}\n#modal .ev-view svg{height:16px;width:16px}\n#modal .ev-info{display:block;font-size:12px;color:var(--et-muted);font-weight:600}\n#modal .ev-report strong{display:block;margin:5px 0 3px;font-weight:800;font-size:16px;color:inherit}\n#modal .ev-copy{display:block;white-space:pre-wrap;color:var(--et-muted);font-size:13px;font-weight:450}\n#modal .ev-batch .ev-copy{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}\n#modal .ev-progress{margin:12px 0 8px;display:block;background:var(--et-line);height:6px;overflow:hidden;border-radius:8px}\n#modal .ev-progress span{background:linear-gradient(90deg,#5545cd,#7e8aff);border-radius:inherit;display:block;height:100%}\n#modal .ev-stats{display:flex;gap:5px 16px;flex-wrap:wrap;color:var(--et-muted);font-size:12px;font-weight:600}\n#modal .ev-stats b{font-weight:800;color:var(--et-accent)}\n#modal .ev-lead{background:radial-gradient(ellipse at top right,#5148b8,transparent 78%),#17234a;color:white;padding:20px;border:0}\n#modal .ev-lead strong{font-size:20px;letter-spacing:-.025em}\n#modal .ev-lead :is(.ev-copy,.ev-info,.ev-stats){color:#e5eaff}\n#modal .ev-lead .ev-stats b{color:#9ef5e4}\n#modal .ev-lead .ev-progress{background:#ffffff36}\n#modal .ev-lead .ev-progress span{background:#6ce4c9}\n#modal .ev-tabs{display:flex;align-items:stretch;gap:6px;flex-wrap:wrap}\n#modal .ev-tabs button{flex:auto;min-height:42px;padding:8px 10px;border:1px solid var(--et-line);background:var(--et-card);border-radius:11px;color:var(--et-ink);font-weight:650;font-size:13px}\n#modal .ev-tabs button[aria-pressed=true]{background:var(--et-accent);border-color:transparent;color:var(--et-card)}\n#modal .ev-tabs b{margin-left:4px;font-weight:800}\n#modal .ev-people{padding:0 16px}\n#modal .ev-person{display:grid;grid-template-columns:36px minmax(0,1fr) auto;gap:12px;align-items:center;padding:13px 0;color:var(--et-ink);font-size:14px}\n#modal .ev-person+.ev-person{border-top:1px solid var(--et-line)}\n#modal .ev-person small{display:block;color:var(--et-muted);font-size:12px}\n#modal .ev-person span:nth-child(2) small{text-transform:capitalize}\n#modal .ev-person .ev-avatar{height:36px;display:grid;place-items:center;background:var(--et-soft);color:var(--et-accent);border-radius:50%;font-weight:800;font-size:13px}\n#modal .ev-state{text-align:right;font-size:13px}\n#modal .ev-click{color:var(--et-accent);font-weight:650}\n#modal .ev-empty{display:grid;justify-items:center;gap:10px;text-align:center;padding:42px 16px;color:var(--et-muted)}\n#modal .ev-empty b{color:var(--et-ink);font-size:16px}\n#modal .ev-empty .spinner{margin:0}\n@container ev (max-width:550px){\n #modal .ev-report .ev-batch{grid-template-columns:1fr;gap:12px;padding:14px}\n #modal .ev-tabs{display:grid;grid-template-columns:1fr 1fr}\n #modal .ev-tabs button{padding:8px 4px;font-size:12px}\n #modal .ev-lead{padding:15px}\n #modal .ev-person{grid-template-columns:36px minmax(0,1fr);gap:6px 9px}\n #modal .ev-state{grid-column:2/-1;display:flex;gap:3px 6px;align-items:center;flex-wrap:wrap;text-align:left}\n #modal .ev-person small{font-size:11px}\n #modal .ev-people{padding:0 10px}\n #modal .ev-search input{font-size:16px}\n}\n#modal.open:has(.et-outbox){z-index:2001}\n#modal .modal:has(.et-outbox) #modal-footer svg{color:inherit}\n";
+      document.head.appendChild(style);
+    }
+  }
+  return {load,render,styleInbox,stamp,web};
 })();
 async function loadSNotif(){return etStudentNotices.load();}
+
+// Exam Tutor | Staff notifications R12.7
+const etStaffInbox=(()=>{
+  const names={admin:'Admin inbox',teacher:'Teacher inbox',production:'Production inbox',editor:'Editor inbox',graphics:'Graphics inbox',youtuber:'YouTube inbox'};
+  const canReport=()=>ROLE==='teacher'&&window._tCanSeeStudents===true&&etTeach.allowed('students');
+  function panel(title){
+    const trigger=document.activeElement;
+    const dialog=document.createElement('dialog');
+    dialog.className='et-message-view';
+    dialog.setAttribute('aria-label',title);
+    dialog.innerHTML='<div><strong>'+esc(title)+'</strong><button type="button" aria-label="Close">×</button></div><section></section>';
+    document.body.appendChild(dialog);
+    dialog.onclose=()=>{dialog.remove();if(trigger?.isConnected)trigger.focus({preventScroll:true});};
+    dialog.onclick=e=>{if(e.target===dialog||e.target.closest('button'))dialog.close();};
+    dialog.showModal();
+    return dialog.querySelector('section');
+  }
+  function manual(value){
+    const input=document.createElement('input');
+    input.value=value;input.readOnly=true;input.setAttribute('aria-label','Link to copy');
+    panel('Copy link').appendChild(input);input.select();
+  }
+  async function picture(item){
+    if(!item.image)return;
+    const uri=new URL(API+item.attachment,location.href);
+    if(uri.origin!==new URL(API||'/',location.href).origin)return;
+    const session=_sessionEpoch,box=panel('Attached image');
+    box.textContent='Loading image…';
+    try{
+      const response=await fetch(uri,{headers:{Authorization:'Bearer '+TOKEN}});
+      if(!response.ok)throw Error();
+      const blob=await response.blob();
+      if(session!==_sessionEpoch||!box.isConnected)return;
+      const img=document.createElement('img'),url=URL.createObjectURL(blob);
+      img.alt=item.title;img.onload=()=>URL.revokeObjectURL(url);
+      img.onerror=()=>{URL.revokeObjectURL(url);box.textContent='This image could not be displayed.';};
+      img.src=url;box.replaceChildren(img);
+    }catch(_){if(box.isConnected)box.textContent='The attachment could not be loaded. Please try again.';}
+  }
+  async function mount(root,options){
+    if(!root||!options.alive())return;
+    const {role}=options,session=_sessionEpoch,ticket=root._etMsg={};
+    const live=()=>root.isConnected&&session===_sessionEpoch&&root._etMsg===ticket&&options.alive();
+    etStudentNotices.styleInbox();
+    root.classList.add('et-msg-root');
+    root.dataset.portal=role;
+    root.innerHTML='<div class="en-loading" role="status"><span class="spinner"></span>Loading notifications…</div>';
+    let rows=[],seq=0;
+    const pending=new Set();
+    function toolbar(inbox,count){
+      inbox._staffRole=role;
+      const bar=document.createElement('div');
+      bar.className='en-toolbar';
+      const add=(cls,glyph,text,run,disabled=false)=>{
+        const b=document.createElement('button');b.type='button';b.className=cls;b.disabled=disabled;
+        b.innerHTML=ic(glyph)+esc(text);b.onclick=run;bar.appendChild(b);return b;
+      };
+      if(role==='teacher'&&canReport())add('en-sent','chart','Sent & views',()=>{if(live()&&canReport())etDelivery.list({teacher:true});});
+      if(role==='admin'&&adminAllowed('notify'))add('en-sent','chart','Sent & views',()=>{if(live()&&adminAllowed('notify'))etDelivery.list({inbox:true});});
+      add('en-mark-all','check','Mark all read',()=>mark(null),!(count||options.unreadTotal?.()));
+      const refresh=add('en-reload','refresh','',reload);refresh.setAttribute('aria-label','Refresh notifications');refresh.title='Refresh notifications';
+      inbox.querySelector('.en-heading').appendChild(bar);
+    }
+    function paint(){
+      if(!live())return;
+      const newKeys=new Set(rows.filter(n=>!n.is_read).map(n=>'r'+n.id));
+      const el=etStudentNotices.render(root,rows,newKeys,session,{...options,heading:names[role]||'Notifications',toolbar,reload,live,mark,picture,manual});
+      el._staffRole=role;
+    }
+    function fail(msg){
+      if(!live())return;
+      root.querySelector('.en-loading')?.remove();
+      root.querySelector('.en-failed')?.remove();
+      root.insertAdjacentHTML('afterbegin','<div class="en-failed" role="alert">'+esc(msg)+'<button type="button">Retry</button></div>');
+      root.querySelector('.en-failed button').onclick=reload;
+    }
+    async function reload(){
+      if(!live())return;
+      const turn=++seq;
+      root.setAttribute('aria-busy','true');
+      const btn=root.querySelector('.en-reload');
+      if(btn)btn.disabled=true;
+      try{
+        const incoming=await options.fetch();
+        if(!live()||turn!==seq)return;
+        if(!Array.isArray(incoming))throw Error('Bad notification response');
+        rows=incoming.filter(n=>n&&Number.isSafeInteger(+n.id)&&+n.id>0).map(n=>({...n})).sort((a,b)=>
+          (etStudentNotices.stamp(b.created_at)?.getTime()||0)-(etStudentNotices.stamp(a.created_at)?.getTime()||0)||b.id-a.id);
+        paint();
+      }catch(e){if(turn===seq)fail(root.querySelector('.en-inbox')?'Could not refresh. Previous updates are still visible.':'Could not load notifications.');}
+      finally{if(live()&&turn===seq){root.removeAttribute('aria-busy');if(btn)btn.disabled=false;}}
+    }
+    async function mark(n,clicked=false){
+      if(!live())return;
+      const key=n?n.id:'all';
+      if(clicked&&options.click)options.click(n).catch(()=>{});
+      if(n?.is_read||pending.has(key)||pending.has('all'))return;
+      pending.add(key);
+      const inbox=root.querySelector('.en-inbox');
+      const btn=n?inbox?.querySelector('[data-id="'+Number(n.id)+'"] .en-one'):inbox?.querySelector('.en-mark-all');
+      if(btn)btn.disabled=true;
+      try{
+        if(await options.read(n)===false)throw Error();
+        if(session!==_sessionEpoch)return;
+        if(options.refresh)Promise.resolve(options.refresh()).catch(()=>{});
+        if(!live())return;
+        for(const r of rows)if(!n||n.id===r.id)r.is_read=true;
+        if(root.querySelector('.en-inbox')!==inbox){paint();return;}
+        // Keep focus, filters and scroll position intact while following an external link.
+        for(const card of inbox.querySelectorAll('.en-fresh')){
+          if(n&&Number(card.dataset.id)!==Number(n.id))continue;
+          card.classList.remove('en-fresh');
+          card.querySelector('.en-new')?.remove();
+          const single=card.querySelector('.en-one');
+          if(single){single.parentElement.remove();card.classList.remove('en-clickable','en-actionable');}
+        }
+        const count=rows.filter(r=>!r.is_read).length;
+        const badge=inbox.querySelector('.en-heading>span');
+        if(badge){if(count)badge.textContent=count+' new';else badge.remove();}
+        inbox.querySelector('[data-filter="new"] span').textContent=count;
+        inbox.querySelector('.en-mark-all').disabled=!(count||options.unreadTotal?.());
+        inbox._syncReads();
+      }catch(_){
+        if(live()&&btn?.isConnected)btn.disabled=false;
+        if(session===_sessionEpoch)toast('Read status could not be updated. Please retry.',true);
+      }finally{pending.delete(key);}
+    }
+    return reload();
+  }
+  const adminMeta={
+    teamchat:['Student Inbox','chat','teal','Open chat'],requests:['Student Requests','users','amber','View requests'],
+    complaints:['Complaints','help','rose','View complaints'],feedback:['Feedback','star','amber','View feedback'],
+    matcheck:['Material Checker','clipboard','indigo','Review material'],doubts:['Doubts','help','blue','View doubts'],
+    timetable:['Timetable','calendar','teal','View timetable'],vtasks:['Task Manager','play','indigo','Open tasks'],
+    approvals:['Approvals','check','teal','Review approvals'],chatmgr:['Chat Manager','chat','indigo','Open messages'],
+    services:['MVS Services','bag','blue','Open services'],reports:['Teacher Reports','clipboard','indigo','View reports']
+  };
+  const teacherMeta={
+    timetable:['Classes','calendar','teal','View timetable'],attendance:['Attendance','calendar','blue','View attendance'],
+    vtasks:['My Tasks','play','indigo','View task'],dpp:['DPP','edit','amber','Open DPP'],doubts:['Doubts','help','rose','Open doubts'],
+    homework:['Homework','book','teal','View homework'],tests:['Tests','clipboard','blue','View tests'],payout:['Payouts','bag','amber','View payouts'],
+    matchecker:['Materials','clipboard','indigo','View materials'],tchatmgr:['Task messages','chat','blue','Open chat']
+  };
+  function meta(list,page,label){
+    const data=Object.prototype.hasOwnProperty.call(list,page)?list[page]:[label||'Announcement','megaphone','indigo',page?'Open section':''];
+    const [category,glyph,tone,action]=data;return {category,glyph,tone,action};
+  }
+  function admin(){
+    if(ROLE!=='admin'||!window._adminMe)return;
+    showModal('Notifications','<section id="et-admin-inbox" class="et-msg-root"></section>','');
+    const root=document.getElementById('et-admin-inbox');
+    const alive=()=>ROLE==='admin'&&!!window._adminMe&&!!root?.closest('#modal.open');
+    return mount(root,{role:'admin',alive,fetch:async()=>{
+      const list=await fetchNotifs('admin',true);
+      return list.filter(n=>n&&_notifVisible('admin',n));
+    },describe:n=>{
+      const page=n.section||_notifResolvePage('admin',n.notif_type,'',n.title);
+      const m=meta(adminMeta,page&&adminAllowed(page)?page:'',ADMIN_PAGE_TITLES[page]);
+      if(page==='teamchat'&&/^mvsnav:\d+$/.test(n.link))m.title=(n.title||'New student message')+' · #'+n.link.slice(7);
+      return m;
+    },read:n=>{
+      if(!alive()||(n&&!_notifVisible('admin',n)))throw Error();
+      return a12Read(n?.id);
+    },open:n=>{
+      if(alive()&&_notifVisible('admin',n))a12Open({...n,link:etStudentNotices.web(n.link)?'':n.link},true);
+    }});
+  }
+  function teacherPage(n){
+    const t=n.notif_type||'';
+    if(['recording_feedback','creative_brief','task_chat','video_chat','video_task','video_review'].includes(t))return 'vtasks';
+    if(t==='material_checked'||t==='material_message')return window._tActiveCat?'matchecker':'material';
+    if(t==='new_test')return 'tests';
+    if(t==='class_soon'||t==='class_live')return 'timetable';
+    if(t==='video_link'||t==='admin_broadcast'||t==='teacher_message')return '';
+    const page=_notifResolvePage('teacher',t,'',n.title);
+    return page==='notifications'?'':page;
+  }
+  function teacher(){
+    const host=document.getElementById('t-notif-content'),owner=etTeach.stamp();
+    if(!host||!owner())return;
+    let root=host.querySelector('.et-msg-root');
+    if(!root||root._tOwner?.()!==true){host.innerHTML='<section class="et-msg-root"></section>';root=host.firstElementChild;}
+    root._tOwner=owner;
+    const alive=()=>owner()&&!!host.closest('.page.active');
+    return mount(root,{role:'teacher',alive,fetch:async()=>{
+      const rows=await api('/api/teacher/notifications','GET',null,true);
+      if(alive()&&Array.isArray(rows))_ethDoubtActivity.feed(rows);
+      return rows;
+    },describe:n=>{
+      const p=teacherPage(n);
+      const m=meta(teacherMeta,p&&etTeach.allowed(p)?p:'',n.notif_type==='video_link'?'Video':'');
+      if(m.action&&n.notif_type==='creative_brief')m.action='Open brief';
+      if(m.action&&n.notif_type==='recording_feedback')m.action='View feedback';
+      return m;
+    },read:n=>api('/api/teacher/notifications/'+(n?n.id+'/read':'read-all'),'PATCH'),
+    click:n=>api('/api/teacher/notifications/'+n.id+'/click','PATCH'),
+    refresh:async()=>{
+      if(!owner())return;
+      const list=await refreshNotifBadge('teacher');
+      if(!owner())return;
+      const unread=list.filter(n=>!n.is_read);_lastUnread.teacher=unread.length;
+      showNotifPop('teacher',unread);
+    },open:n=>{
+      const page=teacherPage(n),t=n.notif_type||'',link=String(n.link||'');
+      if(!alive()||!page||!etTeach.allowed(page))return;
+      if(/^\d+(?::\d+)?$/.test(link)&&['recording_feedback','creative_brief','video_review'].includes(t))
+        return notifLinkOpen('teacher',n.id,encodeURIComponent(link),t,page,n.title,true);
+      const ref=/^mvsnav:/.test(link)?link.slice(7):/^\d+(?::\d+)?$/.test(link)?link:'';
+      tPage(page,null);
+      if(_notifDeepable(t,n.title)||ref)_notifOpenItem('teacher',t,ref,n.title,n.message);
+    }});
+  }
+  return {mount,admin,teacher,manual,canReport};
+})();
+
 // End student notifications R12.6
 
 
@@ -41422,32 +41646,8 @@ function _clsNotifCard(n,_da){
     +'<div class="cn-msg" style="color:rgba(255,255,255,.85)">'+_msgHtml(n.message)+'</div></div></div></div>';
 }
 async function loadNotif(path,elId){
-  if(elId==='s-notif-content') return loadSNotif();
-  const el=document.getElementById(elId); if(!el) return;
-  const ticket=el._supportRead={};
-  try{
- const ns=await api(path);
- if(ticket!==el._supportRead) return;
- const role=elId.startsWith('t-')?'teacher':elId.startsWith('a-')?'admin':'student';
- let html=`<div class="card"><div class="card-header"><h3> Notifications</h3></div><div class="card-body">`;
- if(ns.length===0) html+=`<div class="empty-state"><div class="empty-icon"></div><p>No notifications yet</p></div>`;
- const fbPage=role==='admin'?'dashboard':'notifications';
- ns.forEach(n=>{
-   const av=_notifAvHtml(n,'MVS');
-   // "mvsnav:<ref>" = INTERNAL deep-link (doubt/DPP item) — external URL nahi.
-   const navRef=(typeof n.link==='string'&&n.link.indexOf('mvsnav:')===0)?n.link.slice(7):'';
-   const hasLink=!!n.link&&!navRef;
-   // same robust, link-aware, title-fallback handler as the bell panel (data-attrs -> _notifItemClick)
-   const _da=`data-nrole="${role}" data-nid="${n.id||0}" data-ntype="${esc(n.notif_type||'')}" data-ntitle="${esc(n.title||'')}" data-nmsg="${esc(n.message||'')}" data-nfb="${fbPage}" data-nhas="${hasLink?1:0}" data-nlink="${hasLink?esc(encodeURIComponent(n.link)):''}" data-nref="${esc(navRef)}"`;
-   // CLASS-START notification -> premium LIVE/SOON card (teacher avatar + Today's Classes jaisa look)
-   if(n.notif_type==='class_live'||n.notif_type==='class_soon'){ _clsNotifCss(); html+=_clsNotifCard(n,_da); return; }
-   const core=`<div style="display:flex;justify-content:space-between;gap:8px"><h4 style="font-size:.9rem">${esc(n.title)} <span style="font-size:.7rem;color:var(--primary);font-weight:800">&#8250;</span></h4><small style="color:var(--text-muted);flex-shrink:0">${_istFmt(n.created_at)}</small></div><p style="font-size:.82rem;color:var(--text-muted);margin-top:6px">${_msgHtml(n.message)}</p>`;
-   html+=`<div class="doubt-card notif-click" ${_da} style="border-left-color:${n.is_read?'var(--border)':'var(--primary)'};cursor:pointer" onclick="_notifItemClick(event,this)" title="Tap to open">${av?`<div class="notif-row">${av}<div style="min-width:0;flex:1">${core}</div></div>`:core}</div>`;
- });
- html+=`</div></div>`;
- el.innerHTML=html;
- _notifImgs(el);
-  }catch(e){ if(el._supportRead===ticket) el.innerHTML=errHtml(e); }
+  if(elId==='s-notif-content')return loadSNotif();
+  if(elId==='t-notif-content')return loadTNotif();
 }
 function val(id){ const e=document.getElementById(id); return e?e.value.trim():''; }
 // Class dropdown options (reusable)
@@ -47436,7 +47636,7 @@ window.addEventListener('hashchange',()=>{
   // --- portal definitions ---
   var P={
     production:{ role:'production_manager', title:'Production', sub:'Command Center', api:'/api/production',
-      nav:[ {g:'Operations',items:[ {p:'dashboard',t:'Dashboard',i:'grid'}, {p:'chatmgr',t:'Chat Manager',i:'chat'}, {p:'board',t:'Production Board',i:'board'}, {p:'thumbboard',t:'Thumbnail Board',i:'image'}, {p:'tasks',t:'Tasks',i:'list'}, {p:'ytasks',t:'YouTuber Tasks',i:'video'}, {p:'upsched',t:'Upload Schedule',i:'calendar'}, {p:'projects',t:'Projects',i:'folder'}, {p:'announce',t:'Announcements',i:'bell'} ]},
+      nav:[ {g:'Operations',items:[ {p:'dashboard',t:'Dashboard',i:'grid'}, {p:'notifs',t:'Notifications',i:'bell'}, {p:'chatmgr',t:'Chat Manager',i:'chat'}, {p:'board',t:'Production Board',i:'board'}, {p:'thumbboard',t:'Thumbnail Board',i:'image'}, {p:'tasks',t:'Tasks',i:'list'}, {p:'ytasks',t:'YouTuber Tasks',i:'video'}, {p:'upsched',t:'Upload Schedule',i:'calendar'}, {p:'projects',t:'Projects',i:'folder'}, {p:'announce',t:'Announcements',i:'bell'} ]},
             {g:'Live',items:[ {p:'liveteam',t:'Live Users',i:'user'}, {p:'tracker',t:'Live Team Tracker',i:'clock'} ]},
             {g:'Pipeline',items:[ {p:'q:pm_review',t:'PM Review',i:'check'}, {p:'q:thumb_review',t:'Thumbnail Review',i:'image'}, {p:'q:thumb_changes',t:'Thumbnail Changes',i:'edit'}, {p:'q:editing',t:'Editing Queue',i:'video'}, {p:'q:qc_pending',t:'QC Queue',i:'check'}, {p:'q:ready_for_youtube',t:'Ready for YouTube',i:'video'}, {p:'q:uploaded',t:'Uploaded Videos',i:'upload'}, {p:'urgent',t:'Urgent Videos',i:'board'} ]},
             {g:'Team',items:[ {p:'team',t:'Team & Workload',i:'team'}, {p:'prodteam',t:'Production Team',i:'team'} ]},
@@ -47975,6 +48175,7 @@ window.addEventListener('hashchange',()=>{
 '.ps-group.open::after{transform:rotate(45deg);opacity:.75}',
 '.ps-gitems{overflow:hidden;max-height:0;opacity:.35;transition:max-height .28s ease,opacity .2s ease}',
 '.ps-gitems.open{max-height:720px;opacity:1}',
+'body:has(.p-modal-wrap,#modal.open,.p-drawer) #prod-npop{display:none!important}',
 '.prod-npop{position:fixed;top:76px;right:24px;z-index:9000;max-width:360px;display:flex;align-items:flex-start;gap:10px;background:var(--surface,#fff);border:1px solid var(--border,#e6dfce);border-left:4px solid #c99a2e;border-radius:14px;padding:13px 14px;box-shadow:0 12px 34px rgba(0,0,0,.16);animation:npopIn .25s ease}',
 'body.dark .prod-npop{background:#111f36;border-color:#22334f}',
 '@keyframes npopIn{from{opacity:0;transform:translateY(-8px)}to{opacity:1;transform:none}}',
@@ -48758,7 +48959,7 @@ window.addEventListener('hashchange',()=>{
               (portal==='production'?'<button class="ph-live" id="prod-live-pill" onclick="prodNav(\'production\',\'liveteam\')" title="Production team live — tap to view"><span class="ph-live-dot"></span><b id="prod-live-n">0</b> live</button>':'')+
               '<button class="ph-bell ph-pushbtn off" id="'+portal+'-pushbtn" onclick="prodEnablePush(\''+portal+'\')" title="Phone pe notifications on karein">'+icon('bell')+'<b class="ph-push-lbl" id="'+portal+'-push-lbl">Enable Alerts</b></button>'+
               '<button class="ph-bell ph-theme" onclick="toggleDark()" title="Dark / Light mode"><span class="thm-moon">'+ic('moon')+'</span><span class="thm-sun">'+ic('sun')+'</span></button>'+
-              '<button class="ph-bell" onclick="prodBell(\''+portal+'\')">'+icon('bell')+'<span class="ph-bell-dot" id="'+portal+'-bell-dot" style="display:none">0</span></button>'+
+              '<button class="ph-bell" data-inbox title="Notifications" aria-label="Notifications" onclick="prodBell(\''+portal+'\')">'+icon('bell')+'<span class="ph-bell-dot" id="'+portal+'-bell-dot" style="display:none">0</span></button>'+
               '<div class="ph-badge">'+d.title+'</div>'+
             '</div>'+
           '</header>'+
@@ -48945,25 +49146,137 @@ window.addEventListener('hashchange',()=>{
       window.addEventListener('focus',_pnKick);
     }
   };
+  // One notification feed per signed-in production account. The server returns
+  // the newest 40 rows, but unread covers the entire recipient's inbox.
+  function prodInboxActive(portal,epoch){
+    return epoch===_sessionEpoch && !!TOKEN && P[portal]?.role===ROLE &&
+      document.getElementById(portal+'-app')?.classList.contains('active');
+  }
+  function prodNoticeDate(at){
+    // Older servers sent only an IST display string. Do not rely on the
+    // device's locale or timezone to parse it during a rolling upgrade.
+    const d=String(at||'').match(/^(\d{1,2}) ([A-Za-z]{3}) (\d{4}),\s*(\d{1,2}):(\d{2}) ([AP]M)$/i);
+    if(!d)return '';
+    const m='jan feb mar apr may jun jul aug sep oct nov dec'.split(' ').indexOf(d[2].toLowerCase());
+    if(m<0)return '';
+    return new Date(Date.UTC(+d[3],m,+d[1],+d[4]%12+(/^p/i.test(d[6])?12:0),+d[5]-330)).toISOString();
+  }
+  function prodNoticeId(value){
+    const id=Number(value);
+    return Number.isSafeInteger(id)&&id>0?id:0;
+  }
+  function prodNoticeTarget(portal,n){
+    const tid=prodNoticeId(n.task_id), cid=prodNoticeId(n.chapter_id);
+    const kind=n.notif_type||n.type||'';
+    const target=(category,glyph,tone,action='',run=null)=>({category,glyph,tone,action,run});
+    const quoted=((n.message||'')+' '+(n.title||'')).match(/[“"]([^”"]+)[”"]/);
+    const chapterTitle=quoted?.[1]||'';
+    if((tid||cid)&&portal==='editor'&&kind==='creative_brief'){
+      return target('Creative brief','clipboard','amber','View brief',()=>edtBriefOpen(tid,cid));
+    }
+    if(cid){
+      if(portal==='editor')return target('Chapter','book','indigo','Open chapter',()=>window._edtOpenChapFromNotif(cid,tid,chapterTitle));
+      if(portal==='graphics')return target('Thumbnails','image','rose','View thumbnails',()=>prodNav(portal,'projectthumbs'));
+      if(portal==='production')return target('Chapter','book','indigo','Open chapter',()=>prodOpenChapter(portal,cid));
+      if(!tid)return target('Videos','play','indigo','View videos',()=>prodNav(portal,'videos'));
+    }
+    if(tid){
+      // Each role has its own chat endpoints, even for the same task ID.
+      const chats={
+        gfx_chat:{production:'prodGfxChat',graphics:'gfxChat',editor:'edtChatGraphics',youtuber:'ytChatGraphics'},
+        editor_chat:{production:'prodEdtChat',editor:'edtChatPM',graphics:'gfxChatEditor',youtuber:'ytChatEditor'},
+        creator_chat:{production:/\(graphics\)$/i.test(n.title||'')?'prodGfxChat':'prodConvo',
+          editor:'edtChatCreator',graphics:'gfxChat',youtuber:'ytChatPM'},
+        pair_chat:{editor:'edtChatMenu',graphics:'gfxChatMenu'},
+        video_review:{production:'prodReviewChat',editor:'edtReviewChat',youtuber:'ytQcReview'}
+      };
+      const handler=chats[kind]?.[portal];
+      if(handler){
+        const run=()=>window[handler](tid);
+        if(kind==='video_review')return target('Video review','play','amber','View review',run);
+        return target('Messages','chat','blue','Open chat',run);
+      }
+      const open=()=>portal==='editor'?window._edtOpenChapFromNotif(0,tid,chapterTitle):prodOpenTask(portal,tid);
+      if(kind==='creative_brief')return target('Creative brief','clipboard','amber','Open task',open);
+      return target('Task','play','indigo','Open task',open);
+    }
+    if(!n.link&&['video_task','graphics_task','editor_task'].includes(kind)){
+      const page=portal==='youtuber'?'videos':'tasks';
+      return target('Task','play','indigo','View tasks',()=>prodNav(portal,page));
+    }
+    if(kind==='warning')return target('Alert','bell','rose');
+    if(kind==='event')return target('Event','calendar','teal');
+    if(kind==='announce'&&portal==='production'&&!n.link)
+      return target('Announcement','megaphone','amber','Announcements',()=>prodNav(portal,'announce'));
+    return target('Announcement','megaphone','teal');
+  }
+  async function prodNoticeList(portal,epoch,passive){
+    if(!prodInboxActive(portal,epoch))return [];
+    const seq=++pmNotifySeq;
+    const r=await api(P[portal].api+'/notifications');
+    if(!prodInboxActive(portal,epoch))return [];
+    if(!Array.isArray(r?.notifications))throw Error('Unable to load notifications.');
+    const items=r.notifications.map(n=>({...n,notif_type:n.notif_type||n.type||'',created_at:n.created_at||prodNoticeDate(n.at)}));
+    if(seq!==pmNotifySeq)return items;
+    const u=Math.max(0,Number(r.unread)||0);
+    const prior=window._prodLastUnread?.[portal];
+    (window._prodLastUnread=window._prodLastUnread||{})[portal]=u;
+    const app=document.getElementById(portal+'-app');
+    const text=u>99?'99+':String(u);
+    for(const badge of [document.getElementById(portal+'-bell-dot'),app.querySelector('.ps-notif-badge')]){
+      if(badge){badge.textContent=text;badge.style.display=u?'flex':'none';}
+    }
+    app.querySelector('.ps-item[data-page="notifs"]')?.classList.toggle('has-unread',u>0);
+    app.querySelector('.ph-bell[data-inbox]')?.setAttribute('aria-label',u?'Notifications, '+u+' unread':'Notifications');
+    if(!_stale(portal,'notifs')){
+      document.getElementById('prod-npop')?.remove();
+      if(passive)app.querySelector('.prod-staff-inbox .en-inbox')?._newItems?.(items.filter(n=>!n.is_read));
+    }else{
+      _prodNotifPopup(portal,items,u);
+      if(portal!=='production'&&prior!=null&&u>prior)window._silentAutoSync?.();
+    }
+    return items;
+  }
   window.prodNotifRefreshDot=function(portal){
-    const pm=portal==='production', seq=pm?++pmNotifySeq:0;
-    return api(P[portal].api+'/notifications').then(function(r){
-      if(pm && (seq!==pmNotifySeq || !pmActive())) return;
-      var _list=r.notifications||[];
-      window._prodNotifCache=_list;
-      var u=r.unread||0;
-      // new activity (a video got assigned / status changed) -> refresh the open list silently, now
-      try{ window._prodLastUnread=window._prodLastUnread||{}; var _pv=window._prodLastUnread[portal];
-        if(!pm && _pv!=null && u>_pv){ try{ window._silentAutoSync(); }catch(e){} }
-        window._prodLastUnread[portal]=u; }catch(e){}
-      var dot=document.getElementById(portal+'-bell-dot'); if(dot){ const text=u>99?'99+':String(u); if(text!==dot.textContent) dot.textContent=text; dot.style.display=u>0?'flex':'none'; }
-      // sidebar Notifications counter (red)
-      var app=document.getElementById(portal+'-app');
-      if(app){ var nb=app.querySelector('.ps-notif-badge'); if(nb){ nb.textContent=u>99?'99+':u; nb.style.display=u>0?'flex':'none'; }
-        var ni=app.querySelector('.ps-item[data-page="notifs"]'); if(ni) ni.classList.toggle('has-unread',u>0); }
-      try{ _prodNotifPopup(portal, _list, u); }catch(e){}
-    }).catch(function(){});
+    return prodNoticeList(portal,_sessionEpoch,true).catch(()=>{});
   };
+  window.prodBell=function(portal){
+    if(prodInboxActive(portal,_sessionEpoch))return prodNav(portal,'notifs');
+  };
+  function renderProdNotifsPage(portal,body){
+    const epoch=_sessionEpoch;
+    if(!prodInboxActive(portal,epoch)||_stale(portal,'notifs'))return;
+    document.getElementById('prod-npop')?.remove();
+    const root=document.createElement('div');
+    root.className='prod-staff-inbox';
+    body.replaceChildren(root);
+    const active=()=>prodInboxActive(portal,epoch);
+    const alive=()=>active()&&root.isConnected&&root.parentNode===document.getElementById(portal+'-body')&&!_stale(portal,'notifs');
+    return etStaffInbox.mount(root,{
+      role:portal, alive,
+      fetch:()=>alive()?prodNoticeList(portal,epoch,false):Promise.resolve([]),
+      unreadTotal:()=>Number(window._prodLastUnread?.[portal])||0,
+      describe:n=>prodNoticeTarget(portal,n),
+      open:n=>{
+        if(!alive())return;
+        window._pmChatReturn=null;
+        return prodNoticeTarget(portal,n).run?.();
+      },
+      read:async n=>{
+        const id=n===null?null:prodNoticeId(n?.id);
+        if(!alive()||id===0)throw Error('Notification is no longer available.');
+        const url=P[portal].api+'/notifications/'+(id===null?'read-all':id+'/read');
+        const result=await api(url,'POST',{});
+        if(!active())throw Error('Session changed.');
+        if(!result?.ok)throw Error('Unable to mark notifications as read.');
+        ++pmNotifySeq;
+        const counts=window._prodLastUnread=window._prodLastUnread||{};
+        counts[portal]=id===null?0:Math.max(0,(counts[portal]||0)-1);
+      },
+      refresh:()=>active()&&prodNotifRefreshDot(portal)
+    });
+  }
+
   // Persistent new-notification popup — naya notification aate hi dikhta hai aur View/dismiss
   // karne tak (ya sab read hone tak) rehta hai. Sabhi production portals ke liye.
   function _prodNotifPopup(portal, list, unread){
@@ -48988,111 +49301,6 @@ window.addEventListener('hashchange',()=>{
   }
   window.prodNpopView=function(portal){ var e=document.getElementById('prod-npop'); if(e) e.remove(); window._prodNpopDismissed=null; prodBell(portal); };
   window.prodNpopDismiss=function(){ var e=document.getElementById('prod-npop'); if(e){ window._prodNpopDismissed=parseInt(e.getAttribute('data-nid'),10)||0; e.remove(); } };
-  window.prodBell=function(portal){
-    var ex=document.getElementById('pn-panel'); if(ex){ ex.remove(); return; }
-    var main=document.querySelector('#'+portal+'-app .prodmain'); if(!main) return;
-    var p=document.createElement('div'); p.className='pn-panel'; p.id='pn-panel';
-    p.innerHTML='<div class="pn-head"><span>Notifications</span><button onclick="prodNotifReadAll(\''+portal+'\')">Mark all read</button></div><div id="pn-list"><div class="p-load" style="padding:24px">Loading...</div></div>';
-    main.appendChild(p);
-    // close on outside click
-    setTimeout(function(){ document.addEventListener('click',_prodBellOutside); },0);
-    api(P[portal].api+'/notifications').then(function(r){
-      window._prodNotifCache=r.notifications||[];
-      _prodRenderNotifs(portal, r.notifications||[]);
-      var dot=document.getElementById(portal+'-bell-dot'); var u=r.unread||0; if(dot){ const text=u>99?'99+':String(u); if(text!==dot.textContent) dot.textContent=text; dot.style.display=u>0?'flex':'none'; }
-      // viewing the bell = read: clear the counter immediately, then persist
-      if(u>0){ try{ api(P[portal].api+'/notifications/read-all','POST').then(function(){ prodNotifRefreshDot(portal); }); }catch(e){} }
-    }).catch(function(e){ var l=document.getElementById('pn-list'); if(l) l.innerHTML='<div class="pn-empty">Could not load.</div>'; });
-  };
-  function _prodBellOutside(e){
-    var p=document.getElementById('pn-panel'); if(!p) { document.removeEventListener('click',_prodBellOutside); return; }
-    if(p.contains(e.target)) return;
-    if(e.target.closest && e.target.closest('.ph-bell')) return;
-    p.remove(); document.removeEventListener('click',_prodBellOutside);
-  }
-  function _prodRenderNotifs(portal, list){
-    var l=document.getElementById('pn-list'); if(!l) return;
-    if(!list.length){ l.innerHTML='<div class="pn-empty">No notifications yet.</div>'; return; }
-    l.innerHTML=list.map(function(n){
-      return '<div class="pn-item'+(n.is_read?'':' unread')+'" onclick="prodNotifClick(\''+portal+'\','+n.id+','+(n.task_id||'null')+',\''+(n.type||'')+'\','+(n.chapter_id||'null')+')">'+
-        '<div class="pn-t">'+esc(n.title||'Update')+'</div>'+
-        (n.message?'<div class="pn-m">'+_msgHtml(n.message)+'</div>':'')+
-        '<div class="pn-at">'+esc(n.at||'')+'</div></div>';
-    }).join('');
-  }
-  window.prodNotifClick=function(portal,nid,taskId,ntype,chapterId){
-    window._pmChatReturn=null;   // opened straight from a notification -> Back should just close
-    api(P[portal].api+'/notifications/'+nid+'/read','POST',{}).catch(function(){});
-    var p=document.getElementById('pn-panel'); if(p) p.remove();
-    document.removeEventListener('click',_prodBellOutside);
-    prodNotifRefreshDot(portal);
-    chapterId=(chapterId&&chapterId!=='null')?chapterId:0;
-    // notification cache se us notif ka message nikaalo -> usme quoted chapter-title hota hai
-    // ("L-12. Supreme Court..." from "..."). Yeh editor resolver ko EXACT chapter dhoondhne deta hai
-    // chahe notification me chapter_id na aaya ho (purani notif / backend deploy baaki).
-    var _notifTitle='';
-    try{ var _nl=window._prodNotifCache||[]; for(var _ni=0;_ni<_nl.length;_ni++){ if(_nl[_ni] && _nl[_ni].id===nid){
-           var _tx=(_nl[_ni].message||'')+' — '+(_nl[_ni].title||'');
-           var _mq=_tx.match(/[“"]([^”"]+)[”"]/); if(_mq) _notifTitle=_mq[1]; break; } } }catch(e){}
-    // CHAPTER deep-link ("task:chapter") -> open the exact chapter (brief viewer for the editor,
-    // chapter drawer for PM/Admin). Was previously a dead click (task_id came back null).
-    if(chapterId){
-      if(ntype==='creative_brief' && portal==='editor'){ try{ edtBriefOpen(taskId||0, chapterId); return; }catch(e){} }
-      // EDITOR: apna chapter detail kholo (My Tasks grid se — PM wala prodOpenChapter nahi, warna
-      // "not assigned to you" aata tha). Helper filter clear karke, chapter seedha fetch karke
-      // drawer kholta hai + us card tak scroll/flash karta hai (grid filter par depend nahi).
-      if(portal==='editor'){
-        if(typeof window._edtOpenChapFromNotif==='function'){ try{ window._edtOpenChapFromNotif(chapterId, taskId, _notifTitle); }catch(e){} return; }
-        try{ if(typeof prodNav==='function') prodNav('editor','tasks'); }catch(e){}
-        var _ecN=0, _openEc=function(){
-          var v=(window._edtChapData||{})[chapterId];
-          if(v && typeof window._edtChapOpen==='function'){ try{ window._edtChapOpen(chapterId); }catch(e){} return; }
-          if(_ecN++<10){ setTimeout(_openEc, 400); }
-        };
-        setTimeout(_openEc, 350); return;
-      }
-      // GRAPHICS: project thumbnails page.
-      if(portal==='graphics'){ try{ if(typeof prodNav==='function') prodNav('graphics','projectthumbs'); }catch(e){} return; }
-      // PM / Admin: chapter drawer.
-      try{ if(typeof window.prodOpenChapter==='function'){ window.prodOpenChapter((portal==='admin')?'admin':'production', chapterId); return; } }catch(e){}
-    }
-    if(taskId){
-      if(ntype==='gfx_chat'){
-        if(portal==='graphics'){ try{ gfxChat(taskId); return; }catch(e){} }
-        else { try{ prodGfxChat(taskId); return; }catch(e){} }
-      }
-      if(ntype==='editor_chat'){
-        if(portal==='editor'){ try{ edtChatPM(taskId); return; }catch(e){} }
-        else { try{ prodEdtChat(taskId); return; }catch(e){} }
-      }
-      if(ntype==='creator_chat' && portal==='production'){ try{ prodConvo(taskId); return; }catch(e){} }
-      // teacher<->editor VIDEO REVIEW message/approval -> open that chat directly (not the task drawer)
-      if(ntype==='video_review'){
-        if(portal==='editor'){ try{ edtReviewChat(taskId); return; }catch(e){} }
-        else { try{ prodReviewChat(taskId); return; }catch(e){} }
-      }
-      // creative editing brief available / updated -> open the brief viewer directly
-      if(ntype==='creative_brief'){
-        if(portal==='editor'){ try{ edtBriefOpen(taskId, 0); return; }catch(e){} }
-        else { try{ prodOpenTask(portal, taskId); return; }catch(e){} }
-      }
-      // EDITOR: ab tak koi special type match nahi hua (assign/generic task notif). Notification me
-      // chapter_id na aaya ho (purani notif / backend deploy baaki) tab bhi — quoted chapter-title
-      // se (ya parent task se) us project ka editor-assigned chapter dhoondh ke kholo; genuine
-      // whole-task ho to task khulega.
-      if(portal==='editor' && typeof window._edtOpenChapFromNotif==='function'){
-        try{ window._edtOpenChapFromNotif(0, taskId, _notifTitle); }catch(e){} return;
-      }
-      prodOpenTask(portal, taskId);
-    }
-  };
-  window.prodNotifReadAll=function(portal){
-    api(P[portal].api+'/notifications/read-all','POST',{}).then(function(){
-      prodNotifRefreshDot(portal);
-      _prodRenderNotifs(portal,(window._prodNotifCache||[]).map(function(n){ n.is_read=true; return n; }));
-    }).catch(function(){});
-  };
-
   // --- global production search ---
   window.prodGSearch=function(v){
     v=(v||'').trim(); clearTimeout(window._prodGSt);
@@ -53906,22 +54114,6 @@ window.addEventListener('hashchange',()=>{
     }).catch(function(e){ if(!_stale(portal,'gviews')) body.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
   }
   window.gfxRefreshViews=function(){ return _refreshCreativeViews('graphics','gviews','gv-refresh',renderGfxViews); };
-  function renderProdNotifsPage(portal,body){
-    body.innerHTML='<div class="p-load">Loading notifications...</div>';
-    return api(P[portal].api+'/notifications').then(function(r){
-      if(_stale(portal,'notifs')) return;
-      var ns=r.notifications||[]; if(!ns.length){ body.innerHTML='<div class="p-empty">No notifications yet.</div>'; return; }
-      var html='<div class="p-sec">Notifications</div><div class="pn-list">'+ns.map(function(n){
-        // route by TYPE just like the bell: a chat/review notification opens the actual chat, a rating
-        // opens the task (where the rating now shows), everything else opens the task detail — so
-        // clicking a notification always lands on the real thing, not a blank details panel.
-        return '<div class="pn-item'+(n.is_read?'':' unread')+'"'+((n.task_id||n.chapter_id)?(' onclick="prodNotifClick(\''+portal+'\','+n.id+','+(n.task_id||'null')+',\''+(n.type||'')+'\','+(n.chapter_id||'null')+')" style="cursor:pointer"'):'')+'>'+
-          '<div class="pn-title">'+esc(n.title||'')+'</div><div class="pn-msg">'+_msgHtml(n.message||'')+'</div><div class="pn-at">'+esc(n.at||'')+'</div></div>';
-      }).join('')+'</div>';
-      body.innerHTML=html;
-      try{ api(P[portal].api+'/notifications/read-all','POST').then(function(){ prodNotifRefreshDot(portal); }); }catch(e){}
-    }).catch(function(e){ body.innerHTML='<div class="p-empty">Could not load notifications.</div>'; });
-  }
   function renderProdProfile(portal,body){
     return api(P[portal].api+'/dashboard').then(function(r){
       if(_stale(portal,'profile')) return;
@@ -59193,6 +59385,7 @@ window.addEventListener('hashchange',()=>{
       try{ _prodNavBadges(); }catch(e){}
     }
     var page=(window._prodCurPage&&window._prodCurPage[portal])||'dashboard';
+    if(page==='notifs')return prodNotifRefreshDot(portal);
     var body=document.getElementById(portal+'-body');
     if(!body) return prodNav(portal,page);
     // silent re-render: skip prodNav's full-body "Loading" blank so it doesn't flash after an action
@@ -59430,11 +59623,18 @@ window.addEventListener('hashchange',()=>{
       '<div class="pd-foot"><div class="p-acts" style="width:100%;justify-content:space-between"><div class="pns-count" id="pns-count">—</div><button class="p-btn p-btn-primary" id="pns-send" onclick="prodNotifySend('+id+')">'+ic('send')+' Send</button></div></div></div>';
     dr.addEventListener('click',function(e){ if(e.target===dr) _pnsClose(); });
     document.body.appendChild(dr);
-    api(P.production.api+'/tasks/'+id+'/notify-targets').then(function(r){ window._pns.targets=r||{classes:[],subjects:[],all_count:0}; _pnsRender(); })
-      .catch(function(e){ var b=document.getElementById('pns-body'); if(b) b.innerHTML='<div class="p-empty">Could not load students. '+esc(e&&e.message||'')+'</div>'; });
+    var targetOwner=window._pns;
+    api(P.production.api+'/tasks/'+id+'/notify-targets').then(function(r){ if(window._pns!==targetOwner||!dr.isConnected)return;window._pns.targets=r||{classes:[],subjects:[],all_count:0}; _pnsRender(); })
+      .catch(function(e){ if(window._pns!==targetOwner||!dr.isConnected)return;var b=document.getElementById('pns-body'); if(b) b.innerHTML='<div class="p-empty">Could not load students. '+esc(e&&e.message||'')+'</div>'; });
   };
-  window._pnsMode=function(m){ window._pns.mode=m; _pnsRender(); };
-  window._pnsToggle=function(kind,key){ var st=window._pns; var bag=(kind==='class')?st.classes:st.subjects; if(bag[key]) delete bag[key]; else bag[key]=1; _pnsCount(); _pnsMarks(); };
+  window._pnsMode=function(m){
+    if(window._pns.sending)return;
+    const draft=document.getElementById('pns-msg')?.value||'';
+    window._pns.mode=m;_pnsRender();
+    const input=document.getElementById('pns-msg');
+    if(input)input.value=draft;
+  };
+  window._pnsToggle=function(kind,key){ var st=window._pns;if(st.sending)return; var bag=(kind==='class')?st.classes:st.subjects; if(bag[key]) delete bag[key]; else bag[key]=1; _pnsCount(); _pnsMarks(); };
   function _pnsMarks(){ document.querySelectorAll('#pns-body .pns-opt').forEach(function(el){ var k=el.getAttribute('data-k'), kind=el.getAttribute('data-kind'); var bag=(kind==='class')?window._pns.classes:window._pns.subjects; el.classList.toggle('on',!!bag[k]); }); }
   function _pnsCount(){
     var st=window._pns, tg=st.targets||{}, n=0, note='';
@@ -59452,65 +59652,66 @@ window.addEventListener('hashchange',()=>{
     if(st.mode==='all'){
       html+='<div class="pns-all">'+ic('users')+' Send to <b>all '+(tg.all_count||0)+'</b> active students.</div>';
     } else if(st.mode==='class'){
-      html+=(tg.classes||[]).length?('<div class="pns-grid">'+tg.classes.map(function(c){ return '<div class="pns-opt" data-kind="class" data-k="'+esc(c.class_level)+'" onclick="_pnsToggle(\'class\',\''+esc(c.class_level)+'\')"><span class="pns-chk"></span><span class="pns-opt-t">Class '+esc(c.class_level)+'</span><span class="pns-opt-n">'+c.count+'</span></div>'; }).join('')+'</div>'):'<div class="p-empty">No classes found.</div>';
+      html+=(tg.classes||[]).length?('<div class="pns-grid">'+tg.classes.map(function(c){ return '<div class="pns-opt" data-kind="class" data-k="'+esc(c.class_level)+'" role="checkbox" tabindex="0"><span class="pns-chk"></span><span class="pns-opt-t">Class '+esc(c.class_level)+'</span><span class="pns-opt-n">'+c.count+'</span></div>'; }).join('')+'</div>'):'<div class="p-empty">No classes found.</div>';
     } else {
-      html+=(tg.subjects||[]).length?('<div class="pns-grid">'+tg.subjects.map(function(s){ return '<div class="pns-opt" data-kind="subject" data-k="'+esc(s.key)+'" onclick="_pnsToggle(\'subject\',\''+esc(s.key)+'\')"><span class="pns-chk"></span><span class="pns-opt-t">'+esc(s.name)+' <span class="pns-cls">Class '+esc(s.class)+'</span></span><span class="pns-opt-n">'+s.count+'</span></div>'; }).join('')+'</div>'):'<div class="p-empty">No subjects found.</div>';
+      html+=(tg.subjects||[]).length?('<div class="pns-grid">'+tg.subjects.map(function(s){ return '<div class="pns-opt" data-kind="subject" data-k="'+esc(s.key)+'" role="checkbox" tabindex="0"><span class="pns-chk"></span><span class="pns-opt-t">'+esc(s.name)+' <span class="pns-cls">Class '+esc(s.class)+'</span></span><span class="pns-opt-n">'+s.count+'</span></div>'; }).join('')+'</div>'):'<div class="p-empty">No subjects found.</div>';
     }
     html+='<div class="p-field" style="margin-top:12px"><label>Message (optional)</label><textarea class="p-area" id="pns-msg" placeholder="Leave blank for an auto message"></textarea></div>';
-    b.innerHTML=html; _pnsMarks(); _pnsCount();
+    b.innerHTML=html;_pnsMarks();_pnsCount();
+    b.querySelectorAll('.pns-opt').forEach(el=>{
+      el.setAttribute('aria-checked',String(el.classList.contains('on')));
+      el.onclick=()=>{
+        _pnsToggle(el.dataset.kind,el.dataset.k);
+        el.setAttribute('aria-checked',String(el.classList.contains('on')));
+      };
+      el.onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();el.click();}};
+    });
   }
   window._pnsClose=function(){ var m=document.getElementById('prod-modal'); if(m) m.remove(); };
   window.prodNotifySend=function(id){
-    var st=window._pns; var body={mode:st.mode,message:((document.getElementById('pns-msg')||{}).value||'').trim()};
+    var st=window._pns;
+    if(!st||st.sending||String(st.id)!==String(id)||!st.targets||!['all','class','subject'].includes(st.mode))return;
+    if((st.mode==='class'&&!Object.keys(st.classes).length)||(st.mode==='subject'&&!Object.keys(st.subjects).length))return toast('Select recipients before sending.',true);
+    var body={mode:({class:'classes',subject:'subjects'})[st.mode]||st.mode,message:((document.getElementById('pns-msg')||{}).value||'').trim()};
     if(st.mode==='class') body.classes=Object.keys(st.classes);
     else if(st.mode==='subject') body.subjects=Object.keys(st.subjects);
     var sb=document.getElementById('pns-send'); if(sb){ sb.disabled=true; sb.style.opacity='.6'; }
+    st.sending=true;
     api(P.production.api+'/tasks/'+id+'/notify-students','POST',body).then(function(r){
+      if(window._pns!==st)return;
       _pnsClose(); toast('Sent to '+((r&&r.count)||0)+' student'+(((r&&r.count)===1)?'':'s'));
       try{ prodLoadNotifyLog(id); }catch(e){}   // refresh the tracker in the drawer if open
-    }).catch(function(e){ if(sb){ sb.disabled=false; sb.style.opacity='1'; } toast((e&&e.message)||'Could not send',true); });
+    }).catch(function(e){ st.sending=false; if(window._pns!==st)return; if(sb)_pnsCount(); toast((e&&e.message)||'Could not send',true); });
   };
   // ---- Tracker: campaigns for a task (reached / viewed / clicked) + recipient lists ----
   window.prodNotifyLogHtml=function(id){ return '<div id="pns-log" data-tid="'+id+'"><div class="p-empty" style="padding:14px">Loading sent history…</div></div>'; };
   window.prodLoadNotifyLog=function(id){
-    var box=document.getElementById('pns-log'); if(!box) return;
-    api(P.production.api+'/tasks/'+id+'/notify-log').then(function(r){
-      var camps=(r&&r.campaigns)||[]; if(!camps.length){ box.innerHTML='<div class="pns-empty">'+ic('send')+' Not sent to students yet.</div>'; return; }
-      box.innerHTML='<div class="p-sec">Sent to Students ('+camps.length+')</div>'+camps.map(function(c){
-        return '<div class="pns-camp"><div class="pns-camp-h"><div class="pns-camp-l">'+esc(c.label||'Students')+'</div><div class="pns-camp-at">'+esc(_ytpFmt(c.created_at)||'')+'</div></div>'+
-          '<div class="pns-chips">'+
-            '<span class="pns-chip reach">'+ic('send')+' Reached <b>'+(c.sent||0)+'</b></span>'+
-            '<span class="pns-chip view" onclick="prodNotifyDetail(\''+esc(c.batch_key)+'\',\'viewed\')" title="See who viewed">'+ic('eye')+' Viewed <b>'+(c.viewed||0)+'</b></span>'+
-            '<span class="pns-chip click" onclick="prodNotifyDetail(\''+esc(c.batch_key)+'\',\'clicked\')" title="See who clicked the link">'+ic('play')+' Clicked <b>'+(c.clicked||0)+'</b></span>'+
-            '<span class="pns-chip all" onclick="prodNotifyDetail(\''+esc(c.batch_key)+'\',\'all\')" title="See all recipients">'+ic('users')+' All</span>'+
-          '</div></div>';
+    var box=document.getElementById('pns-log');
+    if(!box||String(box.dataset.tid)!==String(id))return;
+    var seq=box._report={},epoch=_sessionEpoch;
+    const live=()=>box.isConnected&&epoch===_sessionEpoch&&box._report===seq;
+    api(P.production.api+'/tasks/'+id+'/notify-log','GET',null,true).then(function(r){
+      if(!live())return;
+      if(!Array.isArray(r?.campaigns))throw Error();
+      const camps=r.campaigns;
+      if(!camps.length){box.innerHTML='<div class="pns-empty">'+ic('send')+' No notifications sent for this video.</div>';return;}
+      box.innerHTML='<div class="p-sec">Sent to students ('+camps.length+')</div>'+camps.map((c,i)=>{
+        const chip=(key,style,glyph,label,count)=>`<button type="button" class="pns-chip ${style}" data-campaign="${i}" data-status="${key}">${ic(glyph)} ${label} <b>${Number(count||0).toLocaleString('en-IN')}</b></button>`;
+        return `<div class="pns-camp"><div class="pns-camp-h"><div class="pns-camp-l">${esc(c.label||'Students')}</div><div class="pns-camp-at">${esc(_ytpFmt(c.created_at)||'')}</div></div>
+          <div class="pns-chips">${chip('','all','users','Sent',c.sent)}${chip('viewed','view','eye','Viewed',c.viewed)}
+          ${chip('pending','reach','clock','Unseen',c.sent-c.viewed)}${chip('clicked','click','play','Link opened',c.clicked)}</div></div>`;
       }).join('');
-    }).catch(function(){ box.innerHTML='<div class="pns-empty">Could not load sent history.</div>'; });
+      box.querySelectorAll('[data-campaign]').forEach(btn=>btn.onclick=()=>{if(live())prodNotifyDetail(camps[Number(btn.dataset.campaign)].batch_key,btn.dataset.status);});
+    }).catch(function(){
+      if(!live())return;
+      box.innerHTML='<div role="alert" class="p-empty">Could not load sent history. <button type="button" class="p-btn">Retry</button></div>';
+      box.querySelector('button').onclick=()=>prodLoadNotifyLog(id);
+    });
   };
   window.prodNotifyDetail=function(batch,filter){
-    _pnsCss();
-    var old=document.getElementById('prod-modal2'); if(old) old.remove();
-    var dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal2'; dr.style.zIndex='1200';
-    dr.innerHTML='<div class="p-modal" style="max-width:460px"><div class="pd-head"><div class="h-title">Recipients</div><button class="pd-x" onclick="(document.getElementById(\'prod-modal2\')||{}).remove&&document.getElementById(\'prod-modal2\').remove()">&times;</button></div><div class="p-modal-body" id="pnd-body"><div class="p-empty">Loading…</div></div></div>';
-    dr.addEventListener('click',function(e){ if(e.target===dr) dr.remove(); });
-    document.body.appendChild(dr);
-    window._pndFilter=filter||'all';
-    api(P.production.api+'/notify-log/'+encodeURIComponent(batch)).then(function(r){ window._pndData=r||{}; _pndRender(); })
-      .catch(function(e){ var b=document.getElementById('pnd-body'); if(b) b.innerHTML='<div class="p-empty">Could not load. '+esc(e&&e.message||'')+'</div>'; });
+    return etDelivery.detail({production:true},batch,filter==='all'?'':filter||'');
   };
-  window._pndTab=function(f){ window._pndFilter=f; _pndRender(); };
-  function _pndRender(){
-    var b=document.getElementById('pnd-body'); if(!b) return; var d=window._pndData||{}; var rows=(d.recipients||[]); var f=window._pndFilter||'all';
-    var list=rows.filter(function(r){ return f==='viewed'?r.read:(f==='clicked'?r.clicked:true); });
-    var tab=function(k,lbl,n){ return '<button class="pnd-tab'+(f===k?' on':'')+'" onclick="_pndTab(\''+k+'\')">'+lbl+' <span>'+n+'</span></button>'; };
-    var head='<div class="pnd-sum">'+esc(d.label||'Students')+'</div>'+
-      '<div class="pnd-tabs">'+tab('all','All',d.sent||0)+tab('viewed','Viewed',d.viewed||0)+tab('clicked','Clicked',d.clicked||0)+'</div>';
-    var body=list.length?('<div class="pnd-list">'+list.map(function(r){
-      var badge=r.clicked?'<span class="pnd-b click">'+ic('play')+' Clicked</span>':(r.read?'<span class="pnd-b view">'+ic('eye')+' Viewed</span>':'<span class="pnd-b sent">Sent</span>');
-      return '<div class="pnd-row"><span class="pnd-av">'+esc((r.name||'?').slice(0,1).toUpperCase())+'</span><div class="pnd-who"><div class="pnd-nm">'+esc(r.name||'Student')+(r.class?' <span class="pnd-cls">Class '+esc(r.class)+'</span>':'')+'</div>'+((r.clicked&&r.clicked_at)?'<div class="pnd-t">'+esc(_ytpFmt(r.clicked_at))+'</div>':((r.read&&r.read_at)?'<div class="pnd-t">'+esc(_ytpFmt(r.read_at))+'</div>':''))+'</div>'+badge+'</div>';
-    }).join('')+'</div>'):'<div class="p-empty" style="padding:20px">No students in this list yet.</div>';
-    b.innerHTML=head+body;
-  }
+
   function _pnsCss(){ if(document.getElementById('pns-css')) return; var s=document.createElement('style'); s.id='pns-css'; s.textContent=[
     '.pns-note{background:rgba(217,119,6,.1);border:1px solid rgba(217,119,6,.25);color:#b45309;border-radius:10px;padding:8px 12px;font-size:.78rem;font-weight:600;margin-bottom:12px;display:flex;align-items:center;gap:7px}',
     '.pns-note svg{width:14px;height:14px;flex:0 0 14px}',
@@ -59540,7 +59741,7 @@ window.addEventListener('hashchange',()=>{
     '.pns-chip.reach{background:rgba(120,120,120,.08)}',
     '.pns-chip.view{background:rgba(37,99,235,.1);border-color:rgba(37,99,235,.28);color:#2563eb;cursor:pointer}',
     '.pns-chip.click{background:rgba(22,163,74,.1);border-color:rgba(22,163,74,.3);color:#16a34a;cursor:pointer}',
-    '.pns-chip.all{cursor:pointer}',
+    '.pns-chips button.pns-chip{font-family:inherit;cursor:pointer;min-height:34px}.pns-chip.all{cursor:pointer}',
     '.pns-chip.view:hover,.pns-chip.click:hover,.pns-chip.all:hover{filter:brightness(.96);transform:translateY(-1px)}',
     '.pns-empty{color:var(--text-muted);font-size:.82rem;padding:10px 2px;display:flex;align-items:center;gap:7px}',
     '.pnd-sum{font-weight:800;font-size:.9rem;color:var(--text);margin-bottom:10px}',

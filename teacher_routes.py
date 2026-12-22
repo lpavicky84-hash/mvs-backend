@@ -1412,6 +1412,19 @@ def mark_read(notif_id: int, db: Session = Depends(get_db), current_user=Depends
         db.commit()
     return {"message": "Marked as read"}
 
+
+@router.patch("/notifications/{notif_id}/click")
+def mark_notif_clicked(notif_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    """Record the first link open for this recipient. Reads are tracked separately."""
+    db.query(Notification).filter(
+        Notification.id == notif_id,
+        Notification.user_id == current_user.id,
+        Notification.clicked_at.is_(None)
+    ).update({"clicked_at": datetime.utcnow()}, synchronize_session=False)
+    db.commit()
+    return {"ok": True}
+
+
 # ===== TIMETABLE ENTRIES (chapter + parts + date + day) =====
 try:
     import subjects_registry as _SR
@@ -2506,59 +2519,84 @@ def teacher_notify(payload: dict, db: Session = Depends(get_db), current_user=De
     scope_txt = f"{label} — {sent} student{'s' if sent != 1 else ''}"
     return {"message": f"Sent to {scope_txt}!", "count": sent, "batch_key": batch, "label": label}
 
+
+def _teacher_sent_scope(db, current_user):
+    """Require the same student visibility grant used by the Sent by Me tab."""
+    tp = db.query(TeacherProfile.id).filter(TeacherProfile.user_id == current_user.id).first()
+    if not _teacher_sees_students(tp, db):
+        raise HTTPException(403, "You need access to My Students to view notification history.")
+    return db.query(Notification).filter(
+        Notification.sender_id == current_user.id, Notification.sender_role == "teacher",
+        Notification.batch_key.isnot(None), Notification.batch_key != "")
+
+
+def _teacher_sent_rows(db, q):
+    # Reuse the same scoped SQL and time formatting as the admin views report.
+    from admin_routes import _sent_summary
+    items = _sent_summary(db, q)
+    for item in items:
+        if item["label"] == "Everyone":
+            item["label"] = "Students"
+    return items
+
+
 @router.get("/notify-log")
-def teacher_notify_log(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """v93: meri bheji hui notifications — kitne students ne dekhi (views)."""
-    from sqlalchemy import case
-    from models import _notif_clean
-    N = Notification
-    # Each delivery used to transfer the whole message again. Resolve one row
-    # per batch after counting recipients and reads on the server.
-    latest = db.query(N.batch_key, func.max(N.created_at).label("stamp"),
-                      func.count(N.id).label("sent"),
-                      func.count(case((N.is_read == True, 1))).label("viewed")).filter(
-        N.sender_id == current_user.id, N.sender_role == "teacher",
-        N.batch_key.isnot(None)).group_by(N.batch_key).subquery()
-    groups = db.query(func.max(N.id).label("last_id"), latest.c.sent, latest.c.viewed).join(
-        latest, latest.c.batch_key == N.batch_key).filter(
-            N.sender_id == current_user.id, N.sender_role == "teacher",
-            N.created_at.isnot_distinct_from(latest.c.stamp)).group_by(
-                N.batch_key, latest.c.sent, latest.c.viewed).subquery()
-    rows = db.query(N.batch_key, N.title, N.message, N.batch_label, N.created_at,
-                    groups.c.sent, groups.c.viewed).join(groups, groups.c.last_id == N.id).order_by(
-                        N.created_at.desc(), N.id.desc())
-    return [{"batch_key": n.batch_key, "title": _notif_clean(n.title),
-             "message": _notif_clean(n.message), "label": n.batch_label or "Students",
-             "sent": n.sent, "viewed": n.viewed,
-             "created_at": n.created_at.isoformat() if n.created_at else None} for n in rows]
+def teacher_notify_log(db: Session = Depends(get_db), current_user=Depends(get_teacher),
+                       limit: int = 0, offset: int = 0, search: str = ""):
+    """Own sends. Only a positive limit switches from the legacy array to a page."""
+    from admin_routes import _sent_page
+    q = _teacher_sent_scope(db, current_user)
+    search = search.strip()
+    if limit < 0 or offset < 0 or len(search) > 200:
+        raise HTTPException(400, "Check the page or shorten the search.")
+    if not limit and not search:
+        return _teacher_sent_rows(db, q)
+    keys, total = _sent_page(db, q, search, offset, min(limit, 100))
+    items = _teacher_sent_rows(db, q.filter(Notification.batch_key.in_(keys))) if keys else []
+    return {"items": items, "total": total} if limit else items
 
 
 @router.get("/notify-log/{batch_key}")
 def teacher_notify_log_detail(batch_key: str, db: Session = Depends(get_db),
-                              current_user=Depends(get_teacher)):
-    """v93: ek batch ke recipients — kis student ne dekha, kab dekha."""
-    from models import User, StudentProfile
-    rows = (db.query(Notification)
-            .filter(Notification.sender_id == current_user.id,
-                    Notification.sender_role == "teacher",
-                    Notification.batch_key == batch_key)
-            .order_by(Notification.created_at.asc()).all())
+                              current_user=Depends(get_teacher), status: str = "",
+                              offset: int = 0, limit: int = 0):
+    from sqlalchemy import String, type_coerce
+    q = _teacher_sent_scope(db, current_user).filter(Notification.batch_key == batch_key)
+    rows = _teacher_sent_rows(db, q)
     if not rows:
-        raise HTTPException(status_code=404, detail="Batch not found")
-    # BATCH recipient names (was 1-2 queries PER notification = N+1). sp.user.name and the
-    # User fallback both resolve to User.name for n.user_id, so one query is enough.
-    _uids = list({n.user_id for n in rows if n.user_id})
-    _umap = {}
-    if _uids:
-        for uid, nm in db.query(User.id, User.name).filter(User.id.in_(_uids)):
-            _umap[uid] = nm or "Student"
-    out = []
-    for n in rows:
-        out.append({"name": _umap.get(n.user_id, "Student"), "read": bool(n.is_read),
-                    "read_at": n.read_at.isoformat() if n.read_at else None})
-    out.sort(key=lambda r: (r["read"], r["name"].lower()), reverse=True)
-    return {"batch_key": batch_key, "title": rows[0].title, "label": rows[0].batch_label or "Students",
-            "recipients": out}
+        raise HTTPException(404, "Batch not found")
+    if status == "viewed":
+        q = q.filter(Notification.is_read.is_(True))
+    elif status == "pending":
+        q = q.filter(Notification.is_read.isnot(True))
+    elif status == "clicked":
+        q = q.filter(Notification.clicked_at.isnot(None))
+    elif status:
+        raise HTTPException(400, "Unknown view status")
+    if limit < 0 or offset < 0:
+        raise HTTPException(400, "Check the page.")
+    result = rows[0]
+    order = ((Notification.clicked_at.desc(), Notification.id.desc()) if status == "clicked"
+             else (Notification.is_read.is_(True).desc(), Notification.read_at.desc(), Notification.id.desc()))
+    page = q.with_entities(Notification.id.label("nid")).order_by(*order)
+    if limit:
+        page = page.limit(min(limit, 100)).offset(offset)
+    page = page.subquery()
+    recipients = (db.query(User.name, type_coerce(User.role, String), Notification.is_read,
+                           Notification.read_at, Notification.clicked_at)
+                  .select_from(page).join(Notification, Notification.id == page.c.nid)
+                  .outerjoin(User, User.id == Notification.user_id)
+                  .order_by(*order))
+    result["recipients"] = [
+        {"name": name or "Student", "role": role or "", "read": bool(read),
+         "read_at": ist_iso(read_at), "clicked": clicked_at is not None, "clicked_at": ist_iso(clicked_at)}
+        for name, role, read, read_at, clicked_at in recipients
+    ]
+    if not limit and not status:
+        # Older clients show the unpaged list in read-first, reverse-name order.
+        result["recipients"].sort(key=lambda r: (r["read"], r["name"].lower()), reverse=True)
+    return result
+
 
 # ===== STUDY MATERIAL (PDF upload to DB) =====
 @router.post("/material")

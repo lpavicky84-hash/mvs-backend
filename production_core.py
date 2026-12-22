@@ -8,6 +8,8 @@ Task Manager UI does not break (see LEGACY_MAP).
 Used by: production_routes, editor_routes, youtuber_routes, graphics_routes.
 """
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlsplit
+from sqlalchemy import func
 import json
 import re as _re
 from fastapi import HTTPException
@@ -2492,9 +2494,26 @@ def _event_label(ev):
 
 
 # ---------------------------------------------------------------- notifications
+def _notification_web_url(value):
+    """Only expose web attachments. Production routing keys stay in task/chapter fields."""
+    url = str(value or "").strip()
+    if not url or _re.search(r"[\x00-\x20\x7f\\]", url):
+        return None
+    if _re.match(r"^(?:www\.|(?:(?:docs|drive|forms|meet)\.google\.com|youtu\.be|youtube\.com|forms\.gle)/)", url, _re.I):
+        url = "https://" + url
+    try:
+        parts = urlsplit(url)
+        if (parts.scheme in {"https", "http"} and parts.hostname and
+                parts.username is None and parts.password is None and parts.port != 0):
+            return url
+    except ValueError:
+        pass
+    return None
+
+
 def notifications_out(db, user, limit=40):
     rows = (db.query(Notification).filter(Notification.user_id == user.id)
-            .order_by(Notification.created_at.desc()).limit(limit).all())
+            .order_by(Notification.created_at.desc(), Notification.id.desc()).limit(limit).all())
     out = []
     for n in rows:
         tid = None
@@ -2516,8 +2535,17 @@ def notifications_out(db, user, limit=40):
         except Exception:
             tid = None; cid = None
         from models import _notif_clean
+        stamp = n.created_at
+        if stamp and stamp.tzinfo is None:
+            stamp = stamp.replace(tzinfo=timezone.utc)
+        image = n.image_url or ""
+        if not _re.fullmatch(r"/api/(?:notif-image\?k=[A-Za-z0-9._~%+-]+|community-file\?id=\d+)", image):
+            image = None
         out.append({"id": n.id, "title": _notif_clean(n.title) or "", "message": _notif_clean(n.message) or "",
                     "type": n.notif_type or "", "is_read": bool(n.is_read),
+                    "created_at": stamp.isoformat() if stamp else None,
+                    "link": _notification_web_url(n.link) if tid is None and cid is None else None,
+                    "image_url": image,
                     "task_id": tid, "chapter_id": cid, "at": _dt(n.created_at)})
     return out
 
@@ -2530,10 +2558,12 @@ def unread_count(db, user):
 def mark_read(db, user, nid=None):
     q = db.query(Notification).filter(Notification.user_id == user.id,
                                       Notification.is_read == False)
-    if nid:
+    if nid is not None:
         q = q.filter(Notification.id == nid)
-    for n in q.all():
-        n.is_read = True
+    # Keep the first read time and avoid loading the entire inbox to mark it read.
+    q.update({Notification.is_read: True,
+              Notification.read_at: func.coalesce(Notification.read_at, func.now())},
+             synchronize_session=False)
 
 
 # ---------------------------------------------------------------- deadline

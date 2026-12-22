@@ -3988,7 +3988,7 @@ def admin_notify_targets(db: Session = Depends(get_db), _=Depends(get_admin)):
     """v93: admin notify modal — har target pe kitne users jayenge (live counts).
     v193: + subject / class-wise targeting ke liye subjects & classes list."""
     from models import StudentProfile, AvailableSubject
-    q = db.query(User).filter(User.is_active == True, User.role != "admin")
+    q = db.query(User.id).filter(User.is_active == True)
     teachers = q.filter(User.role == "teacher").count()
     students = q.filter(User.role == "student").count()
     _classes = sorted({(c or "").strip() for (c,) in db.query(StudentProfile.class_level).distinct()
@@ -4107,18 +4107,24 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
     subject = (payload.get("subject") or "").strip()
     cls = (payload.get("class_name") or "").strip()
     link = (payload.get("link") or "").strip() or None
-    if link and not (link.startswith("http://") or link.startswith("https://")):
+    if link and not link.lower().startswith(("http://", "https://")):
         link = "https://" + link
     if not title or not message:
         raise HTTPException(status_code=400, detail="Title and message are required")
+    if target not in ("teachers", "students", "all"):
+        raise HTTPException(400, "Select a valid audience.")
+    # Validate before the background delivery starts. An oversized column can
+    # otherwise roll back every chunk and leave the sent log with no record.
+    if len(title) > 200 or len(link or "") > 500 or len(message.encode("utf-8")) > 65535:
+        raise HTTPException(400, "Use a title of up to 200 characters, a link of up to 500 characters and a message of up to 65,535 bytes.")
     # optional image attachment: R2 upload ab BACKGROUND worker me hota hai (neeche) taaki
     # response block na ho. Yaha sirf raw base64 capture karte hain.
     img_b64 = payload.get("image_b64") or ""
     batch_id = payload.get("batch_id")
     try:
         batch_id = int(batch_id) if batch_id not in (None, "", "0", 0) else None
-    except Exception:
-        batch_id = None
+    except (TypeError, ValueError):
+        raise HTTPException(400, "Select a valid batch.")
 
     def _snorm(x):
         try:
@@ -4126,16 +4132,19 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
         except Exception:
             return (str(x or "")).strip().lower()
 
+    # Match the teacher + student counts in /notify-targets. The production
+    # team has a separate announcement flow and is not part of this audience.
+    active = db.query(User.id, User.role).filter(User.is_active == True)
     if target == "teachers":
-        users = db.query(User).filter(User.is_active == True, User.role == "teacher").all()
+        users = active.filter(User.role == "teacher").all()
     elif target == "students":
         if not cls and not subject and not batch_id:
             # koi filter nahi -> sabhi active students
-            users = db.query(User).filter(User.is_active == True, User.role == "student").all()
+            users = active.filter(User.role == "student").all()
         else:
-            base = (db.query(User, StudentProfile)
+            base = (active
                     .join(StudentProfile, StudentProfile.user_id == User.id)
-                    .filter(User.is_active == True, User.role == "student"))
+                    .filter(User.role == "student"))
             if cls:
                 base = base.filter(StudentProfile.class_level == cls)
             if batch_id:
@@ -4143,16 +4152,14 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
                 sib = _sibling_batch_ids(db, [batch_id]) if "_sibling_batch_ids" in globals() else [batch_id]
                 base = base.filter(_or2(StudentProfile.active_batch_id.in_(sib),
                                         StudentProfile.batch_id.in_(sib)))
-            pairs = base.all()
             if subject:
                 sn = _snorm(subject)
-                # subjects ek JSON list hai — SQL LIKE JSON par reliable nahi, isliye Python me
-                # exact (normalized) membership check: SIRF un students ko jinke paas ye subject hai.
-                pairs = [(u, sp) for (u, sp) in pairs
-                         if any(_snorm(x) == sn for x in (sp.subjects or []))]
-            users = [u for (u, sp) in pairs]
+                users = [row for row in base.add_columns(StudentProfile.subjects)
+                         if any(_snorm(x) == sn for x in (row.subjects or []))]
+            else:
+                users = base.all()
     else:
-        users = db.query(User).filter(User.is_active == True, User.role != "admin").all()
+        users = active.filter(User.role.in_((UserRole.teacher, UserRole.student))).all()
     # view-tracking batch + human label (admin "Sent by Me")
     import uuid as _uuid
     batch = _uuid.uuid4().hex[:24]
@@ -4188,7 +4195,8 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
     except Exception:
         def _pfr(_r):
             return ""
-    targets = [(u.id, _pfr(getattr(u, "role", ""))) for u in users]
+    label = label[:160]
+    targets = list(dict.fromkeys((u.id, _pfr(u.role)) for u in users))
     _scope = target if target != "students" else (
         "students" + (" · " + cls if cls else "") + (" · " + subject if subject else ""))
     try:
@@ -4204,8 +4212,9 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
                    link=link, batch_key=batch, batch_label=label,
                    sender_id=_sid, sender_role="admin")
         db.commit()
-    return {"message": "Notification sent to %d people!" % len(targets), "count": len(targets),
-            "scope": _scope}
+    return {"message": ("Notification queued for %s recipients." % format(len(targets), ",")
+                        if targets else "No active recipients matched your selection."),
+            "count": len(targets), "batch_key": batch if targets else None, "scope": _scope}
 
 
 # ===== ADMIN: MATERIAL UPLOAD (direct PDF) + pending view =====
@@ -12761,59 +12770,126 @@ def _sent_scope(db, me, scope):
 
 
 def _sent_stats(q):
-    # CASE yields an integer on PostgreSQL, MySQL and SQLite. Aggregate only
-    # narrow keys and counters, never the message body for every recipient.
     from sqlalchemy import case
     return q.with_entities(
         Notification.batch_key.label("batch_key"),
         func.max(Notification.id).label("sample_id"),
         func.count(Notification.id).label("sent"),
         func.sum(case((Notification.is_read.is_(True), 1), else_=0)).label("viewed"),
+        func.count(Notification.clicked_at).label("clicked"),
     ).group_by(Notification.batch_key).subquery()
 
 
-@router.get("/notify-log")
-def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin), scope: str = ""):
+def _sent_page(db, q, search, offset, limit):
+    """Page small batch keys first, never sorted notification bodies or recipient rows."""
+    from sqlalchemy import or_
+    # Choose a representative *after* applying the sender and permission filters.
+    # Only search the single representative per send, not 10k identical messages.
+    samples = (q.with_entities(func.max(Notification.id).label("sample_id"))
+               .group_by(Notification.batch_key).subquery())
+    keys = (db.query(Notification.batch_key).select_from(samples)
+            .join(Notification, Notification.id == samples.c.sample_id))
+    if search:
+        keys = keys.filter(or_(*(
+            col.icontains(search, autoescape=True)
+            for col in (Notification.title, Notification.batch_label,
+                        Notification.message, Notification.link))))
+    ordered = keys.order_by(Notification.created_at.desc(), Notification.id.desc())
+    if not limit:
+        return [k for k, in ordered], None
+
+    # The window count shares the grouped scan with the page on modern engines.
+    # Older MySQL/MariaDB installations still support a separate count.
+    dialect = db.get_bind().dialect
+    version = dialect.server_version_info or ()
+    mysql_legacy = (dialect.name in ("mysql", "mariadb") and
+                    version < ((10, 2) if getattr(dialect, 'is_mariadb', False) else (8, 0)))
+    if mysql_legacy:
+        return [k for k, in ordered.limit(limit).offset(offset)], keys.count()
+    rows = ordered.add_columns(func.count().over()).limit(limit).offset(offset).all()
+    if not rows:
+        return [], (keys.count() if offset else 0)
+    return [k for k, _ in rows], int(rows[0][1])
+
+
+def _sent_summary(db, q):
+    """Fetch payloads by primary key after aggregation. Never filesort TEXT or image data."""
     from models import _notif_clean
-    stats = _sent_stats(_sent_scope(db, me, scope))
-    q = (db.query(Notification.batch_key, Notification.title, Notification.message,
-                  Notification.batch_label, stats.c.sent, stats.c.viewed, Notification.created_at)
-         .select_from(stats).join(Notification, Notification.id == stats.c.sample_id)
-         .order_by(Notification.created_at.desc(), Notification.id.desc()))
-    return [{"batch_key": bk, "title": _notif_clean(title), "message": _notif_clean(msg),
-             "label": label or "Everyone", "sent": int(sent), "viewed": int(viewed or 0),
-             "created_at": ist_iso(created)}
-            for bk, title, msg, label, sent, viewed, created in q]
+    stats = _sent_stats(q)
+    rows = (db.query(Notification.batch_key, Notification.title, Notification.message,
+                     Notification.batch_label, stats.c.sent, stats.c.viewed, stats.c.clicked,
+                     Notification.created_at, Notification.link, Notification.id)
+            .select_from(stats).join(Notification, Notification.id == stats.c.sample_id))
+    result = []
+    for bk, title, msg, label, sent, viewed, clicked, created, link, row_id in rows:
+        has_link = bool(clicked or link or re.search(
+            r"(?:https?://|www\.|(?:youtu\.be|(?:m\.)?youtube\.com|forms\.gle|(?:drive|docs|meet|forms)\.google\.com)/)",
+            "%s %s" % (title or "", msg or ""), flags=re.I))
+        result.append({"batch_key": bk, "title": _notif_clean(title), "message": _notif_clean(msg),
+                       "label": label or "Everyone", "sent": int(sent), "viewed": int(viewed or 0),
+                       "clicked": int(clicked or 0), "created_at": ist_iso(created), "link": link,
+                       "has_link": has_link, "_order": row_id})
+    result.sort(key=lambda item: (item["created_at"] or "", item["_order"]), reverse=True)
+    for item in result:
+        item.pop("_order")
+    return result
+
+
+@router.get("/notify-log")
+def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin), scope: str = "",
+                     limit: int = 0, offset: int = 0, search: str = ""):
+    """A positive limit requests the paged response. Legacy apps expect an array."""
+    q = _sent_scope(db, me, scope).filter(Notification.batch_key != "")
+    search = search.strip()
+    if limit < 0 or offset < 0 or len(search) > 200:
+        raise HTTPException(400, "Check the page or shorten the search.")
+    if not limit and not search:
+        return _sent_summary(db, q)
+    keys, total = _sent_page(db, q, search, offset, min(limit, 100))
+    items = []
+    if keys:
+        items = _sent_summary(db, q.filter(Notification.batch_key.in_(keys)))
+    if limit:
+        return {"items": items, "total": total}
+    return items
 
 
 @router.get("/notify-log/{batch_key}")
 def admin_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=Depends(get_admin),
                             scope: str = "", status: str = "", offset: int = 0, limit: int = 0):
+    from sqlalchemy import String, type_coerce
     q = _sent_scope(db, me, scope).filter(Notification.batch_key == batch_key)
-    stats = _sent_stats(q)
-    meta = (db.query(Notification.title, Notification.batch_label, stats.c.sent, stats.c.viewed)
-            .select_from(stats).join(Notification, Notification.id == stats.c.sample_id).first())
-    if not meta:
+    rows = _sent_summary(db, q)
+    if not rows:
         raise HTTPException(404, "Notification unavailable")
-    title, label, sent, viewed = meta
-    sent, viewed = int(sent), int(viewed or 0)
+    result = rows[0]
     if status == "viewed":
         q = q.filter(Notification.is_read.is_(True))
     elif status == "pending":
         q = q.filter(Notification.is_read.isnot(True))
+    elif status == "clicked":
+        q = q.filter(Notification.clicked_at.isnot(None))
     elif status:
         raise HTTPException(400, "Unknown view status")
-    q = (q.with_entities(User.name, User.role, Notification.is_read, Notification.read_at)
-         .outerjoin(User, User.id == Notification.user_id)
-         .order_by(Notification.is_read.desc(), Notification.read_at.desc(), Notification.id.desc()))
-    # The R11 client did not request pages. Preserve that contract.
+    # Only join names for the requested page. Keep stable ordering for equal times.
+    order = ((Notification.clicked_at.desc(), Notification.id.desc()) if status == "clicked"
+             else (Notification.is_read.is_(True).desc(), Notification.read_at.desc(), Notification.id.desc()))
+    page = q.with_entities(Notification.id.label("nid")).order_by(*order)
     if limit:
-        q = q.limit(max(1, min(limit, 100))).offset(max(0, offset))
-    return {"batch_key": batch_key, "title": title, "label": label or "Everyone",
-            "sent": sent, "viewed": viewed,
-            "recipients": [{"name": nm or "User", "role": getattr(role, "value", role or ""),
-                            "read": bool(read), "read_at": ist_iso(read_at)}
-                           for nm, role, read, read_at in q]}
+        page = page.limit(max(1, min(limit, 100))).offset(max(0, offset))
+    page = page.subquery()
+    recipients = (db.query(User.name, type_coerce(User.role, String), Notification.is_read,
+                           Notification.read_at, Notification.clicked_at)
+                  .select_from(page).join(Notification, Notification.id == page.c.nid)
+                  .outerjoin(User, User.id == Notification.user_id)
+                  .order_by(*order))
+    result["recipients"] = [
+        {"name": nm or "User", "role": role or "", "read": bool(read),
+         "read_at": ist_iso(read_at), "clicked": clicked_at is not None,
+         "clicked_at": ist_iso(clicked_at)}
+        for nm, role, read, read_at, clicked_at in recipients
+    ]
+    return result
 
 
 # ================= PROJECT-BASED EDITOR COMPENSATION — RATE PLAN (Phase 3) =================
