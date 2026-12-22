@@ -110,6 +110,7 @@ def _needs_payout_token(path: str) -> bool:
             or p.startswith("/api/admin/payout-adjust")
             or p.startswith("/api/admin/payout-deduction")
             or p.startswith("/api/admin/payout-lifecycle")
+            or p.startswith("/api/admin/payout-audit")
             or p.startswith("/api/admin/incentive")
             or (p.startswith("/api/admin/teacher/") and "/payout" in p))
 
@@ -2039,6 +2040,29 @@ def admin_student_remove_batch(sid: int, bid: int, db: Session = Depends(get_db)
 # Set by main once all faculty modules and their additive tables are ready.
 faculty_api = None
 
+
+def _admin_approved_moves(db, today):
+    """Teacher requests counted on approval in IST, including legacy requests.
+
+    Timetable reviews store a naive IST timestamp. The older ClassEntry review
+    handler stores server-local time with datetime.now(). Direct administrative
+    moves and leave shifts have no approved teacher request.
+    """
+    from datetime import timezone
+    rs = RescheduleRequest
+    start = datetime.combine(today.replace(day=1), datetime.min.time())
+    end = datetime.combine(today + timedelta(days=1), datetime.min.time())
+    india = timezone(timedelta(hours=5, minutes=30))
+    def server_time(dt):
+        return dt.replace(tzinfo=india).astimezone().replace(tzinfo=None)
+    current = (rs.class_entry_id.is_(None) & (rs.reviewed_at >= start) & (rs.reviewed_at < end))
+    legacy = (rs.class_entry_id.isnot(None) & (rs.reviewed_at >= server_time(start))
+              & (rs.reviewed_at < server_time(end)))
+    return dict(db.query(rs.teacher_id, func.count(rs.id))
+                .filter(rs.status == RescheduleStatus.approved, current | legacy)
+                .group_by(rs.teacher_id).all())
+
+
 @router.get("/teachers")
 def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
     from sqlalchemy import case
@@ -2052,11 +2076,15 @@ def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
                 .filter(User.role == UserRole.teacher).order_by(User.id).all())
     if not teachers:
         return []
-    month_start = ist_today().replace(day=1)
+    # Both dashboards count published lecture records by TeacherProfile.id.
+    # Keep independent aggregates to avoid a join multiplying either count.
+    from models import Lecture
+    today = ist_today()
+    in_month = Lecture.lecture_date.between(today.replace(day=1), today)
     stats = {pid: (total, month) for pid, total, month in
-             db.query(ClassEntry.teacher_id, func.count(ClassEntry.id),
-                      func.sum(case((ClassEntry.scheduled_date >= month_start, 1), else_=0)))
-             .filter(ClassEntry.status == ClassStatus.done).group_by(ClassEntry.teacher_id)}
+             db.query(Lecture.teacher_id, func.count(Lecture.id),
+                      func.count(case((in_month, 1)))).group_by(Lecture.teacher_id)}
+    moves = _admin_approved_moves(db, today)
     allowed_ids = _students_allowed_ids(db)
     by_name = {}
     if any(not t.TeacherProfile.subject_classes and t.TeacherProfile.subjects for t in teachers):
@@ -2119,7 +2147,7 @@ def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
             "batch": profile.batch,
             "total_classes_done": classes_done,
             "monthly_classes_done": monthly_done,
-            "reschedule_this_month": profile.reschedule_count_this_month,
+            "reschedule_this_month": moves.get(profile.id, 0),
             "reschedule_limit": 2,
             "can_see_students": profile.id in allowed_ids,
             "categories": _cats,
@@ -2397,8 +2425,7 @@ def add_student(req: RegisterRequest, db: Session = Depends(get_db), _=Depends(g
 def teacher_activity(db: Session = Depends(get_db), _=Depends(get_admin)):
     """Complete activity of all teachers"""
     teachers = db.query(TeacherProfile).options(defer(TeacherProfile.photo_b64)).all()
-    now = ist_now()
-    month_start = date(now.year, now.month, 1)
+    moves = _admin_approved_moves(db, ist_today())
     result = []
     for tp in teachers:
         user = tp.user
@@ -2426,7 +2453,7 @@ def teacher_activity(db: Session = Depends(get_db), _=Depends(get_admin)):
                 "dpps_given": dpps,
                 "tests_conducted": tests,
                 "doubts_resolved": doubts_resolved,
-                "reschedules_this_month": tp.reschedule_count_this_month
+                "reschedules_this_month": moves.get(tp.id, 0)
             })
     return result
 
@@ -7101,23 +7128,69 @@ def admin_material_copy(mid: int, payload: dict = Body(...), db: Session = Depen
 
 
 # ===================================================================== CLASS REPORTS
+def _admin_class_report_rows(db, teacher_id, names):
+    """Summarise every completed, non-mirrored timetable report.
+
+    Resolve the publishing profile first, then fall back to the scheduled
+    teacher for a report without a linked lecture. Newer publications replace
+    older ones for the same slot. A report counts once regardless of uploads.
+    """
+    from models import Lecture, TimetableEntry as E
+    from teacher_routes import _delay_of, _delay_band, _duration_of
+    newest = (db.query(Lecture.timetable_entry_id.label("slot"),
+                       func.max(Lecture.id).label("lecture_id"))
+              .filter(Lecture.timetable_entry_id.isnot(None), Lecture.is_active == True)
+              .group_by(Lecture.timetable_entry_id).subquery())
+    owner = func.coalesce(Lecture.teacher_id, E.teacher_id)
+    q = (db.query(E.id, E.subject, E.entry_date, E.time_text, E.start_time, E.end_time,
+                  owner.label("teacher_id"))
+         .select_from(E).outerjoin(newest, newest.c.slot == E.id)
+         .outerjoin(Lecture, Lecture.id == newest.c.lecture_id)
+         .filter(E.completed == True, E.entry_type == "chapter"))
+    if hasattr(E, "mirror_of_id"):
+        q = q.filter(E.mirror_of_id.is_(None))
+    if teacher_id:
+        q = q.filter(owner == teacher_id)
+
+    # Keep report text off the full-history read. Fetch it only for the 80
+    # recent details, with the teacher filter applied BEFORE that limit.
+    rows, recent = [], []
+    for e in q.order_by(E.entry_date.is_(None), E.entry_date.desc(), E.id.desc()).yield_per(512):
+        delay = _delay_of(e)
+        row = {"teacher_id": e.teacher_id, "subject": e.subject,
+               "date": str(e.entry_date) if e.entry_date else None,
+               "delay_min": delay, "delay_band": _delay_band(delay),
+               "duration_min": _duration_of(e)}
+        rows.append(row)
+        if len(recent) < 80:
+            recent.append(dict(row, id=e.id, scheduled=e.time_text, start_time=e.start_time,
+                               end_time=e.end_time, teacher_name=names.get(e.teacher_id, "")))
+    if recent:
+        details = {e.id: e for e in db.query(E.id, E.chapter, E.part, E.topic_covered,
+                                              E.homework, E.dpp_given, E.remarks)
+                   .filter(E.id.in_([r["id"] for r in recent]))}
+        for row in recent:
+            e = details.get(row["id"])
+            if e:
+                row.update(chapter=e.chapter, part=e.part, topic_covered=e.topic_covered,
+                           homework=e.homework, dpp_given=bool(e.dpp_given), remarks=e.remarks)
+    return rows, recent
+
+
 @router.get("/class-reports")
 def admin_class_reports(teacher_id: int = 0, db: Session = Depends(get_db),
                         current_user=Depends(get_admin)):
     """Every teacher's submitted class reports, with delay + teaching-hours
     analytics. Reuses the same computation the teacher portal uses, so both
     sides always agree."""
-    from teacher_routes import _report_rows, _report_summary
-    from models import TeacherProfile
+    from teacher_routes import _report_summary
     tmap = {}
     teachers = []
     for tp in _admin_teacher_subjects(db):
         nm = tp.name if tp.linked_user is not None else ("Teacher #%d" % tp.id)
         tmap[tp.id] = nm
         teachers.append({"id": tp.id, "name": nm, "subjects": tp.subjects or []})
-    rows = _report_rows(db, None, teacher_map=tmap)
-    if teacher_id:
-        rows = [r for r in rows if r["teacher_id"] == teacher_id]
+    rows, recent = _admin_class_report_rows(db, teacher_id, tmap)
     # per-teacher leaderboard of punctuality / hours
     per_teacher = []
     by_teacher = {}
@@ -7132,7 +7205,7 @@ def admin_class_reports(teacher_id: int = 0, db: Session = Depends(get_db),
                             "subjects": t["subjects"], **s})
     per_teacher.sort(key=lambda x: (-(x["on_time_pct"] if x["on_time_pct"] is not None else -1),
                                     -x["month_hours"]))
-    return {"summary": _report_summary(rows), "rows": rows[:80],
+    return {"summary": _report_summary(rows), "rows": recent,
             "teachers": teachers, "per_teacher": per_teacher}
 
 
@@ -9555,14 +9628,53 @@ def admin_teacher_payout(tid: int, month: str = "", db: Session = Depends(get_db
     return p
 
 # ===== EARNINGS MODEL (v80) — appointment-letter rule, admin controls =====
+
+def _admin_pay_period(value):
+    """Validate the requested payroll period before any fallback to the current month."""
+    period = str(value or "").strip()
+    if not re.fullmatch(r"[0-9]{4}-(0[1-9]|1[0-2])", period) or period[:4] == "0000" or period == "9999-12":
+        raise HTTPException(400, "Enter a valid payout month (YYYY-MM).")
+    return period
+
+
+def _admin_pay_integer(value, field):
+    from decimal import Decimal, InvalidOperation
+    try:
+        number = Decimal(str(value))
+        if number.is_finite() and 0 <= number <= 9007199254740991 and number == number.to_integral_value():
+            return int(number)
+    except (ValueError, InvalidOperation):
+        pass
+    raise HTTPException(400, field + " must be a non-negative whole number.")
+
+
+def _admin_pay_frozen(row):
+    # Legacy contract reviews can carry 'in_progress' without ever being finalized.
+    return bool(row and (row.status in ("finalized", "credited", "paid", "receipt_confirmed")
+                         or row.snapshot or row.finalized_at))
+
+
+def _admin_pay_snapshot(row):
+    import json
+    try:
+        data = json.loads(row.snapshot)
+        earnings = data.get("earnings")
+        from math import isfinite
+        net = earnings.get("net_payable")
+        return bool(type(net) in (int, float) and isfinite(net) and net >= 0
+                    and not earnings.get("calc_error") and data.get("month") == row.month
+                    and (data.get("teacher") or {}).get("id") == row.teacher_id)
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        return False
+
+
 @router.get("/earnings")
 def admin_earnings(month: str = "", db: Session = Depends(get_db), _=Depends(get_admin)):
     """Saare active teachers ka earnings overview (appointment-letter model)."""
     from teacher_routes import earnings_payload, _ist_now
     import time as _time
     month = (month or "").strip() or _ist_now().strftime("%Y-%m")
-    if not re.match(r"^\d{4}-\d{2}$", month):
-        raise HTTPException(status_code=400, detail="Invalid month (use YYYY-MM).")
+    month = _admin_pay_period(month)
     # 60s cache — earnings heavy calc hai (har teacher par portal activity), repeat load instant
     _ec = globals().setdefault("_EARN_CACHE", {})
     _hit = _ec.get(month)
@@ -9579,7 +9691,8 @@ def admin_earnings(month: str = "", db: Session = Depends(get_db), _=Depends(get
     avg = round(sum(x["earnings"]["perf_score"] for x in out) / len(out)) if out else 0
     res = {"month": month, "teachers": out, "total_net": total, "avg_perf": avg,
            "target_only_count": tonly}
-    _ec[month] = (_time.time(), res)
+    if not any(x["earnings"].get("calc_error") for x in out):
+        _ec[month] = (_time.time(), res)
     return res
 
 
@@ -9588,22 +9701,26 @@ def _earn_cache_bust():
     warna overview purana amount dikhata tha jabki detail naya. (Cache sirf display ke liye;
     payment authority snapshot/fresh compute se.)"""
     try:
-        globals().get("_EARN_CACHE", {}).clear()
+        # Detach any reads already computing against the old cache.
+        globals()["_EARN_CACHE"] = {}
     except Exception:
         pass
 
 
 @router.get("/earnings/teacher/{tid}")
-def admin_earnings_teacher(tid: int, request: Request, month: str = "", db: Session = Depends(get_db), current_user=Depends(get_admin)):
+def admin_earnings_teacher(tid: int, request: Request, month: str = "", db: Session = Depends(get_db), current_user=Depends(get_admin), for_config: bool = False):
     """Ek teacher ka full earnings payload (slip / letter / detail modal ke liye)."""
     get_payout_admin(request, current_user)   # P15: finance unlock enforce (sensitive earnings)
     from teacher_routes import earnings_payload, _ist_now
     month = (month or "").strip() or _ist_now().strftime("%Y-%m")
-    if not re.match(r"^\d{4}-\d{2}$", month):
-        raise HTTPException(status_code=400, detail="Invalid month (use YYYY-MM).")
+    month = _admin_pay_period(month)
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
     if not tp:
         raise HTTPException(status_code=404, detail="Teacher not found")
+    if for_config:
+        # Only a live configuration may be used to prefill the pay editor.
+        live = earnings_payload(db, tp, month, _live=True)
+        return {key: live[key] for key in ("teacher", "pay", "targets", "month")}
     return earnings_payload(db, tp, month)
 
 
@@ -9650,7 +9767,7 @@ def admin_earnings_config_save(payload: dict = Body(...), db: Session = Depends(
         if v is None or v == "":
             return cur
         try:
-            v = int(v)
+            v = _admin_pay_integer(v, key)
         except Exception:
             raise HTTPException(status_code=400, detail="%s must be a number" % key)
         if v < 0:
@@ -9680,11 +9797,11 @@ def admin_earnings_config_save(payload: dict = Body(...), db: Session = Depends(
                 raise HTTPException(status_code=400, detail="%s must be a number" % k)
             if (not _m26.isfinite(_v)) or _v < 0:
                 raise HTTPException(status_code=400, detail="%s must be a non-negative number" % k)
-            setattr(cfg, k, int(_v))
+            setattr(cfg, k, _admin_pay_integer(payload[k], k))
     # P26: working_days (contract per-day deduction base) 1..31 hi — 0 pe silent 26 fallback nahi.
     if "working_days" in payload and payload["working_days"] not in (None, ""):
         try:
-            _wd = int(float(payload["working_days"]))
+            _wd = _admin_pay_integer(payload["working_days"], "Working days")
         except Exception:
             raise HTTPException(status_code=400, detail="working_days must be a number")
         if _wd < 1 or _wd > 31:
@@ -9856,24 +9973,23 @@ def admin_contract_review(tid: int, request: Request, payload: dict = Body(...),
     get_payout_admin(request, current_user)   # P15: finance write -> finance unlock zaroori
     from models import PayoutMonth, TeacherProfile
     from teacher_routes import _month_range
-    mk = _month_range(payload.get("month") or "")[0].strftime("%Y-%m")
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
+    mk = _admin_pay_period(payload.get("month"))
+    tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).with_for_update().first()
     if not tp:
         raise HTTPException(404, "Teacher not found.")
-    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).first()
+    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).populate_existing().with_for_update().first()
     if not rec:
         rec = PayoutMonth(teacher_id=tid, month=mk, status="in_progress")
         db.add(rec)
     # P04: finalize/credit/paid ho chuke month ko review (leave/reviewed edit) se MAT badlo —
     # warna already-paid month ka live net badal jaata tha (26k -> 16k). Correction sirf
     # explicit re-open/audited flow se. Review sirf finalize se PEHLE (draft/in_progress).
-    if (rec.status or "") in ("finalized", "credited", "receipt_confirmed", "paid"):
+    if _admin_pay_frozen(rec):
         raise HTTPException(409, "Ye month finalize/credit ho chuka hai — leave/review ab edit nahi ho sakta. Correction ke liye month ko dubara open karna padega.")
-    try:
-        rec.leave_days = max(0, int(float(payload.get("leave_days", 0) or 0)))
-    except Exception:
-        rec.leave_days = 0
-    rec.reviewed = bool(payload.get("reviewed", True))
+    rec.leave_days = _admin_pay_integer(payload.get("leave_days", 0), "Leave days")
+    if not isinstance(payload.get("reviewed", True), bool):
+        raise HTTPException(400, "Invalid review status.")
+    rec.reviewed = payload.get("reviewed", True)
     db.commit()
     _earn_cache_bust()   # P09
     return {"message": "Review saved.", "leave_days": rec.leave_days, "reviewed": rec.reviewed}
@@ -9887,8 +10003,8 @@ def admin_finalize_payout(tid: int, request: Request, payload: dict = Body(...),
     import json as _json
     from models import PayoutMonth, TeacherProfile
     from teacher_routes import _month_range, earnings_payload
-    mk = _month_range(payload.get("month") or "")[0].strftime("%Y-%m")
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
+    mk = _admin_pay_period(payload.get("month"))
+    tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).with_for_update().first()
     if not tp:
         raise HTTPException(404, "Teacher not found.")
     snap = earnings_payload(db, tp, mk, _live=True)   # P05: FRESH compute (purana snapshot nahi)
@@ -9898,6 +10014,21 @@ def admin_finalize_payout(tid: int, request: Request, payload: dict = Body(...),
     # P02: calculation DEPENDENCY fail hua to finalize MAT karo (galat 0 freeze/pay se bachao).
     if _earn.get("calc_error"):
         raise HTTPException(409, "Is teacher ka performance/earnings calculation abhi complete nahi hua — finalize block hai. Thodi der baad dubara try karein (koi 0 freeze nahi hua).")
+    import math as _pay_math
+    for key in ("net_payable", "base_earned", "incentive", "leave_deduction", "reviewed_deduction"):
+        value = _earn.get(key)
+        if type(value) not in (int, float) or not _pay_math.isfinite(value):
+            raise HTTPException(409, "Earnings incomplete. Refresh before finalizing.")
+    if snap.get("month") != mk or (snap.get("teacher") or {}).get("id") != tid:
+        raise HTTPException(409, "Mismatched payout details. Refresh before finalizing.")
+    if snap.get("target_only"):
+        raise HTTPException(409, "This is an estimate only. Refresh the payout list.")
+    if "waive_deductions" in payload and not isinstance(payload["waive_deductions"], bool):
+        raise HTTPException(400, "Select whether to waive deductions.")
+    if _earn["net_payable"] < 0:
+        raise HTTPException(409, "Invalid net amount. Refresh the calculation.")
+    if "expected_net" in payload and payload["expected_net"] != _earn["net_payable"]:
+        raise HTTPException(409, "Earnings changed. Refresh and check the updated amount.")
     if payload.get("waive_deductions"):
         # Relaxation: is month ke deductions waive karo — net = base + incentive (no deductions).
         # P01: earnings keys 'earnings' ke ANDAR hain (root pe nahi) — sahi level se read/write.
@@ -9912,16 +10043,28 @@ def admin_finalize_payout(tid: int, request: Request, payload: dict = Body(...),
                 _earn["net_payable"] = round(float(_earn.get("base_earned", 0) or 0) + float(_earn.get("incentive", 0) or 0))
                 _earn["deductions_waived"] = True
                 _earn["deductions_waived_amount"] = round(_lv + _rv)
-                if _net0 > 0 and _pct0 > 0:
+                if "max_potential" in _earn:
+                    maximum = _earn["max_potential"]
+                    if type(maximum) not in (int, float) or not _pay_math.isfinite(maximum) or maximum < 0:
+                        raise HTTPException(409, "Invalid monthly salary. Refresh before finalizing.")
+                    _earn["salary_pct"] = round(_earn["net_payable"] / maximum * 100.0, 1) if maximum else 0.0
+                elif _net0 > 0 and _pct0 > 0:
                     _earn["salary_pct"] = round(_earn["net_payable"] * _pct0 / _net0, 1)
-        except Exception:
-            pass
-    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).first()
+        except (ValueError, TypeError, ArithmeticError):
+            raise HTTPException(409, "Could not calculate the waiver. Refresh and try again.")
+    if "expected_payable" in payload and payload["expected_payable"] != _earn["net_payable"]:
+        raise HTTPException(409, "Payable amount changed. Refresh and check the updated amount.")
+    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).populate_existing().with_for_update().first()
     if not rec:
         rec = PayoutMonth(teacher_id=tid, month=mk)
         db.add(rec)
-    if rec.status in ("credited", "receipt_confirmed", "paid"):
-        raise HTTPException(400, "This month is already credited — cannot re-finalize.")
+    if _admin_pay_frozen(rec):
+        raise HTTPException(409, "This month is already frozen. Refresh to see its status.")
+    if _earn.get("payout_mode") == "contract":
+        contract = _earn.get("contract_stats")
+        if not isinstance(contract, dict) or not contract:
+            raise HTTPException(409, "Contract breakdown unavailable. Refresh before finalizing.")
+        contract["reviewed"] = True
     rec.snapshot = _json.dumps(snap, default=str)
     rec.status = "finalized"
     rec.reviewed = True   # P03: finalize = released -> teacher ko amount dikhe ("under review" nahi)
@@ -9930,10 +10073,7 @@ def admin_finalize_payout(tid: int, request: Request, payload: dict = Body(...),
     if _earn.get("deductions_waived"):
         _fin_note += " \u2014 deductions waived (\u20b9" + str(_earn.get("deductions_waived_amount", 0)) + ")"
     # P11: audit se pehle flush — naya rec ho to rec.id populate ho (warna audit entity_id=None).
-    try:
-        db.flush()
-    except Exception:
-        pass
+    db.flush()
     _pay_audit(db, "payout_month", rec.id, "finalized", current_user.id, "admin",
                _fin_note, teacher_id=tid, month=mk)
     db.commit()
@@ -9946,9 +10086,9 @@ def admin_payout_progress(tid: int, request: Request, payload: dict = Body(...),
     get_payout_admin(request, current_user)   # P15: finance write -> finance unlock zaroori
     from models import PayoutMonth
     from teacher_routes import _month_range
-    mk = _month_range(payload.get("month") or "")[0].strftime("%Y-%m")
-    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).first()
-    if not rec or rec.status not in ("finalized",):
+    mk = _admin_pay_period(payload.get("month"))
+    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).populate_existing().with_for_update().first()
+    if not rec or rec.status not in ("finalized",) or not _admin_pay_snapshot(rec):
         raise HTTPException(400, "Finalize the month first.")
     rec.status = "in_progress"
     rec.in_progress_at = datetime.utcnow()
@@ -9965,9 +10105,9 @@ def admin_payout_paid(tid: int, request: Request, payload: dict = Body(...), db:
     get_payout_admin(request, current_user)   # P15: finance write -> finance unlock zaroori
     from models import PayoutMonth, TeacherProfile
     from teacher_routes import _month_range
-    mk = _month_range(payload.get("month") or "")[0].strftime("%Y-%m")
-    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).first()
-    if not rec or rec.status not in ("finalized", "in_progress"):
+    mk = _admin_pay_period(payload.get("month"))
+    rec = db.query(PayoutMonth).filter(PayoutMonth.teacher_id == tid, PayoutMonth.month == mk).populate_existing().with_for_update().first()
+    if not rec or rec.status not in ("finalized", "in_progress") or not _admin_pay_snapshot(rec):
         raise HTTPException(400, "Finalize the month first.")
     rec.status = "credited"
     rec.reviewed = True   # P03: credited = released (teacher ko amount dikhe)
@@ -10001,10 +10141,12 @@ def admin_payout_lifecycle(month: str = "", db: Session = Depends(get_db), _=Dep
     """Us month me har teacher ki salary lifecycle status (admin panel ke liye)."""
     from models import PayoutMonth
     from teacher_routes import _month_range
-    mk = _month_range(month or "")[0].strftime("%Y-%m")
+    mk = _admin_pay_period(month) if month else _month_range("")[0].strftime("%Y-%m")
     rows = db.query(PayoutMonth).filter(PayoutMonth.month == mk).all()
     def _st(r):
         s = r.status
+        if s in ("draft", "in_progress") and not _admin_pay_frozen(r):
+            s = "pending"
         if s == "paid":
             s = "credited"   # legacy alias
         return {"teacher_id": r.teacher_id, "status": s,
@@ -11098,10 +11240,10 @@ def payout_deduction_create(payload: dict = Body(...), db: Session = Depends(get
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
     if not tp:
         raise HTTPException(404, "Teacher not found.")
-    amount = int(payload.get("amount") or 0)
+    amount = _admin_pay_integer(payload.get("amount"), "Amount")
     if amount <= 0:
         raise HTTPException(400, "Amount must be greater than 0.")
-    month = (payload.get("month") or "").strip() or datetime.now().strftime("%Y-%m")
+    month = _admin_pay_period(payload.get("month"))
     category = (payload.get("category") or "manual").strip()
     if category not in _DED_CATEGORIES:
         category = "manual"
@@ -11129,7 +11271,7 @@ def payout_deduction_resolve(did: int, payload: dict = Body(...), db: Session = 
                              current_user=Depends(get_admin)):
     """Admin: issue/review resolve karo -> approve | reject | modify."""
     from models import DeductionReview, TeacherProfile
-    d = db.query(DeductionReview).filter(DeductionReview.id == did).first()
+    d = db.query(DeductionReview).filter(DeductionReview.id == did).with_for_update().first()
     if not d:
         raise HTTPException(404, "Deduction not found.")
     if d.status in ("finalized", "rejected"):
@@ -11145,7 +11287,7 @@ def payout_deduction_resolve(did: int, payload: dict = Body(...), db: Session = 
         d.status = "rejected"
         aud = "rejected"
     elif action == "modify":
-        new_amt = int(payload.get("final_amount") or 0)
+        new_amt = _admin_pay_integer(payload.get("final_amount"), "Amount")
         if new_amt <= 0:
             raise HTTPException(400, "Modified amount must be greater than 0 (use Reject to cancel).")
         d.final_amount = new_amt
@@ -11168,6 +11310,7 @@ def payout_deduction_resolve(did: int, payload: dict = Body(...), db: Session = 
     except Exception:
         pass
     db.commit()
+    _earn_cache_bust()
     return {"ok": True, "deduction": _ded_out(db, d)}
 
 
@@ -11618,7 +11761,7 @@ def incentive_run(payload: dict = Body(...), db: Session = Depends(get_db), curr
     ko chhoo-ta nahi (freeze). Auto-mode rules turant approved, warna pending_review."""
     from models import IncentiveRule, IncentiveLedger
     from teacher_routes import _month_range
-    mk = _month_range(payload.get("month") or "")[0].strftime("%Y-%m")
+    mk = _admin_pay_period(payload.get("month"))
     rules = [r for r in db.query(IncentiveRule).filter(IncentiveRule.status == "active").all()
              if _inc_rule_effective(r, mk)]
     created = updated = pending_analytics = 0
@@ -11669,6 +11812,7 @@ def incentive_run(payload: dict = Body(...), db: Session = Depends(get_db), curr
                "Run for %s: %d new, %d updated, %d analytics-pending" % (mk, created, updated, pending_analytics),
                month=mk)
     db.commit()
+    _earn_cache_bust()
     return {"ok": True, "month": mk, "created": created, "updated": updated,
             "analytics_pending": pending_analytics, "rules": len(rules)}
 
@@ -11678,7 +11822,7 @@ def _inc_ledger_out(db, l):
     nm = ""
     try:
         tp = db.query(TeacherProfile).filter(TeacherProfile.id == l.teacher_id).first()
-        nm = (tp.name if tp else "") or ""
+        nm = (tp.user.name if tp and tp.user else "") or ""
     except Exception:
         pass
     return {"id": l.id, "rule_id": l.rule_id, "rule_name": l.rule_name or ("Manual" if l.is_manual else ""),
@@ -11721,7 +11865,7 @@ def incentive_ledger_resolve(lid: int, payload: dict = Body(...), db: Session = 
         l.final_reward = 0
         l.status = "rejected"
     elif action == "adjust":
-        amt = int(payload.get("final_reward") or 0)
+        amt = _admin_pay_integer(payload.get("final_reward"), "Reward")
         if amt < 0:
             raise HTTPException(400, "Amount cannot be negative.")
         l.final_reward = amt
@@ -11734,6 +11878,7 @@ def incentive_ledger_resolve(lid: int, payload: dict = Body(...), db: Session = 
                current_user.id, "admin", "%s -> Rs %s" % (action, l.final_reward),
                teacher_id=l.teacher_id, month=l.period)
     db.commit()
+    _earn_cache_bust()
     return {"ok": True, "ledger": _inc_ledger_out(db, l)}
 
 
@@ -11746,13 +11891,13 @@ def incentive_manual(payload: dict = Body(...), db: Session = Depends(get_db), c
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
     if not tp:
         raise HTTPException(404, "Teacher not found.")
-    amt = int(payload.get("amount") or 0)
+    amt = _admin_pay_integer(payload.get("amount"), "Amount")
     if amt <= 0:
         raise HTTPException(400, "Amount must be greater than 0.")
     reason = (payload.get("reason") or "").strip()
     if len(reason) < 3:
         raise HTTPException(400, "A reason is required for a manual incentive.")
-    mk = _month_range(payload.get("month") or "")[0].strftime("%Y-%m")
+    mk = _admin_pay_period(payload.get("month"))
     l = IncentiveLedger(rule_id=None, rule_name="Manual Incentive", teacher_id=tid, period=mk,
                         metric="manual", metric_value=0, calculated_reward=amt, final_reward=amt,
                         status="approved", is_manual=True, reason=reason[:300],
@@ -11763,6 +11908,7 @@ def incentive_manual(payload: dict = Body(...), db: Session = Depends(get_db), c
     _pay_audit(db, "incentive", l.id, "manual_incentive_added", current_user.id, "admin",
                "Manual Rs %d: %s" % (amt, reason[:120]), teacher_id=tid, month=mk)
     db.commit()
+    _earn_cache_bust()
     return {"ok": True, "ledger": _inc_ledger_out(db, l)}
 
 
@@ -11839,6 +11985,7 @@ def incentive_settings_set(payload: dict = Body(...), db: Session = Depends(get_
     _pay_audit(db, "incentive", None, "settings_changed", current_user.id, "admin",
                "cap=%s stacking=%s" % (cfg["global_cap"], cfg["stacking"]))
     db.commit()
+    _earn_cache_bust()
     return {"ok": True, "settings": cfg}
 
 
@@ -11860,7 +12007,7 @@ def incentive_analytics(month: str = "", db: Session = Depends(get_db), _=Depend
     from models import TeacherProfile
     for tid in per:
         tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
-        per_teacher.append({"teacher_id": tid, "teacher_name": (tp.name if tp else "") or "",
+        per_teacher.append({"teacher_id": tid, "teacher_name": (tp.user.name if tp and tp.user else "") or "",
                             "effective": _incentive_teacher_total(db, tid, mk)})
     per_teacher.sort(key=lambda x: -x["effective"])
     return {"month": mk, "active_rules": active_rules, "pending_review": pending,
@@ -12688,8 +12835,8 @@ def admin_editor_earnings(status: str = "", staff_id: int = 0,
                           db: Session = Depends(get_db), me=Depends(get_payout_admin)):
     """Finance review queue across project-based editors. Filter by financial_state / editor."""
     import editor_finance as _ef
-    rows = _ef.admin_earnings_queue(db, status=(status or None), staff_id=(staff_id or None))
-    return {"items": rows,
+    rows = _ef.admin_earnings_queue(db, status=None, staff_id=(staff_id or None))
+    return {"items": [row for row in rows if not status or row["financial_state"] == status],
             "counts": {
                 "pending_verification": sum(1 for r in rows if r["financial_state"] == "pending_verification"),
                 "estimate": sum(1 for r in rows if r["financial_state"] == "estimate"),
@@ -13671,15 +13818,16 @@ def _dcr_gather(db, response, range, frm, to, services):
 @router.get("/services/data-room")
 def admin_data_room(response: str = "all", range: str = "", frm: str = "", to: str = "",
                     services: str = "", limit: int = 400,
-                    db: Session = Depends(get_db), _=Depends(get_admin)):
+                    db: Session = Depends(get_db), _=Depends(get_admin), offset: int = 0):
     """Merged preview across all services + the service list for the filter UI."""
     from models import MVSService
     rows, meta = _dcr_gather(db, response, range, frm, to, services)
     svc_list = [{"id": s.id, "title": s.title or ("Service #%s" % s.id),
                  "class": s.target_class or ""}
                 for s in db.query(MVSService).order_by(MVSService.sort.asc(), MVSService.id.desc()).all()]
-    preview = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows[:max(1, limit)]]
-    return {"rows": preview, "truncated": len(rows) > len(preview),
+    offset = max(0, offset)
+    preview = [{k: v for k, v in r.items() if not k.startswith("_")} for r in rows[offset:offset + max(1, limit)]]
+    return {"rows": preview, "offset": offset, "truncated": len(rows) > len(preview),
             "summary": {"total": meta["total"], "yes": meta["yes"], "no": meta["no"], "revenue": meta["revenue"]},
             "range_label": meta["range_label"], "response_label": meta["response_label"],
             "services": svc_list}
