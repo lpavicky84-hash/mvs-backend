@@ -1,4 +1,4 @@
-"""Private, student-initiated MVS support. Included under faculty_routes.router (/api).
+"""Private, two-way MVS support. Included under faculty_routes.router (/api).
 
 Support never uses faculty messages or the public materials bucket. File bytes
 live in separate, bounded database chunks, so the inbox and history queries
@@ -13,6 +13,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 import team_link_preview
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
@@ -25,12 +26,14 @@ import zipfile
 import zlib
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.datastructures import UploadFile
 from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
 from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Index, Integer,
-                        LargeBinary, String, Text, UniqueConstraint, func, or_)
+                        LargeBinary, String, Text, UniqueConstraint, and_, case, exists, func, or_)
 from sqlalchemy.dialects.mysql import MEDIUMBLOB, VARCHAR
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import aliased
 
 from database import Base, get_db
 from models import StudentProfile as Student, User, UserRole
@@ -107,26 +110,47 @@ def _inbox_admin(user=Depends(get_admin)):
     return user.id
 
 
+@dataclass(frozen=True)
+class _Thread:
+    student_id: int
+    role: str
+    actor_id: int
+    # Capture the owner before reading an upload. None means historical access only.
+    owner_id: Optional[int]
+
+
+def _single_profile():
+    # Older installations could have more than one profile for a single login.
+    # Never deliver to a profile the student may not be able to open.
+    other = aliased(Student)
+    return ~exists().where(other.user_id == Student.user_id, other.id != Student.id).correlate(Student)
+
+
+def _deliverable():
+    return and_(User.role == UserRole.student, User.is_active.is_(True),
+                Student.blocked.is_not(True), _single_profile())
+
+
 def _student(db=Depends(get_db), user=Depends(get_student)):
     if user.role != UserRole.student or not user.is_active:
         raise HTTPException(403, "This account is unavailable.")
     profile = get_student_profile(user, db)
     if profile.blocked or profile.user_id != user.id:
         raise HTTPException(403, "This account is unavailable.")
-    return profile.id, "student", user.id
+    return _Thread(profile.id, "student", user.id, user.id)
 
 
 def _admin(student_id: int, actor=Depends(_inbox_admin), db=Depends(get_db)):
-    # Administrators reply only to existing conversations. A typed ID cannot
-    # start a thread or expose a list of students who never contacted support.
-    if not 0 < student_id <= _MAX_ID or not (
-        db.query(TeamMessage.id).join(Student, Student.id == TeamMessage.student_id)
-          .join(User, User.id == Student.user_id)
-          .filter(TeamMessage.student_id == student_id, TeamMessage.sender == "student",
-                  User.role == UserRole.student).first()
-    ):
+    if not 0 < student_id <= _MAX_ID:
         raise HTTPException(404, "Support conversation not found.")
-    return student_id, "admin", actor
+    row = (db.query(Student.user_id, _deliverable().label("can_send"))
+           .select_from(Student).join(User, User.id == Student.user_id)
+           .filter(Student.id == student_id, User.role == UserRole.student).first())
+    # A picker selection can open an empty history without inserting anything.
+    # Retain read-only access to existing correspondence for disabled accounts.
+    if not row or (not row.can_send and not db.query(TeamMessage.id).filter_by(student_id=student_id).first()):
+        raise HTTPException(404, "Support conversation not found.")
+    return _Thread(student_id, "admin", actor, row.user_id if row.can_send else None)
 
 
 def _iso(when):
@@ -145,12 +169,66 @@ def _total(query):
 
 @router.get("/student/team-chat-unread")
 def student_unread(pair=Depends(_student), db=Depends(get_db)):
-    return {"unread": _total(_incoming(db, "student", pair[0]))}
+    return {"unread": _total(_incoming(db, "student", pair.student_id))}
 
 
 @router.get("/admin/team-chat-unread")
 def admin_unread(actor=Depends(_inbox_admin), db=Depends(get_db)):
     return {"unread": _total(_incoming(db, "admin"))}
+
+
+def _pattern(term):
+    return "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+
+
+def _last4(phone):
+    digits = re.sub("[^0-9]", "", phone or "")
+    return digits[-4:] if len(digits) > 4 else ""
+
+
+class _RecipientSearch(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    q: str = Field(max_length=100)
+    offset: int = Field(default=0, ge=0, le=_MAX_ID)
+
+
+# Register before /admin/team-chat/{student_id}. The existing teamchat section
+# grant covers this path. POST keeps phone numbers out of request URLs.
+@router.post("/admin/team-chat/recipients")
+def recipients(search: _RecipientSearch, actor=Depends(_inbox_admin), db=Depends(get_db)):
+    term = search.q.strip()
+    numeric = re.fullmatch(r"#?([0-9]{1,10})", term)
+    sid = int(numeric[1]) if numeric and 0 < int(numeric[1]) <= _MAX_ID else None
+    matches, priority = [], []
+    if sid:
+        matches.append(Student.id == sid)
+        priority.append((Student.id == sid, 0))
+    if not term.startswith("#") and len(term) >= 2 and any(c.isalnum() for c in term):
+        pattern = _pattern(term)
+        matches.extend([User.name.ilike(pattern, escape="!"), Student.batch_name.ilike(pattern, escape="!"),
+                        User.user_id == term])
+        priority.extend([(User.user_id == term, 1), (func.lower(User.name) == term.lower(), 2)])
+        # Accept commonly pasted Indian numbers as well as local numbers.
+        # Match phone fragments only after four digits. Do not return logins or full numbers.
+        digits = re.sub(r"[ ()+.-]", "", term)
+        if re.fullmatch("[0-9]{4,15}", digits):
+            number = re.sub(r"^(?:0091|91|0)(?=[0-9]{10}$)", "", digits)
+            phone = Student.phone
+            for separator in (" ", "-", "(", ")", "."):
+                phone = func.replace(phone, separator, "")
+            matches.append(phone.endswith(number) if len(number) >= 10 else phone.contains(number))
+    if not matches:
+        return {"students": [], "has_more": False}
+    has_chat = exists().where(TeamMessage.student_id == Student.id).correlate(Student)
+    rows = (db.query(Student.id, User.name, Student.class_level, Student.class_name, Student.batch_name,
+                     Student.phone, has_chat.label("has_chat"))
+            .select_from(Student).join(User, User.id == Student.user_id)
+            .filter(_deliverable(), or_(*matches))
+            .order_by(case(*priority, else_=3), User.name, Student.id)
+            .offset(search.offset).limit(21).all())
+    return {"students": [dict(student_id=r.id, name=r.name or "Student", class_level=_student_cls(r) or "",
+                              batch=r.batch_name or "", phone_last4=_last4(r.phone), has_chat=bool(r.has_chat))
+                         for r in rows[:20]], "has_more": len(rows) > 20}
 
 
 @router.get("/admin/team-chat")
@@ -173,7 +251,7 @@ def team_inbox(q: str = Query("", max_length=100), offset: int = Query(0, ge=0, 
         query = query.filter(Student.id.in_(incoming.with_entities(TeamMessage.student_id)))
     term = q.strip()
     if term:
-        pattern = "%" + term.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+        pattern = _pattern(term)
         where = [col.ilike(pattern, escape="!") for col in (User.name, Student.batch_name, Student.class_level)]
         if re.fullmatch(r"[0-9]{1,10}", term) and int(term) <= _MAX_ID:
             where.append(Student.id == int(term))
@@ -344,7 +422,7 @@ def _messages(db, rows):
 
 
 def _send(db, pair, form):
-    sid, sender, actor_id = pair
+    sid, sender, actor_id = pair.student_id, pair.role, pair.actor_id
     client_id, body = form.get("client_id"), form.get("text", "")
     if not isinstance(client_id, str) or not re.fullmatch("[A-Za-z0-9_-]{8,64}", client_id):
         raise HTTPException(422, "A message reference is required.")
@@ -368,18 +446,24 @@ def _send(db, pair, form):
     # this, a larger upload could commit *after* the next ID from the same chat
     # and be missed by a reader polling with ?after=. Acquire this lock before
     # the first snapshot read so quotas and retries see the preceding commit.
-    profile = (db.query(Student.user_id, Student.blocked).filter(Student.id == sid)
+    profile = (db.query(Student.user_id, Student.blocked, _single_profile().label("unique_owner"))
+               .filter(Student.id == sid)
                .with_for_update().first())
     if not profile:
         raise HTTPException(404, "Support conversation not found.")
     # Check permissions again after potentially slow network uploads.
     account = (db.query(User.role, User.is_active, User.allowed_sections)
-               .filter(User.id == actor_id).first())
+               .filter(User.id == actor_id).with_for_update(read=True).first())
     if not account or not account.is_active:
         raise HTTPException(403, "This account is unavailable.")
     if sender == "admin":
-        if not _can_reply(account) or not db.query(TeamMessage.id).filter_by(student_id=sid, sender="student").first():
+        if not _can_reply(account):
             raise HTTPException(403, "This conversation is unavailable.")
+        if (not pair.owner_id or pair.owner_id != profile.user_id or profile.blocked
+                or not profile.unique_owner or not db.query(User.id).filter(
+                    User.id == pair.owner_id, User.role == UserRole.student, User.is_active.is_(True)
+                ).with_for_update(read=True).first()):
+            raise HTTPException(409, "This student is no longer available. Search again before sending.")
     elif account.role != UserRole.student or profile.blocked or profile.user_id != actor_id:
         raise HTTPException(403, "This account is unavailable.")
     prior = duplicate.first()
@@ -409,10 +493,14 @@ def _send(db, pair, form):
                 # Keep each INSERT below common MySQL packet limits.
                 db.add(TeamChunk(file_id=file.id, part=part, data=raw[start:start+_CHUNK]))
                 db.flush()
-        if sender == "student":
-            # Commit only once with the actual message. Retries hit the duplicate
-            # return above. The notification never contains private message text.
-            from models import Notification
+        # Notifications commit with the message. Retries return above. Neither
+        # the private text nor attachment names appear in push notifications.
+        from models import Notification
+        if sender == "admin":
+            db.add(Notification(user_id=profile.user_id, title="Message from MVS Team",
+                                message="Open support chat to view your message.",
+                                notif_type="team_message", link="mvsnav:teamchat"))
+        else:
             recipients = db.query(User.id, User.role, User.allowed_sections, User.is_active).filter(
                 User.role == UserRole.admin, User.is_active.is_(True))
             for recipient in recipients:
@@ -538,7 +626,7 @@ async def _link_cards(sid, urls):
 
 def _conversation(path, principal):
     def preview_source(message_id: int, pair=Depends(principal), db=Depends(get_db)):
-        sid = pair[0]
+        sid = pair.student_id
         if not 0 < message_id <= _MAX_ID:
             raise HTTPException(404, "Message not found.")
         message = db.query(TeamMessage.text).filter(
@@ -559,7 +647,7 @@ def _conversation(path, principal):
                 pair=Depends(principal), db=Depends(get_db)):
         if after is not None and before is not None:
             raise HTTPException(422, "Choose after or before.")
-        sid, role, _ = pair
+        sid, role = pair.student_id, pair.role
         thread = db.query(TeamMessage).filter_by(student_id=sid)
         latest = thread.filter_by(sender=role, seen=True).with_entities(func.max(TeamMessage.id)).scalar()
         if after is not None:
@@ -571,11 +659,16 @@ def _conversation(path, principal):
         messages = _messages(db, rows[:50])
         if after is None:
             messages.reverse()
-        return {"messages": messages, "has_more": len(rows) > 50, "seen_through": latest or 0}
+        result = {"messages": messages, "has_more": len(rows) > 50, "seen_through": latest or 0}
+        if role == "admin":
+            result["can_send"] = pair.owner_id is not None
+        return result
 
     def prepare(pair=Depends(principal), db=Depends(get_db)):
         # Authentication is a read only step. Release the connection and its
         # transaction snapshot before waiting for the client's upload.
+        if pair.owner_id is None:
+            raise HTTPException(409, "This conversation is read-only. The student is unavailable.")
         db.rollback()
         return pair
 
@@ -585,7 +678,7 @@ def _conversation(path, principal):
 
     @router.post(path + "/read")
     def read(through: int = Query(..., gt=0, le=_MAX_ID), pair=Depends(principal), db=Depends(get_db)):
-        sid, role, _ = pair
+        sid, role = pair.student_id, pair.role
         if not db.query(TeamMessage.id).filter_by(student_id=sid, id=through).first():
             raise HTTPException(422, "Unknown message in conversation.")
         incoming = _incoming(db, role, sid)
@@ -598,7 +691,7 @@ def _conversation(path, principal):
         if not 0 < file_id <= _MAX_ID:
             raise HTTPException(404, "Attachment not found.")
         file = (db.query(TeamFile).join(TeamMessage, TeamMessage.id == TeamFile.message_id)
-                .filter(TeamMessage.student_id == pair[0], TeamFile.id == file_id).first())
+                .filter(TeamMessage.student_id == pair.student_id, TeamFile.id == file_id).first())
         if file is None:
             raise HTTPException(404, "Attachment not found.")
         parts = (db.query(TeamChunk.data).filter_by(file_id=file.id)

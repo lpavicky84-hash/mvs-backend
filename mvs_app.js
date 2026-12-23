@@ -68,6 +68,9 @@ const mvsTeam = (()=>{
   const allowed=()=>ROLE==='student'||(ROLE==='admin'&&adminAllowed('teamchat'));
   const el=id=>document.getElementById(id);
   const icon=k=>_S+({
+    compose:'<path d="m15 5 4 4M13 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M9 15l1-4L18 3a2.12 2.12 0 0 1 3 3l-8 8z"/>',
+    person:'<circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v1M19 8v6m-3-3h6"/>',
+    next:'<path d="m9 6 6 6-6 6"/>',
     team:'<path d="M3 14v-2a9 9 0 0 1 18 0v2M3 13h4v6H5a2 2 0 0 1-2-2zm18 0h-4v6h2a2 2 0 0 0 2-2zm-2 6q-1 3-6 3"/>',
     camera:'<path d="M20 6h-3l-2-3H9L7 6H4a2 2 0 0 0-2 2v11q0 2 2 2h16q2 0 2-2V8q0-2-2-2Z"/><circle cx="12" cy="13" r="4"/>',
     clip:'<path d="m20 11-8.5 8.5a6 6 0 1 1-8.4-8.6l9.1-9a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.9l8.6-8.6"/>',
@@ -103,7 +106,109 @@ const mvsTeam = (()=>{
       return;
     }
     if(!el('mtc-css')){
-      const style=document.createElement('style');style.id='mtc-css';style.textContent="#student-app #s-page-teamchat,#admin-app #a-page-teamchat{padding:20px clamp(18px,2.2vw,38px) 0}\n.mtc{\n --mt-panel:#fff;--mt-ink:#102d40;--mt-sub:#536a79;--mt-line:#d9e6e9;--mt-bg:#f2f8f8;--mt-dot:#1c586810;--mt-tint:#dbf5ef;--mt-accent:#056d61;--mt-own:#046d64;--mt-red:#b52144;\n display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:100%;max-width:980px;margin:auto;min-height:0;position:relative;overflow:hidden;\n background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);box-shadow:0 8px 35px #1039450a,0 2px 6px #0a273705;border-radius:21px;font-size:14px;line-height:1.5}\n.dark .mtc{--mt-panel:#10263a;--mt-ink:#f2fbff;--mt-sub:#b3c7d7;--mt-line:#2b4558;--mt-bg:#091b2b;--mt-dot:#83dfd516;--mt-tint:#104841;--mt-accent:#87efda;--mt-own:#05665e;--mt-red:#ffa3b6}\n.mtc.mtc-admin{grid-template-columns:minmax(265px,31%) minmax(0,1fr);max-width:1480px}\n.mtc [hidden],.mtc :is(.mtc-total,.mtc-files,.mtc-inbox-msg,.mtc-network,.mtc-error):empty{display:none!important}\n.mtc :is(button,a,textarea,input){font:inherit;color:inherit;letter-spacing:inherit;min-width:0}\n.mtc button{background:none;cursor:pointer;border:0;box-shadow:none;display:inline-flex;gap:7px;align-items:center;justify-content:center;font-weight:700;line-height:1.35;padding:0;transition:background-color .15s}\n.mtc button:disabled{cursor:default;opacity:.62}\n.mtc svg{width:20px;height:20px;flex-shrink:0;stroke:currentColor}\n.mtc :is(button,a):focus-visible,.mtc-compose:focus-within,.mtc-find:focus-within{outline:2px solid #18a991;outline-offset:2px}\n.mtc button:not(:disabled):hover{filter:brightness(.94)}\n.mtc-flex{min-width:0;flex:1}\n.mtc-flex>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.mtc-sidebar,.mtc-room{min-width:0;min-height:0;display:flex;flex-flow:column;position:relative}\n.mtc-sidebar{border-right:1px solid var(--mt-line);background:var(--mt-panel)}\n.mtc-sidebar>header{display:flex;align-items:center;gap:6px;justify-content:space-between;padding:21px 18px 14px}\n.mtc-sidebar header strong{font-size:18px;font-weight:800;letter-spacing:-.5px}\n.mtc-total,.mtc-tail b{border-radius:99px;background:#bd2546;color:white;font-weight:800;font-size:11px;padding:4px 8px;white-space:nowrap}\n.mtc .mtc-find{margin:0 16px;display:flex;align-items:center;gap:8px;color:var(--mt-sub);border:1px solid var(--mt-line);background:var(--mt-bg);border-radius:12px;padding:0 12px}\n.mtc .mtc-find input{min-height:41px;padding:0;border:0;background:none;flex:1;box-shadow:none;outline:0;font-size:13px}\n.mtc :is(textarea,input)::placeholder{color:var(--mt-sub);opacity:1}\n.mtc-tabs{display:flex;gap:5px;margin:15px 16px 10px;background:var(--mt-bg);border-radius:12px;padding:4px}\n.mtc .mtc-tabs button{flex:1;min-height:34px;border-radius:9px;font-size:13px;color:var(--mt-sub)}\n.mtc .mtc-tabs button[aria-pressed=true]{background:var(--mt-panel);color:var(--mt-accent);box-shadow:0 1px 4px #072d3a21}\n.mtc-list{min-height:0;flex:1;overflow-y:auto;padding:0 9px 9px}\n.mtc .mtc-contact{width:100%;border-radius:13px;display:flex;gap:10px;text-align:left;align-items:center;padding:15px 10px;min-height:78px;font-size:14px}\n.mtc .mtc-contact:hover{background:var(--mt-bg)}\n.mtc .mtc-contact[aria-pressed=true]{background:var(--mt-tint);filter:none}\n.mtc-avatar,.mtc-mark,.mtc-empty i{display:grid;place-items:center;flex:none;width:42px;height:42px;font-size:14px;border-radius:50%;background:#d6f6ee;color:#006457;font-weight:800;text-transform:uppercase}\n.mtc-tone-1{background:#eae5ff;color:#5b3a9d}.mtc-tone-2{background:#fee7d2;color:#934003}.mtc-tone-3{background:#daebff;color:#1c5294}\n.mtc-contact .mtc-flex span,.mtc-tail time{font-size:12px;font-weight:500;color:var(--mt-sub);margin-top:5px}\n.mtc-tail{align-self:stretch;display:flex;flex-direction:column;align-items:end;justify-content:flex-start;gap:4px}\n.mtc-tail time{margin-top:2px;font-size:10.5px;font-weight:650}\n.mtc-tail b{padding:2px 6px;min-width:20px;text-align:center}\n.mtc-room{background-color:var(--mt-bg);background-image:radial-gradient(var(--mt-dot) 1px,transparent 1px);background-size:18px 18px}\n.mtc-head{flex:none;display:flex;align-items:center;gap:12px;background:radial-gradient(circle at 83% -82%,transparent 125px,#90ffee1e 126px,transparent 127px,transparent 155px,#90ffee1c 156px,transparent 157px),linear-gradient(112deg,#0a253c 0%,#0b3d50 55%,#036a65);color:#fff;padding:18px 24px}\n.mtc-mark{border-radius:15px;color:#adffec;background:#75dec229;border:1px solid #90f3de42;width:48px;height:48px}\n.mtc-mark svg{width:26px;height:26px}\n.mtc .mtc-head strong{font-size:18px;letter-spacing:-.4px;color:#fff;font-weight:800}\n.mtc-head small{color:#d3eee9;font-size:12px;font-weight:500}\n.mtc-head small svg{height:13px;width:13px;vertical-align:-2px;margin-right:4px}\n.mtc button.mtc-return{display:none;color:#fff;width:36px;height:40px}\n.mtc button.mtc-academic{background:#ffffff13;color:white;border:1px solid #ffffff55;border-radius:11px;padding:0 13px;min-height:40px;font-size:13px}\n.mtc-academic svg{width:17px;height:17px}\n.mtc-feed{position:relative;flex:1;min-height:0}\n.mtc-log{height:100%;overflow-y:auto;padding:16px clamp(15px,2vw,32px);overflow-anchor:none}\n.mtc-log,.mtc-list{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--mt-line) transparent}\n.mtc-empty,.mtc-intro,.mtc-inbox-msg{display:grid;place-content:center;justify-items:center;color:var(--mt-sub);text-align:center;min-height:100%;padding:16px}\n.mtc-intro{padding:0}\n.mtc-empty h3{font-size:21px;font-weight:800;color:var(--mt-ink);letter-spacing:-.65px;margin:15px 0 6px}\n.mtc-empty i{width:64px;height:64px;background:var(--mt-tint);color:var(--mt-accent);box-shadow:0 0 0 7px var(--mt-panel);border-radius:22px}\n.mtc-empty i svg{width:29px;height:29px}\n.mtc-empty p{max-width:355px;line-height:1.6;margin:0;color:inherit}\n.mtc-inbox-msg{font-size:13px;min-height:0;padding:24px 12px}\n.mtc-starters{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:20px}\n.mtc .mtc-starters button,.mtc .mtc-more,.mtc .mtc-latest,.mtc .mtc-network button,.mtc .mtc-inbox-msg button{border:1px solid var(--mt-line);color:var(--mt-accent);background:var(--mt-panel);font-size:13px;min-height:38px;border-radius:30px;padding:6px 14px}\n.mtc .mtc-more{display:flex;margin:6px auto 12px}\n.mtc .mtc-latest{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:0 4px 18px #102e4030}\n.mtc-day{display:block;margin:0 auto 18px;width:fit-content;font-size:11px;font-weight:700;padding:4px 12px;background:var(--mt-panel);color:var(--mt-sub);border:1px solid var(--mt-line);border-radius:22px}\n.mtc-bubble{margin:0 0 13px}\n.mtc-content{width:fit-content;max-width:min(80%,540px);padding:11px 15px 8px;background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);border-radius:4px 17px 17px;box-shadow:0 2px 4px #162b3d08}\n.mtc-own .mtc-content{margin-left:auto;background:var(--mt-own);color:white;border-color:transparent;border-radius:17px 4px 17px 17px}\n.mtc-text{font-size:14.5px;line-height:1.52;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}\n.mtc-meta,.mtc-meta span{display:flex;align-items:center;font-size:10.5px;gap:6px;justify-content:end;white-space:nowrap;font-weight:550;color:var(--mt-sub)}\n.mtc-meta{margin-top:5px}\n.mtc-own .mtc-meta,.mtc-own .mtc-meta span{color:#d5fff7}\n.mtc-meta span{gap:3px}.mtc-meta svg{width:16px;height:16px}\n.mtc .mtc-file{display:flex;align-items:center;gap:11px;color:var(--mt-ink);background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:12px;text-align:left;font-size:13px;padding:10px;min-width:0;width:240px;max-width:100%;margin:6px 0 0}\n.mtc-file svg{color:var(--mt-accent)}\n.mtc-file small{color:var(--mt-sub);font-size:11px;font-weight:550;margin-top:3px}\n.mtc-footer{padding:15px 20px 10px;background:var(--mt-panel);border-top:1px solid var(--mt-line)}\n.mtc-compose{width:100%;display:flex;align-items:center;gap:3px;background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:18px;padding:6px}\n.mtc :is(.mtc-compose,.mtc-view,.mtc-files) button{color:var(--mt-accent);height:42px;width:42px;border-radius:13px;flex:none}\n.mtc .mtc-compose button:hover{background:var(--mt-tint)}\n.mtc .mtc-compose button.mtc-send{color:#fff;background:#027466}\n.mtc .mtc-compose textarea{min-height:40px;background:none;outline:none;box-shadow:none;border:0;resize:none;flex:1;max-height:100px;color:var(--mt-ink);line-height:22px;padding:9px 6px;font-size:15px}\n.mtc-hint{font-size:11.5px;color:var(--mt-sub);display:block;text-align:center;margin:6px 0 0}\n.mtc-network,.mtc-error{font-size:12px;color:var(--mt-red);padding:5px 10px;text-align:center;background:var(--mt-panel)}\n.mtc-files{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px}\n.mtc-files .mtc-file{flex:none;width:207px;margin:0;padding:5px 6px 5px 10px}\n.mtc-files .mtc-file img{width:38px;height:38px;object-fit:cover;border-radius:8px}\n.mtc-drop{display:none;position:absolute;inset:6px;border-radius:16px;border:2px dashed var(--mt-accent);background:var(--mt-tint);color:var(--mt-accent);font-size:16px;font-weight:750;align-items:center;justify-content:center;gap:8px;pointer-events:none;z-index:5}\n.mtc-over .mtc-drop{display:flex}\n.mtc .mtc-view{margin:auto;background:var(--mt-panel);color:var(--mt-ink);border:0;padding:10px;max-width:94vw;max-height:94vh;border-radius:18px}\n.mtc-view::backdrop{background:#041323bb}\n.mtc-view img{display:block;object-fit:contain;max-height:72vh;max-width:100%;border-radius:12px}\n.mtc-view footer{display:flex;align-items:center;padding:5px 8px 0;justify-content:space-between}\n.mtc-view footer a{font-weight:700;color:var(--mt-accent)}\n#a-team-link>.badge,#s-team-link>.badge,#student-app .nbi[data-p=teamchat] .bdg{background:#bc2148!important;color:#fff!important;font-weight:800;border-radius:30px;padding:2px 6px;font-size:11px;line-height:1.4}\n#student-app .nbi[data-p=teamchat] .bdg{position:absolute;top:1px;left:54%;right:auto;border:2px solid var(--mt-panel,#fff);min-width:19px}\n@media(max-width:850px){\n .mtc.mtc-admin{grid-template-columns:minmax(0,1fr)}\n .mtc-admin:not(.mtc-selected) .mtc-room,.mtc-admin.mtc-selected .mtc-sidebar{display:none}\n .mtc button.mtc-return{display:inline-flex}\n .mtc-sidebar{border:none}\n}\n@media(max-width:700px){\n #student-app #s-page-teamchat,#admin-app #a-page-teamchat{padding:8px 9px 0!important}\n .mtc{border-radius:17px}\n .mtc-head{gap:9px;padding:14px 12px}\n .mtc .mtc-head strong{font-size:16px}\n .mtc-head small{font-size:11px}\n .mtc-mark{width:40px;height:40px;border-radius:13px}\n .mtc-mark svg{width:22px;height:22px}\n .mtc button.mtc-academic{font-size:12px;padding:0 10px;gap:5px}\n .mtc-log{padding:12px}\n .mtc-content{max-width:90%;padding:10px 12px 7px}\n .mtc-footer{padding:9px 8px 6px}\n .mtc-hint{font-size:10.5px}\n .mtc-hint span{display:none}\n .mtc .mtc-compose textarea{font-size:16px}\n .mtc-compose{gap:0;padding:4px}\n .mtc .mtc-compose :is(.mtc-attach,.mtc-camera){width:39px}\n .mtc-empty{padding:10px}\n .mtc-empty p{font-size:13px}\n .mtc .mtc-find input{font-size:16px}\n #student-app .s-botnav .nbi{min-width:0;padding-inline:0;flex:1}\n #student-app .s-botnav .nbi .l{font-size:clamp(10px,2.75vw,12px)}\n}\n@media(max-width:365px){\n .mtc-academic svg,.mtc-head small svg{display:none}\n .mtc-head small{font-size:10px}\n .mtc-mark{width:34px;height:36px}\n .mtc .mtc-compose textarea{padding:9px 2px}\n}\n#admin-app .sidebar-nav #a-team-link.active svg{color:#fff!important}\n#admin-app:not(.nav-collapsed) #a-team-link{padding-right:43px}\n#s-team-link span:not(.badge){text-wrap:balance}\n#student-app .s-botnav .nbi[data-p=teamchat] .bdg{white-space:nowrap}\n@media(max-width:700px) and (max-height:500px){\n  .mtc-hint{display:none}\n  .mtc .mtc-head{padding-block:7px}\n  .mtc .mtc-footer{padding-block:5px}\n}\n";style.textContent+="/* Student and Admin chat. Keep the original text selectable below each preview. */\n.mtc .mtc-bubble .mtc-linked{width:338px;box-sizing:border-box;min-width:0;padding:6px}\n.mtc .mtc-linked .mtc-text{padding:8px 8px 0;overflow-wrap:anywhere;min-width:0}\n.mtc .mtc-linked .mtc-meta{padding:0 7px 2px}\n.mtc .mtc-linked .mtc-file{width:100%;box-sizing:border-box}\n.mtc .mtc-text a.mtc-link{color:var(--mt-accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;overflow-wrap:anywhere;unicode-bidi:isolate;font-weight:650}\n.mtc .mtc-own .mtc-text a.mtc-link{color:#fff;text-decoration-color:#ffffffbd}\n.mtc .mtc-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}\n.mtc .mtc-cards a.mtc-card{\n  display:block;overflow:hidden;box-sizing:border-box;min-width:0;\n  background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:12px;color:var(--mt-ink);text-decoration:none;\n  text-align:left;transition:filter .16s;touch-action:manipulation;\n}\n.mtc .mtc-own .mtc-cards a.mtc-card{background:#0002;border-color:#ffffff29;color:white}\n.mtc .mtc-card:focus-visible,.mtc .mtc-card:hover{filter:brightness(1.06)}\n.mtc .mtc-visual{display:grid;aspect-ratio:16/9;position:relative;place-items:center;overflow:hidden;background:linear-gradient(145deg,#122538,#145864)}\n.mtc .mtc-reel .mtc-visual{aspect-ratio:4/5}\n.mtc .mtc-visual img{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:0}\n.mtc .mtc-card .mtc-play{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#09131cba;border:1px solid #ffffff70;box-shadow:0 3px 13px #0003}\n.mtc .mtc-card .mtc-play svg{width:27px;height:27px;fill:#fff;stroke:white;stroke-linejoin:round}\n.mtc .mtc-caption{display:flex;align-items:center;gap:10px;padding:11px 12px;min-width:0}\n.mtc .mtc-description{display:block;min-width:0;flex:1}\n.mtc .mtc-caption .mtc-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:normal;font-size:14px;font-weight:750;color:inherit;line-height:1.4}\n.mtc .mtc-card .mtc-site{display:block;font-size:12px;line-height:1.45;overflow-wrap:anywhere;color:var(--mt-sub);margin-top:3px}\n.mtc .mtc-own .mtc-card .mtc-site{color:#ffffffe0}\n.mtc .mtc-marklink{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--mt-tint);color:var(--mt-accent)}\n.mtc .mtc-card[data-kind=\"youtube\"] .mtc-marklink{color:white;background:#c31939}\n.mtc .mtc-card[data-kind=\"instagram\"] .mtc-marklink{color:white;background:linear-gradient(145deg,#713bab,#c02359 55%,#d95521)}\n.mtc .mtc-marklink svg,.mtc .mtc-launch{stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round;fill:none}\n.mtc .mtc-visual:not([hidden])+.mtc-caption .mtc-marklink{display:none}\n.mtc .mtc-card .mtc-launch{width:16px;height:16px;opacity:.85}\n.mtc .mtc-linked :is(a.mtc-link,a.mtc-card):focus-visible{outline:2px solid currentColor;outline-offset:1px}\n@media(max-width:400px){.mtc .mtc-bubble .mtc-linked{max-width:94%}.mtc .mtc-caption{padding:10px;gap:8px}}\n";document.head.append(style);
+      const style=document.createElement('style');style.id='mtc-css';style.textContent="#student-app #s-page-teamchat,#admin-app #a-page-teamchat{padding:20px clamp(18px,2.2vw,38px) 0}\n.mtc{\n --mt-panel:#fff;--mt-ink:#102d40;--mt-sub:#536a79;--mt-line:#d9e6e9;--mt-bg:#f2f8f8;--mt-dot:#1c586810;--mt-tint:#dbf5ef;--mt-accent:#056d61;--mt-own:#046d64;--mt-red:#b52144;\n display:grid;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);width:100%;max-width:980px;margin:auto;min-height:0;position:relative;overflow:hidden;\n background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);box-shadow:0 8px 35px #1039450a,0 2px 6px #0a273705;border-radius:21px;font-size:14px;line-height:1.5}\n.dark .mtc{--mt-panel:#10263a;--mt-ink:#f2fbff;--mt-sub:#b3c7d7;--mt-line:#2b4558;--mt-bg:#091b2b;--mt-dot:#83dfd516;--mt-tint:#104841;--mt-accent:#87efda;--mt-own:#05665e;--mt-red:#ffa3b6}\n.mtc.mtc-admin{grid-template-columns:minmax(265px,31%) minmax(0,1fr);max-width:1480px}\n.mtc [hidden],.mtc :is(.mtc-total,.mtc-files,.mtc-inbox-msg,.mtc-network,.mtc-error):empty{display:none!important}\n.mtc :is(button,a,textarea,input){font:inherit;color:inherit;letter-spacing:inherit;min-width:0}\n.mtc button{background:none;cursor:pointer;border:0;box-shadow:none;display:inline-flex;gap:7px;align-items:center;justify-content:center;font-weight:700;line-height:1.35;padding:0;transition:background-color .15s}\n.mtc button:disabled{cursor:default;opacity:.62}\n.mtc svg{width:20px;height:20px;flex-shrink:0;stroke:currentColor}\n.mtc :is(button,a):focus-visible,.mtc-compose:focus-within,.mtc-find:focus-within{outline:2px solid #18a991;outline-offset:2px}\n.mtc button:not(:disabled):hover{filter:brightness(.94)}\n.mtc-flex{min-width:0;flex:1}\n.mtc-flex>*{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}\n.mtc-sidebar,.mtc-room{min-width:0;min-height:0;display:flex;flex-flow:column;position:relative}\n.mtc-sidebar{border-right:1px solid var(--mt-line);background:var(--mt-panel)}\n.mtc-sidebar>header{display:flex;align-items:center;gap:6px;justify-content:space-between;padding:21px 18px 14px}\n.mtc-sidebar header strong{font-size:18px;font-weight:800;letter-spacing:-.5px}\n.mtc-total,.mtc-tail b{border-radius:99px;background:#bd2546;color:white;font-weight:800;font-size:11px;padding:4px 8px;white-space:nowrap}\n.mtc .mtc-find{margin:0 16px;display:flex;align-items:center;gap:8px;color:var(--mt-sub);border:1px solid var(--mt-line);background:var(--mt-bg);border-radius:12px;padding:0 12px}\n.mtc .mtc-find input{min-height:41px;padding:0;border:0;background:none;flex:1;box-shadow:none;outline:0;font-size:13px}\n.mtc :is(textarea,input)::placeholder{color:var(--mt-sub);opacity:1}\n.mtc-tabs{display:flex;gap:5px;margin:15px 16px 10px;background:var(--mt-bg);border-radius:12px;padding:4px}\n.mtc .mtc-tabs button{flex:1;min-height:34px;border-radius:9px;font-size:13px;color:var(--mt-sub)}\n.mtc .mtc-tabs button[aria-pressed=true]{background:var(--mt-panel);color:var(--mt-accent);box-shadow:0 1px 4px #072d3a21}\n.mtc-list{min-height:0;flex:1;overflow-y:auto;padding:0 9px 9px}\n.mtc .mtc-contact{width:100%;border-radius:13px;display:flex;gap:10px;text-align:left;align-items:center;padding:15px 10px;min-height:78px;font-size:14px}\n.mtc .mtc-contact:hover{background:var(--mt-bg)}\n.mtc .mtc-contact[aria-pressed=true]{background:var(--mt-tint);filter:none}\n.mtc-avatar,.mtc-mark,.mtc-empty i{display:grid;place-items:center;flex:none;width:42px;height:42px;font-size:14px;border-radius:50%;background:#d6f6ee;color:#006457;font-weight:800;text-transform:uppercase}\n.mtc-tone-1{background:#eae5ff;color:#5b3a9d}.mtc-tone-2{background:#fee7d2;color:#934003}.mtc-tone-3{background:#daebff;color:#1c5294}\n.mtc-contact .mtc-flex span,.mtc-tail time{font-size:12px;font-weight:500;color:var(--mt-sub);margin-top:5px}\n.mtc-tail{align-self:stretch;display:flex;flex-direction:column;align-items:end;justify-content:flex-start;gap:4px}\n.mtc-tail time{margin-top:2px;font-size:10.5px;font-weight:650}\n.mtc-tail b{padding:2px 6px;min-width:20px;text-align:center}\n.mtc-room{background-color:var(--mt-bg);background-image:radial-gradient(var(--mt-dot) 1px,transparent 1px);background-size:18px 18px}\n.mtc-head{flex:none;display:flex;align-items:center;gap:12px;background:radial-gradient(circle at 83% -82%,transparent 125px,#90ffee1e 126px,transparent 127px,transparent 155px,#90ffee1c 156px,transparent 157px),linear-gradient(112deg,#0a253c 0%,#0b3d50 55%,#036a65);color:#fff;padding:18px 24px}\n.mtc-mark{border-radius:15px;color:#adffec;background:#75dec229;border:1px solid #90f3de42;width:48px;height:48px}\n.mtc-mark svg{width:26px;height:26px}\n.mtc .mtc-head strong{font-size:18px;letter-spacing:-.4px;color:#fff;font-weight:800}\n.mtc-head small{color:#d3eee9;font-size:12px;font-weight:500}\n.mtc-head small svg{height:13px;width:13px;vertical-align:-2px;margin-right:4px}\n.mtc button.mtc-return{display:none;color:#fff;width:36px;height:40px}\n.mtc button.mtc-academic{background:#ffffff13;color:white;border:1px solid #ffffff55;border-radius:11px;padding:0 13px;min-height:40px;font-size:13px}\n.mtc-academic svg{width:17px;height:17px}\n.mtc-feed{position:relative;flex:1;min-height:0}\n.mtc-log{height:100%;overflow-y:auto;padding:16px clamp(15px,2vw,32px);overflow-anchor:none}\n.mtc-log,.mtc-list{overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:var(--mt-line) transparent}\n.mtc-empty,.mtc-intro,.mtc-inbox-msg{display:grid;place-content:center;justify-items:center;color:var(--mt-sub);text-align:center;min-height:100%;padding:16px}\n.mtc-intro{padding:0}\n.mtc-empty h3{font-size:21px;font-weight:800;color:var(--mt-ink);letter-spacing:-.65px;margin:15px 0 6px}\n.mtc-empty i{width:64px;height:64px;background:var(--mt-tint);color:var(--mt-accent);box-shadow:0 0 0 7px var(--mt-panel);border-radius:22px}\n.mtc-empty i svg{width:29px;height:29px}\n.mtc-empty p{max-width:355px;line-height:1.6;margin:0;color:inherit}\n.mtc-inbox-msg{font-size:13px;min-height:0;padding:24px 12px}\n.mtc-starters{display:flex;justify-content:center;flex-wrap:wrap;gap:8px;margin-top:20px}\n.mtc .mtc-starters button,.mtc .mtc-more,.mtc .mtc-latest,.mtc .mtc-network button,.mtc .mtc-inbox-msg button{border:1px solid var(--mt-line);color:var(--mt-accent);background:var(--mt-panel);font-size:13px;min-height:38px;border-radius:30px;padding:6px 14px}\n.mtc .mtc-more{display:flex;margin:6px auto 12px}\n.mtc .mtc-latest{position:absolute;bottom:14px;left:50%;transform:translateX(-50%);box-shadow:0 4px 18px #102e4030}\n.mtc-day{display:block;margin:0 auto 18px;width:fit-content;font-size:11px;font-weight:700;padding:4px 12px;background:var(--mt-panel);color:var(--mt-sub);border:1px solid var(--mt-line);border-radius:22px}\n.mtc-bubble{margin:0 0 13px}\n.mtc-content{width:fit-content;max-width:min(80%,540px);padding:11px 15px 8px;background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);border-radius:4px 17px 17px;box-shadow:0 2px 4px #162b3d08}\n.mtc-own .mtc-content{margin-left:auto;background:var(--mt-own);color:white;border-color:transparent;border-radius:17px 4px 17px 17px}\n.mtc-text{font-size:14.5px;line-height:1.52;font-weight:500;white-space:pre-wrap;overflow-wrap:anywhere}\n.mtc-meta,.mtc-meta span{display:flex;align-items:center;font-size:10.5px;gap:6px;justify-content:end;white-space:nowrap;font-weight:550;color:var(--mt-sub)}\n.mtc-meta{margin-top:5px}\n.mtc-own .mtc-meta,.mtc-own .mtc-meta span{color:#d5fff7}\n.mtc-meta span{gap:3px}.mtc-meta svg{width:16px;height:16px}\n.mtc .mtc-file{display:flex;align-items:center;gap:11px;color:var(--mt-ink);background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:12px;text-align:left;font-size:13px;padding:10px;min-width:0;width:240px;max-width:100%;margin:6px 0 0}\n.mtc-file svg{color:var(--mt-accent)}\n.mtc-file small{color:var(--mt-sub);font-size:11px;font-weight:550;margin-top:3px}\n.mtc-footer{padding:15px 20px 10px;background:var(--mt-panel);border-top:1px solid var(--mt-line)}\n.mtc-compose{width:100%;display:flex;align-items:center;gap:3px;background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:18px;padding:6px}\n.mtc :is(.mtc-compose,.mtc-view,.mtc-files) button{color:var(--mt-accent);height:42px;width:42px;border-radius:13px;flex:none}\n.mtc .mtc-compose button:hover{background:var(--mt-tint)}\n.mtc .mtc-compose button.mtc-send{color:#fff;background:#027466}\n.mtc .mtc-compose textarea{min-height:40px;background:none;outline:none;box-shadow:none;border:0;resize:none;flex:1;max-height:100px;color:var(--mt-ink);line-height:22px;padding:9px 6px;font-size:15px}\n.mtc-hint{font-size:11.5px;color:var(--mt-sub);display:block;text-align:center;margin:6px 0 0}\n.mtc-network,.mtc-error{font-size:12px;color:var(--mt-red);padding:5px 10px;text-align:center;background:var(--mt-panel)}\n.mtc-files{display:flex;gap:8px;overflow-x:auto;padding-bottom:10px}\n.mtc-files .mtc-file{flex:none;width:207px;margin:0;padding:5px 6px 5px 10px}\n.mtc-files .mtc-file img{width:38px;height:38px;object-fit:cover;border-radius:8px}\n.mtc-drop{display:none;position:absolute;inset:6px;border-radius:16px;border:2px dashed var(--mt-accent);background:var(--mt-tint);color:var(--mt-accent);font-size:16px;font-weight:750;align-items:center;justify-content:center;gap:8px;pointer-events:none;z-index:5}\n.mtc-over .mtc-drop{display:flex}\n.mtc .mtc-view{margin:auto;background:var(--mt-panel);color:var(--mt-ink);border:0;padding:10px;max-width:94vw;max-height:94vh;border-radius:18px}\n.mtc-view::backdrop{background:#041323bb}\n.mtc-view img{display:block;object-fit:contain;max-height:72vh;max-width:100%;border-radius:12px}\n.mtc-view footer{display:flex;align-items:center;padding:5px 8px 0;justify-content:space-between}\n.mtc-view footer a{font-weight:700;color:var(--mt-accent)}\n#a-team-link>.badge,#s-team-link>.badge,#student-app .nbi[data-p=teamchat] .bdg{background:#bc2148!important;color:#fff!important;font-weight:800;border-radius:30px;padding:2px 6px;font-size:11px;line-height:1.4}\n#student-app .nbi[data-p=teamchat] .bdg{position:absolute;top:1px;left:54%;right:auto;border:2px solid var(--mt-panel,#fff);min-width:19px}\n@media(max-width:850px){\n .mtc.mtc-admin{grid-template-columns:minmax(0,1fr)}\n .mtc-admin:not(.mtc-selected) .mtc-room,.mtc-admin.mtc-selected .mtc-sidebar{display:none}\n .mtc button.mtc-return{display:inline-flex}\n .mtc-sidebar{border:none}\n}\n@media(max-width:700px){\n #student-app #s-page-teamchat,#admin-app #a-page-teamchat{padding:8px 9px 0!important}\n .mtc{border-radius:17px}\n .mtc-head{gap:9px;padding:14px 12px}\n .mtc .mtc-head strong{font-size:16px}\n .mtc-head small{font-size:11px}\n .mtc-mark{width:40px;height:40px;border-radius:13px}\n .mtc-mark svg{width:22px;height:22px}\n .mtc button.mtc-academic{font-size:12px;padding:0 10px;gap:5px}\n .mtc-log{padding:12px}\n .mtc-content{max-width:90%;padding:10px 12px 7px}\n .mtc-footer{padding:9px 8px 6px}\n .mtc-hint{font-size:10.5px}\n .mtc-hint span{display:none}\n .mtc .mtc-compose textarea{font-size:16px}\n .mtc-compose{gap:0;padding:4px}\n .mtc .mtc-compose :is(.mtc-attach,.mtc-camera){width:39px}\n .mtc-empty{padding:10px}\n .mtc-empty p{font-size:13px}\n .mtc .mtc-find input{font-size:16px}\n #student-app .s-botnav .nbi{min-width:0;padding-inline:0;flex:1}\n #student-app .s-botnav .nbi .l{font-size:clamp(10px,2.75vw,12px)}\n}\n@media(max-width:365px){\n .mtc-academic svg,.mtc-head small svg{display:none}\n .mtc-head small{font-size:10px}\n .mtc-mark{width:34px;height:36px}\n .mtc .mtc-compose textarea{padding:9px 2px}\n}\n#admin-app .sidebar-nav #a-team-link.active svg{color:#fff!important}\n#admin-app:not(.nav-collapsed) #a-team-link{padding-right:43px}\n#s-team-link span:not(.badge){text-wrap:balance}\n#student-app .s-botnav .nbi[data-p=teamchat] .bdg{white-space:nowrap}\n@media(max-width:700px) and (max-height:500px){\n  .mtc-hint{display:none}\n  .mtc .mtc-head{padding-block:7px}\n  .mtc .mtc-footer{padding-block:5px}\n}\n";style.textContent+="/* Student and Admin chat. Keep the original text selectable below each preview. */\n.mtc .mtc-bubble .mtc-linked{width:338px;box-sizing:border-box;min-width:0;padding:6px}\n.mtc .mtc-linked .mtc-text{padding:8px 8px 0;overflow-wrap:anywhere;min-width:0}\n.mtc .mtc-linked .mtc-meta{padding:0 7px 2px}\n.mtc .mtc-linked .mtc-file{width:100%;box-sizing:border-box}\n.mtc .mtc-text a.mtc-link{color:var(--mt-accent);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;overflow-wrap:anywhere;unicode-bidi:isolate;font-weight:650}\n.mtc .mtc-own .mtc-text a.mtc-link{color:#fff;text-decoration-color:#ffffffbd}\n.mtc .mtc-cards{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}\n.mtc .mtc-cards a.mtc-card{\n  display:block;overflow:hidden;box-sizing:border-box;min-width:0;\n  background:var(--mt-bg);border:1px solid var(--mt-line);border-radius:12px;color:var(--mt-ink);text-decoration:none;\n  text-align:left;transition:filter .16s;touch-action:manipulation;\n}\n.mtc .mtc-own .mtc-cards a.mtc-card{background:#0002;border-color:#ffffff29;color:white}\n.mtc .mtc-card:focus-visible,.mtc .mtc-card:hover{filter:brightness(1.06)}\n.mtc .mtc-visual{display:grid;aspect-ratio:16/9;position:relative;place-items:center;overflow:hidden;background:linear-gradient(145deg,#122538,#145864)}\n.mtc .mtc-reel .mtc-visual{aspect-ratio:4/5}\n.mtc .mtc-visual img{display:block;position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:0}\n.mtc .mtc-card .mtc-play{position:relative;display:grid;place-items:center;width:48px;height:48px;border-radius:50%;background:#09131cba;border:1px solid #ffffff70;box-shadow:0 3px 13px #0003}\n.mtc .mtc-card .mtc-play svg{width:27px;height:27px;fill:#fff;stroke:white;stroke-linejoin:round}\n.mtc .mtc-caption{display:flex;align-items:center;gap:10px;padding:11px 12px;min-width:0}\n.mtc .mtc-description{display:block;min-width:0;flex:1}\n.mtc .mtc-caption .mtc-title{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:normal;font-size:14px;font-weight:750;color:inherit;line-height:1.4}\n.mtc .mtc-card .mtc-site{display:block;font-size:12px;line-height:1.45;overflow-wrap:anywhere;color:var(--mt-sub);margin-top:3px}\n.mtc .mtc-own .mtc-card .mtc-site{color:#ffffffe0}\n.mtc .mtc-marklink{display:grid;place-items:center;flex:none;width:34px;height:34px;border-radius:10px;background:var(--mt-tint);color:var(--mt-accent)}\n.mtc .mtc-card[data-kind=\"youtube\"] .mtc-marklink{color:white;background:#c31939}\n.mtc .mtc-card[data-kind=\"instagram\"] .mtc-marklink{color:white;background:linear-gradient(145deg,#713bab,#c02359 55%,#d95521)}\n.mtc .mtc-marklink svg,.mtc .mtc-launch{stroke-width:1.9;stroke-linejoin:round;stroke-linecap:round;fill:none}\n.mtc .mtc-visual:not([hidden])+.mtc-caption .mtc-marklink{display:none}\n.mtc .mtc-card .mtc-launch{width:16px;height:16px;opacity:.85}\n.mtc .mtc-linked :is(a.mtc-link,a.mtc-card):focus-visible{outline:2px solid currentColor;outline-offset:1px}\n@media(max-width:400px){.mtc .mtc-bubble .mtc-linked{max-width:94%}.mtc .mtc-caption{padding:10px;gap:8px}}\n";
+      style.textContent+=`/* Student inbox | start a conversation */
+#admin-app #a-page-teamchat .mtc-admin{--mt-btn:#5044cf;--mt-shadow:#3b30942b}
+#admin-app .mtc-admin .mtc-sidebar>header{padding:16px 15px 13px;gap:6px;flex-wrap:wrap}
+#admin-app .mtc-admin .mtc-sidebar>header strong{font-size:16px;letter-spacing:-.45px}
+#admin-app .mtc-admin button.mtc-start-btn{
+  background:linear-gradient(115deg,#574bd6,#483ac3);color:#fff;font-size:13px;font-weight:750;min-height:39px;
+  border-radius:12px;box-shadow:0 3px 9px var(--mt-shadow),inset 0 1px 0 #ffffff38;padding:8px 12px;gap:6px;white-space:nowrap}
+#admin-app .mtc-admin .mtc-start-btn svg{width:17px;height:17px}
+#admin-app .mtc-admin .mtc-start-btn:hover{filter:brightness(1.08)}
+#admin-app .mtc-admin .mtc-total{font-size:10.5px;padding:2px 6px}
+#admin-app .mtc-admin .mtc-tabs button{gap:5px}
+#admin-app .mtc-admin .mtc-find input{width:0;min-width:0;color:var(--mt-ink)}
+#admin-app .mtc-admin .mtc-inbox-msg:not(:empty){gap:12px;line-height:1.5;margin:0;padding:15px}
+#admin-app .mtc-admin .mtc-inbox-msg button{color:var(--mt-accent);background:var(--mt-tint);border:0;border-radius:11px}
+#admin-app .mtc-admin .mtc-room>.mtc-empty{flex:1;overflow:auto;min-height:0}
+#admin-app .mtc-admin .mtc-empty>button.mtc-start-btn{margin-top:20px;min-height:43px;padding:9px 18px;font-size:14px}
+#admin-app .mtc-admin .mtc-empty>i{box-shadow:0 0 0 7px var(--mt-panel),0 10px 26px var(--mt-shadow);margin-bottom:6px}
+#admin-app .mtc-admin .mtc-room .mtc-flex small{overflow:hidden;text-overflow:ellipsis}
+#admin-app .mtc-admin .mtc-head .mtc-flex strong{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere;white-space:normal;line-height:1.35}
+#admin-app .mtc-admin .mtc-head .mtc-flex small{margin-top:3px}
+#admin-app .mtc-admin .mtc-first{padding:18px 14px;max-width:410px;overflow-wrap:anywhere}
+#admin-app .mtc-admin .mtc-first .mtc-avatar{height:60px;width:60px;border-radius:21px;font-size:21px;box-shadow:0 0 0 6px var(--mt-panel),0 8px 24px var(--mt-shadow);margin-bottom:5px}
+#admin-app .mtc-admin .mtc-first b{margin-top:5px;font-size:13px;color:var(--mt-ink)}
+#admin-app .mtc-admin .mtc-first .mtc-private{margin:18px auto 0;background:var(--mt-panel);border:1px solid var(--mt-line);border-radius:25px;padding:6px 12px;font-size:12px;font-weight:600;display:flex;align-items:center;gap:6px}
+#admin-app .mtc-admin .mtc-private svg{width:14px;height:14px;color:var(--mt-accent)}
+#admin-app .mtc-admin :is(button,input,textarea):focus-visible{outline:2px solid var(--mt-accent);outline-offset:2px}
+#admin-app .mtc-admin :is(.mtc-find input,.mtc-compose textarea):focus{outline:0}
+#admin-app .mtc-admin .mtc-head button:focus-visible{outline-color:#fff}
+#admin-app .mtc-admin .mtc-footer .mtc-error[data-sending]{color:var(--mt-accent);font-weight:700}
+#admin-app .mtc-admin .mtc-footer .mtc-error[data-sending]::before{content:'';display:inline-block;vertical-align:-2px;margin-right:7px;height:11px;width:11px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%}
+#admin-app .mtc-admin .mtc-file .mtc-flex{overflow:hidden}
+#admin-app .mtc-admin .mtc-files .mtc-file{width:min(234px,95%);padding:6px 4px 6px 11px;gap:7px}
+#admin-app .mtc-admin .mtc-files .mtc-file button{border-radius:10px;width:34px;height:34px}
+#admin-app .mtc-admin .mtc-files .mtc-file button:hover{background:var(--mt-panel);color:var(--mt-red)}
+#admin-app .mtc-admin .mtc-files .mtc-file svg{height:19px;width:19px}
+#admin-app .mtc-admin .mtc-files .mtc-file img{height:34px;width:34px}
+#admin-app .mtc-admin .mtc-directory{
+  margin:0 auto;padding:0;position:fixed;inset:0 0 auto;background:var(--mt-panel);color:var(--mt-ink);font:inherit;
+  border:1px solid var(--mt-line);box-shadow:0 25px 100px #0a0b3350,0 4px 14px #110f350d;
+  border-radius:24px;width:min(536px,calc(100vw - 24px));max-width:none;overflow:hidden;
+  max-height:min(90vh,var(--mt-room,90vh));overscroll-behavior:contain}
+#admin-app .mtc-directory::backdrop{background:rgba(18,20,51,.47);backdrop-filter:blur(4px)}
+#admin-app .mtc-chooser{padding:22px 22px 15px;max-height:min(88vh,var(--mt-room,88vh) - 3px);display:flex;flex-direction:column;overflow:auto}
+#admin-app .mtc-pick-head{display:flex;align-items:center;gap:12px;margin:0 0 20px}
+#admin-app .mtc-pick-head h2{font-size:21px;font-weight:800;line-height:1.3;margin:0;letter-spacing:-.6px;color:var(--mt-ink)}
+#admin-app .mtc-pick-head p,#admin-app .mtc-pick-empty p{font-size:13px;color:var(--mt-sub);margin:4px 0 0;line-height:1.55}
+#admin-app .mtc-pick-glyph,#admin-app .mtc-pick-head button,#admin-app .mtc-pick-empty i{display:grid;place-items:center;color:var(--mt-accent);background:var(--mt-tint);width:46px;height:46px;border-radius:15px;flex:none}
+#admin-app .mtc-pick-head button{width:39px;height:39px;background:var(--mt-bg);color:var(--mt-sub);margin-left:auto;border:1px solid var(--mt-line);border-radius:13px}
+#admin-app .mtc-directory .mtc-find{margin:2px 2px 0;padding:0 14px;min-height:48px;flex:none;border-radius:13px;gap:9px}
+#admin-app .mtc-directory .mtc-find input{font-size:15px;flex:1;border:0;background:none;box-shadow:none;padding:0;height:44px}
+#admin-app .mtc-pick-status{font-size:12px;font-weight:650;color:var(--mt-sub);padding:17px 3px 10px}
+#admin-app .mtc-pick-status:empty{display:none}
+#admin-app .mtc-matches{overflow-y:auto;min-height:0;max-height:390px;overscroll-behavior:contain;scrollbar-width:thin;margin:0 -8px;padding:4px;scrollbar-color:var(--mt-line) transparent}
+#admin-app .mtc-pick-empty{display:grid;place-items:center;text-align:center;padding:35px 10px 20px}
+#admin-app .mtc-pick-empty strong{font-size:16px;font-weight:750;letter-spacing:-.3px}
+#admin-app .mtc-pick-empty i{margin-bottom:12px;border-radius:50%;width:52px;height:52px}
+#admin-app .mtc-pick-empty i svg{height:25px;width:25px}
+#admin-app .mtc-pick-empty p{max-width:330px}
+#admin-app .mtc-directory .mtc-student{display:flex;width:100%;gap:12px;align-items:center;padding:13px 10px;border:1px solid transparent;text-align:left;border-radius:14px}
+#admin-app .mtc-directory .mtc-student:hover,#admin-app .mtc-directory .mtc-student:focus-visible{background:var(--mt-bg);border-color:var(--mt-line);filter:none}
+#admin-app .mtc-student .mtc-match-info{flex:1;min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
+#admin-app .mtc-match-info strong{font-weight:800;font-size:14px;letter-spacing:-.18px}
+#admin-app .mtc-match-info span{color:var(--mt-sub);font-size:12px;font-weight:550;line-height:1.45}
+#admin-app .mtc-match-info .mtc-match-id{font-size:11px;font-weight:700;font-variant-numeric:tabular-nums}
+#admin-app .mtc-match-action{display:flex;gap:5px;align-items:center;color:var(--mt-accent);flex:none}
+#admin-app .mtc-match-action small{color:var(--mt-accent);background:var(--mt-tint);padding:5px 8px;font-size:11px;font-weight:750;border-radius:8px}
+#admin-app .mtc-match-action .mtc-resume{background:var(--mt-bg);color:var(--mt-sub)}
+#admin-app .mtc-match-action svg{width:16px;height:16px}
+@media(prefers-reduced-motion:no-preference){
+  #admin-app .mtc-directory[open]{animation:mtcPickerOpen 160ms ease-out}
+  #admin-app .mtc-admin .mtc-error[data-sending]::before{animation:mtcSpin 850ms linear infinite}
+  @keyframes mtcPickerOpen{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes mtcSpin{to{transform:rotate(360deg)}}
+}
+@media(max-width:520px){
+  #admin-app .mtc-chooser{padding:17px 15px 10px}
+  #admin-app .mtc-directory .mtc-find input{font-size:16px}
+  #admin-app .mtc-pick-head{gap:10px;margin-bottom:14px}
+  #admin-app .mtc-pick-head h2{font-size:18px}
+  #admin-app .mtc-pick-head p{font-size:12px}
+  #admin-app .mtc-pick-glyph{display:none}
+  #admin-app .mtc-directory .mtc-student{padding:12px 5px;gap:9px}
+  #admin-app .mtc-match-action svg{display:none}
+  #admin-app .mtc-student .mtc-avatar{width:35px;height:35px;font-size:12px}
+  #admin-app .mtc-admin .mtc-sidebar>header{padding:13px 15px}
+  #admin-app .mtc-admin .mtc-sidebar>header strong{font-size:17px}
+}
+@media(max-width:359px){
+  #admin-app .mtc-student .mtc-avatar{display:none}
+  #admin-app .mtc-admin .mtc-sidebar>header strong{font-size:15px}
+}
+#admin-app .mtc-directory[data-compact] .mtc-pick-head p,#admin-app .mtc-directory[data-compact] .mtc-pick-glyph{display:none}
+#admin-app .mtc-directory[data-compact] .mtc-pick-head{margin:0 0 5px}
+#admin-app .mtc-directory[data-compact] .mtc-chooser{padding-block:7px}
+#admin-app .mtc-directory[data-compact] .mtc-pick-status{padding:5px 3px}
+#admin-app .mtc-directory[data-compact] .mtc-matches{min-height:75px}
+@media(max-height:470px){
+  #admin-app .mtc-admin .mtc-first{padding:5px 2px}
+  #admin-app .mtc-admin .mtc-first .mtc-avatar{display:none}
+}
+`;
+      document.head.append(style);
     }
     if(!el(prefix+'-team-link')){
       const link=document.createElement('div');link.id=prefix+'-team-link';link.className='nav-item';
@@ -150,12 +255,14 @@ const mvsTeam = (()=>{
     }catch(_){}
   }
   // Authenticated, bounded and deliberately outside the shared JSON GET cache.
-  async function request(path,method='GET',body=null,file=false){
-    const session=_sessionEpoch, ctrl=new AbortController();
-    const timeout=setTimeout(()=>ctrl.abort(),body||file?100000:18000);
+  async function request(path,method='GET',body=null,file=false,ctrl=new AbortController()){
+    const session=_sessionEpoch,json=typeof body==='string';
+    const timeout=setTimeout(()=>ctrl.abort(),(body&&!json)||file?100000:18000);
     jobs.add(ctrl);
     try{
-      const r=await fetch(API+path,{method,body,headers:{Authorization:'Bearer '+TOKEN},cache:'no-store',signal:ctrl.signal});
+      const headers={Authorization:'Bearer '+TOKEN};
+      if(json)headers['Content-Type']='application/json';
+      const r=await fetch(API+path,{method,body,headers,cache:'no-store',signal:ctrl.signal});
       const data=r.ok&&file?await r.blob():await r.json().catch(()=>null);
       if(session!==_sessionEpoch)throw Error('Session changed.');
       if(!r.ok||!data){
@@ -167,7 +274,8 @@ const mvsTeam = (()=>{
           if(page)page.innerHTML='<div class="card" role="alert" style="padding:24px">Support chat is unavailable for this account.</div>';
         }
         const message=typeof data?.detail==='string'?data.detail:null;
-        throw Error(message||'Could not complete this request. Please retry.');
+        const error=Error(message||'Could not complete this request. Please retry.');
+        error.status=r.status;throw error;
       }
       return data;
     }catch(e){
@@ -177,15 +285,16 @@ const mvsTeam = (()=>{
   }
   // Only foreground reads belong to the admin's Section performance report.
   // This separate chat transport does not go through the general api() wrapper.
-  async function chatRead(path,foreground=true){
+  async function chatRead(path,foreground=true,query=null,ctrl){
     const shot=foreground&&ROLE==='admin'?a10Admin.start({adminPages:new Set(['teamchat'])},'GET'):null;
     let ok=false;
-    try{const result=await request(path);ok=true;return result;}
-    finally{if(shot)a10Admin.record(shot,ok);}
+    try{const result=query?await request(path,'POST',JSON.stringify(query),false,ctrl):await request(path);ok=true;return result;}
+    finally{if(shot&&ctrl?.signal.reason!=='superseded')a10Admin.record(shot,ok);}
   }
   function leave(){
     const v=view;if(!v)return;
     view=null;
+    v.picker?.finish();
     clearTimeout(v.poll);clearTimeout(v.query);clearTimeout(v.drag);
     v.cleanup.forEach(stop=>stop());
     if(v.thread)dispose(v.thread);
@@ -229,6 +338,151 @@ const mvsTeam = (()=>{
   const active=t=>valid(t.v)&&t.v.thread===t;
   const base=t=>t.v.path+(t.v.admin?'/'+t.id:'');
   const bottomGap=node=>node.scrollHeight-node.scrollTop-node.clientHeight;
+  // Directory lookup is independent of inbox polling. Picking a student is a
+  // read, not a send. In particular, never insert empty chat rows on selection.
+  function newChat(v,seed=''){
+    if(!valid(v)||!v.admin||v.picker)return;
+    v.focusToken=null;
+    const modal=document.createElement('dialog');
+    modal.className='mtc-directory';
+    modal.setAttribute('aria-labelledby','mtc-new-title');
+    modal.innerHTML='<div class="mtc-chooser"><div class="mtc-pick-head"><span class="mtc-pick-glyph">'+icon('compose')+'</span>'+
+      '<div><h2 id="mtc-new-title">New chat</h2><p>Send a private message as the MVS Team.</p></div>'+
+      '<button type="button" aria-label="Close new chat">'+icon('close')+'</button></div>'+
+      '<label class="mtc-find">'+icon('find')+'<input autofocus type="search" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Name, phone, batch or ID" aria-label="Search all students by name, phone, batch or ID"></label>'+
+      '<div class="mtc-pick-status" role="status"></div><div class="mtc-matches" aria-label="Matching students"></div></div>';
+    const input=modal.querySelector('input'),status=modal.querySelector('.mtc-pick-status'),results=modal.querySelector('.mtc-matches');
+    let seq=0,timer,controller;
+    const isHere=()=>valid(v)&&v.picker===modal&&modal.open;
+    const stop=()=>{++seq;clearTimeout(timer);controller?.abort('superseded');};
+    modal.finish=()=>{
+      if(v.picker!==modal)return;
+      stop();v.picker=null;
+      (window.visualViewport||window).removeEventListener('resize',fit);
+      window.visualViewport?.removeEventListener('scroll',fit);
+      if(modal.open)modal.close();
+      modal.remove();
+    };
+    function fit(){
+      // Keep the input in place as results change, including above a phone keyboard.
+      const vv=window.visualViewport,h=Math.floor(vv?.height||innerHeight);
+      const top=Math.max(10,Math.floor((h-450)/2));
+      modal.style.top=(Math.round(vv?.offsetTop||0)+top)+'px';
+      modal.style.setProperty('--mt-room',Math.max(130,h-top-10)+'px');
+      modal.toggleAttribute('data-compact',h<465);
+    }
+    v.picker=modal;
+    v.shell.append(modal);
+    modal.querySelector('button').onclick=modal.finish;
+    modal.onclose=modal.finish;
+    modal.onclick=e=>{if(e.target===modal)modal.finish();};
+    function empty(title,detail,kind='find'){
+      status.textContent='';
+      results.innerHTML='<div class="mtc-pick-empty"><i>'+icon(kind)+'</i><strong>'+title+'</strong><p>'+detail+'</p></div>';
+    }
+    function changed(){
+      stop();
+      const token=seq,q=input.value.trim();
+      results.replaceChildren();results.scrollTop=0;
+      if(!q){
+        empty('Find a student','You can send the first message, even if the student has never contacted you.','person');
+        return;
+      }
+      if((Array.from(q).length<2&&!/^\d$/.test(q))||q==='#'){
+        status.textContent=q==='#'?'Type the student ID after #.':'Type at least two letters, or search by ID.';
+        return;
+      }
+      status.textContent='Searching students…';
+      let offset=0;
+      const ids=new Set();
+      const current=()=>isHere()&&token===seq;
+      async function search(){
+        if(!current())return;
+        const ctrl=controller=new AbortController();
+        const prev=results.querySelector('.mtc-more');
+        if(prev)prev.disabled=true;
+        status.textContent=offset?'Loading more students…':'Searching students…';
+        try{
+          // Keep names and phone numbers out of URLs and GET caches.
+          const reply=await chatRead(v.path+'/recipients',true,{q,offset},ctrl);
+          if(!current())return;
+          if(!Array.isArray(reply?.students))throw Error();
+          prev?.remove();
+          offset+=reply.students.length;
+          const group=document.createDocumentFragment();
+          for(const r of reply.students){
+            const id=r.student_id;
+            if(!Number.isSafeInteger(id)||id<=0||ids.has(id))continue;
+            ids.add(id);
+            const b=document.createElement('button');
+            b.type='button';b.className='mtc-student';b.dataset.id=String(id);
+            const detail=recipientDetail(r),tail=phoneHint(r);
+            b.innerHTML=avatar(r)+'<span class="mtc-match-info"><strong>'+esc(r.name||'Student')+'</strong>'+
+              (detail?'<span>'+esc(detail)+'</span>':'')+'<span class="mtc-match-id">ID '+id+esc(tail)+'</span></span>'+
+              '<span class="mtc-match-action"><small class="'+(r.has_chat?'mtc-resume':'mtc-start')+'">'+(r.has_chat?'Open chat':'New chat')+'</small>'+icon('next')+'</span>';
+            b.onclick=()=>{
+              if(!current())return;
+              modal.finish();
+              v.filter=false;v.q='';v.search.value='';
+              v.shell.querySelectorAll('.mtc-tabs button').forEach((tab,i)=>tab.setAttribute('aria-pressed',String(!i)));
+              choose(v,r);
+              v.list.scrollTop=0;v.refresh();
+              if(!matchMedia('(pointer:coarse)').matches)v.room.querySelector('textarea')?.focus({preventScroll:true});
+            };
+            group.append(b);
+          }
+          const next=group.firstChild;
+          results.append(group);
+          if(!ids.size){
+            empty('No active students found','Check the spelling, try the registered phone number or enter the student ID.');
+            return;
+          }
+          status.textContent=ids.size+' '+(ids.size===1?'match':'matches')+(reply.has_more?' shown':'')+' · Check the ID and batch';
+          if(reply.has_more&&reply.students.length){
+            const more=document.createElement('button');
+            more.className='mtc-more';more.textContent='Show more students';more.onclick=search;
+            results.append(more);
+          }
+          if(prev&&next)next.focus();
+        }catch(e){
+          if(!current())return;
+          status.textContent='Could not search students.';
+          const retry=prev||document.createElement('button');
+          retry.className='mtc-more';retry.disabled=false;retry.textContent='Retry';retry.onclick=search;
+          if(!prev)results.append(retry);
+        }
+      }
+      timer=setTimeout(search,230);
+    }
+    input.oninput=changed;
+    input.onkeydown=e=>{
+      if(e.key==='ArrowDown'&&!e.isComposing){e.preventDefault();results.querySelector('button')?.focus();}
+    };
+    results.onkeydown=e=>{
+      if(e.key!=='ArrowDown'&&e.key!=='ArrowUp')return;
+      const buttons=[...results.querySelectorAll('button:not(:disabled)')],i=buttons.indexOf(e.target);
+      if(i<0)return;
+      e.preventDefault();
+      (e.key==='ArrowDown'?buttons[i+1]:(buttons[i-1]||input))?.focus();
+    };
+    fit();(window.visualViewport||window).addEventListener('resize',fit);
+    window.visualViewport?.addEventListener('scroll',fit);
+    input.value=seed;modal.showModal();input.focus();changed();
+  }
+  function recipientDetail(person){
+    const grade=String(person.class_level||'').replace(/^class\s*/i,'');
+    return [grade&&'Class '+grade,person.batch].filter(Boolean).join(' · ');
+  }
+  function phoneHint(person){
+    return /^\d{4}$/.test(person.phone_last4||'')?' · •••• '+person.phone_last4:'';
+  }
+  function firstMessage(t){
+    const person=t.person;
+    t.intro.innerHTML='<div class="mtc-empty mtc-first">'+avatar(person)+'<h3>'+esc(person.name||'Student')+'</h3>'+
+      '<p>'+esc(recipientDetail(person))+'</p><b>ID '+t.id+esc(phoneHint(person))+'</b>'+
+      '<p class="mtc-private">'+icon('lock')+'Private chat with the MVS Team</p></div>';
+  }
+
   function load(){
     if(!allowed()||!TOKEN)return;
     if(view&&valid(view)){focusThread(view);return tick(view);}
@@ -237,9 +491,9 @@ const mvsTeam = (()=>{
     const page=el((admin?'a':'s')+'-page-teamchat');
     const v=view={admin,page,path:'/api/'+ROLE+'/team-chat',session:_sessionEpoch,cleanup:[],thread:null,index:new Map(),filter:false,q:'',serial:0};
     page.innerHTML='<div class="mtc'+(admin?' mtc-admin':'')+'">'+(admin?
-      '<aside class="mtc-sidebar"><header><strong>Student inbox</strong><span class="mtc-total"></span></header>'+
-      '<label class="mtc-find">'+icon('find')+'<input type="search" aria-label="Search students" maxlength="80" placeholder="Search student names"></label>'+
-      '<div class="mtc-tabs"><button aria-pressed="true">All chats</button><button aria-pressed="false">Unread</button></div>'+
+      '<aside class="mtc-sidebar"><header><strong>Student inbox</strong><button class="mtc-start-btn" type="button" aria-haspopup="dialog">'+icon('compose')+'New chat</button></header>'+
+      '<label class="mtc-find">'+icon('find')+'<input type="search" aria-label="Search existing chats" maxlength="80" placeholder="Search existing chats"></label>'+
+      '<div class="mtc-tabs"><button aria-pressed="true">All chats</button><button aria-pressed="false">Unread<span class="mtc-total"></span></button></div>'+
       '<div class="mtc-inbox-msg" role="status">Opening inbox…</div><div class="mtc-list"></div></aside>':'')+
       '<section class="mtc-room" aria-label="Support conversation"></section></div>';
     v.shell=page.firstElementChild;v.room=page.querySelector('.mtc-room');
@@ -248,7 +502,8 @@ const mvsTeam = (()=>{
       v.msg=page.querySelector('.mtc-inbox-msg');
       v.search=page.querySelector('input');
       const tabs=[...page.querySelectorAll('.mtc-tabs button')];
-      const filter=(wait=0)=>{
+      page.querySelector('.mtc-start-btn').onclick=()=>newChat(v,v.search.value.trim());
+      const filter=v.refresh=(wait=0)=>{
         ++v.serial;v.wantMore=false;v.listBusy=false;v.q=v.search.value.trim();
         v.index.clear();v.list.replaceChildren();v.msg.textContent='Finding chats…';v.signature='';
         clearTimeout(v.query);v.query=setTimeout(()=>{if(valid(v))inbox(v);},wait);
@@ -286,9 +541,22 @@ const mvsTeam = (()=>{
     }
     v.poll=setTimeout(()=>tick(v),document.hidden?20000:5500);
   }
+  function offerSearch(v,label){
+    if(v.msg.firstElementChild?.classList.contains('mtc-find-all')&&v.msg.dataset.term===v.q)return;
+    v.msg.dataset.term=v.q;
+    v.msg.textContent=label;
+    const b=document.createElement('button');
+    b.className='mtc-find-all';b.textContent='Search all students';
+    b.onclick=()=>newChat(v,v.q);v.msg.append(b);
+  }
   async function inbox(v,more=false,foreground=true){
     if(!valid(v))return;
     if(v.listBusy){if(more)v.wantMore=true;return;}
+    // Phone lookups belong in the private directory search, outside URL logs.
+    if(/^[+()0-9 .-]+$/.test(v.q)&&v.q.replace(/\D/g,'').length>=7){
+      offerSearch(v,'Find this student by phone or ID.');
+      return;
+    }
     v.listBusy=true;
     const serial=++v.serial;
     const offset=more?v.index.size:0;
@@ -297,7 +565,7 @@ const mvsTeam = (()=>{
       const r=await chatRead(v.path+'?offset='+offset+'&unread_only='+v.filter+'&q='+encodeURIComponent(v.q),foreground);
       if(!current())return;
       badgeSet(r.unread);
-      v.shell.querySelector('.mtc-total').textContent=r.unread?cap(r.unread)+' unread':'';
+      v.shell.querySelector('.mtc-total').textContent=r.unread?cap(r.unread):'';
       // Preserve rows already paged in and the current conversation while polling.
       const merged=new Map(r.threads.map(row=>[row.student_id,row]));
       if(more){for(const [id,row] of merged)v.index.set(id,row);}
@@ -306,7 +574,8 @@ const mvsTeam = (()=>{
         v.index=merged;
       }
       if(more||v.index.size<=40)v.hasMore=r.has_more;
-      v.msg.textContent=v.index.size?'':v.q?'No students found.':v.filter?'All caught up.':'No conversations yet.';
+      if(!v.index.size&&v.q)offerSearch(v,'No matching chats.');
+      else v.msg.textContent=v.index.size?'':v.filter?'All caught up.':'No conversations yet.';
       drawList(v);
     }catch(e){
       if(!current())return;
@@ -344,20 +613,22 @@ const mvsTeam = (()=>{
   }
   function choose(v,person){
     v.focusToken=null;
+    v.picker?.finish();
     if(v.thread)dispose(v.thread);
     v.thread=null;
     v.shell.classList.toggle('mtc-selected',!!person);
     v.room.ondragover=null;v.room.ondrop=null;v.room.classList.remove('mtc-over');
     if(!person){
-      v.room.innerHTML='<div class="mtc-empty"><i>'+icon('msg')+'</i><h3>Choose a conversation</h3><p>Select a student to read their messages and reply as the MVS Team.</p></div>';
+      v.room.innerHTML='<div class="mtc-empty"><i>'+icon('msg')+'</i><h3>Student conversations</h3><p>Choose an existing chat or send a private message to a student for the first time.</p>'+
+        '<button type="button" class="mtc-start-btn" aria-haspopup="dialog">'+icon('person')+'Find a student</button></div>';
+      v.room.querySelector('button').onclick=()=>newChat(v,v.q);
       drawList(v);return;
     }
     const id=person.student_id,key=v.admin?'a'+id:'self';
     const draft=drafts.get(key)||{text:'',files:[],sending:false,error:'',nonce:null};
     drafts.set(key,draft);
-    const t=v.thread={v,id,draft,urls:new Set(),pickerURLs:[],first:0,last:0,seen:0,read:0,loaded:false,more:false,rows:new Map()};
-    const grade=String(person.class_level||'').replace(/^class\s*/i,'');
-    const subtitle=[grade&&'Class '+grade,person.batch,'ID '+id].filter(Boolean).join(' · ');
+    const t=v.thread={v,id,draft,person,canSend:true,urls:new Set(),pickerURLs:[],first:0,last:0,seen:0,read:0,loaded:false,more:false,rows:new Map()};
+    const subtitle=['ID '+id+phoneHint(person),recipientDetail(person)].filter(Boolean).join(' · ');
     v.room.innerHTML='<header class="mtc-head">'+(v.admin?
       '<button class="mtc-return" aria-label="Back to inbox">'+icon('back')+'</button>'+avatar(person):
       '<span class="mtc-mark">'+icon('team')+'</span>')+
@@ -646,6 +917,7 @@ const mvsTeam = (()=>{
       const r=await chatRead(base(t)+(older?'?before='+t.first:after?'?after='+after:''),older||!t.loaded);
       if(!active(t))return;
       t.net.replaceChildren();
+      if(t.v.admin)t.canSend=r.can_send!==false;
       if(older||!t.loaded){t.more=!!r.has_more;t.before.hidden=!t.more;}
       if(!older&&r.messages.length)t.cursor=r.messages[r.messages.length-1].id;
       more=!!(after&&!older&&r.has_more&&r.messages.length);
@@ -653,7 +925,8 @@ const mvsTeam = (()=>{
         t.seen=r.seen_through;
         for(const [id,node] of t.rows)if(id<=t.seen)receipt(node.querySelector('.mtc-meta span'),true);
       }
-      if(!t.rows.size&&!r.messages.length&&!t.loaded){
+      if(!t.rows.size&&!r.messages.length&&!t.loaded&&t.v.admin)firstMessage(t);
+      if(!t.rows.size&&!r.messages.length&&!t.loaded&&!t.v.admin){
         t.intro.innerHTML='<div class="mtc-empty"><i>'+icon('msg')+'</i><h3>How can we help?</h3><p>Message the MVS admin team about your batch, app access or documents.</p>'+
           '<div class="mtc-starters"><button>Batch access</button><button>App issue</button><button>Exam guidance</button></div></div>';
         t.intro.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{
@@ -667,6 +940,7 @@ const mvsTeam = (()=>{
       t.paint();markRead(t);
     }catch(e){
       if(!active(t))return;
+      if(t.v.admin&&e.status===404){t.canSend=false;t.paint();}
       t.net.textContent=e.message+' ';
       if(!t.loaded)t.intro.textContent='';
       const b=document.createElement('button');b.textContent='Retry';b.onclick=()=>historyLoad(t,older);t.net.append(b);
@@ -681,12 +955,21 @@ const mvsTeam = (()=>{
     const list=one('.mtc-files'),error=one('.mtc-error');
     const resize=()=>{field.style.height='auto';field.style.height=Math.min(100,Math.max(40,field.scrollHeight))+'px';};
     t.paint=()=>{
-      const ready=t.loaded&&!d.sending;
-      field.readOnly=d.sending;
-      one('.mtc-attach').disabled=one('.mtc-camera').disabled=d.sending;
+      const locked=d.sending||!t.canSend;
+      const ready=t.loaded&&!locked;
+      field.readOnly=locked;
+      one('.mtc-attach').disabled=one('.mtc-camera').disabled=locked;
+      for(const b of list.querySelectorAll('button'))b.disabled=locked;
+      if(v.admin){
+        error.toggleAttribute('data-sending',d.sending);
+        const hint=one('.mtc-hint');
+        const summary=d.files.length?d.files.length+' of 4 files · '+size(d.files.reduce((n,f)=>n+f.size,0))+' of 15 MB':'Up to 4 files · 15 MB total';
+        if(hint.firstChild.nodeValue!==summary)hint.firstChild.nodeValue=summary;
+        send.title='Send to '+t.person.name+' · ID '+t.id;
+      }
       send.disabled=!ready||(!d.text.trim()&&!d.files.length);
       send.setAttribute('aria-busy',String(!!d.sending));
-      const msg=d.sending?'Sending…':d.error;
+      const msg=!t.canSend?'Read-only · This student is unavailable.':d.sending?'Sending…':d.error;
       if(error.textContent!==msg)error.textContent=msg;
     };
     function edit(){d.error='';d.nonce=null;t.paint();}
@@ -698,12 +981,12 @@ const mvsTeam = (()=>{
         if(img(f)){
           const photo=new Image();photo.alt='';photo.src=URL.createObjectURL(f);t.pickerURLs.push(photo.src);wrap.firstChild.replaceWith(photo);
         }
-        wrap.querySelector('button').onclick=()=>{if(!d.sending){d.files.splice(i,1);edit();previews();}};
+        wrap.querySelector('button').onclick=()=>{if(active(t)&&t.canSend&&!d.sending){d.files.splice(i,1);edit();previews();}};
         list.append(wrap);
       });
     }
     function add(files){
-      if(!active(t)||d.sending||!files?.length)return;
+      if(!active(t)||!t.canSend||d.sending||!files?.length)return;
       const batch=Array.from(files,f=>{
         // Some Android file providers return a camera image with no suffix.
         if(!f.name.includes('.')&&/^image\/(jpeg|png|gif|webp|avif|heic|heif)$/.test(f.type)){
@@ -724,7 +1007,7 @@ const mvsTeam = (()=>{
     one('.mtc-attach').onclick=()=>picker.click();
     one('.mtc-camera').onclick=()=>camera.click();
     field.value=d.text;
-    field.oninput=()=>{d.text=field.value;edit();resize();};
+    field.oninput=()=>{if(active(t)&&!d.sending&&t.canSend){d.text=field.value;edit();resize();}};
     field.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();add(e.clipboardData.files);}};
     field.onkeydown=e=>{
       if(e.key==='Enter'&&!e.isComposing&&!e.shiftKey&&(!matchMedia('(pointer:coarse)').matches||e.ctrlKey||e.metaKey)){
@@ -741,7 +1024,7 @@ const mvsTeam = (()=>{
     };
     t.sync=()=>{field.value=d.text;previews();resize();t.paint();};
     send.onclick=async()=>{
-      if(d.sending||send.disabled||!active(t))return;
+      if(d.sending||send.disabled||!active(t)||!t.canSend||!t.loaded)return;
       d.sending=true;d.error='';t.paint();
       const data=new FormData();
       try{
@@ -756,8 +1039,19 @@ const mvsTeam = (()=>{
           showMessages(target,[sent],false,true);
           if(target.pending)target.deferred=true;else historyLoad(target);
         }
-        if(valid(v)&&v.admin)inbox(v,false,false);
-      }catch(e){d.error=e.message;}
+        // Supersede an older inbox poll so a first sent message appears even
+        // when an in-flight list response still contains the previous threads.
+        if(valid(v)&&v.admin){
+          ++v.serial;v.listBusy=false;v.wantMore=false;
+          inbox(v,false,false);
+        }
+      }catch(e){
+        d.error=e.message;
+        if(v.admin&&active(t)&&(e.status===404||e.status===409)){
+          if(e.status===404)t.canSend=false;
+          if(t.pending)t.deferred=true;else historyLoad(t);
+        }
+      }
       finally{
         d.sending=false;
         if(view?.thread?.draft===d)view.thread.sync();
@@ -2057,10 +2351,14 @@ function _a9ResetPanels() {
   window._amcExpanded={}; _a9SeenMemo=null;
   window._dlLast=null;
 }
-function _task15NoticeParams(qs){
+function _task15NoticeParams(qs,role=ROLE){
   const p=new URLSearchParams(qs||''), inner=p.get('n')||'';
   if(!p.has('nt')&&inner.startsWith('/?nt=')){
     const nested=new URLSearchParams(inner.slice(2));
+    if(nested.get('nt')==='team_message'&&(
+      (role==='student'&&nested.get('nr')==='teamchat')||
+      (role==='admin'&&/^[1-9]\d{0,9}$/.test(nested.get('nr')||''))))return nested;
+    if(role==='student')return p;
     if(/^(?:video_review|pair_chat|creator_chat|task_chat|video_chat|gfx_chat|editor_chat)$/.test(nested.get('nt')||'')&&/^\d+:[a-z_]+$/.test(nested.get('nr')||''))return nested;
   }
   return p;
@@ -2073,8 +2371,9 @@ function _a9PushTarget(qs) {
   if(!Object.prototype.hasOwnProperty.call(ADMIN_PAGE_TITLES,page)||!adminAllowed(page)) return '';
   const key='admin|'+type+'|'+(params.get('nr')||'');
   const url=new URL(location.href);
-  if(url.searchParams.has('nt')||targeted&&url.searchParams.has('n')){
-    if(targeted)url.searchParams.delete('n');
+  const wrapped=targeted||(type==='team_message'&&!url.searchParams.has('nt')&&_task15NoticeParams(url.search,'admin').get('nt')===type);
+  if(url.searchParams.has('nt')||wrapped&&url.searchParams.has('n')){
+    if(wrapped)url.searchParams.delete('n');
     url.searchParams.delete('nt');url.searchParams.delete('nr');
     history.replaceState(history.state,'',url.pathname+url.search+url.hash);
   }
@@ -3379,7 +3678,7 @@ async function sendMessageAdmin(){
 }
 /* notification type -> us section ka page jahan redirect hona hai */
 const NOTIF_GO={
-  student:{new_material:'materials',new_notes:'materials',questionbank:'qbank',test_reminder:'tests',exam_result:'tests',marks:'tests',
+  student:{team_message:'teamchat',new_material:'materials',new_notes:'materials',questionbank:'qbank',test_reminder:'tests',exam_result:'tests',marks:'tests',
     doubt_resolved:'doubts',new_doubt:'doubts',doubt:'doubts',timetable:'timetable',new_class:'timetable',class:'timetable',
     class_live:'timetable',class_soon:'timetable',
     reschedule_approved:'timetable',reschedule_rejected:'timetable',class_rescheduled:'timetable',dpp:'dpp',new_dpp:'dpp',dpp_checked:'dpp',
@@ -3464,9 +3763,11 @@ function _dlRouteFromQS(role, qs){
       aPage(target,null);
       return true;
     }
-    var sp=role==='student'?new URLSearchParams(qs||''):_task15NoticeParams(qs);
+    var sp=_task15NoticeParams(qs,role);
     var nt=sp.get('nt'); if(!nt) return false;
     var nr=sp.get('nr')||'';
+    if(nt==='team_message'&&(role!=='student'||ROLE!=='student'))return false;
+    const noticeOwner=_sessionEpoch;
     // dedupe: 4s me same deep-link dobara apply na ho (boot + message race se double na chale)
     var _sig=(role||'')+'|'+nt+'|'+nr;
     var _now=Date.now();
@@ -3495,6 +3796,7 @@ function _dlRouteFromQS(role, qs){
     var navFn=(role==='teacher')?tPage:(role==='admin')?aPage:(role==='student')?sPage:null;
     if(!navFn) return false;
     setTimeout(function(){
+      if(nt==='team_message'&&(noticeOwner!==_sessionEpoch||role!==ROLE))return;
       try{ navFn(page, null); }catch(e){}
       var appId=role==='teacher'?'teacher-app':role==='admin'?'admin-app':'student-app';
       try{ document.querySelectorAll('#'+appId+' .nav-item').forEach(function(el){ el.classList.remove('active'); if((el.getAttribute('onclick')||'').indexOf("'"+page+"'")>=0) el.classList.add('active'); }); }catch(e){}
@@ -3514,7 +3816,7 @@ function _applyPushDeepLink(role){
 }
 // Peek (consume nahi) — restore flow decide karta hai ki _wantSt restore skip karein.
 function _hasPendingDeepLink(){
-  try{ var q=(window._MVS_BOOT_QS!==undefined?window._MVS_BOOT_QS:'')||location.search||''; return /[?&]nt=/.test(q)||(ROLE!=='student'&&_task15NoticeParams(q).has('nt')); }catch(e){ return false; }
+  try{ var q=(window._MVS_BOOT_QS!==undefined?window._MVS_BOOT_QS:'')||location.search||''; return /[?&]nt=/.test(q)||_task15NoticeParams(q).has('nt'); }catch(e){ return false; }
 }
 // SERVICE-WORKER MESSAGE path: iOS PWA me app PEHLE SE khula ho to navigate() kaam nahi karta —
 // SW focused window ko postMessage se deep-link bhejta hai; yaha bina reload section khul jaata hai.
