@@ -120,6 +120,12 @@ def issue_session_token(db, user, request=None):
     sid = uuid.uuid4().hex
     token = create_access_token({"sub": str(user.id), "role": user.role, "sid": sid,
                                  "tv": int(getattr(user, "token_version", 0) or 0)})
+    # Admin SIDs are informational and are not enforced as device slots.
+    # A locked users row must not block sign-in for a nonessential last-SID
+    # update. The signed admin token still carries sid and token_version.
+    # get_current_user checks the account and version on authenticated calls.
+    if _role_val(user) == "admin":
+        return token
     try:
         if _role_val(user) == "student":
             slot = "m" if _ua_is_mobile(request) else "d"
@@ -135,7 +141,7 @@ def issue_session_token(db, user, request=None):
             user.active_sessions = json.dumps(cur)
             user.active_session_token = sid   # legacy/online-detect field (students)
         else:
-            # non-students: store last sid for info, but get_current_user ismein enforce NAHI karta
+            # other staff: store last sid for info, but get_current_user ismein enforce NAHI karta
             user.active_session_token = sid
             user.active_sessions = None
         db.add(user)

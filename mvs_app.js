@@ -1452,57 +1452,242 @@ function _portalFromPath(){
   return 'student';
 }
 
-// ---- Premium login: brand logo + role tag + portal switcher (teeno portals) ----
+// Scoped to the existing sign-in templates. Called once for all seven portals.
 function _ensureAuth2Css(){
   if(document.getElementById('mvs-auth2-css')) return;
-  var st=document.createElement('style'); st.id='mvs-auth2-css';
-  st.textContent=[
-    /* ---- brand (real logo + title) ---- */
-    '#login-screen .a2-brand{display:flex;flex-direction:column;align-items:center;gap:14px;text-align:center;margin-bottom:26px}',
-    '#login-screen .a2-logo{width:66px;height:66px;border-radius:19px;overflow:hidden;box-shadow:0 14px 34px -10px rgba(0,0,0,.5),0 0 0 5px rgba(226,180,88,.14)}',
-    '#login-screen .a2-logo img{width:100%;height:100%;object-fit:contain;border-radius:19px;display:block}',
-    '#login-screen .a2-title{position:relative;font-size:1.6rem;font-weight:800;letter-spacing:-.02em;line-height:1.1}',
-    '#login-screen .a2-title::after{content:"";display:block;width:46px;height:3px;margin:12px auto 0;border-radius:2px;background:linear-gradient(90deg,#e2b458,#b8941f)}',
-    /* ---- inputs: smooth + gold focus ring (dono modes) ---- */
-    '#login-screen .login-box .form-control{transition:border-color .15s ease,box-shadow .15s ease}',
-    '#login-screen .login-box .form-control:focus{border-color:#c9a227;box-shadow:0 0 0 3px rgba(201,162,39,.20);outline:none}',
-    /* ---- button: premium gold + lift ---- */
-    '#login-screen .login-btn{box-shadow:0 12px 26px -10px rgba(184,148,31,.55);transition:transform .18s ease,box-shadow .18s ease,filter .18s ease}',
-    '#login-screen .login-btn:hover{transform:translateY(-2px);box-shadow:0 18px 34px -10px rgba(184,148,31,.6);filter:brightness(1.04)}',
-    /* ---- switch pills ---- */
-    '#login-screen .a2-switch{margin-top:24px;padding-top:18px;border-top:1px solid var(--a2-rule);text-align:center}',
-    '#login-screen .a2-switch>span{display:block;font-size:.64rem;letter-spacing:.12em;text-transform:uppercase;opacity:.55;margin-bottom:11px}',
-    '#login-screen .a2-switch-row{display:flex;gap:9px;justify-content:center}',
-    '#login-screen .a2-pill{font-size:.78rem;font-weight:700;padding:8px 18px;border-radius:99px;cursor:pointer;transition:.18s;border:1px solid var(--a2-pill-brd);background:var(--a2-pill-bg);color:var(--a2-pill-fg)}',
-    '#login-screen .a2-pill:hover{transform:translateY(-1px);filter:brightness(1.06)}',
-    /* ================= STUDENT — light / premium (image 4 + cream image 5) ================= */
-    '#login-screen.auth-console{--a2-rule:rgba(255,255,255,.1);--a2-pill-brd:rgba(255,255,255,.18);--a2-pill-bg:rgba(255,255,255,.08);--a2-pill-fg:#fff;background:radial-gradient(900px 480px at 50% -10%,rgba(226,180,88,.16),transparent 60%),radial-gradient(circle at top right,#3a2f10,#241d0a 45%,#141007)!important}',
-    '#login-screen.auth-console .login-box{background:linear-gradient(180deg,#1f1d1a,#171512);border:1px solid rgba(255,255,255,.08);border-radius:24px;box-shadow:0 34px 80px -26px rgba(0,0,0,.7),0 0 0 1px rgba(226,180,88,.06);backdrop-filter:none;-webkit-backdrop-filter:none;max-width:412px}',
-    '#login-screen.auth-console .login-box .form-control{background:#f2f0fa;border:1px solid #e2e0ee;color:#1f2937}',
-    '#login-screen.auth-console .login-box .form-control::placeholder{color:#9aa2b1}',
-    '#login-screen.auth-console .login-box label{color:rgba(255,255,255,.82);font-weight:700}',
-    '#login-screen.auth-console .login-box p{color:rgba(255,255,255,.55)}',
-    '#login-screen.auth-console .a2-title{color:#e9c169}',
-    '#login-screen.auth-console .login-btn{background:linear-gradient(135deg,#e9c169,#c99a3a);color:#221704}',
-    '#login-screen.auth-console #login-title,#login-screen.auth-console #login-subtitle{display:none}',
-    /* role badge — teacher/admin ko alag pehchan deta hai */
-    '#login-screen .a2-role-badge{display:inline-flex;align-items:center;gap:7px;margin-top:14px;padding:6px 14px;border-radius:99px;font-size:.7rem;font-weight:800;letter-spacing:.09em;text-transform:uppercase;border:1px solid;line-height:1}',
-    '#login-screen .a2-role-badge svg{width:14px;height:14px}',
-    /* TEACHER — warm amber theme + people icon */
-    '#login-screen.role-teacher{background:radial-gradient(900px 480px at 50% -10%,rgba(224,165,74,.18),transparent 60%),radial-gradient(circle at top right,#4a3a12,#2a2109 45%,#150f05)!important}',
-    '#login-screen.role-teacher .a2-title{color:#e6ad4e}',
-    '#login-screen.role-teacher .a2-title::after{background:linear-gradient(90deg,#e6ad4e,#c98a2e)}',
-    '#login-screen.role-teacher .a2-logo{box-shadow:0 14px 34px -10px rgba(0,0,0,.5),0 0 0 5px rgba(224,165,74,.18)}',
-    '#login-screen.role-teacher .login-btn{background:linear-gradient(135deg,#e6ad4e,#c98a2e);color:#241a05}',
-    '#login-screen.role-teacher .a2-role-badge{background:rgba(224,165,74,.14);border-color:rgba(224,165,74,.5);color:#e6ad4e}',
-    /* ADMIN — gold + crimson authority theme + shield icon */
-    '#login-screen.role-admin{background:radial-gradient(900px 460px at 50% -10%,rgba(226,180,88,.16),transparent 60%),radial-gradient(1000px 420px at 50% 118%,rgba(190,60,50,.16),transparent 60%),radial-gradient(circle at top right,#3a2f14,#241a12 45%,#160c0a)!important}',
-    '#login-screen.role-admin .a2-title{color:#f0d07a}',
-    '#login-screen.role-admin .a2-title::after{background:linear-gradient(90deg,#f0d07a,#d1443a)}',
-    '#login-screen.role-admin .a2-logo{box-shadow:0 14px 34px -10px rgba(0,0,0,.5),0 0 0 5px rgba(220,70,60,.20)}',
-    '#login-screen.role-admin .login-btn{background:linear-gradient(135deg,#f0d07a,#d4a53a);color:#221704}',
-    '#login-screen.role-admin .a2-role-badge{background:rgba(220,70,60,.15);border-color:rgba(220,70,60,.5);color:#eb8f79}'
-  ].join('');
+  const st=document.createElement('style'); st.id='mvs-auth2-css';
+  st.textContent=`
+/* Exam Tutor R12.20. All dimensions are local to sign-in. Expanded forms grow with their content. */
+#login-screen{
+ --gate-width:848px;--gate-split:46% minmax(0,1fr);--gate-gap:clamp(28px,4.2vw,46px);
+ --gate-title:1.75rem;--gate-ctrl:46px;--gate-radius:11px;--gate-copy:.875rem;
+ --gate-shadow:0 20px 52px -24px #102e4c36,0 3px 12px #152e4508;
+}
+#login-screen.et-login,#login-screen.auth-console.active{
+ padding:max(20px,env(safe-area-inset-top)) max(20px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(20px,env(safe-area-inset-left));
+}
+#login-screen :is(input,button){font-family:inherit}
+#login-screen .login-box{min-width:0;max-width:var(--gate-width);margin:auto}
+#login-screen .login-box :is(input,button,.et-input){touch-action:manipulation}
+#login-screen :is(#sp-fetch-btn,#login-btn):focus-visible{outline:3px solid currentColor;outline-offset:-5px}
+#login-screen :is(#login-uid,#login-pass){transition:box-shadow .16s,border-color .16s}
+#login-screen #login-pass{padding-right:48px!important}
+#login-screen #login-standard .pw-eye-wrap button{
+ height:44px;width:44px;right:2px!important;justify-content:center;border-radius:10px;
+}
+#login-screen #login-standard .pw-eye-wrap svg{width:19px;height:19px}
+#login-screen #login-standard .form-group label,#login-screen #login-student-phone label{
+ font-size:.8125rem;font-weight:700;line-height:1.5;margin:0 0 6px;
+}
+#login-screen #login-standard .form-group{margin:0 0 15px}
+#login-screen #login-standard .form-group .form-control,#login-screen #login-student-phone .et-input{
+ height:var(--gate-ctrl);border-radius:var(--gate-radius);font-size:.9375rem;min-width:0;
+}
+#login-screen #login-standard #login-btn,#login-screen #login-student-phone #sp-fetch-btn{
+ font-size:.9375rem;letter-spacing:0;gap:10px;font-weight:700;min-height:var(--gate-ctrl);height:auto;
+ line-height:1.4;padding:10px 14px;margin:20px 0 0;border-radius:var(--gate-radius);transform:none;
+}
+#login-screen #login-standard #login-title,#login-screen #login-student-phone #et-title{
+ font-size:var(--gate-title);line-height:1.24;letter-spacing:-.036em;margin:0;
+}
+#login-screen #login-standard #login-title:lang(hi),#login-screen #login-student-phone #et-title:lang(hi){letter-spacing:normal;line-height:1.35}
+#login-screen #login-standard #login-subtitle,#login-screen #login-student-phone .et-lead{
+ font-size:var(--gate-copy);line-height:1.52;margin:7px 0 21px;text-wrap:pretty;
+}
+
+/* Student and teacher */
+#login-screen.et-login .login-box{max-width:var(--gate-width)}
+#login-screen.et-login .et-shell{
+ grid-template-columns:var(--gate-split);border-radius:23px;box-shadow:var(--gate-shadow);
+ border:1px solid #183d5112;
+}
+#login-screen.et-login[data-night] .et-shell{border-color:var(--et-stroke)}
+#login-screen.et-login .et-bar{margin:0 1px 16px}
+#login-screen.et-login .et-brand{gap:9px;font-size:1.015625rem;word-spacing:0;line-height:1.35}
+#login-screen.et-login .et-brand img{width:35px;height:35px}
+#login-screen.et-login .et-tools{gap:9px}
+#login-screen.et-login .et-lang{padding:3px;border-radius:12px}
+#login-screen.et-login :is(#login-student-phone,#ft-signin) .et-lang button{
+ border-radius:9px;min-height:31px;font-size:.8125rem;padding:0 12px;
+}
+#login-screen.et-login :is(#login-student-phone,#ft-signin) :is(#ft-theme,#et-theme){
+ width:39px;height:39px;border-radius:12px;border:1px solid var(--et-stroke);
+}
+#login-screen.et-login :is(#ft-theme,#et-theme,.et-label) svg:not(.et-art){width:18px;height:18px}
+#login-screen.et-login .et-hero{min-height:440px}
+#login-screen.et-login .et-copy{padding:39px 9% 0}
+#login-screen.et-login .et-label{font-size:.6875rem;letter-spacing:.14em;gap:8px;line-height:1.5}
+#login-screen.et-login .et-label:lang(hi){font-size:.9375rem;letter-spacing:normal}
+#login-screen.et-login .et-hero h1{
+ font-size:clamp(2.55rem,4.9vw,2.9375rem);margin:13px 0 12px;letter-spacing:-.044em;word-spacing:.015em;
+}
+#login-screen.et-login .et-intro{font-size:.925rem;line-height:1.56;max-width:310px}
+#login-screen.et-login .et-art{width:92%;margin:auto auto 4%}
+#login-screen.et-login :is(#login-student-phone,#ft-signin) .et-panel{padding:32px var(--gate-gap) 24px}
+#login-screen #login-student-phone .et-input{min-height:var(--gate-ctrl);padding:0 12px;gap:9px;height:auto}
+#login-screen #login-student-phone .et-input>svg{width:18px;height:18px}
+#login-screen #login-student-phone .et-input input{font-size:.9375rem;line-height:1.4;padding:9px 0}
+#login-screen #login-student-phone .et-prefix{font-size:.9375rem;line-height:20px;padding-right:10px}
+#login-screen #login-student-phone #sp-pw-block{margin-top:14px}
+#login-screen #login-student-phone #et-forgot{min-height:38px;margin-bottom:-12px}
+#login-screen #login-student-phone #et-help{margin:8px 0}
+#login-screen #ft-signin #ft-help{margin-top:8px}
+#login-screen :is(#ft-help,#et-help) summary{font-size:.8125rem;gap:7px;min-height:42px}
+#login-screen :is(#ft-help,#et-help)>div{font-size:.84375rem;padding:12px 14px;line-height:1.6}
+#login-screen .et-bottom{padding-top:9px;font-size:.8125rem;gap:0 8px}
+#login-screen #login-student-phone .et-bottom a{min-height:38px}
+#login-screen #ft-signin .form-group .form-control{padding-left:42px}
+#login-screen #ft-signin .ft-field-icon,#login-screen.a9-signin.auth-console .a9-field{
+ display:flex;align-items:center;left:14px;bottom:0;height:var(--gate-ctrl);
+}
+#login-screen #ft-signin .ft-field-icon svg,#login-screen .a9-field svg{width:18px;height:18px}
+
+/* Administrator */
+#login-screen.a9-signin.auth-console .login-box{
+ max-width:var(--gate-width);grid-template-columns:var(--gate-split);border-radius:23px;
+ box-shadow:var(--gate-shadow);-webkit-backdrop-filter:none;
+}
+#login-screen.a9-signin #mvs-auth2-brand{flex-direction:column;padding:32px 9% 0;min-height:440px}
+#login-screen.a9-signin .a9-word{gap:10px;font-size:1rem;line-height:1.35}
+#login-screen.a9-signin .a9-word img{width:38px;height:38px;border-radius:11px}
+#login-screen.a9-signin .a9-word small{font-size:.75rem;margin-top:2px}
+#login-screen.a9-signin .a9-login-copy{margin:30px 0 0}
+#login-screen.a9-signin .a9-login-copy span{font-size:.6875rem}
+#login-screen.a9-signin .a9-login-copy b{font-size:2.45rem;line-height:1.08;margin:9px 0 0;letter-spacing:-.04em}
+#login-screen.a9-signin .a9-uni{width:104%;margin:auto 0 0}
+#login-screen.a9-signin #login-standard{padding:34px var(--gate-gap) 39px}
+#login-screen.a9-signin .a9-credentials{margin-bottom:19px}
+#login-screen.a9-signin .a9-credentials span{padding:7px 10px;font-size:.765625rem;border-radius:9px}
+#login-screen.a9-signin .a9-credentials button{height:37px;width:37px;padding:0;border-radius:11px}
+#login-screen.a9-signin.auth-console #login-standard .form-control{height:var(--gate-ctrl);border-radius:var(--gate-radius);padding:0 13px 0 42px;font-size:.9375rem}
+#login-screen.a9-signin.auth-console #login-btn:disabled:after{display:none}
+#login-screen.a9-signin.auth-console .a9-err:not(:empty){margin:0 0 12px}
+
+
+/* Production, Editor, Graphics and Creator Studio use one card and their existing app icons. */
+#login-screen.auth-console:not(.a9-signin){
+ --studio:#8de7d9;--studio-glow:#1e797161;
+ background:radial-gradient(ellipse at 48% 0%,var(--studio-glow),transparent 64%),linear-gradient(140deg,#091828,#0b1022);
+ color-scheme:dark;min-height:100svh;font-family:'Plus Jakarta Sans',system-ui,sans-serif;
+}
+#login-screen[data-signin="graphics"].auth-console{--studio:#dbbdff;--studio-glow:#71429d61}
+#login-screen[data-signin="editor"].auth-console{--studio:#acccff;--studio-glow:#345ba361}
+#login-screen[data-signin="youtuber"].auth-console{--studio:#ffb6ac;--studio-glow:#a74a4a50}
+#login-screen.auth-console:not(.a9-signin) .login-box{
+ max-width:384px;padding:29px 30px 31px;text-align:left;color:#f5f9ff;border:1px solid #d6eeff29;
+ border-radius:21px;background:linear-gradient(145deg,#ffffff09,transparent 52%),#111f32;
+ box-shadow:0 22px 65px -18px #020819a1,inset 0 1px #ffffff0a;backdrop-filter:none;-webkit-backdrop-filter:none;
+}
+#login-screen.auth-console:not(.a9-signin) :is(#login-title,#login-subtitle){display:none}
+#login-screen.auth-console:not(.a9-signin) .a2-brand{
+ display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:4px 14px;
+ margin:0 0 21px;padding-bottom:20px;border-bottom:1px solid #d2e6ff21;
+}
+#login-screen .a2-logo{
+ grid-row:1/3;width:52px;height:52px;border-radius:15px;overflow:hidden;
+ box-shadow:0 0 0 1px #c6dcff40,0 4px 10px #07122340;
+}
+#login-screen .a2-title{font-size:1.27rem;line-height:1.2;letter-spacing:-.027em;font-weight:750;align-self:end}
+#login-screen .a2-role-badge{
+ display:flex;align-items:center;gap:6px;align-self:start;line-height:1.45;color:var(--studio);
+ font-size:.78rem;font-weight:600;
+}
+#login-screen .a2-role-badge svg{width:15px;height:15px}
+#login-screen.auth-console:not(.a9-signin) .form-group label{color:#dfebf8}
+#login-screen.auth-console:not(.a9-signin) .form-control{
+ background:#0c192b;border:1px solid #43536b;color:#f6faff;padding:0 13px;caret-color:var(--studio);
+}
+#login-screen.auth-console:not(.a9-signin) .form-control::placeholder{color:#a0afc6}
+#login-screen.auth-console:not(.a9-signin) .form-control:focus{
+ border-color:var(--studio);box-shadow:0 0 0 3px var(--studio-glow);
+}
+#login-screen.auth-console:not(.a9-signin) .pw-eye-wrap button{color:#bbcadf!important}
+#login-screen.auth-console:not(.a9-signin) .login-btn{
+ color:#09182a;background:var(--studio);box-shadow:0 5px 14px -6px #02071388;
+}
+#login-screen.auth-console:not(.a9-signin) .login-btn:not(:disabled):after{
+ content:'';display:inline-block;width:7px;height:7px;margin:0 0 1px 10px;
+ border:solid currentColor;border-width:2px 2px 0 0;transform:rotate(45deg);
+}
+#login-screen.auth-console:not(.a9-signin) .login-btn:hover{filter:brightness(1.06)}
+#login-screen.auth-console:not(.a9-signin) .pw-eye-wrap button:focus-visible{outline:2px solid var(--studio)}
+
+
+/* Single-column sign-in. Allow the page to scroll when the keyboard or help is open. */
+@media(max-width:800px){
+ #login-screen{--gate-width:436px;--gate-gap:clamp(18px,6vw,30px);--gate-title:1.5rem;--gate-ctrl:48px}
+ #login-screen.et-login,#login-screen.auth-console.active,#login-screen.a9-signin.auth-console.active{
+  padding:max(14px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(14px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));
+ }
+ #login-screen #login-standard .form-group .form-control,#login-screen.a9-signin.auth-console #login-standard .form-control,#login-screen #login-student-phone .et-input input{font-size:16px}
+ #login-screen.et-login .et-bar{margin:0 0 13px;flex-wrap:wrap;gap:6px}
+ #login-screen.et-login .et-brand{font-size:.925rem;gap:7px}
+ #login-screen.et-login .et-brand img{width:31px;height:31px}
+ #login-screen.et-login .et-tools{gap:6px;margin-left:auto}
+ #login-screen.et-login :is(#login-student-phone,#ft-signin) .et-lang button{min-height:34px;padding:0 9px;font-size:.78125rem}
+ #login-screen.et-login :is(#login-student-phone,#ft-signin) :is(#ft-theme,#et-theme){width:42px;height:42px}
+ #login-screen.et-login .et-shell,#login-screen.a9-signin.auth-console .login-box{border-radius:20px;grid-template-columns:minmax(0,1fr)}
+ #login-screen.et-login .et-hero{min-height:118px;padding:19px 0}
+ #login-screen.et-login .et-copy{padding:0 0 0 var(--gate-gap);width:61%}
+ #login-screen.et-login .et-label{font-size:.625rem;gap:5px;letter-spacing:.085em}
+ #login-screen.et-login .et-label:lang(hi){font-size:.8125rem}
+ #login-screen.et-login .et-hero h1{font-size:clamp(1.5rem,7.6vw,2rem);margin:6px 0 0}
+ #login-screen.et-login .et-intro{display:none}
+ #login-screen.et-login .et-art,#login-screen.et-login #ft-signin .et-art{
+  position:absolute;width:min(43%,164px);right:1.5%;bottom:50%;margin:0;transform:translateY(50%);
+ }
+ #login-screen.et-login :is(#login-student-phone,#ft-signin) .et-panel{padding:24px var(--gate-gap) 14px}
+ #login-screen #login-standard #login-subtitle,#login-screen #login-student-phone .et-lead{margin:6px 0 17px}
+ #login-screen #login-standard .form-group{margin-bottom:13px}
+ #login-screen #login-standard #login-btn,#login-screen #login-student-phone #sp-fetch-btn{margin-top:16px}
+ #login-screen #login-student-phone #et-help{margin:6px 0}
+ #login-screen #login-student-phone .et-input{gap:7px;padding:0 10px}
+ #login-screen #login-student-phone .et-prefix{padding-right:8px}
+ #login-screen .et-bottom{font-size:.7875rem;padding-top:6px}
+ #login-screen.a9-signin #mvs-auth2-brand{min-height:100px;justify-content:center;padding:18px var(--gate-gap)}
+ #login-screen.a9-signin .a9-word{position:relative;z-index:1;font-size:.9375rem;gap:8px}
+ #login-screen.a9-signin .a9-login-copy{display:none}
+ #login-screen.a9-signin .a9-uni{position:absolute;width:min(40%,147px);right:0;bottom:-3px;margin:0}
+ #login-screen.a9-signin #login-standard{padding:19px var(--gate-gap) 24px}
+ #login-screen.a9-signin .a9-credentials{margin-bottom:13px}
+ #login-screen.a9-signin .a9-credentials button{height:42px;width:42px}
+ #login-screen.auth-console:not(.a9-signin) .login-box{padding:25px var(--gate-gap)}
+}
+@media(max-width:380px){
+ #login-screen.et-login .et-brand{font-size:.8125rem;gap:5px}
+ #login-screen.et-login .et-brand img{width:26px;height:26px}
+ #login-screen.et-login :is(#login-student-phone,#ft-signin) .et-lang button{font-size:.75rem;padding:0 6px}
+ #login-screen.et-login .et-tools{gap:4px}
+ #login-screen.et-login,#login-screen.a9-signin.auth-console.active{padding-inline:max(10px,env(safe-area-inset-left)) max(10px,env(safe-area-inset-right))}
+ #login-screen .et-bottom{gap:0 6px;font-size:.75rem}
+ #login-screen #login-student-phone .et-input>svg{display:none}
+ #login-screen.a9-signin .a9-word{font-size:.825rem;gap:6px}
+ #login-screen.a9-signin .a9-word img{width:32px;height:32px}
+ #login-screen.a9-signin .a9-uni{width:36%}
+ #login-screen .a2-title{font-size:1.14rem}
+ #login-screen .a2-logo{width:42px;height:42px;border-radius:12px}
+}
+@media(max-height:655px) and (max-width:800px){
+ #login-screen.et-login .et-hero{min-height:86px;padding:12px 0}
+ #login-screen.et-login .et-art,#login-screen.et-login #ft-signin .et-art{width:min(37%,124px);right:3%}
+ #login-screen.et-login .et-bar{margin-bottom:9px}
+ #login-screen.et-login :is(#login-student-phone,#ft-signin) .et-panel{padding-block:17px 8px}
+ #login-screen.a9-signin #mvs-auth2-brand{min-height:82px}
+ #login-screen.a9-signin .a9-uni{max-width:120px}
+ #login-screen #login-standard #login-title{margin-bottom:8px}
+ #login-screen #login-standard #login-subtitle,#login-screen #login-student-phone .et-lead{margin-block:4px 13px}
+ #login-screen .et-bottom{padding-top:3px}
+}
+@media(max-height:450px) and (orientation:landscape){
+ #login-screen.et-login .et-hero,#login-screen.a9-signin #mvs-auth2-brand{display:none}
+ #login-screen.et-login .et-shell,#login-screen.a9-signin.auth-console .login-box{grid-template-columns:minmax(0,1fr)}
+ #login-screen.et-login .login-box,#login-screen.a9-signin.auth-console .login-box{max-width:480px}
+}
+@media(prefers-reduced-motion:reduce){
+ #login-screen :is(button,input,.et-input){transition:none}
+}
+
+`;
   document.head.appendChild(st);
 }
 // The teacher sign-in shares the original staff fields and authentication API.
@@ -2036,6 +2221,7 @@ function _premiumLogin(portal){
     // purane gold-square version ke elements (agar hon) hata do
     var oldB=document.getElementById('mvs-auth-brand'); if(oldB) oldB.remove();
     var oldS=document.getElementById('mvs-auth-switch'); if(oldS) oldS.remove();
+    scr.dataset.signin=portal;
     scr.style.background='';                       // inline hata do — class handle karti hai
     scr.classList.remove('auth-light','auth-console','role-teacher','role-admin','et-login','et-faculty');
     var isStudent=(portal==='student');
@@ -2056,6 +2242,14 @@ function _premiumLogin(portal){
     var brand=document.getElementById('mvs-auth2-brand');
     if(!brand){ brand=document.createElement('div'); brand.id='mvs-auth2-brand'; brand.className='a2-brand'; box.insertBefore(brand, box.firstChild); }
     brand.style.display='';
+    if(portal!=='admin'){
+      const eye=box.querySelector('.pw-eye-wrap button');
+      if(eye)eye.tabIndex=0;
+      box.querySelectorAll('#login-standard .form-group').forEach(group=>{
+        const label=group.querySelector('label'),field=group.querySelector('input');
+        if(label && field)label.htmlFor=field.id;
+      });
+    }
     var badgeHtml=(!rc)?'':('<div class="a2-role-badge">'+(typeof ic==='function'?ic(rc.icon):'')+'<span>'+rc.badge+'</span></div>');
     // Har portal ka apna NAYA premium app-icon (jaisa phone app me laga hai). Na mile to MVS logo fallback.
     var _icKey=(portal||'student');
