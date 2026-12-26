@@ -1862,16 +1862,11 @@ def _student_window_classes(db, sp, now_min, today):
             except Exception:
                 pass
 
-        def _is_test_e(e):
-            if (getattr(e, "entry_type", "") or "").lower() == "event":
-                return True
-            return bool(_re.search(r"test|mission|mock|pyq|subjective|assessment", str(e.chapter or ""), _re.I))
-
         seen = set()
         for e in es:
             if (getattr(e, "entry_type", "") or "chapter") != "chapter":
                 continue
-            if _is_test_e(e) or getattr(e, "linked_test_id", None):
+            if _audience.timetable_test_slot(e) or getattr(e, "linked_test_id", None):
                 continue
             if e.completed or e.id in _done_ent:
                 continue
@@ -2707,14 +2702,9 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
                 LectureVerification.lecture_id.in_(lec_ids)).all():
             my_verif[v.lecture_id] = v
     # TEST entries -> matching test (exam) exist karta hai? student ko "Open Test" tabhi dikhega.
-    def _is_test_e(e):
-        if (getattr(e, "entry_type", "") or "").lower() == "event":
-            return True
-        return bool(_re.search(r"test|mission|mock|pyq|subjective|assessment", str(e.chapter or ""), _re.I))
-
     def _chn(x):
         return _re.sub(r"[^a-z0-9]+", "", str(x or "").lower())
-    _test_ents = [e for e in es if _is_test_e(e)]
+    _test_ents = [e for e in es if _audience.timetable_test_slot(e)]
     _exam_idx = []
     if _test_ents:
         from models import Exam as _Exam
@@ -2777,8 +2767,8 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             "has_notes": bool(lec and lec.has_notes),
             "has_dpp": bool(lec and lec.has_dpp),
             "class_done": bool(e.completed or lec),
-            "is_test": (_is_test_e(e) or bool(getattr(e, "linked_test_id", None))),
-            "test_id": (_match_test(e) if (_is_test_e(e) or getattr(e, "linked_test_id", None)) else None),
+            "is_test": (_audience.timetable_test_slot(e) or bool(getattr(e, "linked_test_id", None))),
+            "test_id": (_match_test(e) if (_audience.timetable_test_slot(e) or getattr(e, "linked_test_id", None)) else None),
             # v114: report ke asli start/end + duration — student dashboard ab
             # auto 90-min Done nahi dikhata; report aane par Done + asli minutes.
             "start_time": (e.start_time if e.completed else None),

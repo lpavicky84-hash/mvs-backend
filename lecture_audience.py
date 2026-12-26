@@ -4,9 +4,31 @@ Never cascade-delete audience rows when a timetable entry or a material goes
 away. No rows means an old, unscoped lecture. A missing or archived target
 must always mean that a scoped lecture is no longer available to that batch.
 """
+import re
+
 from sqlalchemy import Column, Integer, String, Index, and_, or_, exists, func
 from database import Base
 from models import Batch, Lecture, Material, TimetableEntry
+
+
+# Legacy slots may only have a chapter title. Allow codes like Mission75
+# and MockTest_2, but never match "mission" in "Admission" or "test" in "Latest".
+# Keep the same marker grammar in mvs_app.js (_isTest).
+_TIMETABLE_TEST_TITLE = re.compile(
+    r'(?<![a-z])(?:(?:mock|unit|pre|post|chapter|mcq|weekly|practice|class|subjective)?tests?'
+    r'|testseries|mission|mock|pyqs?|subjective|assessments?)(?![a-z])',
+    re.IGNORECASE | re.ASCII,
+)
+
+
+def timetable_test_title(title):
+    return bool(_TIMETABLE_TEST_TITLE.search(str(title or "")))
+
+
+def timetable_test_slot(entry):
+    """Check explicit slot types and legacy titles. Callers handle exam links separately."""
+    kind = (getattr(entry, "entry_type", "") or "").strip().lower()
+    return kind in ("event", "test", "exam") or timetable_test_title(getattr(entry, "chapter", ""))
 
 
 class LectureAudience(Base):

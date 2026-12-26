@@ -8,7 +8,7 @@ from datetime import datetime, date, timedelta
 from typing import List, Optional
 
 from database import get_db
-from lecture_audience import LectureAudience
+from lecture_audience import LectureAudience, timetable_test_slot as _tt_is_test_entry
 from security import get_teacher, get_current_user
 import grading
 import re as _hi_re
@@ -6453,15 +6453,6 @@ def _parse_dur(v):
     return n if n > 0 else None
 
 
-def _tt_is_test_entry(e):
-    """Timetable entry ek TEST hai? Frontend _isTest ka mirror: entry_type 'event'
-    YA chapter me test/mission/mock/pyq/subjective/assessment aata ho."""
-    import re as _re
-    if (getattr(e, "entry_type", "") or "").lower() == "event":
-        return True
-    return bool(_re.search(r"test|mission|mock|pyq|subjective|assessment", str(e.chapter or ""), _re.I))
-
-
 def _set_exam_slots(db, tp, copies, slot_ids, *, editing=False, previous_batch=None):
     """One explicit timetable ID per batch, in the same transaction as the test.
     A title, date or chapter alone cannot identify the right batch or its current run.
@@ -12017,8 +12008,10 @@ def _et14_scope(db, tp, entry_id, action, lock=False):
                        and (not b.end_date or e.entry_date<=b.end_date))))
     def is_lesson(e):
         return e.entry_type in ('chapter','lecture') and not e.linked_test_id and not _tt_is_test_entry(e)
-    if not valid(origin) or (action in ('report','lecture','notes','material') and not is_lesson(origin)):
+    if not valid(origin):
         raise HTTPException(409,'This class is no longer available in the active timetable.')
+    if action in ('report','lecture','notes','material') and not is_lesson(origin):
+        raise HTTPException(409,'Select a lesson for class notes. Tests and events do not accept class reports.')
     if action=='notes' and not origin.completed:
         raise HTTPException(409,'Submit the class report first.')
     if action=='reschedule' and origin.completed:
@@ -12068,6 +12061,10 @@ def _et14_scope(db, tp, entry_id, action, lock=False):
         meta.append(list(b) if b else None)
     preview = dict(batches=items, snapshot=_et14_snapshot(action,chosen,[tp.id,entry_id,meta]),
                    skipped=sum(len(v)>1 for v in by_batch.values()))
+    # Distinguish a changed source lesson from a changed list of recipients.
+    # The form can refresh recipients in place, but must not silently retarget a PDF.
+    if action in ('report', 'notes'):
+        preview['lesson_revision'] = _et14_snapshot(action, [origin], [tp.id, meta[0]])
     return preview,chosen
 
 

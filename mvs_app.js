@@ -1305,7 +1305,7 @@ function _dzProgDone(dzId,msg){
 }
 function _fmtMB(x){ const v=(x||0)/1048576; return (v>=10?Math.round(v):Math.round(v*10)/10)+'MB'; }
 // Teacher picks a big PDF -> never an error: compress automatically, show % progress, then accept.
-async function _smartPdfPick(f,dzId,onDone){
+async function _smartPdfPick(f,dzId,onDone,active=()=>true){
   if(!f) return;
   if(!(f.type==='application/pdf'||/\.pdf$/i.test(f.name||''))){ toast('Only PDF files can be uploaded here.',true); return; }
   if(f.size<=MAXB){ onDone(f); return; }
@@ -1313,12 +1313,14 @@ async function _smartPdfPick(f,dzId,onDone){
   _dzProgSet(dzId,3,'Large PDF ('+_fmtMB(orig)+') \u2014 compressing automatically\u2026');
   try{
     const r=await smartCompress(f,(m)=>{
+      if(!active())return;
       const mm=/page (\d+)\/(\d+)(?:, pass (\d+))?/.exec(m||'');
       if(mm){
         const pct=Math.round(+mm[1]/+mm[2]*100);
         _dzProgSet(dzId,pct,'Compressing the PDF\u2026 '+pct+'%'+(+mm[3]>1?' (pass '+mm[3]+')':''));
       }
     });
+    if(!active())return;
     if(!r.ok||!r.file||r.file.size>MAXB){
       _dzProgDone(dzId,'Still too large');
       toast('This PDF is still too large even after compression. Please try a shorter or clearer scan.',true);
@@ -1328,6 +1330,7 @@ async function _smartPdfPick(f,dzId,onDone){
     toast('Large PDF compressed automatically ('+_fmtMB(orig)+' \u2192 '+_fmtMB(r.file.size)+').');
     onDone(r.file);
   }catch(e){
+    if(!active())return;
     _dzProgDone(dzId,'Could not compress');
     toast('Could not process this PDF. Please try another file.',true);
   }
@@ -5746,7 +5749,7 @@ function startLiveCountdown(entries){
  //  - Abhi upload nahi hua => "TEST PENDING" (red live NAHI — thoda warm/amber look) +
  //    "Waiting for teacher upload" (click -> premium popup). Upload hote hi next refresh pe
  //    apne-aap "TEST LIVE" + Start Test ho jaata hai.
- const _bTest=!!(live.is_test||(live.type||'')==='test'||/test|exam/i.test(live.chapter||''));
+ const _bTest=_studentSlotIsTest(live);
  const _bUpl=!!live.test_id;
  let _bAct, _bTag;
  if(_bTest && !_bUpl){
@@ -6702,7 +6705,11 @@ function _noEmoji(s){ try{ return (s==null?'':String(s)).replace(/[\u{1F000}-\u{
 // IST time format (admin ka browser kisi bhi tz me ho, hamesha Asia/Kolkata dikhe)
 function _istTime(ts){ if(!ts) return ''; try{ return new Date(ts).toLocaleString('en-IN',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit',timeZone:'Asia/Kolkata'}); }catch(e){ return ''; } }
 // "10:00 AM" / "10:00" -> minutes-since-midnight (null if parse fail)
-function _clockMin(t){ t=(t==null?'':String(t)).trim(); if(!t) return null; var m=/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i.exec(t); if(!m) return null; var h=+m[1], mn=+m[2]; if(m[3]){ h=h%12; if(/pm/i.test(m[3])) h+=12; } return h*60+mn; }
+function _classReportTime(value){
+  return String(value||'').trim().replace(/^([01]?\d|2[0-3])\s*[:.]\s*([0-5]\d)\s*(am|pm)?$/i,
+    (_,h,m,ap)=>h+':'+m+(ap?' '+ap.toUpperCase():''));
+}
+function _clockMin(t){ t=_classReportTime(t); if(!t) return null; var m=/^(\d{1,2}):(\d{2})\s*(am|pm)?$/i.exec(t); if(!m) return null; var h=+m[1], mn=+m[2]; if(m[3]){ h=h%12; if(/pm/i.test(m[3])) h+=12; } return h*60+mn; }
 // Report submit hone par class ki ACTUAL duration (start_time..end_time). Na mile to null -> "90min" fallback.
 function _reportDurMin(x){ try{ if(!x||!x.completed) return null; var a=_clockMin(x.start_time), b=_clockMin(x.end_time); if(a==null||b==null) return null; var d=b-a; if(d<0) d+=24*60; return (d>0&&d<=12*60)?d:null; }catch(e){ return null; } }
 // Weekly-view time pill ka duration text: report hai to actual, warna 90min
@@ -8204,7 +8211,16 @@ function accountabilityBlock(comp,today){
 }
 function statusTag(s){ const m={Completed:'tag-done',Pending:'tag-pending',Missed:'tag-missed',Upcoming:'tag-upcoming',Live:'tag-live'}; return `<span class="tag ${m[s]||'tag-low'}">${s}</span>`; }
 // Timetable entry TEST hai? entry_type 'event' ya chapter me test/mission/mock/pyq/subjective/assessment.
-function _isTestEntry(c){ try{ if(!c) return false; if(String(c.type||'').toLowerCase()==='event') return true; return (typeof _isTest==='function')?_isTest(c.chapter||''):/test|mission|mock|pyq|subjective|assessment/i.test(c.chapter||''); }catch(e){ return false; } }
+function _isTestEntry(c){
+  if(!c)return false;
+  const kind=String(c.entry_type||c.type||'').trim().toLowerCase();
+  if(['event','test','exam'].includes(kind)||Number(c.linked_test_id)>0||Number(c.test_id)>0)return true;
+  if(c.is_test!=null)return c.is_test===true||c.is_test===1||c.is_test==='1';
+  return _isTest(c.chapter);
+}
+function _studentSlotIsTest(c){
+  return _isTestEntry(c)||!!(c&&c.is_test==null&&/(?:^|[^a-z])exam(?![a-z])/i.test(c.chapter||''));
+}
 // TEST entry ka "Create Test" — Test section me le jao + subject yaad rakho (openCreateExam prefill).
 // Complete only the timetable slots linked to the new test.
 function tTestFromTimetable(ttid){
@@ -8562,7 +8578,11 @@ function _closeMissed(){ window._fromMissed=false; closeModal(); }
     s.data=data;
     if(!rows.length){el.replaceChildren();return;}
     const [title,desc]=copy[s.action]||['Apply to batches','Only the selected batches will be updated.'];
-    s.ids=new Set(rows.filter(b=>b.is_this||b.selected!==false).map(b=>b.id));
+    // A refreshed list may lose batches or gain new ones. Never add recipients
+    // to a reviewed upload without an explicit selection.
+    s.ids=new Set(rows.filter(b=>b.is_this||(s.reviewed
+      ? s.reviewed.has(b.id)&&s.reviewed.get(b.id)===b.batch_id
+      : b.selected!==false)).map(b=>b.id));
     const tools=rows.length>1;
     const search=rows.length>6;
     el.innerHTML=`<section class="b14-shell" role="group" aria-label="Batch selection">
@@ -8614,6 +8634,16 @@ function _closeMissed(){ window._fromMissed=false; closeModal(); }
     const el=document.getElementById(id);if(!el)return null;
     install();
     const s={owner:_sessionEpoch,action,entryId:Number(entryId),opts};
+    const submit=opts.submitId&&document.getElementById(opts.submitId);
+    if(submit){
+      submit.disabled=true;
+      submit.textContent='Checking batches…';
+      const old=states.get(el);
+      if(old?.owner===s.owner&&old.entryId===s.entryId&&old.action===action){
+        s.revision=old.revision;
+        s.reviewed=old.data?new Map(old.data.batches.filter(b=>old.ids.has(b.id)).map(b=>[b.id,b.batch_id])):old.reviewed;
+      }
+    }
     states.set(el,s);
     const current=()=>el.isConnected&&el===document.getElementById(id)&&states.get(el)===s&&s.owner===_sessionEpoch;
     el.innerHTML='<div class="b14-shell" role="status" aria-busy="true">Checking matching batches…</div>';
@@ -8624,16 +8654,41 @@ function _closeMissed(){ window._fromMissed=false; closeModal(); }
       if(!Array.isArray(rows)||(!opts.data&&!data.snapshot&&rows.length)||
          rows.some(b=>!Number.isSafeInteger(b.id))||new Set(rows.map(b=>b.id)).size!==rows.length||
          (s.entryId&&!rows.some(b=>b.is_this&&b.id===s.entryId)))throw Error('Reopen the form to refresh the batch list.');
-      render(el,s,data);opts.onReady?.(data);
+      if(submit){
+        const origin=rows.find(b=>b.is_this);
+        if((s.revision&&s.revision!==data.lesson_revision)||(s.reviewed&&s.reviewed.get(s.entryId)!==origin.batch_id)){
+          throw Error('The original class changed. Refresh the timetable and open the correct class before uploading.');
+        }
+        s.revision=data.lesson_revision;
+        submit.disabled=false;
+      }
+      render(el,s,data);
+      if(submit&&s.reviewed){
+        const notice=document.createElement('p');
+        notice.className='b14-prompt';notice.setAttribute('role','status');
+        notice.textContent='Batch list updated. Check your selection and submit again.';
+        el.prepend(notice);
+      }
+      opts.onReady?.(data);
       return data;
     }catch(err){
       if(current()){
         s.data=null;s.ids=null;
+        if(submit){submit.disabled=true;submit.textContent='Waiting for batches';}
         el.innerHTML=`<div class="b14-shell"><div class="b14-alert" role="alert">${esc(err.message||'Could not load batches.')}</div><button type="button" class="b14-button">Retry</button></div>`;
         el.querySelector('button').onclick=()=>window.et14Mount(id,entryId,action,opts);
       }
       return null;
     }
+  };
+  // A conflict refreshes only the batch picker. Never automatically retry the POST.
+  window.et14ReviewConflict=(id,err)=>{
+    const el=document.getElementById(id),s=states.get(el);
+    if(err?.status!==409||!s?.opts.submitId||s.owner!==_sessionEpoch||
+       !/^The timetable or batch list changed\b/i.test(err.message||''))return false;
+    window.et14Mount(id,s.entryId,s.action,s.opts);
+    el.scrollIntoView({block:'nearest'});
+    return true;
   };
   window.et14Clear=id=>{const el=document.getElementById(id);if(el){states.delete(el);el.replaceChildren();}};
   window.et14Payload=(id,expectedId)=>{
@@ -8738,7 +8793,7 @@ function openClassReport(id){
   const panel=document.querySelector('#modal .modal');
   panel.classList.add('eth-report');
   _b14Watch('b14-report','cr-btn','Submit report');
-  window.et14Mount('b14-report',id,'report');
+  window.et14Mount('b14-report',id,'report',{submitId:'cr-btn'});
   panel.__classOpener=opener;
   panel.setAttribute('role','dialog');
   panel.setAttribute('aria-modal','true');
@@ -8787,7 +8842,7 @@ function _isCrashEntry(c){
 }
 function crDelayHint(){
   const box=document.getElementById('cr-delay'); if(!box) return;
-  const d=_calcDelay(val('cr-sched'), val('cr-start'));
+  const d=_calcDelay(val('cr-sched'), _classReportTime(val('cr-start')));
   if(d===null){ box.className='cr-delay'; box.innerHTML=''; return; }
   const band=d<=5?'ontime':(d<=15?'minor':'late');
   const txt=d<=0?`Started on time${d<0?` (${-d} min early)`:''}`:(d<=5?`Started ${d} min after the slot \u2014 on time`:`Started ${d} min late`);
@@ -8812,10 +8867,11 @@ async function submitClassReport(id){
   const owner=_sessionEpoch, file=_lecFiles.pdf;
   const current=()=>owner===_sessionEpoch && document.getElementById('cr-btn')===btn
     && document.getElementById('modal')?.classList.contains('open');
+  document.getElementById('cr-status')?.replaceChildren();
   btn.disabled=true; btn.textContent='Preparing notes...';
   try{
     // Read the file before sending the single report + lecture transaction.
-    var _crPl={topic_covered:val('cr-topic'),start_time:val('cr-start'),end_time:val('cr-end'),homework:val('cr-hw'),dpp_given:false,remarks:val('cr-remarks')};
+    var _crPl={topic_covered:val('cr-topic'),start_time:_classReportTime(val('cr-start')),end_time:_classReportTime(val('cr-end')),homework:val('cr-hw'),dpp_given:false,remarks:val('cr-remarks')};
     var _selChaps=[];
     if(_isCrashEntry(c)){ _selChaps=[].slice.call(document.querySelectorAll('.cr-chdone-chk:checked')).map(function(x){return x.value;}); if(_selChaps.length) _crPl.chapters_done=_selChaps; }
     Object.assign(_crPl,window.et14Payload('b14-report',id));
@@ -8839,9 +8895,10 @@ async function submitClassReport(id){
     else loadTDashboard();
   }catch(e){
     if(!current()) return;
+    _b14LockForm(document.getElementById('modal-body'),false);
+    if(window.et14ReviewConflict('b14-report',e))return;
     const status=document.getElementById('cr-status');
     if(status) status.innerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not read the notes. Select the PDF again.')+'</div>';
-    _b14LockForm(document.getElementById('modal-body'),false);
     status?.scrollIntoView({block:'nearest'});
     btn.disabled=false; btn.textContent='Retry & Mark Done';
   }
@@ -10293,7 +10350,7 @@ function _et13OpenNotes(id){
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button type="button" class="btn btn-primary" id="et13-publish">Upload notes</button>`);
   const btn=document.getElementById('et13-publish');
   _b14Watch('et13-destinations','et13-publish','Upload notes');
-  window.et14Mount('et13-destinations',id,'notes');
+  window.et14Mount('et13-destinations',id,'notes',{submitId:'et13-publish'});
   const current=()=>owner===_sessionEpoch&&btn===document.getElementById('et13-publish')&&document.getElementById('modal')?.classList.contains('open');
   btn.onclick=async()=>{
     if(btn.disabled)return;
@@ -10320,8 +10377,9 @@ function _et13OpenNotes(id){
       if(page==='t-page-dashboard')loadTDashboard();
     }catch(e){
       if(!current())return;
-      status.textContent=e.message||'Could not save the notes. Try again.';
       _b14LockForm(document.getElementById('modal-body'),false);
+      if(window.et14ReviewConflict('et13-destinations',e))return;
+      status.textContent=e.message||'Could not save the notes. Try again.';
       btn.disabled=false;btn.textContent='Retry upload';
     }
   };
@@ -14153,8 +14211,22 @@ async function openLectureForm(prefill){
 }
 
 function _lecPickFile(inp,kind){
-  const f=inp.files[0]; if(!f) return;
-  _smartPdfPick(f,'dz-lec-pdf',cf=>_lecSetFile(cf,kind));
+  const f=inp.files[0]; if(!f||inp.disabled) return;
+  inp.value='';
+  _prepareLecturePdf(f,kind);
+}
+function _prepareLecturePdf(f,kind){
+  const draft=_lecFiles,zone=document.getElementById('dz-lec-pdf'),owner=_sessionEpoch;
+  if(!zone||zone.disabled||document.getElementById('lec-pdf')?.disabled)return;
+  const pick=draft.pick=Symbol();
+  draft[kind]=null;
+  zone.classList.remove('has-file');
+  zone.querySelector('.dz-prog')?.remove();
+  const label=document.getElementById('lec-'+kind+'-name');
+  if(label)label.textContent='Choose or drop a PDF';
+  if(!f.size){toast('The selected file is empty. Choose another PDF.',true);return;}
+  const active=()=>draft===_lecFiles&&draft.pick===pick&&owner===_sessionEpoch&&zone===document.getElementById('dz-lec-pdf');
+  _smartPdfPick(f,'dz-lec-pdf',cf=>{if(active())_lecSetFile(cf,kind);},active);
 }
 function _lecSetFile(f,kind){
   if(!f) return;
@@ -20583,7 +20655,7 @@ function _examTtCss(){
 }
 function _ttNormS(x){ return String(x||'').toLowerCase().replace(/[^a-z0-9]+/g,''); }
 function _clsDigS(x){ var m=String(x||'').match(/\d+/); return m?m[0]:''; }
-function _ttIsTestE(e){ return ((e.type||'')==='event')||/test|mission|mock|pyq|subjective|assessment/i.test(e.chapter||''); }
+function _ttIsTestE(e){ return _isTestEntry(e); }
 // An exam copy can link to one explicit timetable entry in its own batch.
 function _testLinkHtml(pfx){
   return `<div class="ex-ttc" id="${pfx}-ttc"><div class="ex-ttc-head"><div class="ex-ttc-ic">${ic('calendar')}</div><div class="ex-ttc-txt"><div class="ex-ttc-t">Link to timetable</div><div class="ex-ttc-s">Only the slots you select will be marked done.</div></div></div>
@@ -37029,104 +37101,273 @@ async function loadStudentLiveBanner(){
 }
 // ---------------- Student dashboard: admin-set Event / Live-class countdown banner ----------------
 function _evBannerCss(){
-  if(document.getElementById('sev-banner-css')) return;
-  var s=document.createElement('style'); s.id='sev-banner-css';
-  s.textContent=[
-    '.sev-banner{display:flex;gap:16px;align-items:stretch;background:linear-gradient(135deg,#2a1e06 0%,#43320b 48%,#5a4712 100%);border-radius:18px;padding:14px;margin:0 0 16px;position:relative;overflow:hidden;box-shadow:0 16px 38px -22px rgba(67,50,11,.9);border:1px solid rgba(240,207,122,.22)}',
-    '.sev-banner::after{content:"";position:absolute;inset:0;background:radial-gradient(circle at 90% 8%,rgba(240,207,122,.3),transparent 55%);pointer-events:none}',
-    '.sev-thumb{flex:0 0 40%;max-width:280px;position:relative;border-radius:13px;overflow:hidden;min-height:120px;background:#000 center/cover no-repeat}',
-    '.sev-thumb .sev-poster{position:absolute;inset:0}',
-    '.sev-badge{position:absolute;top:9px;left:9px;z-index:3;background:#c0392b;color:#fff;font-size:.6rem;font-weight:800;letter-spacing:.1em;border-radius:6px;padding:3px 8px;display:flex;align-items:center;gap:5px}',
-    '.sev-badge.live{background:#1f7a52}',
-    '.sev-badge .pdot{width:6px;height:6px;border-radius:50%;background:#fff;animation:sevPulse 1.1s infinite}',
-    '@keyframes sevPulse{0%,100%{opacity:1}50%{opacity:.25}}',
-    '.sev-play{position:absolute;inset:0;z-index:2;display:flex;align-items:center;justify-content:center}',
-    '.sev-play span{width:46px;height:46px;border-radius:50%;background:rgba(0,0,0,.5);backdrop-filter:blur(2px);display:flex;align-items:center;justify-content:center;border:2px solid rgba(255,255,255,.85)}',
-    '.sev-play svg{width:18px;height:18px;margin-left:3px;fill:#fff}',
-    '.sev-body{flex:1;min-width:0;color:#fff;display:flex;flex-direction:column;justify-content:center;z-index:2;padding:4px 2px}',
-    '.sev-kick{font-size:.62rem;font-weight:800;letter-spacing:.16em;text-transform:uppercase;color:#f3d589;margin-bottom:5px}',
-    '.sev-title{font-size:1.18rem;font-weight:900;line-height:1.2;letter-spacing:-.01em;color:#fffaf0}',
-    '.sev-sub{font-size:.82rem;color:rgba(255,248,231,.78);margin-top:3px;line-height:1.35}',
-    '.sev-count{display:flex;gap:7px;margin:12px 0}',
-    '.sev-cbox{background:rgba(243,213,137,.14);border:1px solid rgba(243,213,137,.24);border-radius:10px;padding:6px 0;min-width:48px;text-align:center}',
-    '.sev-cnum{font-size:1.25rem;font-weight:900;line-height:1;font-variant-numeric:tabular-nums;color:#fffaf0}',
-    '.sev-clbl{font-size:.54rem;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:rgba(243,213,137,.72);margin-top:3px}',
-    '.sev-live-now{display:inline-flex;align-items:center;gap:8px;font-size:1.05rem;font-weight:900;color:#ffe9a8;margin:12px 0}',
-    '.sev-live-now .pulse{width:11px;height:11px;border-radius:50%;background:#2fae77;box-shadow:0 0 0 0 rgba(47,174,119,.7);animation:sevRing 1.4s infinite}',
-    '@keyframes sevRing{0%{box-shadow:0 0 0 0 rgba(47,174,119,.6)}70%{box-shadow:0 0 0 12px rgba(47,174,119,0)}100%{box-shadow:0 0 0 0 rgba(47,174,119,0)}}',
-    '.sev-join{align-self:flex-start;background:linear-gradient(135deg,#fff3d4,#f3d589);color:#3a2c0b;font-weight:800;border:none;border-radius:11px;padding:10px 20px;cursor:pointer;font-size:.9rem;box-shadow:0 8px 18px -8px rgba(243,213,137,.9);transition:transform .14s}',
-    '.sev-join:hover{transform:translateY(-2px)}',
-    '@media(max-width:620px){.sev-banner{flex-direction:column}.sev-thumb{flex:none;max-width:none;width:100%;aspect-ratio:16/9;min-height:0}.sev-title{font-size:1.05rem}.sev-count{flex-wrap:wrap}}'
-  ].join('');
-  document.head.appendChild(s);
+  if(document.getElementById('sev-banner-css'))return;
+  const style=document.createElement('style');
+  style.id='sev-banner-css';
+  style.textContent=`
+#student-app #s-event-banner{container:sevHost / inline-size;min-width:0}
+#student-app .s-home #s-event-banner{margin-inline:16px}
+#student-app #s-event-banner:empty{display:none}
+#s-event-banner .sev-banner{
+ --ev-ink:#0c2b43;--ev-muted:#435f72;--ev-outline:#cee5e3;--ev-sheet:#fff;--ev-tint:#e3f8f3;
+ --ev-accent:#006d62;--ev-chip:#d6f4eb;--ev-clock:#0a514e;--ev-hot:#b11f40;--ev-hotbg:#ffeaf0;
+ --ev-button:#006e62;--ev-onbutton:#fff;--ev-wave:#138e83;
+ display:grid;grid-template-columns:clamp(176px,22%,254px) minmax(0,1fr) auto;align-items:center;
+ position:relative;isolation:isolate;overflow:hidden;gap:clamp(16px,2vw,30px);padding:14px clamp(18px,2vw,32px) 14px 14px;
+ border:1px solid var(--ev-outline);border-radius:22px;margin:0 0 18px;box-shadow:0 8px 22px -15px #153d4a36;
+ background:linear-gradient(106deg,var(--ev-sheet) 36%,var(--ev-tint) 100%);color:var(--ev-ink);
+ text-align:left;line-height:1.35;box-sizing:border-box;
 }
-async function loadStudentEventBanner(){
-  var el=document.getElementById('s-event-banner'); if(!el) return;
-  if(window._sEvTimer){ try{ clearInterval(window._sEvTimer); }catch(e){} window._sEvTimer=null; }
-  const valid=_sRenderGuard(el);
+.dark #s-event-banner .sev-banner{
+ --ev-ink:#f4fcff;--ev-muted:#c0d9e1;--ev-outline:#255066;--ev-sheet:#112a40;--ev-tint:#0a4144;
+ --ev-accent:#9df1dd;--ev-chip:#194c4a;--ev-clock:#b4f6ec;--ev-hot:#ffb3bf;--ev-hotbg:#55283b;
+ --ev-button:#83ecd3;--ev-onbutton:#073631;--ev-wave:#60dfc6;box-shadow:0 8px 22px -14px #0007
+}
+#s-event-banner .sev-banner *{box-sizing:border-box}
+#s-event-banner .sev-lines{position:absolute;pointer-events:none;right:0;bottom:0;width:44%;height:100%;z-index:-1;color:var(--ev-wave);opacity:.14;mask-image:linear-gradient(90deg,transparent 0%,#000 78%)}
+#s-event-banner .sev-thumb{
+ position:relative;display:block;width:100%;max-width:100%;aspect-ratio:16/9;background:#092e48;
+ overflow:hidden;isolation:isolate;border-radius:13px;box-shadow:0 4px 13px -6px #052d4b6b;align-self:center
+}
+#s-event-banner .sev-thumb img,#s-event-banner .sev-cover{position:absolute;inset:0;display:block;width:100%;height:100%;object-fit:cover;border:0;border-radius:0;pointer-events:none}
+#s-event-banner .sev-play{position:absolute;inset:0;margin:auto;display:grid;place-items:center;width:clamp(38px,25%,54px);aspect-ratio:1;border:1.5px solid #ffffffdb;border-radius:50%;background:#062538aa;color:#fff;backdrop-filter:blur(5px);box-shadow:0 4px 16px #011a344a;transition:transform .2s ease;pointer-events:none}
+#s-event-banner .sev-play svg{display:block;width:54%;height:54%;fill:currentColor;stroke:none}
+#s-event-banner .sev-body{display:flex;flex-direction:column;align-items:flex-start;min-width:0;gap:7px}
+#s-event-banner .sev-tagline{display:flex;align-items:center;flex-wrap:wrap;gap:10px;line-height:1}
+#s-event-banner .sev-badge{display:inline-flex;align-items:center;gap:7px;background:var(--ev-chip);color:var(--ev-accent);padding:6px 10px;border-radius:8px;font-size:11px;letter-spacing:.075em;font-weight:800;text-transform:uppercase;white-space:nowrap}
+#s-event-banner .sev-badge svg{height:14px;width:14px}
+#s-event-banner [data-state=live] .sev-badge{background:var(--ev-hotbg);color:var(--ev-hot)}
+#s-event-banner .sev-dot{position:relative;display:block;width:7px;height:7px;border-radius:50%;background:currentColor;flex-shrink:0}
+#s-event-banner .sev-dot:after{content:"";position:absolute;inset:0;border-radius:50%;box-shadow:0 0 0 1px currentColor;animation:sevBeacon18 2.2s ease-out 2}
+@keyframes sevBeacon18{0%{transform:scale(1);opacity:.65}75%,100%{transform:scale(2.15);opacity:0}}
+#s-event-banner .sev-platform{display:flex;align-items:center;gap:5px;font-size:12px;font-weight:650;color:var(--ev-muted)}
+#s-event-banner .sev-platform svg{width:17px;height:13px}
+#s-event-banner .sev-title{margin:0;padding:0;color:var(--ev-ink);font:inherit;font-size:clamp(21px,1.68vw,29px);font-weight:800;letter-spacing:-.035em;line-height:1.2;overflow-wrap:anywhere;max-width:100%;text-wrap:pretty}
+#s-event-banner .sev-sub{margin:0;font-size:14px;font-weight:500;line-height:1.45;color:var(--ev-muted);overflow-wrap:anywhere;max-width:100%}
+#s-event-banner .sev-when{display:flex;align-items:center;gap:7px;font-size:13px;line-height:1.45;font-weight:600;color:var(--ev-muted);font-variant-numeric:tabular-nums}
+#s-event-banner .sev-when svg{color:var(--ev-accent);flex:0 0 16px;width:16px;height:16px}
+#s-event-banner .sev-actions{display:flex;align-items:center;gap:clamp(16px,2vw,32px)}
+#s-event-banner .sev-actions[hidden],#s-event-banner .sev-actions:empty,#s-event-banner .sev-countdown[hidden]{display:none}
+#s-event-banner .sev-countdown{color:var(--ev-clock);text-align:center}
+#s-event-banner .sev-kick{font-weight:700;font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--ev-muted);margin-bottom:5px}
+#s-event-banner .sev-count{display:flex;align-items:flex-start;justify-content:center;gap:3px;font-variant-numeric:tabular-nums}
+#s-event-banner .sev-cbox{display:flex;flex-direction:column;align-items:center;min-width:28px;gap:4px}
+#s-event-banner .sev-cnum{font-size:21px;font-weight:800;letter-spacing:-.025em;line-height:1.08}
+#s-event-banner .sev-colon{line-height:1;font-size:19px;font-weight:700;opacity:.6}
+#s-event-banner .sev-clbl{font-size:10px;font-weight:650;color:var(--ev-muted)}
+#s-event-banner .sev-join{position:static;display:inline-flex;align-items:center;justify-content:center;gap:12px;flex-shrink:0;background:var(--ev-button);color:var(--ev-onbutton);border:none;text-decoration:none;font:inherit;font-size:15px;letter-spacing:-.01em;font-weight:750;line-height:1.3;min-height:48px;border-radius:13px;padding:12px 21px;box-shadow:0 7px 14px -7px #00443955;white-space:nowrap;transition:filter .15s ease,box-shadow .15s ease;cursor:pointer}
+#s-event-banner .sev-join svg{width:18px;height:18px;stroke:currentColor;fill:none;flex-shrink:0}
+#s-event-banner button.sev-thumb{padding:0;border:0;cursor:pointer;appearance:none}
+#s-event-banner button.sev-thumb:focus-visible{outline:3px solid var(--ev-ink);outline-offset:3px}
+#s-event-banner .sev-join:focus-visible{outline:3px solid var(--ev-ink);outline-offset:3px}
+@media(hover:hover){
+ #s-event-banner .sev-banner:has(button:hover) .sev-play{transform:scale(1.08)}
+ #s-event-banner .sev-join:hover{box-shadow:0 9px 18px -7px #003a365c}
+}
+@container sevHost (max-width:940px){
+ #s-event-banner .sev-actions{flex-direction:column;align-items:stretch;gap:10px}
+ #s-event-banner .sev-join{padding:12px 16px}
+ #s-event-banner .sev-banner{gap:16px;padding:13px 18px 13px 13px;grid-template-columns:clamp(150px,25%,204px) minmax(0,1fr) auto}
+ #s-event-banner .sev-cnum{font-size:18px}
+ #s-event-banner .sev-cbox{min-width:25px}
+}
+@container sevHost (max-width:670px){
+ #s-event-banner .sev-banner{grid-template-columns:clamp(102px,32%,175px) minmax(0,1fr);gap:13px 14px;padding:13px;margin-bottom:14px;border-radius:18px}
+ #s-event-banner .sev-thumb{border-radius:10px}
+ #s-event-banner .sev-body{gap:5px}
+ #s-event-banner .sev-title{font-size:19px}
+ #s-event-banner .sev-sub,#s-event-banner .sev-when{font-size:12px}
+ #s-event-banner .sev-actions{grid-column:1/-1;flex-direction:row;justify-content:space-between;align-items:center;gap:14px}
+ #s-event-banner .sev-join{font-size:14px;min-height:44px;flex:1;gap:8px;padding:10px 12px;border-radius:11px}
+ #s-event-banner .sev-countdown{display:flex;align-items:center;gap:12px;text-align:left}
+ #s-event-banner .sev-kick{margin:0}
+ #s-event-banner .sev-clbl{font-size:10px}
+ #s-event-banner .sev-cbox{gap:2px}
+ #s-event-banner .sev-lines{width:60%}
+}
+@container sevHost (max-width:475px){
+ #s-event-banner .sev-banner{padding:12px;gap:12px;grid-template-columns:clamp(84px,32%,128px) minmax(0,1fr)}
+ #s-event-banner .sev-badge{font-size:10px;padding:5px 7px;gap:5px;border-radius:6px}
+ #s-event-banner .sev-tagline{gap:8px}
+ #s-event-banner .sev-platform{font-size:11px}
+ #s-event-banner .sev-when{font-size:11px;gap:5px}
+ #s-event-banner .sev-when svg{flex-basis:13px;height:13px;width:13px}
+ #s-event-banner .sev-title{font-size:17px}
+ #s-event-banner .sev-play{width:32px}
+ #s-event-banner .sev-actions{gap:10px}
+ #s-event-banner .sev-kick{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+ #s-event-banner .sev-count{gap:2px}
+ #s-event-banner .sev-join{font-size:13px}
+}
+@container sevHost (max-width:335px){
+ #s-event-banner .sev-platform{display:none}
+ #s-event-banner .sev-banner{gap:11px;padding:10px}
+ #s-event-banner .sev-actions{flex-wrap:wrap;gap:8px}
+ #s-event-banner .sev-cbox{min-width:21px}
+ #s-event-banner .sev-cnum{font-size:16px}
+ #s-event-banner .sev-join{padding:10px 11px}
+}
+@media(prefers-reduced-motion:reduce){
+ #s-event-banner .sev-dot:after{animation:none}
+ #s-event-banner .sev-play,#s-event-banner .sev-join{transition:none}
+ #s-event-banner .sev-banner:has(button:hover) .sev-play{transform:none}
+}
+
+@supports not (container-type:inline-size){
+ @media(max-width:1200px){
+  #s-event-banner .sev-banner{grid-template-columns:clamp(85px,29%,184px) minmax(0,1fr);padding:12px;gap:12px}
+  #s-event-banner .sev-actions{grid-column:1/-1;justify-content:space-between;flex-wrap:wrap;gap:10px}
+  #s-event-banner .sev-join{flex:1;font-size:14px;padding:10px;min-height:44px}
+  #s-event-banner .sev-title{font-size:18px}
+  #s-event-banner .sev-when,#s-event-banner .sev-sub{font-size:12px}
+  #s-event-banner .sev-cnum{font-size:16px}
+  #s-event-banner .sev-cbox{min-width:20px}
+ }
+}
+`;
+  document.head.appendChild(style);
+}
+
+function _sevCover(playable){
+  // A small broadcast illustration doubles as the poster while a video image loads.
+  const bars=[5,10,22,13,32,20,45,29,14,30,12,20,26,16].map((h,i)=>
+    `<path d="M${4+i*7} ${90-h}v${2*h}" />`).join('');
+  return `<svg class="sev-cover" viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice" aria-hidden="true">
+    <defs><linearGradient id="sevOcean" x1="0" y1="0" x2="1" y2=".65"><stop stop-color="#102746"/><stop offset="1" stop-color="#08776e"/></linearGradient></defs>
+    <rect width="320" height="180" fill="url(#sevOcean)"/>
+    <path d="M-8 124Q100 94 160 133T340 100V190H-8" fill="#48e2cf" opacity=".09"/>
+    <g fill="none" stroke="#91f7da" stroke-width="4" stroke-linecap="round" opacity=".72">${bars}<g transform="translate(320) scale(-1 1)">${bars}</g></g>
+    <g stroke="#b9ffed" fill="none"><circle cx="160" cy="90" r="57" opacity=".58"/><circle cx="160" cy="90" r="71" opacity=".42" stroke-dasharray="2 6"/><circle cx="160" cy="90" r="93" opacity=".16"/></g>
+    ${playable?'':'<g stroke="#e2fff9" stroke-linecap="round" fill="none" stroke-width="5"><rect x="148" y="57" width="24" height="46" rx="12"/><path d="M136 88v3a24 24 0 0 0 48 0v-3M160 115v11m-11 0h22"/></g>'}
+    <g fill="#ffdf9f"><path d="M238 17l2 8 8 2-8 2-2 8-2-8-8-2 8-2zM75 134l2 6 6 2-6 2-2 6-2-6-6-2 6-2z"/><circle cx="91" cy="30" r="3"/><circle cx="258" cy="144" r="2.5"/></g>
+  </svg>`;
+}
+function _sevLines(){
+  const curves=Array.from({length:13},(_,i)=>`<path d="M-5 ${141+i*4} C168 ${85-i*10} 269 ${290-i*9} 511 ${29-i*6}" />`).join('');
+  return `<svg class="sev-lines" viewBox="0 0 500 180" preserveAspectRatio="none" fill="none" stroke="currentColor" aria-hidden="true">${curves}</svg>`;
+}
+function _sevWhen(ms,now){
+  const day=new Intl.DateTimeFormat('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric'});
+  const today=day.format(now), date=day.format(ms);
+  const time=new Intl.DateTimeFormat('en-US',{timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit',hour12:true}).format(ms);
+  return (date===today?'Today':date===day.format(now+86400000)?'Tomorrow':date)+' · '+time+' IST';
+}
+function _sevLink(raw){
   try{
-    var d=await api('/api/student/events/active');
-    if(!valid() || !el.isConnected) return;
-    var evs=(d.events||[]); if(!evs.length){ el.innerHTML=''; return; }
-    _evBannerCss();
-    var e=evs[0];
-    window._sEvJoinUrl=e.url||''; window._sEvJoinId=e.id;
-    var yt=_ytId(e.video_url);
-    var urlOk=/^https?:\/\//i.test(e.url||'');
-    var thumbClick=urlOk?' style="cursor:pointer" onclick="_sEvJoin()"':'';
-    var thumb=yt
-      ? '<div class="sev-thumb" style="background-image:url(https://img.youtube.com/vi/'+yt+'/hqdefault.jpg)"'+(urlOk?' onclick="_sEvJoin()"':'')+'><div class="sev-play"><span>'+_svcSvgPlay()+'</span></div><span class="sev-badge" id="sev-badge"><span class="pdot"></span>LIVE EVENT</span></div>'
-      : '<div class="sev-thumb"'+(urlOk?' style="cursor:pointer" onclick="_sEvJoin()"':'')+'>'+_svcPoster(e.title||'Live Event',e.id,true)+'<span class="sev-badge" id="sev-badge">LIVE EVENT</span></div>';
-    var joinBtn=urlOk?'<button class="sev-join" onclick="_sEvJoin()">Join Now &rarr;</button>':'';
-    const contents='<div class="sev-banner">'+thumb
-      +'<div class="sev-body"><div class="sev-kick" id="sev-kick">Starting soon</div>'
-      +'<div class="sev-title">'+esc(e.title||'Live Event')+'</div>'
-      +(e.subtitle?'<div class="sev-sub">'+esc(e.subtitle)+'</div>':'')
-      +'<div id="sev-count"></div>'+joinBtn+'</div></div>';
-    if(el.__event!==contents || !el.querySelector('#sev-count')){
-      el.__event=contents;el.innerHTML=contents;
+    const url=new URL(String(raw||'').trim());
+    return /^https?:$/.test(url.protocol)&&url.hostname&&!url.username&&!url.password?url:null;
+  }catch(_){return null;}
+}
+function _sevRender(host,event,join){
+  _evBannerCss();
+  const link=_sevLink(event.url);
+  const youtube=link&&/(^|\.)(?:youtube\.com|youtu\.be)$/i.test(link.hostname);
+  const video=_ytId(event.video_url)||(youtube&&_ytId(link.href));
+  const title=String(event.title||'').trim()||'Featured event';
+  const subtitle=String(event.subtitle||'').trim();
+  const start=event.start_at?Date.parse(event.start_at):NaN;
+  const timed=Number.isFinite(start);
+  const icon=path=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${path}</svg>`;
+  const calendar=icon('<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/>');
+  const arrow=icon('<path d="M5 19 19 5M6 5h13v13"/>');
+  const key=JSON.stringify([event.id,title,subtitle,video,link?.href,event.start_at]);
+  if(host.__event!==key||!host.querySelector('.sev-banner')){
+    const visual=_sevCover(!!link)+(link?'<span class="sev-play" aria-hidden="true">'+_svcSvgPlay()+'</span>':'');
+    const thumb=link?`<button type="button" class="sev-thumb" aria-label="Open ${esc(title)}">${visual}</button>`:`<div class="sev-thumb">${visual}</div>`;
+    const platform=youtube?' <span class="sev-platform"><svg viewBox="0 0 20 14" aria-hidden="true"><rect width="20" height="14" rx="4" fill="#df1b36"/><path fill="#fff" d="M8 3.5v7L14 7z"/></svg>YouTube</span>':'';
+    host.innerHTML=`<section class="sev-banner" aria-labelledby="sev-title">
+      ${_sevLines()}${thumb}
+      <div class="sev-body">
+        <div class="sev-tagline"><span id="sev-badge" class="sev-badge" role="status"></span>${platform}</div>
+        <h2 id="sev-title" class="sev-title">${esc(title)}</h2>
+        ${subtitle?`<p class="sev-sub">${esc(subtitle)}</p>`:''}
+        ${timed?`<div class="sev-when">${calendar}<time datetime="${new Date(start).toISOString()}"></time></div>`:''}
+      </div>
+      <div class="sev-actions"><div class="sev-countdown" hidden><div class="sev-kick">Starts in</div><div id="sev-count" class="sev-count" role="timer" aria-live="off"></div></div>${link?`<button type="button" class="sev-join"><span></span>${arrow}</button>`:''}</div>
+    </section>`;
+    host.__event=key;
+    const media=host.querySelector('.sev-thumb');
+    if(video){
+      const img=new Image();
+      img.alt='';img.decoding='async';img.referrerPolicy='no-referrer';
+      img.onload=()=>{if(img.naturalWidth>120&&host.__event===key)media.querySelector('.sev-cover')?.after(img);};
+      img.src='https://img.youtube.com/vi/'+video+'/hqdefault.jpg';
     }
-    var startMs=e.start_at?new Date(e.start_at).getTime():0;
-    function tick(){
-      if(document.hidden || _sCurrentPage()!=='dashboard' || _sPhone()) return;
-      var cEl=document.getElementById('sev-count'); var kEl=document.getElementById('sev-kick'); var bEl=document.getElementById('sev-badge');
-      if(!cEl){ if(window._sEvTimer){clearInterval(window._sEvTimer);window._sEvTimer=null;} return; }
-      if(!startMs){
-        cEl.replaceChildren(); if(kEl) kEl.textContent='Live event';
-        clearInterval(window._sEvTimer);window._sEvTimer=null;return;
-      }
-      var diff=startMs-Date.now();
-      if(diff<=0){
-        clearInterval(window._sEvTimer);window._sEvTimer=null;
-        if(kEl) kEl.textContent='Happening now';
-        if(bEl){ bEl.classList.add('live'); bEl.innerHTML='<span class="pdot"></span>LIVE NOW'; }
-        cEl.innerHTML='<div class="sev-live-now"><span class="pulse"></span>LIVE NOW — join in</div>';
-        return;
-      }
-      if(kEl && kEl.textContent!=='Starts in') kEl.textContent='Starts in';
-      if(bEl?.classList.contains('live')){bEl.classList.remove('live');bEl.textContent='LIVE EVENT';}
-      var s=Math.floor(diff/1000), dd=Math.floor(s/86400), hh=Math.floor((s%86400)/3600), mm=Math.floor((s%3600)/60), ss=s%60;
-      function box(n,l){ return '<div class="sev-cbox"><div class="sev-cnum">'+(n<10?'0':'')+n+'</div><div class="sev-clbl">'+l+'</div></div>'; }
-      const fields=cEl.querySelectorAll('.sev-cnum'), values=dd>0?[dd,hh,mm,ss]:[hh,mm,ss];
-      if(fields.length===values.length){
-        fields.forEach((field,i)=>{
-          const v=String(values[i]).padStart(2,'0');
-          if(field.textContent!==v) field.textContent=v;
-        });
-        return;
-      }
-      cEl.className='sev-count';
-      cEl.innerHTML=(dd>0?box(dd,'Days'):'')+box(hh,'Hrs')+box(mm,'Min')+box(ss,'Sec');
+  }
+  const card=host.querySelector('.sev-banner');
+  const badge=card.querySelector('.sev-badge'),timer=card.querySelector('.sev-countdown');
+  const count=timer.querySelector('.sev-count'),label=card.querySelector('.sev-join span');
+  const when=card.querySelector('time'),actions=card.querySelector('.sev-actions');
+  card.querySelectorAll('button').forEach(button=>button.onclick=()=>join(link.href,event.id));
+  let fields=null,dayKey=-1;
+  return function update(now=Date.now()){
+    const diff=start-now;
+    const state=!timed?'featured':diff>0?'upcoming':'live';
+    if(state!==card.dataset.state){
+      card.dataset.state=state;
+      badge.innerHTML=state==='live'?'<span class="sev-dot" aria-hidden="true"></span>Live now':state==='upcoming'?calendar+'Upcoming':icon('<path d="m12 2 3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"/>')+'Featured';
+      if(label)label.textContent=state==='live'?'Join now':'View event';
+      actions.hidden=!link&&state!=='upcoming';
+      timer.hidden=state!=='upcoming';
+      if(timer.hidden){count.replaceChildren();fields=null;}
     }
-    window._sEvTimer=setInterval(tick,1000); tick();
-  }catch(e){ if(valid()){el.__event=null;el.replaceChildren();} }
+    const day=Math.floor((now+19800000)/86400000);
+    if(when&&dayKey!==day){dayKey=day;when.textContent=_sevWhen(start,now);}
+    if(state!=='upcoming')return false;
+    const seconds=Math.ceil(diff/1000);
+    const values=[Math.floor(seconds/86400),Math.floor(seconds/3600)%24,Math.floor(seconds/60)%60,seconds%60];
+    if(!values[0])values.shift();
+    if(!fields||fields.length!==values.length){
+      count.innerHTML=['Days','Hrs','Min','Sec'].slice(-values.length).map(unit=>
+        `<span class="sev-cbox"><span class="sev-cnum"></span><span class="sev-clbl">${unit}</span></span>`).join('<span class="sev-colon" aria-hidden="true">:</span>');
+      fields=count.querySelectorAll('.sev-cnum');
+    }
+    fields.forEach((field,i)=>{
+      const text=String(values[i]).padStart(2,'0');
+      if(field.textContent!==text)field.textContent=text;
+    });
+    return true;
+  };
+}
+
+async function loadStudentEventBanner(){
+  // Desktop and phone have distinct Home shells. Move a single instance on layout changes.
+  const greeting=document.getElementById(_sPhone()?'et-mobile-greeting':'et-greeting');
+  if(!greeting)return;
+  let host=document.getElementById('s-event-banner');
+  if(!host){host=document.createElement('div');host.id='s-event-banner';}
+  if(greeting.previousElementSibling!==host)greeting.before(host);
+  clearInterval(window._sEvTimer);window._sEvTimer=null;
+  const valid=_sRenderGuard(host);
+  const clear=()=>{host.replaceChildren();host.__event=null;};
+  if(host.__eventBatch!==_sBatchEpoch||host.__eventSession!==_sessionEpoch)clear();
+  host.__eventBatch=_sBatchEpoch;host.__eventSession=_sessionEpoch;
+  try{
+    const result=await api('/api/student/events/active','GET',null,true);
+    if(!valid()||!host.isConnected)return;
+    const event=result?.events?.[0];
+    if(!event){clear();return;}
+    const update=_sevRender(host,event,(url,id)=>{
+      if(valid()&&host.isConnected&&_sCurrentPage()==='dashboard')_sEvJoin(url,id);
+    });
+    if(!update())return;
+    const timer=setInterval(()=>{
+      if(valid()&&host.isConnected&&_sCurrentPage()==='dashboard'){
+        if(document.hidden||update())return;
+      }
+      clearInterval(timer);
+      if(window._sEvTimer===timer)window._sEvTimer=null;
+    },1000);
+    window._sEvTimer=timer;
+  }catch(_){if(valid())clear();}
 }
 function _svcSvgPlay(){ return '<svg viewBox="0 0 24 24"><path d="M8 5v14l11-7z"/></svg>'; }
-function _sEvJoin(){
-  var u=window._sEvJoinUrl||''; var id=window._sEvJoinId;
-  if(id){ try{ api('/api/student/events/'+id+'/click','POST').catch(function(){}); }catch(e){} }
-  if(/^https?:\/\//i.test(u)) window.open(u,'_blank','noopener');
+function _sEvJoin(url,id){
+  if(!_sevLink(url))return;
+  if(id)api('/api/student/events/'+encodeURIComponent(id)+'/click','POST').catch(()=>{});
+  window.open(url,'_blank','noopener,noreferrer');
 }
+
 async function showSubjectScreen(p){
   p=p||{};
   var scr=document.getElementById('subject-screen'); if(!scr) return;
@@ -37593,7 +37834,7 @@ function sPage(page,el){
     if(!_pgSkipLoad('student',page) || (page==='dashboard' && !_sPhone() && !pg.querySelector('#s-quick'))) _sLoadPage(page);
     else if(page==='dashboard'){
       if(_sPhone()) window._sBuildHome?.(document.getElementById('student-app'));
-      else {loadStudentLiveBanner(); _etReviews.mount(document.getElementById('s-dashboard-content'));}
+      else {loadStudentLiveBanner(); loadStudentEventBanner(); _etReviews.mount(document.getElementById('s-dashboard-content'));}
     }
   }
   return page;
@@ -38870,7 +39111,7 @@ async function loadSDashboard(){
   const el=document.getElementById('s-dashboard-content'),valid=_sRenderGuard(el);
   const q=_bq(),get=path=>api(path).catch(()=>null);
   if(!el.querySelector('#s-quick')){
-    el.innerHTML=`<div id="s-event-banner"></div><div id="et-greeting"></div>
+    el.innerHTML=`<div id="et-greeting"></div>
       <div id="s-live-banner" style="display:none"></div><div id="s-quick"></div>
       <div class="et-home-grid"><div><div id="s-today-wrap"><div class="card et-loading">Loading classes…</div></div><div id="s-priority"></div></div>
       <div id="s-overview" aria-live="polite">Loading progress…</div></div>
@@ -38957,7 +39198,7 @@ function _tcPaint(){
   }else{
     const now=istNow(), nowMin=now.getHours()*60+now.getMinutes();
     rows=list.map(c=>{
-      const isTest=!!(c.is_test||(c.type||'')==='test'||/test|exam/i.test(c.chapter||''));
+      const isTest=_studentSlotIsTest(c);
       // photo sirf tab jab teacher ki asli photo ho — initials wala S circle hata diya
       const photo=c.teacher_id && c.has_teacher_photo!==false?`<img loading="lazy" class="tc-photo" src="" data-tid="${c.teacher_id}" alt="">`:'';
       const topic=esc([c.chapter,c.part].filter(Boolean).join(' · '));
@@ -44037,7 +44278,10 @@ function _statusOf(dates){
   if(min<=_TODAY && max>=_TODAY) return 'current';
   return 'upcoming';
 }
-function _isTest(t){ return /test|mission|mock|pyq|subjective/i.test(t); }
+// Same legacy marker grammar as lecture_audience.timetable_test_title.
+function _isTest(t){
+  return /(?:^|[^a-z])(?:(?:mock|unit|pre|post|chapter|mcq|weekly|practice|class|subjective)?tests?|testseries|mission|mock|pyqs?|subjective|assessments?)(?![a-z])/i.test(String(t||''));
+}
 function fmtNice(d){ if(!d) return ''; const dt=new Date(d); if(isNaN(dt)) return d; return dt.toLocaleDateString('en-GB',{day:'2-digit',month:'short'}); }
 
 // entries -> grouped subjects. Returns {subjects:[...], bySubject:{subj:[items]}}
@@ -44084,7 +44328,7 @@ function renderTimelineItem(item, opts, tipT){
  ${p.time?`<span class="tchip"> ${esc(p.time)}</span>`:''}
  ${opts.onEdit?`<button class="btn btn-ghost btn-sm" onclick="openEditTopic(${p.id},'${encodeURIComponent(p.part||'')}')">${ic('edit')}</button>`:''}
  ${opts.onDelete?`<button class="btn btn-danger btn-sm" onclick="${opts.onDelete}(${p.id})">${ic('trash')}</button>`:''}
- ${opts.onComplete?(p.completed?`<span class="tag tag-done" style="font-size:.6rem">Completed</span>`:(_classOver(p)?`<button class="btn btn-success btn-sm" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:'')):''}
+ ${opts.onComplete?(p.completed?`<span class="tag tag-done" style="font-size:.6rem">Completed</span>`:(!_isTestEntry(p)&&_classOver(p)?`<button class="btn btn-success btn-sm" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:'')):''}
  </div></div>`).join('');
   return `<div class="tnode ${st}">${dotHtml}<div class="tcard" id="card-${accId}"><div class="tchapter-head" onclick="document.getElementById('card-${accId}').classList.toggle('open')"><div class="left"><span class="arrow">▶</span><h4> ${esc(item.chapter)}</h4></div><div style="display:flex;align-items:center;gap:8px;flex-shrink:0"><span class="tstatus ${st}">${st}</span><span class="cnt-badge">${parts.length} ${parts.length>1?'parts':'part'}</span></div></div><div class="tparts">${partsHtml}</div></div></div>`;
 }
@@ -44775,7 +45019,7 @@ function renderStudentNode(item, st, tmap, opts, ongoing){
       else if(p.cooling){ verifyBtn=`<button class="btn btn-ghost btn-sm stl-act" disabled title="Too many wrong tries \u2014 try again shortly">Try later</button>`; }
       else{ verifyBtn=`<button class="btn btn-success btn-sm stl-act" onclick="markLectureDone(${p.lecture_id})">Mark Done</button>`; }
     }
-    const acts=_hasAct?`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${p.id})">${ic('edit')}</button>`:''}${opts.onEdit&&(!opts.teacherBatch||p.can_delete!==false)?`<button class="btn btn-ghost btn-sm stl-act" aria-label="Edit topic" data-part="${esc(p.part)}" onclick="openEditTopic(${p.id},encodeURIComponent(this.dataset.part))">${ic('edit')}</button>`:''}${opts.onComplete&&(!opts.teacherBatch||p.can_delete!==false)&&!p.completed&&_classOver(p)?`<button class="btn btn-success btn-sm stl-act" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:''}${opts.onDelete&&(!opts.teacherBatch||p.can_delete!==false)?`<button class="btn btn-danger btn-sm stl-act" aria-label="Delete class" onclick="${opts.onDelete}(${p.id})">${ic('trash')}</button>`:''}${opts.onReport?_crChipHTML(p):''}`:'';
+    const acts=_hasAct?`${opts.onEditAny?`<button class="btn btn-ghost btn-sm stl-act" onclick="${opts.onEditAny}(${p.id})">${ic('edit')}</button>`:''}${opts.onEdit&&(!opts.teacherBatch||p.can_delete!==false)?`<button class="btn btn-ghost btn-sm stl-act" aria-label="Edit topic" data-part="${esc(p.part)}" onclick="openEditTopic(${p.id},encodeURIComponent(this.dataset.part))">${ic('edit')}</button>`:''}${opts.onComplete&&(!opts.teacherBatch||p.can_delete!==false)&&!p.completed&&!_isTestEntry(p)&&_classOver(p)?`<button class="btn btn-success btn-sm stl-act" onclick="${opts.onComplete}(${p.id})">Class Report</button>`:''}${opts.onDelete&&(!opts.teacherBatch||p.can_delete!==false)?`<button class="btn btn-danger btn-sm stl-act" aria-label="Delete class" onclick="${opts.onDelete}(${p.id})">${ic('trash')}</button>`:''}${opts.onReport?_crChipHTML(p):''}`:'';
     const _pnm=_crash ? (p.chapter?esc(p.chapter):'<span style="opacity:.55;font-style:italic">Chapters not marked yet</span>') : esc(p.part||'Full chapter');
     return `<div class="stl-part"><span class="stl-pdot ${pst}">${pst==='done'?'✓':''}</span><div class="stl-pname">${_pnm}</div><div class="stl-pright"><div class="stl-ptime">${p.date?fmtNice(p.date)+(p.day?' · '+esc(p.day):''):''}${p.time?(opts.etToday?(p.date?'<span class="ett-time-gap"> · </span>':''):'<br>')+esc(p.time):''}</div><span class="stl-pbadge ${pst}">${plbl}</span>${acts}</div></div>`; }).join('');
   const deferParts=!open&&opts.admin10Parts;
@@ -44982,9 +45226,9 @@ function _dzInit(inputId){
     e.preventDefault(); e.stopPropagation(); z.classList.remove('over');
     const f=e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files[0];
     if(!f) return;
+    if(inputId==='lec-pdf') return _prepareLecturePdf(f,'pdf');
     if(!(f.type==='application/pdf'||/\.pdf$/i.test(f.name||''))){ toast('Only PDF files can be uploaded here.',true); return; }
-    if(inputId==='lec-pdf') _smartPdfPick(f,'dz-lec-pdf',cf=>_lecSetFile(cf,'pdf'));
-    else if(inputId==='sr-file') _smartPdfPick(f,'dz-sr-file',cf=>_srSetFile(cf));
+    if(inputId==='sr-file') _smartPdfPick(f,'dz-sr-file',cf=>_srSetFile(cf));
     else if(inputId==='cru-file') _smartPdfPick(f,'dz-cru-file',cf=>_cruSetFile(cf));
   });
 }
@@ -64895,7 +65139,7 @@ window._repDownloadPDF=function(){
     return {rows:rows,chDone:chDone,chTot:chTot,tests:tests,lectures:lectures,pct:chTot?Math.round(chDone/chTot*100):0,period:per};
   }
   function statusOf(ds){ return (typeof _statusOf==='function')?_statusOf(ds):'upcoming'; }
-  function isTest(t){ return (typeof _isTest==='function')?_isTest(t):/test|mock|pyq|assessment/i.test(t); }
+  function isTest(t){ return _isTest(t); }
 
   /* ---------- FACULTY DIRECTORY PAGE ---------- */
   function drawFacHeader(ctx,logo){
@@ -72616,7 +72860,8 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     }   // end build-once shell
 
     _etReviews.mount(el);
-  setIf(el.querySelector('#et-mobile-greeting'),_etWelcome(true));
+    setIf(el.querySelector('#et-mobile-greeting'),_etWelcome(true));
+    loadStudentEventBanner();
     // Tiles + badges HAR baar refresh (build-once nahi) — isse late-inject hone wale nav items
     // (Academic Calendar, DPP Submit, Classes Material) aur unke badge counts turant aa jaate hain.
     updateMatDppBadges();
@@ -72745,9 +72990,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     return Number.isSafeInteger(id) && id>0 ? id : 0;
   }
   function _sIsTestEntry(c){
-    if(_sTestId(c) || String(c.type||'').toLowerCase()==='test') return true;
-    if(c.is_test!=null) return c.is_test===true || c.is_test===1 || c.is_test==='1';
-    return /\b(?:test|exam|mission|mock|pyq|assessment)\b/i.test(c.chapter||'');
+    return _studentSlotIsTest(c);
   }
   function _sTestCard(c,teacher,photoId,initial){
     const id=_sTestId(c);
