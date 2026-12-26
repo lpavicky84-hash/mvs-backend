@@ -11034,37 +11034,17 @@ def orphan_data_cleanup(db: Session = Depends(get_db), _=Depends(get_admin)):
 # ===== DPP RANKINGS — admin: sab packs + submission counts =====
 @router.get("/dpp-rankings")
 def admin_dpp_rankings(db: Session = Depends(get_db), _=Depends(get_admin)):
-    from models import DppPack, DppAnswer, DppEvent, TeacherProfile, User as _U
-    try:
-        from teacher_routes import _dpp_sig as _dsig
-    except Exception:
-        _dsig = lambda pk: str(getattr(pk, "id", ""))
-    from sqlalchemy import case, func
+    from models import DppPack, TeacherProfile, User as _U
+    from teacher_routes import _dpp_sig, _dpp_add_counts
     from sqlalchemy.orm import load_only
     pairs = db.query(DppPack, _U.name).options(load_only(
         DppPack.id, DppPack.title, DppPack.subject, DppPack.chapter, DppPack.part,
         DppPack.class_name, DppPack.medium, DppPack.source, DppPack.teacher_id,
-        DppPack.batch_id, DppPack.copy_group, DppPack.created_at
+        DppPack.batch_id, DppPack.copy_group, DppPack.created_at, DppPack.archive_gen_id
     )).outerjoin(TeacherProfile, TeacherProfile.id == DppPack.teacher_id).outerjoin(
         _U, _U.id == TeacherProfile.user_id).order_by(DppPack.created_at.desc()).all()
-    totals, events = {}, {}
-    ids = [pk.id for pk, _name in pairs]
-    for offset in range(0, len(ids), 800):
-        batch = ids[offset:offset + 800]
-        for pid, n, done in db.query(
-                DppAnswer.pack_id, func.count(DppAnswer.id),
-                func.sum(case((DppAnswer.status == "checked", 1), else_=0))
-        ).filter(DppAnswer.pack_id.in_(batch), DppAnswer.status != "staged").group_by(DppAnswer.pack_id):
-            totals[pid] = (int(n), int(done))
-        # DISTINCT first preserves the legacy count of one anonymous event (NULL).
-        unique_events = db.query(DppEvent.pack_id, DppEvent.event, DppEvent.student_id).filter(
-            DppEvent.pack_id.in_(batch), DppEvent.event.in_(["view", "download"])).distinct().subquery()
-        for pid, kind, n in db.query(unique_events.c.pack_id, unique_events.c.event, func.count()).group_by(
-                unique_events.c.pack_id, unique_events.c.event):
-            events[pid, str(kind).lower()] = int(n)
     out = []
     for pk, tname in pairs:
-        submitted, checked = totals.get(pk.id, (0, 0))
         tname = tname or ""
         out.append({"id": pk.id, "title": pk.title or "DPP", "subject": pk.subject or "",
                     "chapter": pk.chapter or "", "part": pk.part or "",
@@ -11073,46 +11053,21 @@ def admin_dpp_rankings(db: Session = Depends(get_db), _=Depends(get_admin)):
                     "teacher": tname,
                     "teacher_id": pk.teacher_id,
                     "batch_id": getattr(pk, "batch_id", None),
-                    "group_key": _dsig(pk),
-                    "created_at": pk.created_at.strftime("%d %b %Y") if pk.created_at else "",
-                    "submitted": submitted, "checked": checked,
-                    "pending": submitted - checked,
-                    "views": events.get((pk.id, "view"), 0),
-                    "downloads": events.get((pk.id, "download"), 0)})
+                    "group_key": f"{pk.teacher_id}:{_dpp_sig(pk)}",
+                    "created_at": datetime.fromisoformat(ist_iso(pk.created_at)).strftime("%d %b %Y") if pk.created_at else "",
+                    "archive_gen_id": pk.archive_gen_id})
+    _dpp_add_counts(db, out, receipts=False)
+    for card in out:
+        card["pending"] = card["submitted"] - card["checked"]
     return {"packs": out}
 
 
 @router.get("/dpp-packs/{pack_id}/ranking")
 def admin_dpp_ranking(pack_id: int, db: Session = Depends(get_db), _=Depends(get_admin)):
     """Admin ranking rows — same details as teacher (names clickable)."""
-    from models import DppPack, DppAnswer, StudentProfile, User as _U2
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(404, "DPP pack not found")
-    rows = (db.query(DppAnswer)
-            .filter(DppAnswer.pack_id == pack_id, DppAnswer.status != "staged")
-            .order_by(DppAnswer.submitted_at.asc(), DppAnswer.id.asc()).all())
-    out = []
-    for i, a in enumerate(rows):
-        srow = db.query(StudentProfile).filter(StudentProfile.id == a.student_id).first()
-        nm = ""
-        if srow:
-            u = db.query(_U2).filter(_U2.id == srow.user_id).first()
-            nm = (u.name if u else "") or ""
-        nm = nm or f"Student #{a.student_id}"
-        out.append({"rank": i + 1, "name": nm, "student_id": a.student_id,
-                    "submitted_at": a.submitted_at.strftime("%d %b %Y, %I:%M %p") if a.submitted_at else "",
-                    "status": a.status or "submitted",
-                    "checked_at": a.checked_at.strftime("%d %b %Y, %I:%M %p") if a.checked_at else "",
-                    "checked_by": a.checked_by or "",
-                    "remarks": a.remarks or "",
-                    "filename": a.filename or "",
-                    "class_name": (srow.class_name if srow else "") or "",
-                    "phone": (srow.phone if srow else "") or ""})
-    return {"pack": {"id": pk.id, "title": pk.title or "DPP", "subject": pk.subject or "",
-                     "chapter": pk.chapter or "", "part": pk.part or "",
-                     "class_name": getattr(pk, "class_name", "") or ""},
-            "count": len(out), "rows": out}
+    result = admin_dpp_group_ranking(str(pack_id), 0, db, _)
+    result["pack"]["id"] = pack_id
+    return result
 
 
 def _adm_dpp_group_packs(db, ids_csv):
@@ -11125,7 +11080,13 @@ def _adm_dpp_group_packs(db, ids_csv):
         id_list = []
     if not id_list:
         return []
-    return db.query(DppPack).filter(DppPack.id.in_(id_list)).all()
+    from teacher_routes import _dpp_sig
+    packs = (db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf))
+             .filter(DppPack.id.in_(id_list)).all())
+    if len(packs) != len(set(id_list)) or len({(p.teacher_id, _dpp_sig(p)) for p in packs}) != 1:
+        return []
+    by_id = {p.id: p for p in packs}
+    return [by_id[i] for i in dict.fromkeys(id_list)]
 
 
 @router.get("/dpp-group/ranking")
@@ -11133,52 +11094,8 @@ def admin_dpp_group_ranking(ids: str = "", batch: int = 0,
                             db: Session = Depends(get_db), _=Depends(get_admin)):
     """Aggregated ranking across ALL batch-copies of one DPP (earliest submit = rank 1),
     each row tagged with the student's batch. Optional ?batch= narrows to one batch."""
-    from models import DppAnswer, StudentProfile, User as _U
-    try:
-        from teacher_routes import _dpp_batch_meta as _bmeta
-    except Exception:
-        _bmeta = None
-    packs = _adm_dpp_group_packs(db, ids)
-    if not packs:
-        raise HTTPException(404, "DPP not found")
-    if _bmeta:
-        bmeta, bmap = _bmeta(db, packs)
-    else:
-        from models import Batch
-        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch).all()}
-        bmeta = []
-    pack_batch = {p.id: getattr(p, "batch_id", None) for p in packs}
-    sel_label = _adm_blabel(batch, bmap) if batch else None
-    use_ids = [p.id for p in packs if (not sel_label or _adm_blabel(getattr(p, "batch_id", None), bmap) == sel_label)]
-    rows = (db.query(DppAnswer)
-            .filter(DppAnswer.pack_id.in_(use_ids), DppAnswer.status != "staged")
-            .order_by(DppAnswer.submitted_at.asc(), DppAnswer.id.asc()).all())
-    sids = {a.student_id for a in rows}
-    name_map, cls_map, ph_map = {}, {}, {}
-    if sids:
-        for sp, nm in (db.query(StudentProfile, _U.name)
-                       .join(_U, _U.id == StudentProfile.user_id)
-                       .filter(StudentProfile.id.in_(sids)).all()):
-            name_map[sp.id] = nm or ("Student #%d" % sp.id)
-            cls_map[sp.id] = (sp.class_name or "")
-            ph_map[sp.id] = (sp.phone or "")
-    out = []
-    for i, a in enumerate(rows):
-        bid = pack_batch.get(a.pack_id)
-        bn, se = bmap.get(bid, ("", ""))
-        blab = bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se)
-        out.append({"rank": i + 1, "name": name_map.get(a.student_id, "Student #%d" % a.student_id),
-                    "student_id": a.student_id,
-                    "submitted_at": a.submitted_at.strftime("%d %b %Y, %I:%M %p") if a.submitted_at else "",
-                    "status": a.status or "submitted",
-                    "class_name": cls_map.get(a.student_id, ""),
-                    "batch": (blab or "All students"),
-                    "phone": ph_map.get(a.student_id, "")})
-    rep = packs[0]
-    return {"pack": {"title": rep.title or "DPP", "subject": rep.subject or "",
-                     "chapter": rep.chapter or "", "part": rep.part or "",
-                     "class_name": getattr(rep, "class_name", "") or ""},
-            "batches": bmeta, "count": len(out), "rows": out}
+    from teacher_routes import _dpp_ranking_data
+    return _dpp_ranking_data(db, _adm_dpp_group_packs(db, ids), batch, see_phones=True)
 
 
 @router.get("/dpp-group/answers")
@@ -11186,78 +11103,15 @@ def admin_dpp_group_answers(ids: str = "", batch: int = 0,
                             db: Session = Depends(get_db), _=Depends(get_admin)):
     """Aggregated submissions across all batch-copies of one DPP, each tagged with its batch.
     Optional ?batch= narrows to one batch."""
-    from models import DppAnswer, StudentProfile, User as _U
-    try:
-        from teacher_routes import _dpp_batch_meta as _bmeta
-    except Exception:
-        _bmeta = None
-    packs = _adm_dpp_group_packs(db, ids)
-    if not packs:
-        raise HTTPException(404, "DPP not found")
-    if _bmeta:
-        bmeta, bmap = _bmeta(db, packs)
-    else:
-        from models import Batch
-        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch).all()}
-        bmeta = []
-    pack_batch = {p.id: getattr(p, "batch_id", None) for p in packs}
-    sel_label = _adm_blabel(batch, bmap) if batch else None
-    use_ids = [p.id for p in packs if (not sel_label or _adm_blabel(getattr(p, "batch_id", None), bmap) == sel_label)]
-    rows = (db.query(DppAnswer)
-            .filter(DppAnswer.pack_id.in_(use_ids), DppAnswer.status != "staged")
-            .order_by(DppAnswer.submitted_at.desc()).all())
-    sids = {a.student_id for a in rows}
-    name_map, cls_map = {}, {}
-    if sids:
-        for sp, nm in (db.query(StudentProfile, _U.name)
-                       .join(_U, _U.id == StudentProfile.user_id)
-                       .filter(StudentProfile.id.in_(sids)).all()):
-            name_map[sp.id] = nm or ("Student #%d" % sp.id)
-            cls_map[sp.id] = (sp.class_level or "")
-    out = []
-    for a in rows:
-        bid = pack_batch.get(a.pack_id)
-        bn, se = bmap.get(bid, ("", ""))
-        blab = bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se)
-        out.append({"id": a.id, "pack_id": a.pack_id,
-                    "student": name_map.get(a.student_id, "Student #%d" % a.student_id),
-                    "class_level": cls_map.get(a.student_id, ""),
-                    "batch": (blab or "All students"),
-                    "filename": a.filename, "status": a.status, "remarks": a.remarks,
-                    "allow_resubmit": bool(getattr(a, "allow_resubmit", False)),
-                    "submitted_at": a.submitted_at.strftime("%d %b %Y, %I:%M %p") if a.submitted_at else None,
-                    "checked_at": a.checked_at.strftime("%d %b %Y") if a.checked_at else None})
-    return {"batches": bmeta, "count": len(out), "answers": out}
+    from teacher_routes import _dpp_answers_data
+    return _dpp_answers_data(db, _adm_dpp_group_packs(db, ids), batch)
 
 
 @router.get("/dpp-packs/{pack_id}/track-list")
-def admin_dpp_track_list(pack_id: int, event: str = "view",
+def admin_dpp_track_list(pack_id: int, event: str = "view", ids: str = "",
                          db: Session = Depends(get_db), _=Depends(get_admin)):
-    from models import DppPack, DppEvent, StudentProfile, User as _U3
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(404, "DPP pack not found")
-    ev = (event or "view").lower()
-    if ev not in ("view", "download"):
-        raise HTTPException(400, "event must be 'view' or 'download'")
-    rows = (db.query(DppEvent)
-            .filter(DppEvent.pack_id == pack_id, DppEvent.event == ev)
-            .order_by(DppEvent.created_at.desc(), DppEvent.id.desc()).all())
-    seen = set()
-    out = []
-    for e in rows:
-        if e.student_id in seen:
-            continue
-        seen.add(e.student_id)
-        nm = ""
-        srow = db.query(StudentProfile).filter(StudentProfile.id == e.student_id).first()
-        if srow:
-            u = db.query(_U3).filter(_U3.id == srow.user_id).first()
-            nm = (u.name if u else "") or ""
-        out.append({"name": nm or f"Student #{e.student_id}",
-                    "at": e.created_at.strftime("%d %b %Y, %I:%M %p") if e.created_at else ""})
-    return {"pack": {"id": pk.id, "title": pk.title or "DPP"},
-            "event": ev, "count": len(out), "rows": out}
+    from teacher_routes import _dpp_tracker_data
+    return _dpp_tracker_data(db, _adm_dpp_group_packs(db, ids or str(pack_id)), pack_id, event)
 
 
 # =====================================================================

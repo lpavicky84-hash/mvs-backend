@@ -4555,14 +4555,14 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
     from models import DppPack, DppAnswer, TeacherProfile, User
     from sqlalchemy import func as _func
     sp = get_student_profile(current_user, db)
-    _apply_archive_gen(db, sp, gen, batch)
     _ensure_batch_cols(db)
     batch = _resolve_student_batch(db, sp, batch)
+    _apply_archive_gen(db, sp, gen, batch)
     my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
     _dsubs = _sel_batch_subjects(db, sp, batch)
     packs = (db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf))
              .filter(_dpp_visible_filter(db, sp, batch, _subj_scope_for(db, DppPack, _dsubs)))
-             .order_by(DppPack.created_at.desc()).all())
+             .order_by(DppPack.created_at.desc(), DppPack.id.desc()).all())
     # class filter first
     packs = [pk for pk in packs
              if not (my_cls and _class_digits(pk.class_name) and _class_digits(pk.class_name) != my_cls)]
@@ -4579,12 +4579,12 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
     if _orig_ids:
         for _a in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64)).filter(DppAnswer.pack_id.in_(_orig_ids),
                    DppAnswer.student_id == sp.id, DppAnswer.status != "staged")
-                   .order_by(DppAnswer.submitted_at.desc())):
+                   .order_by(DppAnswer.submitted_at.desc(), DppAnswer.id.desc())):
             if _a.pack_id not in _ans_any:
                 _ans_any[_a.pack_id] = _a
     _grp, _order = {}, []
     for pk in packs:
-        _sg = _sig_s(pk)
+        _sg = (pk.teacher_id, _sig_s(pk))
         if _sg not in _grp:
             _grp[_sg] = []; _order.append(_sg)
         _grp[_sg].append(pk)
@@ -4597,7 +4597,7 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
         else:
             _answered = [p for p in _lst if p.id in _ans_any]
             if _answered:
-                _chosen = _answered[0]
+                _chosen = max(_answered, key=lambda p: (_ans_any[p.id].submitted_at or datetime.min, _ans_any[p.id].id))
             else:
                 _own = [p for p in _lst if getattr(p, "batch_id", None) in _mine_bids]
                 _chosen = _own[0] if _own else _lst[0]
@@ -4663,14 +4663,14 @@ def student_dpp_packs(batch: int = 0, gen: int = 0, db: Session = Depends(get_db
                     "teacher": tname, "teacher_id": pk.teacher_id,
                     "has_teacher_photo": thas_photo,
                     "questions_n": qn,
-                    "created_at": pk.created_at.strftime("%d %b %Y") if pk.created_at else None,
-                    "created_ts": pk.created_at.isoformat() if pk.created_at else None,
+                    "created_at": datetime.fromisoformat(ist_iso(pk.created_at)).strftime("%d %b %Y") if pk.created_at else None,
+                    "created_ts": ist_iso(pk.created_at),
                     "has_questions": bool(has_qpdf or qn > 0),
-                    "has_solution": has_spdf,
+                    "has_solution": has_spdf or (pk.source == "created" and qn > 0),
                     "my_status": (ans.status if ans else None),
                     "my_remarks": (ans.remarks if ans and ans.status == "checked" else None),
                     "my_checked_by": (ans.checked_by if ans and ans.status == "checked" else None),
-                    "my_submitted_at": (ans.submitted_at.strftime("%d %b %Y") if ans and ans.submitted_at else None),
+                    "my_submitted_at": (datetime.fromisoformat(ist_iso(ans.submitted_at)).strftime("%d %b %Y") if ans and ans.submitted_at else None),
                     "can_resubmit": bool(ans and getattr(ans, "allow_resubmit", False)),
                     "submitted": bool(ans)})
     return {"packs": out}
@@ -4696,27 +4696,31 @@ def student_dpp_ranking(pack_id: int, scope: str = "class",
     from models import DppPack, DppAnswer, StudentProfile, User, Batch
     sp = get_student_profile(current_user, db)
     pack_query = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf))
-    pk = pack_query.filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(404, "DPP pack not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
     scope = (scope or "class").lower()
     if scope == "all":
+        from sqlalchemy import func as _sql_func
         sig = _dpp_sig_local(pk)
-        sibs = pack_query.filter(DppPack.copy_group == pk.copy_group if pk.copy_group else DppPack.title == pk.title).all()
+        sibs = pack_query.filter(
+            DppPack.teacher_id == pk.teacher_id, DppPack.archive_gen_id == pk.archive_gen_id,
+            DppPack.copy_group == pk.copy_group if pk.copy_group else
+            _sql_func.lower(_sql_func.trim(DppPack.title)) == (pk.title or "").strip().lower()).all()
         pack_ids = [p.id for p in sibs if _dpp_sig_local(p) == sig] or [pk.id]
     else:
         pack_ids = [pk.id]
+    from teacher_routes import _dpp_first_entries, _dpp_selection
     pack_batch = {}
-    bmap = {}
+    labels = {}
     if scope == "all":
-        for p in sibs:
-            if _dpp_sig_local(p) != sig:
-                continue
-            pack_batch[p.id] = getattr(p, "batch_id", None)
-        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch.id, Batch.name, Batch.session).filter(Batch.id.in_(list(set(pack_batch.values()))))}
+        set_ids = set(pack_ids)
+        copies = [p for p in sibs if p.id in set_ids]
+        pack_batch = {p.id: p.batch_id for p in copies}
+        if copies:
+            _, labels, _ = _dpp_selection(db, copies, 0)
     rows = (db.query(DppAnswer.student_id, DppAnswer.pack_id, DppAnswer.status, DppAnswer.submitted_at)
             .filter(DppAnswer.pack_id.in_(pack_ids), DppAnswer.status != "staged")
             .order_by(DppAnswer.submitted_at.asc(), DppAnswer.id.asc()).all())
+    rows = _dpp_first_entries(rows)
     # names in one query
     sids = {a.student_id for a in rows}
     nmap = {}
@@ -4728,13 +4732,12 @@ def student_dpp_ranking(pack_id: int, scope: str = "class",
     out = []
     for i, a in enumerate(rows):
         row = {"rank": i + 1, "name": nmap.get(a.student_id, "Student"),
-               "submitted_at": a.submitted_at.strftime("%d %b %Y, %I:%M %p") if a.submitted_at else "",
+               "submitted_at": datetime.fromisoformat(ist_iso(a.submitted_at)).strftime("%d %b %Y, %I:%M %p") if a.submitted_at else "",
                "status": a.status or "submitted",
                "me": bool(a.student_id == sp.id)}
         if scope == "all":
             bid = pack_batch.get(a.pack_id)
-            bn, se = bmap.get(bid, ("", ""))
-            row["batch"] = bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se)
+            row["batch"] = labels.get(bid) or "All students"
         out.append(row)
     return {"pack": {"id": pk.id, "title": pk.title or "DPP", "subject": pk.subject or "",
                      "chapter": pk.chapter or "", "part": pk.part or "",
@@ -4753,9 +4756,7 @@ def student_dpp_track(pack_id: int, payload: dict = Body(...),
     ev = str((payload or {}).get("event") or "").lower()
     if ev not in ("view", "download"):
         raise HTTPException(400, "event must be 'view' or 'download'")
-    pk = db.query(DppPack.id).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(404, "DPP pack not found")
+    _student_dpp_pack(db, sp, pack_id)
     recent = (db.query(DppEvent)
               .filter(DppEvent.pack_id == pack_id, DppEvent.student_id == sp.id,
                       DppEvent.event == ev,
@@ -4767,13 +4768,88 @@ def student_dpp_track(pack_id: int, payload: dict = Body(...),
     return {"ok": True, "event": ev}
 
 
+def _student_dpp_pack(db, sp, pack_id):
+    """Direct links follow the same subject, class, batch and archive rules as the list.
+    A link has no batch selector, so check enrolled batches only, preferring the exact one.
+    Load the selected document lazily, after access and submission checks.
+    """
+    from models import DppPack
+    pack = (db.query(DppPack)
+            .options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf))
+            .filter(DppPack.id == pack_id).first())
+    my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
+    if pack and (not my_cls or not _class_digits(pack.class_name) or _class_digits(pack.class_name) == my_cls):
+        subject = _subj_norm(pack.subject or "")
+        enrolled = _enrolled_batches_ordered(db, sp)
+        for bid in sorted(enrolled, key=lambda b: b != pack.batch_id) or [None]:
+            if not subject or subject not in {_subj_norm(s) for s in _sel_batch_subjects(db, sp, bid)}:
+                continue
+            _apply_archive_gen(db, sp, pack.archive_gen_id, bid)
+            if db.query(DppPack.id).filter(
+                    DppPack.id == pack_id,
+                    _dpp_visible_filter(db, sp, bid, [pack.subject])).first():
+                return pack
+    raise HTTPException(404, "DPP not found")
+
+
+def _dpp_lock_student(db, sid):
+    # Lock a row which exists even on first submission. All upload paths use
+    # the same lock order, including retries from a second tab or mobile device.
+    if db.get_bind().dialect.name == "sqlite":
+        connection = db.connection()
+        if not connection.connection.driver_connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
+    if not db.query(StudentProfile.id).filter(StudentProfile.id == sid).with_for_update().first():
+        raise HTTPException(404, "Student not found")
+
+
+def _dpp_previous(db, pack_id, sid, *, lock=False, staged=False):
+    from models import DppAnswer
+    if lock:
+        _dpp_lock_student(db, sid)
+    query = db.query(DppAnswer).options(defer(DppAnswer.answer_b64)).filter(
+        DppAnswer.pack_id == pack_id, DppAnswer.student_id == sid)
+    rows = (query.with_for_update().populate_existing() if lock else query).all()
+    if any(a.status != "staged" and not a.allow_resubmit for a in rows):
+        raise HTTPException(403, "This DPP is already submitted. Ask your teacher to allow a re-upload.")
+    return [a for a in rows if not staged or a.status == "staged"]
+
+
+def _dpp_save_upload(db, pack_id, sid, raw, filename, *, staged):
+    """Verify the new file first. A pending upload must not displace a final answer."""
+    from models import DppAnswer
+    _dpp_previous(db, pack_id, sid)
+    stored, extension = _store_answer_file(raw, filename)
+    stem = re.sub(r'[\x00-\x1f\x7f"\\/]', "-", filename.rsplit(".", 1)[0]).strip() or "answer"
+    for prior in _dpp_previous(db, pack_id, sid, lock=True, staged=staged):
+        db.delete(prior)
+    answer = DppAnswer(pack_id=pack_id, student_id=sid, answer_b64=stored,
+                       filename=stem[:235] + extension, submitted_at=datetime.utcnow(),
+                       status="staged" if staged else "submitted")
+    db.add(answer)
+    db.flush()
+    return answer.id
+
+
+def _dpp_notice(pk, current_user, background_tasks):
+    if background_tasks is not None and pk.teacher_id:
+        background_tasks.add_task(_notify_submission, pk.teacher_id, pk.subject,
+                                  pk.title or pk.subject or "DPP", current_user.name, pk.id)
+
+
 def _store_answer_file(data, filename="dpp-answer.pdf"):
     """Answer-sheet ko R2 par SAHI content-type (magic bytes se) ke saath store karo + turant
     READ-AFTER-WRITE verify. Agar upload save nahi hua (network/storage blip) to ek retry, phir bhi
     fail ho to saaf error raise — isse DUD/adhoora file kabhi store nahi hoti (yahi 'Could not load'
     / corrupt-download ki asli jad thi). Caller ko stored value (URL/base64) milta hai."""
     R2 = __import__("r2_storage")
-    ct = R2._sniff_ct(data) or "application/pdf"
+    ct = R2._sniff_ct(data)
+    if not ct and data[:1024].lstrip().startswith(b"%PDF-"):
+        ct = "application/pdf"
+    if ct == "application/pdf" and (b"%PDF-" not in data[:1024] or b"%%EOF" not in data[-65536:]):
+        raise HTTPException(400, "The PDF looks incomplete. Select the original PDF and retry.")
+    if ct not in {"application/pdf", "image/jpeg", "image/png", "image/webp", "image/gif"}:
+        raise HTTPException(400, "Select a PDF or a JPG, PNG, WebP or GIF photo of your answers.")
     ext = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png",
            "image/webp": ".webp", "image/gif": ".gif"}.get(ct, ".pdf")
     stored = R2.store_file_value(R2.new_key("dpp-answers", "answer" + ext), data, ct)
@@ -4782,7 +4858,7 @@ def _store_answer_file(data, filename="dpp-answer.pdf"):
         if not R2.object_ok(stored):
             raise HTTPException(status_code=503,
                                 detail="Upload abhi save nahi ho paaya (network/storage). Thodi der baad dobara submit karein — aapki purani submission safe hai.")
-    return stored
+    return stored, ext
 
 
 @router.post("/dpp-packs/{pack_id}/submit")
@@ -4791,44 +4867,18 @@ async def student_dpp_submit(pack_id: int, file: UploadFile = File(...),
                              db: Session = Depends(get_db), current_user=Depends(get_student)):
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(status_code=404, detail="DPP not found")
-    data = await file.read()
+    pk = _student_dpp_pack(db, sp, pack_id)
+    data = await file.read(25 * 1024 * 1024 + 1)
     if not data:
         raise HTTPException(status_code=400, detail="File is empty")
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
-    # one-time submit: pehle se submitted answer hai aur teacher ne re-submit
-    # allow nahi kiya -> naya upload block
-    _old = (db.query(DppAnswer)
-            .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
-                    DppAnswer.status != "staged").first())
-    if _old and not getattr(_old, "allow_resubmit", False):
-        raise HTTPException(status_code=403,
-                            detail="You have already submitted this DPP. Re-submit tabhi hoga jab teacher allow kare.")
-    # STORE + VERIFY pehle (purani submission ko haath lagane se pehle) — upload fail ho to
-    # purani file safe rehti hai aur student ko saaf error milta hai, dud store nahi hota.
-    stored = _store_answer_file(data, file.filename or "dpp-answer.pdf")
-    # ek pack par ek active answer — dobara submit karein to replace
-    old = (db.query(DppAnswer)
-           .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id).all())
-    for o in old:
-        db.delete(o)
-    a = DppAnswer(pack_id=pack_id, student_id=sp.id,
-                  answer_b64=stored,
-                  filename=file.filename or "dpp-answer.pdf", status="submitted")
     _student_id = sp.id
-    db.add(a); db.commit()
+    _dpp_save_upload(db, pack_id, _student_id, data, file.filename or "dpp-answer.pdf", staged=False)
+    _dpp_notice(pk, current_user, background_tasks)
+    db.commit()
     _expire_exam_progress(_student_id)
-    # Test jaisa: teacher ko DPP submission ki bell notification (NEW-blink ke alawa reliable signal)
-    if background_tasks is not None and getattr(pk, "teacher_id", None):
-        try:
-            background_tasks.add_task(_notify_submission, pk.teacher_id, pk.subject,
-                                      (pk.title or pk.subject or "DPP"), current_user.name, pack_id)
-        except Exception:
-            pass
     return {"ok": True, "status": "submitted"}
 
 
@@ -4840,34 +4890,16 @@ async def student_dpp_stage(pack_id: int, file: UploadFile = File(...),
     Staged rows kahin count/display NAHI hote (status='staged' filtered)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(status_code=404, detail="DPP not found")
-    data = await file.read()
+    pk = _student_dpp_pack(db, sp, pack_id)
+    data = await file.read(25 * 1024 * 1024 + 1)
     if not data:
         raise HTTPException(status_code=400, detail="File is empty")
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
-    # one-time submit: pehle se submitted answer hai aur teacher ne re-submit
-    # allow nahi kiya -> naya upload block
-    _old = (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
-            .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
-                    DppAnswer.status != "staged").first())
-    if _old and not getattr(_old, "allow_resubmit", False):
-        raise HTTPException(status_code=403,
-                            detail="You have already submitted this DPP. Re-submit tabhi hoga jab teacher allow kare.")
-    stored = _store_answer_file(data, file.filename or "dpp-answer.pdf")   # store + verify
-    # purane staged uploads saaf (replace)
-    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
-              .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
-                      DppAnswer.status == "staged").all()):
-        db.delete(o)
-    a = DppAnswer(pack_id=pack_id, student_id=sp.id,
-                  answer_b64=stored,
-                  filename=file.filename or "dpp-answer.pdf", status="staged")
-    db.add(a); db.commit()
-    return {"ok": True, "answer_id": a.id, "size_kb": round(len(data) / 1024)}
+    aid = _dpp_save_upload(db, pack_id, sp.id, data, file.filename or "dpp-answer.pdf", staged=True)
+    db.commit()
+    return {"ok": True, "answer_id": aid, "size_kb": round(len(data) / 1024)}
 
 
 @router.post("/dpp-packs/{pack_id}/stage-json")
@@ -4878,14 +4910,14 @@ def student_dpp_stage_json(pack_id: int, data: dict = Body(...),
     Frontend XHR se bhejta hai taaki upload progress % bhi dikhe."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(status_code=404, detail="DPP not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
     raw = (data or {}).get("file_b64") or ""
-    if "," in raw[:80]:           # dataURL prefix ho to hatao
+    if not isinstance(raw, str) or len(raw) > 35_000_000:
+        raise HTTPException(400, "Choose a file up to 25 MB.")
+    if raw.startswith("data:") and "," in raw[:80]:           # dataURL prefix ho to hatao
         raw = raw.split(",", 1)[1]
     try:
-        blob = base64.b64decode(raw)
+        blob = base64.b64decode(raw, validate=True)
     except Exception:
         raise HTTPException(status_code=400, detail="File data corrupt hai — dobara try karo.")
     if not blob:
@@ -4893,18 +4925,10 @@ def student_dpp_stage_json(pack_id: int, data: dict = Body(...),
     if len(blob) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
-    stored = _store_answer_file(blob, str((data or {}).get("filename") or "dpp-answer.pdf"))   # store + verify
-    # purane staged uploads saaf (replace)
-    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
-              .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
-                      DppAnswer.status == "staged").all()):
-        db.delete(o)
-    a = DppAnswer(pack_id=pack_id, student_id=sp.id,
-                  answer_b64=stored,
-                  filename=str((data or {}).get("filename") or "dpp-answer.pdf")[:240],
-                  status="staged")
-    db.add(a); db.commit()
-    return {"ok": True, "answer_id": a.id, "size_kb": round(len(blob) / 1024)}
+    filename = str((data or {}).get("filename") or "dpp-answer.pdf")
+    aid = _dpp_save_upload(db, pack_id, sp.id, blob, filename, staged=True)
+    db.commit()
+    return {"ok": True, "answer_id": aid, "size_kb": round(len(blob) / 1024)}
 
 
 @router.post("/dpp-packs/{pack_id}/chunk")
@@ -4915,9 +4939,7 @@ def student_dpp_chunk(pack_id: int, data: dict = Body(...),
     idx=0 pe naya upload shuru — purane upload ke chunks saaf."""
     from models import DppPack, DppAnswer, DppChunk
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(status_code=404, detail="DPP not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
     try:
         ukey = str(data.get("upload_key") or "")[:64]
         idx = int(data.get("idx"))
@@ -4939,6 +4961,13 @@ def student_dpp_chunk(pack_id: int, data: dict = Body(...),
         raise HTTPException(status_code=400, detail="Bad chunk index")
     if len(part) > 2_500_000:      # ~1.8MB binary se zyada chunk nahi hona chahiye
         raise HTTPException(status_code=400, detail="Chunk too large")
+    _dpp_previous(db, pack_id, sp.id, lock=True)
+    from sqlalchemy import func as _f
+    size = db.query(_f.sum(_f.length(DppChunk.data))).filter(
+        DppChunk.pack_id == pack_id, DppChunk.student_id == sp.id,
+        DppChunk.upload_key == ukey, DppChunk.idx != idx).scalar() or 0
+    if size + len(part) > 34_952_536:
+        raise HTTPException(400, "Choose a file up to 25 MB.")
     if idx == 0:
         # naya upload — is pack+student ke PURANE sab chunks saaf
         db.query(DppChunk).filter(DppChunk.pack_id == pack_id,
@@ -4961,27 +4990,34 @@ def student_dpp_chunk(pack_id: int, data: dict = Body(...),
 
 @router.post("/dpp-packs/{pack_id}/assemble")
 def student_dpp_assemble(pack_id: int, data: dict = Body(...),
+                         background_tasks: BackgroundTasks = None,
                          db: Session = Depends(get_db), current_user=Depends(get_student)):
     """Saare chunks jodkar final DppAnswer (submitted) banao — replace semantics."""
     from models import DppPack, DppAnswer, DppChunk
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(status_code=404, detail="DPP not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
     ukey = str((data or {}).get("upload_key") or "")[:64]
     try:
         total = int((data or {}).get("total_chunks"))
     except Exception:
         total = 0
+    _dpp_previous(db, pack_id, sp.id)
+    if not ukey or total < 1 or total > 4000:
+        raise HTTPException(400, "Invalid upload.")
+    from sqlalchemy import func as _f
+    size = db.query(_f.sum(_f.length(DppChunk.data))).filter(
+        DppChunk.pack_id == pack_id, DppChunk.student_id == sp.id, DppChunk.upload_key == ukey).scalar()
+    if (size or 0) > 34_952_536:
+        raise HTTPException(400, "Choose a file up to 25 MB.")
     rows = (db.query(DppChunk)
             .filter(DppChunk.pack_id == pack_id, DppChunk.student_id == sp.id,
                     DppChunk.upload_key == ukey)
             .order_by(DppChunk.idx).all())
-    if not rows or total < 1 or len({r.idx for r in rows}) < total:
+    if len(rows) != total or any(r.idx != i or r.total not in (-1, total) for i, r in enumerate(rows)):
         raise HTTPException(status_code=400,
                             detail="Upload adhura hai — file dobara select karke poora upload hone do.")
     try:
-        blob = base64.b64decode("".join(r.data for r in rows))
+        blob = base64.b64decode("".join(r.data for r in rows), validate=True)
     except Exception:
         raise HTTPException(status_code=400, detail="File data corrupt hai — dobara try karo.")
     if not blob:
@@ -4993,14 +5029,8 @@ def student_dpp_assemble(pack_id: int, data: dict = Body(...),
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     fname = (str((data or {}).get("filename") or rows[0].filename or "dpp-answer.pdf"))[:240]
-    stored = _store_answer_file(blob, fname)   # store + verify pehle (dud kabhi submit na ho)
-    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
-              .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id).all()):
-        db.delete(o)
-    a = DppAnswer(pack_id=pack_id, student_id=sp.id,
-                  answer_b64=stored,
-                  filename=fname, status="submitted")
-    db.add(a)
+    _dpp_save_upload(db, pack_id, sp.id, blob, fname, staged=False)
+    _dpp_notice(pk, current_user, background_tasks)
     for r in rows:
         db.delete(r)
     _student_id = sp.id
@@ -5016,54 +5046,34 @@ def student_dpp_submit_staged(pack_id: int, data: dict = Body(...),
     """Staged upload ko final submit karo — INSTANT (file server pe pahunch chuki hai)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).options(defer(DppPack.questions), defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
+    pk = _student_dpp_pack(db, sp, pack_id)
     try:
         aid = int((data or {}).get("answer_id") or 0)
     except Exception:
         aid = 0
+    _dpp_lock_student(db, sp.id)
     a = (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
          .filter(DppAnswer.id == aid, DppAnswer.pack_id == pack_id,
                  DppAnswer.student_id == sp.id)
-         .with_for_update().first())
+         .populate_existing().with_for_update().first())
     # A lost success response may lead to one retry of the same answer ID.
     if a and a.status in ("submitted", "checked"):
         return {"ok": True, "status": a.status}
-    if not a or a.status != "staged" or not pk:
+    if not a or a.status != "staged":
         raise HTTPException(status_code=404,
                             detail="Upload nahi mila — file dobara select karke upload complete karo.")
-    # baaki sab answers hatao (replace semantics), ye wala submitted
-    for o in (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
-              .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
-                      DppAnswer.id != a.id).all()):
-        if o.status != "staged" and not o.allow_resubmit:
-            raise HTTPException(403, "Re-submission is no longer allowed.")
-        db.delete(o)
+    # Re-read permission under lock. Rank by actual confirmation, not file selection.
+    for prior in _dpp_previous(db, pack_id, sp.id, lock=True):
+        if prior.id != a.id:
+            db.delete(prior)
     a.status = "submitted"
+    a.submitted_at = datetime.utcnow()
+    _dpp_notice(pk, current_user, background_tasks)
     a.allow_resubmit = False   # ek baar ka allowance — use hote hi reset
     _student_id = sp.id
     db.commit()
     _expire_exam_progress(_student_id)
-    # Test jaisa: teacher ko DPP submission ki bell notification
-    if background_tasks is not None and pk is not None and getattr(pk, "teacher_id", None):
-        try:
-            background_tasks.add_task(_notify_submission, pk.teacher_id, pk.subject,
-                                      (pk.title or pk.subject or "DPP"), current_user.name, pack_id)
-        except Exception:
-            pass
     return {"ok": True, "status": "submitted"}
-
-
-def _dpp_visible(pk, sp, db=None):
-    """Pack is student ke liye visible? = subject student ke APNE subjects me ho AUR class match.
-    (Subject student ke apne subjects se — batch-map se nahi — taaki jo subject wo padhta hai uska
-    batch-assigned DPP khule, par jo nahi padhta uska na khule.)"""
-    if _subj_norm(pk.subject) not in {_subj_norm(x) for x in (sp.subjects or [])}:
-        return False
-    my = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
-    pc = _class_digits(pk.class_name)
-    if my and pc and pc != my:
-        return False
-    return True
 
 
 @router.get("/dpp-packs/{pack_id}/questions")
@@ -5073,9 +5083,7 @@ def student_dpp_questions(pack_id: int, db: Session = Depends(get_db),
     Har question pe Raise Doubt hota hai frontend me."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).options(defer(DppPack.q_pdf), defer(DppPack.s_pdf)).filter(DppPack.id == pack_id).first()
-    if not pk or not _dpp_visible(pk, sp, db):
-        raise HTTPException(status_code=404, detail="DPP not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
     _ans = (db.query(DppAnswer).options(defer(DppAnswer.answer_b64))
             .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                     DppAnswer.status != "staged")
@@ -5115,9 +5123,7 @@ def student_dpp_raise_doubt(pack_id: int, data: dict = Body(...), db: Session = 
     Screenshot ki zaroorat nahi: question ka text (+ image) automatically attach hota hai."""
     from models import DppPack
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
-    if not pk or not _dpp_visible(pk, sp, db):
-        raise HTTPException(status_code=404, detail="DPP not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
     try:
         qno = int(data.get("qno") or 0)
     except Exception:
@@ -5125,11 +5131,14 @@ def student_dpp_raise_doubt(pack_id: int, data: dict = Body(...), db: Session = 
     if qno < 1:
         raise HTTPException(status_code=400, detail="Question number daalo")
     note = (data.get("note") or "").strip()
-    qs = pk.questions or []
+    from teacher_routes import _dpp_sort_questions
+    qs = _dpp_sort_questions(pk.questions, getattr(pk, "arrange", None))
+    if pk.source == "created" and qno > len(qs) and not data.get("image_b64"):
+        raise HTTPException(400, "Choose a question from this DPP.")
     qtext, qimg, mime = "", None, None
     if pk.source == "created" and qno <= len(qs):
         q = qs[qno - 1]
-        qtext = (q.get("q") or "").strip()
+        qtext = (q.get("q") or q.get("q_hi") or "").strip()
         qimg = q.get("image")
     # crop-and-raise: student ne PDF se crop kiya question image (priority)
     _crop = (data.get("image_b64") or "").strip()
@@ -5186,11 +5195,11 @@ def student_dpp_file(pack_id: int, kind: str = "q", med: str = "", db: Session =
     """kind=q -> questions PDF (hamesha); kind=s -> solutions PDF (SIRF submit ke baad)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
-    if not pk:
-        raise HTTPException(status_code=404, detail="DPP not found")
+    pk = _student_dpp_pack(db, sp, pack_id)
+    if kind not in ("q", "s"):
+        raise HTTPException(400, "Choose questions or solutions.")
     if kind == "s":
-        ans = (db.query(DppAnswer)
+        ans = (db.query(DppAnswer.id)
                .filter(DppAnswer.pack_id == pack_id, DppAnswer.student_id == sp.id,
                        DppAnswer.status != "staged").first())
         if not ans:
@@ -5221,7 +5230,8 @@ def student_dpp_file(pack_id: int, kind: str = "q", med: str = "", db: Session =
     fname = fname.encode("latin-1", "ignore").decode("latin-1") or "DPP.pdf"
     # R2 URL ho to server-side stream (viewer ka fetch same-origin rahe, CORS na aaye);
     # base64 ho to decode. Dono safe.
-    return __import__("r2_storage").proxy_response(blob, "application/pdf", _hsafe(fname), True, sniff=True)
+    fname = re.sub(r'[\x00-\x1f\x7f"\\/]', "-", _hsafe(fname))
+    return __import__("r2_storage").proxy_response(blob, "application/pdf", fname, True, sniff=True, force_proxy=True)
 
 
 @router.get("/batch-board")
@@ -5329,12 +5339,12 @@ def student_performance(batch: int = 0, db: Session = Depends(get_db), current_u
         my_cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
         signatures = {}
         if subs:
-            for pk in db.query(DppPack.id, DppPack.subject, DppPack.class_name, DppPack.title, DppPack.chapter, DppPack.part, DppPack.copy_group).filter(
+            for pk in db.query(DppPack.id, DppPack.teacher_id, DppPack.subject, DppPack.class_name, DppPack.title, DppPack.chapter, DppPack.part, DppPack.copy_group).filter(
                     _dpp_visible_filter(db, sp, batch, _subj_scope_for(db, DppPack, subs))).all():
                 pk_cls = _class_digits(pk.class_name)
                 if my_cls and pk_cls and pk_cls != my_cls:
                     continue
-                signatures[pk.id] = _dpp_sig_local(pk)
+                signatures[pk.id] = (pk.teacher_id, _dpp_sig_local(pk))
         answered_ids = set(a.pack_id for a in db.query(DppAnswer.pack_id).filter(
             DppAnswer.student_id == sp.id, DppAnswer.status != "staged").all())
         dpp_total += len(set(signatures.values()))
