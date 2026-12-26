@@ -1162,6 +1162,8 @@ except Exception:
 # ===== ROUTERS =====
 app.include_router(auth_routes.router)
 app.include_router(teacher_routes.router)
+import exam_marks
+app.include_router(exam_marks.router)
 app.include_router(admin_routes.router)
 app.include_router(student_routes.router)
 if _faculty_ready:

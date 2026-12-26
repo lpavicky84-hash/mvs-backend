@@ -1,3 +1,4 @@
+import exam_policy as _ep
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, BackgroundTasks, Response
 import base64
 import re
@@ -980,13 +981,13 @@ def student_workspace(batch: int = 0, db: Session = Depends(get_db), current_use
     # Use the very same per-class, per-copy-group selection as the Tests screen.
     exams, attempts = _student_exam_cards(db, sp, batch)
     now = ist_now()
+    _board = _ep.board_ids(db, [e.id for e in exams])
     for ex in exams:
         attempt = attempts.get(ex.id)
-        if attempt and (attempt.status or "") not in ("", "not_attempted"):
+        if attempt and attempt.status in ("pending", "grading", "marking", "graded"):
             completed_online += 1
             continue
-        if ex.scheduled_at and not (ex.scheduled_at <= now <
-                                   ex.scheduled_at + timedelta(minutes=ex.duration_min or 60)):
+        if ex.scheduled_at and (now < ex.scheduled_at or (ex.id not in _board and now >= _ep.due(ex))):
             continue
         pending_exams.append(ex)
 
@@ -2704,7 +2705,12 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
     # TEST entries -> matching test (exam) exist karta hai? student ko "Open Test" tabhi dikhega.
     def _chn(x):
         return _re.sub(r"[^a-z0-9]+", "", str(x or "").lower())
-    _test_ents = [e for e in es if _audience.timetable_test_slot(e)]
+    _test_ents = [e for e in es if _audience.timetable_test_slot(e) or getattr(e, "linked_test_id", None)]
+    _test_starts = {}
+    _linked = {getattr(e, "linked_test_id", None) for e in _test_ents} - {None}
+    if _linked:
+        from models import Exam as _Exam
+        _test_starts.update(dict(db.query(_Exam.id, _Exam.scheduled_at).filter(_Exam.id.in_(_linked)).all()))
     _exam_idx = []
     if _test_ents:
         from models import Exam as _Exam
@@ -2715,6 +2721,7 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             _exam_batch_filter(db, sp, batch)).all() if _esubs else []  # noqa: E712
         for x in _exs:
             xd = (x.scheduled_at.date() if x.scheduled_at else (x.created_at.date() if x.created_at else None))
+            _test_starts[x.id] = x.scheduled_at
             _exam_idx.append((_subj_norm(x.subject or ""), _cls_norm(x.class_name or ""), xd, _chn(x.chapter or ""), x.id))
 
     def _match_test(e):
@@ -2733,6 +2740,9 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             if (xd is not None and e.entry_date is not None and xd == e.entry_date) or (ech and xch and (ech in xch or xch in ech)):
                 return xid
         return None
+    def _test_start_ms(slot):
+        start = _test_starts.get(_match_test(slot)) if slot in _test_ents else None
+        return _ep.ms(start) if start else None
     # teacher naam ek hi query me (per-entry query = N+1 slow tha)
     from models import TeacherProfile, User as _User
     _tmap, _tphotos = {}, {}
@@ -2768,6 +2778,7 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             "has_dpp": bool(lec and lec.has_dpp),
             "class_done": bool(e.completed or lec),
             "is_test": (_audience.timetable_test_slot(e) or bool(getattr(e, "linked_test_id", None))),
+            "test_start_ms": _test_start_ms(e),
             "test_id": (_match_test(e) if (_audience.timetable_test_slot(e) or getattr(e, "linked_test_id", None)) else None),
             # v114: report ke asli start/end + duration — student dashboard ab
             # auto 90-min Done nahi dikhata; report aane par Done + asli minutes.
@@ -3482,7 +3493,7 @@ def _student_exam_cards(db, sp, batch):
         return [], {}
     attempts = {}
     for att in db.query(
-        ExamAttempt.exam_id, ExamAttempt.status, ExamAttempt.total_awarded,
+        ExamAttempt.id, ExamAttempt.exam_id, ExamAttempt.status, ExamAttempt.total_awarded,
         ExamAttempt.reupload_allowed, ExamAttempt.reupload_remark
     ).filter(ExamAttempt.student_id == sp.id, ExamAttempt.exam_id.in_([e.id for e in rows])
     ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).all():
@@ -3490,9 +3501,10 @@ def _student_exam_cards(db, sp, batch):
     # Preserve existing preference for attempted, then own-batch copies. A
     # deliberately independent copy_group never merges with its original.
     mine = set(_mine_batch_ids_expanded(db, sp, batch))
+    boards = _ep.board_ids(db, [e.id for e in rows])
     selected = {}
     for e in rows:
-        key = _exam_sig_local(e)
+        key = f"{e.teacher_id}:{e.test_type}:{e.total_marks}:" + _exam_sig_local(e) + _ep.group(e, e.id in boards)
         previous = selected.get(key)
         if previous is None or (previous.id not in attempts and
                 (e.id in attempts or (e.batch_id in mine and previous.batch_id not in mine))):
@@ -3512,6 +3524,9 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
         return []
     from sqlalchemy import func as _func, case as _case, or_ as _or
     _eids = [e.id for e in rows]
+    boards = _ep.board_ids(db, _eids)
+    now = ist_now()
+    late = _ep.late_map(db, [a.id for a in _att_map.values()])
     graded_map = dict(db.query(ExamAttempt.exam_id, _func.count(ExamAttempt.id))
                       .filter(ExamAttempt.status == "graded", ExamAttempt.exam_id.in_(_eids))
                       .group_by(ExamAttempt.exam_id).all())
@@ -3529,25 +3544,22 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
         if _is_pdf:
             nq = e.q_count or nq
         _scheduled = getattr(e, "scheduled_at", None) is not None
-        _end_utc = None
-        if _scheduled:
-            try:
-                _end_utc = e.scheduled_at + timedelta(minutes=(e.duration_min or 60)) - timedelta(hours=5, minutes=30)
-            except Exception:
-                _end_utc = None
-        _exp = bool(_end_utc and datetime.utcnow() > _end_utc)
-        _submitted = bool(att and (att.status or "") not in ("", "not_attempted"))
+        board = e.id in boards
+        _exp = bool(not board and _scheduled and now >= _ep.due(e))
+        _submitted = bool(att and att.status in ("pending", "grading", "marking", "graded"))
         # SINGLE rule: window over, OR (no schedule AND submitted).
-        _can_sol = _exp or ((not _scheduled) and _submitted)
+        _can_sol = _exp or ((board or not _scheduled) and _submitted)
         _has_sol = bool(e.has_solution) if _is_pdf else has_sol
         out.append({"id": e.id, "title": e.title, "subject": e.subject, "chapter": e.chapter,
                     "class_name": getattr(e, "class_name", "") or "",
-                    "test_type": e.test_type, "total_marks": e.total_marks, "duration_min": e.duration_min,
+                    "test_type": e.test_type, "total_marks": e.total_marks, "duration_min": e.duration_min or (60 if e.scheduled_at else 0),
                     "medium": e.medium, "questions": nq, "teacher_name": e.teacher_name,
                     "teacher_id": e.teacher_id,
                     "scheduled_at": e.scheduled_at.isoformat() if getattr(e, "scheduled_at", None) else None,
-                    "is_pdf": _is_pdf,
-                    "answers_unlock_at": (_pdf_unlock_iso(e) if _is_pdf else None),
+                    "is_pdf": _is_pdf, "server_ms": _ep.ms(now),
+                    "schedule_mode": "boards" if board else "competitive",
+                    "late_seconds": late.get(att.id, 0) if att else 0,
+                    "answers_unlock_at": (_pdf_unlock_iso(e) if _is_pdf and not board else None),
                     "status": att.status if att else "not_attempted",
                     "submitted": _submitted,
                     "can_view_solution": _can_sol,
@@ -3555,7 +3567,7 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
                     "graded": int(graded_map.get(e.id, 0)),
                     "reupload_allowed": bool(getattr(att, "reupload_allowed", False)) if att else False,
                     "reupload_remark": (getattr(att, "reupload_remark", None) or "") if att else "",
-                    "awarded": att.total_awarded if att else None})
+                    "awarded": att.total_awarded if att and att.status == "graded" else None})
     return out
 
 
@@ -3565,22 +3577,37 @@ def _pdf_unlock_iso(e):
     if not getattr(e, "scheduled_at", None):
         return None
     try:
-        return (e.scheduled_at + timedelta(minutes=(e.duration_min or 0))).isoformat()
+        return (e.scheduled_at + timedelta(minutes=(e.duration_min or 60))).isoformat()
     except Exception:
         return None
+
+def _exam_access21(db, sp, ex):
+    cls = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
+    other = _class_digits(ex.class_name)
+    if cls and other and cls != other:
+        raise HTTPException(403, "This test is for another class.")
+    if getattr(ex, 'archive_gen_id', None):
+        _apply_archive_gen(db, sp, ex.archive_gen_id, ex.batch_id)
+    if not db.query(Exam.id).filter(Exam.id == ex.id, Exam.is_active == True, _exam_visible_filter(db, sp)).first():
+        raise HTTPException(403, "This test is not available for your batch.")
+    if ex.scheduled_at and ist_now() < ex.scheduled_at:
+        raise HTTPException(403, "This test opens on " + ex.scheduled_at.strftime("%d %b at %I:%M %p IST"))
 
 def _log_exam_action(db, exam_id, student_id, action):
     """Record a student's engagement with a test (once per student per action)."""
     from models import ExamView
     try:
+        _lock_exam_student(db, student_id)
         seen = db.query(ExamView).filter(ExamView.exam_id == exam_id,
                                          ExamView.student_id == student_id,
-                                         ExamView.action == action).first()
+                                         ExamView.action == action).with_for_update().first()
         if not seen:
             db.add(ExamView(exam_id=exam_id, student_id=student_id, action=action))
-            db.commit()
+        db.commit()
     except Exception:
         db.rollback()
+        if action == "download":
+            raise HTTPException(503, "Could not record this download. Retry once.")
 
 
 @router.get("/exam/{exam_id}/paper")
@@ -3592,12 +3619,7 @@ def student_exam_paper(exam_id: int, medium: str = "english", db: Session = Depe
     ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
-    if ex.subject and _subj_norm(ex.subject) not in {_subj_norm(x) for x in (sp.subjects or [])}:
-        raise HTTPException(403, "Not your subject")
-    _my = _class_digits(getattr(sp, "class_level", "")) or _class_digits(sp.class_name)
-    _ec = _class_digits(getattr(ex, "class_name", ""))
-    if _my and _ec and _ec != _my:
-        raise HTTPException(403, "This test is for another class")
+    _exam_access21(db, sp, ex)
     qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
     _med2 = str(medium).lower()
     if _med2.startswith("hi") or _med2.startswith("bo"):
@@ -3617,7 +3639,7 @@ def student_exam_paper(exam_id: int, medium: str = "english", db: Session = Depe
 
 
 @router.post("/exam/{exam_id}/track-download")
-def student_track_download(exam_id: int, db: Session = Depends(get_db),
+def student_exam_track_download(exam_id: int, db: Session = Depends(get_db),
                            current_user=Depends(get_student)):
     """Paper download ko track karo. Student portal ka 'Paper' button PDF ko ON-DEVICE (blob) banata
     hai -> backend ka /paper endpoint hit nahi hota tha, isliye download count hamesha 0 rehta tha.
@@ -3627,6 +3649,7 @@ def student_track_download(exam_id: int, db: Session = Depends(get_db),
     ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
+    _exam_access21(db, sp, ex)
     _log_exam_action(db, exam_id, sp.id, "download")
     return {"ok": True}
 
@@ -3635,12 +3658,13 @@ def student_track_download(exam_id: int, db: Session = Depends(get_db),
 def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam.id, Exam.medium, Exam.title, Exam.subject, Exam.chapter, Exam.test_type,
+    ex = db.query(Exam.id, Exam.class_name, Exam.archive_gen_id, Exam.batch_id, Exam.medium, Exam.title, Exam.subject, Exam.chapter, Exam.test_type,
                   Exam.duration_min, Exam.total_marks, Exam.teacher_name, Exam.teacher_id, Exam.scheduled_at,
                   Exam.q_count, (Exam.q_pdf != "").label("has_paper")).filter(
                   Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
+    _exam_access21(db, sp, ex)
     att = db.query(ExamAttempt.status, ExamAttempt.reupload_allowed, ExamAttempt.reupload_remark).filter(
         ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
     ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).first()
@@ -3653,16 +3677,18 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
     if _exm.startswith("hi") or _exm.startswith("bi") or _exm.startswith("bo"):
         _kick_exam_hindi(ex.id, qs)   # non-blocking: student ki connection hold nahi hoti
     # scheduled window: [scheduled_at, scheduled_at + duration]; stored naive = IST wall time
+    now = ist_now()
+    board = _ep.is_boards(db, ex)
     _exp = False
     if getattr(ex, "scheduled_at", None) is not None:
         _end_utc = ex.scheduled_at + timedelta(minutes=ex.duration_min or 60) - timedelta(hours=5, minutes=30)
-        _exp = datetime.utcnow() > _end_utc
+        _exp = not board and now >= _ep.due(ex)
     # Solution reveal (SINGLE rule, mirrored in the card + the PDF endpoint):
     #   window over, OR (no schedule AND this student has submitted their answer sheet).
     # So a submitted student of an un-scheduled mock test can view/download the solution right
     # away; scheduled group tests still open only after the window ends.
-    _submitted = bool(att and (att.status or "") not in ("", "not_attempted"))
-    _reveal = _exp or ((getattr(ex, "scheduled_at", None) is None) and _submitted)
+    _submitted = bool(att and att.status in ("pending", "grading", "marking", "graded"))
+    _reveal = _exp or ((board or not ex.scheduled_at) and _submitted)
     questions = []
     for q in qs:
         d = {"q_no": q.q_no, "question_text": q.question_text, "max_marks": q.max_marks,
@@ -3677,12 +3703,13 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
                       "explanation_hi": q.explanation_hi, "model_answer_image": q.model_answer_image})
         questions.append(d)
     return {"id": ex.id, "title": ex.title, "subject": ex.subject, "chapter": ex.chapter,
-            "test_type": ex.test_type, "medium": ex.medium, "duration_min": ex.duration_min, "total_marks": ex.total_marks,
+            "test_type": ex.test_type, "medium": ex.medium, "duration_min": ex.duration_min or (60 if ex.scheduled_at else 0), "total_marks": ex.total_marks,
             "teacher_name": ex.teacher_name, "teacher_id": ex.teacher_id, "questions": questions,
             "scheduled_at": ex.scheduled_at.isoformat() if getattr(ex, "scheduled_at", None) else None,
-            "has_qpdf": bool(ex.has_paper),
+            "has_qpdf": bool(ex.has_paper), "server_ms": _ep.ms(now),
+            "schedule_mode": "boards" if board else "competitive",
             "q_count": int(getattr(ex, "q_count", 0) or 0),
-            "answers_unlock_at": (_pdf_unlock_iso(ex) if ex.has_paper else None),
+            "answers_unlock_at": (_pdf_unlock_iso(ex) if ex.has_paper and not board else None),
             "expired": (_exp and not _reup),
             "submitted": _submitted,
             "can_view_solution": _reveal,
@@ -3716,6 +3743,7 @@ def student_exam_start(exam_id: int, db: Session = Depends(get_db), current_user
     ex = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
+    _exam_access21(db, sp, ex)
     _lock_exam_student(db, sp.id)
     # A teacher-requested subjective re-upload is in grading state, even
     # after its original scheduled window closed. Respect that approval too.
@@ -3723,24 +3751,26 @@ def student_exam_start(exam_id: int, db: Session = Depends(get_db), current_user
         ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
     ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).with_for_update().first()
     retake = bool(previous and previous.reupload_allowed)
-    if previous and previous.status in ("graded", "grading", "marking") and not retake:
+    if previous and previous.status in ("graded", "grading", "marking", "pending") and not retake:
         return {"already_submitted": True}
     now = ist_now()
-    sched = None if retake else ex.scheduled_at
+    board = _ep.is_boards(db, ex)
+    sched = None if retake and not board else ex.scheduled_at
     if sched and now < sched:
         raise HTTPException(403, "The test has not started yet.")
     dur = int(ex.duration_min or (60 if sched else 0))
     deadline = (sched or now) + timedelta(minutes=dur) if dur else None
+    if board:
+        deadline = None
+    if sched and deadline and now >= deadline:
+        raise HTTPException(403, "Test window is over")
     sess = _exam_session(db, exam_id, sp.id)
     if sess is None:
-        if sched and deadline and now >= deadline:
-            raise HTTPException(403, "Test window is over")
         sess = ExamSession(exam_id=exam_id, student_id=sp.id, submitted=False, answers={},
                            duration_min=dur, started_at=now, expires_at=deadline)
         db.add(sess)
-    elif sess.submitted:
-        if not retake and ex.test_type == "mcq":
-            return {"already_submitted": True}
+    elif sess.submitted or (not sched and sess.expires_at and now >= sess.expires_at
+                             and not any(str(v or "").strip() for v in (sess.answers or {}).values())):
         # An allowed MCQ retake gets exactly one fresh timer and empty answers.
         sess.submitted, sess.answers = False, {}
         sess.duration_min, sess.started_at, sess.expires_at = dur, now, deadline
@@ -3753,7 +3783,9 @@ def student_exam_start(exam_id: int, db: Session = Depends(get_db), current_user
     secs_left = (max(0, (exp - now).total_seconds()) if exp is not None else None)
     db.commit()
     return {"already_submitted": False, "scheduled": (sched is not None),
-            "session_key": session_key,
+            "session_key": session_key, "schedule_mode": "boards" if board else "competitive",
+            "due_seconds": (_ep.due(ex)-now).total_seconds() if board else None,
+            "expired_resume": secs_left == 0,
             "server_now": now.isoformat(),
             "expires_at": (exp.isoformat() if exp else None),
             "seconds_left": secs_left, "duration_min": dur,
@@ -3774,7 +3806,13 @@ def student_exam_save(exam_id: int, payload: dict = Body(...), db: Session = Dep
     key = str(sess.id) + "-" + sess.started_at.isoformat(timespec="seconds")
     if payload.get("session_key") and payload["session_key"] != key:
         raise HTTPException(409, "Reopen the current test.")
-    exp = sess.expires_at
+    ex = db.query(Exam.id, Exam.scheduled_at, Exam.duration_min).filter(Exam.id == exam_id, Exam.is_active == True).first()
+    if not ex or (ex.scheduled_at and now < ex.scheduled_at):
+        raise HTTPException(403, "Test unavailable.")
+    board = _ep.is_boards(db, ex)
+    exp = None if board else sess.expires_at
+    if not board and ex.scheduled_at and exp and sess.started_at < _ep.due(ex):
+        exp = min(exp, _ep.due(ex))
     ans = payload.get("mcq_answers")
     if isinstance(ans, dict) and (not exp or now < exp):
         sess.answers = ans
@@ -3793,6 +3831,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     ex = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex:
         raise HTTPException(404, "Test not found")
+    _exam_access21(db, sp, ex)
     objective = ex.test_type == "mcq"
     _lock_exam_student(db, sp.id)
     previous = db.query(ExamAttempt).options(defer(ExamAttempt.answer_image_b64)).filter(
@@ -3803,7 +3842,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     _prev_remark = _prev.reupload_remark if _prev else None
     # A lost response must not let a retry replace a submitted handwritten
     # sheet, send duplicate notifications or award a second set of points.
-    if not objective and _prev and not _reup and _prev.status in ("grading", "marking", "graded"):
+    if _prev and not _reup and _prev.status in ("grading", "marking", "graded", "pending"):
         return {"status": "graded" if _prev.status == "graded" else "grading",
                 "already_submitted": True}
     if not _reup and any(row.status == "graded" for row in previous):
@@ -3813,6 +3852,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
         raise HTTPException(400, "You have already submitted this test")
     _sess = _exam_session(db, exam_id, sp.id)
     now = ist_now()
+    board = _ep.is_boards(db, ex)
     from_snapshot = False
     if objective:
         if not _sess or _sess.submitted:
@@ -3822,27 +3862,54 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
             raise HTTPException(409, "Reopen the current test.")
         if not isinstance(payload.get("mcq_answers"), dict):
             raise HTTPException(400, "Missing test answers.")
-        if _sess.expires_at and now >= _sess.expires_at:
+        if not board and _sess.expires_at and (now >= _sess.expires_at or
+                (not _reup and ex.scheduled_at and now >= _ep.due(ex))):
             from_snapshot = True
     if ex.scheduled_at is not None and not _reup:
         if now < ex.scheduled_at:
             raise HTTPException(403, "The test has not started yet.")
-        if now > ex.scheduled_at + timedelta(minutes=ex.duration_min or 60):
+        if not board and now >= _ep.due(ex):
             # Only finalize a session that had already reached the scheduled
             # deadline. No client answer or attempt metadata can change the score.
             if not (objective and from_snapshot and payload.get("finalize_saved") is True):
                 raise HTTPException(403, "Test window is over — submission closed")
     if objective:
-        qs = db.query(ExamQuestion.q_no, ExamQuestion.max_marks, ExamQuestion.correct_option).filter(
+        qs = db.query(ExamQuestion.q_no, ExamQuestion.max_marks, ExamQuestion.options, ExamQuestion.correct_option).filter(
             ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
         answers = dict(_sess.answers or {}) if from_snapshot else payload["mcq_answers"]
-        answered = [q.q_no for q in qs if str(answers.get(str(q.q_no), "") or "").strip()]
+        answers = {str(q.q_no): answers[str(q.q_no)] for q in qs
+                   if isinstance(answers.get(str(q.q_no)), str) and answers[str(q.q_no)].strip()
+                   and (not q.options or answers[str(q.q_no)] in [str(o) for o in q.options])}
+        answered = [q.q_no for q in qs if str(q.q_no) in answers]
+        if not answered:
+            raise HTTPException(409, "No answers were saved before time ran out. No score recorded." if from_snapshot
+                                else "Answer at least one question. No score recorded.")
         answered_set = set(answered)
         payload = dict(payload, mcq_answers=answers, attempted=answered,
                        skipped=[q.q_no for q in qs if q.q_no not in answered_set])
         _sess.answers = answers
+    elif board:
+        # Only accept an actual uploaded file on the Boards route. Do this before
+        # changing an existing attempt, awarding points or unlocking the key.
+        import base64, binascii
+        upload = payload.get("answer_image_b64")
+        if not isinstance(upload, str) or not upload:
+            raise HTTPException(400, "Upload your answer sheet as a photo or PDF.")
+        try:
+            data = upload.partition(",")[2] if upload.startswith("data:") else upload
+            raw = base64.b64decode(data, validate=True)
+        except (ValueError, binascii.Error):
+            raise HTTPException(422, "Your answer sheet could not be read. Select the file again.")
+        is_image = (raw.startswith((b"\xff\xd8\xff", b"\x89PNG\r\n\x1a\n", b"GIF87a", b"GIF89a", b"BM", b"II*\x00", b"MM\x00*"))
+                    or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+                    or (raw[4:8] == b"ftyp" and raw[8:12] in (b"heic", b"heif", b"avif", b"mif1", b"heix")))
+        is_pdf = b"%PDF-" in raw[:1024] and b"%%EOF" in raw[-4096:]
+        if not (is_pdf or is_image) or len(raw) < 32:
+            raise HTTPException(422, "Choose a complete PDF or a clear photo of your answers.")
+        del raw, data
     if previous:
         ids = [row.id for row in previous]
+        db.query(_ep.SubmissionTiming).filter(_ep.SubmissionTiming.attempt_id.in_(ids)).delete(synchronize_session=False)
         db.query(ExamResult).filter(ExamResult.attempt_id.in_(ids)).delete(synchronize_session=False)
         for old in previous:
             db.delete(old)
@@ -3858,6 +3925,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
         att.view_lang = None
     _progress_key = sp.id
     db.add(att); db.flush()
+    late_seconds = _ep.record(db, ex, att, now, board)
     if _sess and not _sess.submitted:
         _sess.submitted = True
         _sess.updated_at = now
@@ -3877,7 +3945,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
         _notify_exam_result(db, att, ex)
         db.commit()
         _expire_exam_progress(_progress_key)
-        return {"status": "graded", "message": _exam_thankyou(teacher), "teacher_name": teacher,
+        return {"status": "graded", "late_seconds": late_seconds, "message": _exam_thankyou(teacher), "teacher_name": teacher,
                 "saved_snapshot": from_snapshot, "attempted": payload["attempted"], "skipped": payload["skipped"]}
     # subjective: store the sheet - the TEACHER checks it manually from their portal
     # (AI auto-checking is disabled to keep the system free of API costs)
@@ -3899,26 +3967,30 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     # upload ka banner reupload_allowed=False hone se apne aap hat jata hai.
     db.commit()
     _expire_exam_progress(_progress_key)
-    if _reup and background_tasks is not None:
+    if background_tasks is not None:
         try:
             background_tasks.add_task(_notify_submission, ex.teacher_id, ex.subject, (ex.title or ex.subject), current_user.name)
         except Exception:
             pass
-    return {"status": "grading", "message": _exam_thankyou(teacher), "teacher_name": teacher,
+    return {"status": "grading", "late_seconds": late_seconds, "message": _exam_thankyou(teacher), "teacher_name": teacher,
             "note": "Your answer sheet has been received. %s will check it and your marks will appear here with a notification." % teacher}
 
 @router.get("/exam/{exam_id}/result")
 def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_user=Depends(get_student)):
+    from sqlalchemy import func
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id).first()
+    ex = db.query(Exam.id, Exam.scheduled_at, Exam.duration_min, Exam.test_type, Exam.total_marks, Exam.title, Exam.teacher_name, Exam.subject, Exam.medium, Exam.class_name, Exam.archive_gen_id, Exam.batch_id, func.length(Exam.q_pdf).label("has_paper"), func.length(Exam.s_pdf).label("has_key")).filter(Exam.id == exam_id).first()
     if not ex:
         raise HTTPException(404, "Test not found")
+    _exam_access21(db, sp, ex)
     attempt = db.query(ExamAttempt, (ExamAttempt.answer_image_b64 != "").label("has_answer")).options(
         defer(ExamAttempt.answer_image_b64)).filter(ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id).order_by(ExamAttempt.submitted_at.desc()).first()
     if not attempt:
         raise HTTPException(404, "No attempt found")
     att, has_answer = attempt
+    if att.status not in ("grading", "marking", "graded", "pending"):
+        raise HTTPException(404, "No submission found.")
     qmap = {q.q_no: q for q in db.query(ExamQuestion).options(
         defer(ExamQuestion.image_b64), defer(ExamQuestion.alt_image_b64), defer(ExamQuestion.model_answer_image)
     ).filter(ExamQuestion.exam_id == exam_id).all()}
@@ -3939,9 +4011,17 @@ def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_use
                 "explanation": qq.explanation, "explanation_hi": qq.explanation_hi,
             })
         items.append(it)
-    return {"status": att.status, "title": ex.title, "teacher_name": ex.teacher_name,
-            "subject": ex.subject, "duration_min": ex.duration_min,
-            "total_awarded": att.total_awarded, "total_marks": ex.total_marks,
+    board = _ep.is_boards(db, ex)
+    can_view = board or not ex.scheduled_at or ist_now() >= _ep.due(ex)
+    if not can_view:
+        items = []
+    return {"schedule_mode": "boards" if board else "competitive",
+            "can_view_solution": can_view, "is_pdf": bool(ex.has_paper),
+            "solution_at_ms": _ep.ms(_ep.due(ex)) if not can_view else None,
+            "has_solution": bool(ex.has_key) if ex.has_paper else any(q.model_answer or q.correct_option or q.explanation for q in qmap.values()),
+            "late_seconds": _ep.late_map(db, [att.id]).get(att.id, 0), "status": att.status, "title": ex.title, "teacher_name": ex.teacher_name,
+            "subject": ex.subject, "duration_min": ex.duration_min or (60 if ex.scheduled_at else 0),
+            "total_awarded": att.total_awarded if att.status == "graded" else None, "total_marks": ex.total_marks,
             "verdict": att.verdict, "feedback": att.overall_feedback,
             "test_type": ex.test_type, "medium": ex.medium, "results": items,
             "view_lang": getattr(att, "view_lang", None),
@@ -4406,42 +4486,6 @@ def _compute_ranks(db, sp):
 
 
 
-def _exam_ranking_rows(db, exam_id):
-    """Graded attempts -> ranked rows (top 3 podium + list). Shared by all roles."""
-    from models import Exam, ExamAttempt, StudentProfile, User
-    exam = db.query(Exam.id, Exam.title, Exam.chapter, Exam.total_marks, Exam.subject,
-                    Exam.test_type).filter(Exam.id == exam_id).first()
-    if not exam:
-        return None
-    # One joined query for all ranks, including fallback names and the photo
-    # flag. No per-student ORM lookup or handwritten answer/photo download.
-    atts = (db.query(ExamAttempt.student_id, ExamAttempt.student_name, ExamAttempt.total_awarded,
-                     ExamAttempt.attempted, ExamAttempt.mcq_answers, StudentProfile.batch_name,
-                     (StudentProfile.photo_b64 != "").label("has_photo"), User.name)
-            .outerjoin(StudentProfile, StudentProfile.id == ExamAttempt.student_id)
-            .outerjoin(User, User.id == StudentProfile.user_id)
-            .filter(ExamAttempt.exam_id == exam_id, ExamAttempt.status == "graded")
-            .all())
-    rows = []
-    for a in atts:
-        nm = a.student_name or a.name or "Student"
-        att_n = None
-        if a.attempted:
-            att_n = len(a.attempted)
-        elif a.mcq_answers:
-            att_n = len([v for v in (a.mcq_answers or {}).values() if v not in (None, "", [])])
-        rows.append({"student_id": a.student_id, "name": nm,
-                     "marks": round(float(a.total_awarded or 0), 1),
-                     "attempted": att_n,
-                     "batch": a.batch_name,
-                     "has_photo": bool(a.has_photo)})
-    rows.sort(key=lambda r: (-r["marks"], r["name"].lower()))
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i
-    return {"exam": {"id": exam.id, "title": exam.title, "subject": exam.subject,
-                     "chapter": exam.chapter, "total_marks": exam.total_marks,
-                     "test_type": exam.test_type},
-            "graded": len(rows), "rows": rows}
 
 
 def _exam_ranking_locked(exam):
@@ -4461,26 +4505,27 @@ def student_exam_pdf(exam_id: int, kind: str = "q", db: Session = Depends(get_db
     from models import Exam
     from datetime import datetime, timedelta
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id).filter(
-        _exam_visible_filter(db, sp)).first()
+    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex or not ex.q_pdf:
         raise HTTPException(status_code=404, detail="Not found")
+    _exam_access21(db, sp, ex)
     if kind == "a":
-        if getattr(ex, "scheduled_at", None):
-            unlock = ex.scheduled_at + timedelta(minutes=(ex.duration_min or 0))
-            if datetime.now() < unlock:
+        if ex.scheduled_at and not _ep.is_boards(db, ex):
+            unlock = ex.scheduled_at + timedelta(minutes=(ex.duration_min or 60))
+            if ist_now() < unlock:
                 raise HTTPException(status_code=403, detail="Answers unlock at " + unlock.strftime("%d %b, %I:%M %p"))
         else:
             from models import ExamAttempt
             att = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id,
                                                ExamAttempt.student_id == sp.id).first()
-            if not (att and (att.status or "") not in ("", "not_attempted")):
+            if not (att and att.status in ("pending", "grading", "marking", "graded")):
                 raise HTTPException(status_code=403, detail="Answers unlock after you submit the test.")
         if not ex.s_pdf:
             raise HTTPException(status_code=404, detail="Answers not available")
         return __import__("r2_storage").proxy_response(ex.s_pdf, "application/pdf", "answers.pdf", False, sniff=True)
     if not ex.q_pdf:
         raise HTTPException(status_code=404, detail="Question paper not available")
+    _log_exam_action(db, exam_id, sp.id, "view")
     return __import__("r2_storage").proxy_response(ex.q_pdf, "application/pdf", "questions.pdf", False, sniff=True)
 
 
@@ -4497,58 +4542,8 @@ def _exam_sig_local(e):
 @router.get("/exam/{exam_id}/ranking")
 def student_exam_ranking(exam_id: int, scope: str = "class",
                          db: Session = Depends(get_db), current_user=Depends(get_student)):
-    """scope=class (default): student ke APNE batch test copy ki ranking. scope=all: jin-jin
-    batches me ye test diya gaya un SABHI ka combined ranking (batch tag ke saath, highest marks=1)."""
-    sp = get_student_profile(current_user, db)
-    from models import Exam, ExamAttempt, StudentProfile, User, Batch
-    exam = db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.id == exam_id).first()
-    if not exam:
-        raise HTTPException(status_code=404, detail="Test not found")
-    locked, mode = _exam_ranking_locked(exam)
-    if locked:
-        # marks to student ko dikhte rehte hain; sirf RANKING band hai
-        return {"locked": True, "mode": mode, "me_id": sp.id, "graded": 0, "rows": [],
-                "exam": {"id": exam.id, "title": exam.title, "subject": exam.subject,
-                         "chapter": exam.chapter, "total_marks": exam.total_marks,
-                         "test_type": exam.test_type}}
-    if (scope or "class").lower() == "all":
-        sig = _exam_sig_local(exam)
-        sibs = [e for e in db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf)).filter(Exam.title == exam.title, Exam.is_active == True).all()
-                if _exam_sig_local(e) == sig and not _exam_ranking_locked(e)[0]] or [exam]
-        eids = [e.id for e in sibs]
-        exam_batch = {e.id: getattr(e, "batch_id", None) for e in sibs}
-        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch).all()}
-        atts = (db.query(ExamAttempt.exam_id, ExamAttempt.student_id, ExamAttempt.total_awarded)
-                .filter(ExamAttempt.exam_id.in_(eids), ExamAttempt.status == "graded").all())
-        sids = {a.student_id for a in atts}
-        nmap, cmap = {}, {}
-        if sids:
-            for sid, cls, nm in (db.query(StudentProfile.id, StudentProfile.class_name, User.name)
-                            .join(User, User.id == StudentProfile.user_id)
-                            .filter(StudentProfile.id.in_(sids)).all()):
-                nmap[sid] = nm or "Student"; cmap[sid] = cls or ""
-        rws = []
-        for a in atts:
-            bid = exam_batch.get(a.exam_id)
-            bn, se = bmap.get(bid, ("", ""))
-            rws.append({"name": nmap.get(a.student_id, "Student"),
-                        "marks": round(float(a.total_awarded or 0), 1),
-                        "class_name": cmap.get(a.student_id, ""),
-                        "batch": bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se),
-                        "me": bool(a.student_id == sp.id)})
-        rws.sort(key=lambda r: (-r["marks"], r["name"].lower()))
-        for i, r in enumerate(rws, 1):
-            r["rank"] = i
-        return {"scope": "all", "mode": mode, "me_id": sp.id, "graded": len(rws), "rows": rws,
-                "batches": len(eids),
-                "exam": {"id": exam.id, "title": exam.title, "subject": exam.subject,
-                         "chapter": exam.chapter, "total_marks": exam.total_marks,
-                         "test_type": exam.test_type, "class_name": getattr(exam, "class_name", "") or ""}}
-    data = _exam_ranking_rows(db, exam_id)
-    data["me_id"] = sp.id
-    data["mode"] = mode
-    data["scope"] = "class"
-    return data
+    from exam_rankings import student
+    return student(db, exam_id, get_student_profile(current_user,db), scope)
 
 
 # ================== STUDENT DPP PACKS ==================

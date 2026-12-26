@@ -299,6 +299,33 @@
   }
 
   // ---------- 1) REGISTER ----------
+  function boards(){return EX && EX.schedule_mode==="boards";}
+  function durationLabel(n){
+    n=Math.max(0,Math.ceil(n));var d=Math.floor(n/86400),h=Math.floor(n/3600)%24,m=Math.floor(n/60)%60;
+    return (d?d+"d ":"")+(h?h+"h ":"")+(m?m+"m ":"")+(n%60)+"s";
+  }
+  function scheduleLine(text){
+    return '<div style="background:linear-gradient(110deg,#0a2540,#076967);color:white;padding:15px 18px;margin:10px 0 16px;border-radius:14px;font-size:.9rem;line-height:1.5">'+text+'</div>';
+  }
+  function lateWindow(late){
+    if(document.getElementById('et-late'))return;
+    var box=document.createElement('dialog');box.id="et-late";
+    box.style.cssText="margin:auto;border:none;border-radius:22px;box-shadow:0 30px 150px #071e3888;width:min(420px,91vw);background:#fff;color:#112e44;padding:23px;line-height:1.6";
+    box.setAttribute("aria-label","Submission received");
+    box.innerHTML='<div style="color:#08776a;letter-spacing:1.7px;font-size:11px;font-weight:800">BOARDS &nbsp; / &nbsp; SUBMITTED</div>'+
+      '<h2 style="margin-top:5px">Your answers are in</h2>'+scheduleLine('Late by<br><strong style="font-size:1.6rem">'+durationLabel(late)+'</strong>')+
+      '<p>Your teacher can see the delay. Your score and answers are ready.</p>'+
+      '<button style="color:white;border:none;padding:13px;border-radius:11px;margin-top:18px;background:#087569;width:100%;cursor:pointer;font-size:15px;font-weight:700">View result</button>';
+    document.body.appendChild(box);
+    box.querySelector("button").onclick=function(){box.remove()};
+    box.onclose=function(){box.remove()};
+    if(box.showModal)box.showModal();else box.setAttribute("open","");
+  }
+  function syncClock(s){
+    if(!s)return;
+    if(boards()&&s.due_ms!=null)DEADLINE=performance.now()+s.due_ms-s.server_ms;
+    else DEADLINE=s.seconds_left==null?null:performance.now()+s.seconds_left*1000;
+  }
   function screenRegister(){
     meta();
     var extra=(EX.fields||[]).map(function(f){
@@ -334,6 +361,7 @@
     APP.innerHTML=
       '<div class="narrow"><div class="card">'
       +negNote
+      +(boards()?scheduleLine("<strong>Boards · Due "+esc(_fmtSched(EX.due_at))+" IST</strong><br>Submit any time after opening. Later submissions show the delay. Return in this browser for your result."):"")
       +'<div style="font-weight:800;font-size:1.1rem">Enter your details to begin</div>'
       +'<div class="lead">Fill the form below, then start the test. You can attempt it only once.</div>'
       +'<label class="fl">Full Name <span class="req">*</span></label><input class="inp" id="f-name" autocomplete="name">'
@@ -399,7 +427,7 @@
     if(strict && fsOK) rules.push("The test runs in <b>fullscreen</b>. Exiting fullscreen will trigger a warning.");
     if(ig.block_copy||ig.block_paste) rules.push("Copy / paste is disabled.");
     if(ig.block_context) rules.push("Right-click is disabled.");
-    if(strict) rules.push("Leaving the test <b>"+(ig.max_violations||3)+"</b> time(s) will submit it automatically.");
+    if(strict && ig.auto_submit) rules.push("Leaving the test <b>"+(ig.max_violations||3)+"</b> time(s) will submit it automatically.");
     else rules.push("Each time you leave the test, you'll get a warning and it will be recorded for the teacher.");
     var noFS=(strict && !fsOK)?'<div style="background:rgba(180,83,9,.08);border:1px solid rgba(180,83,9,.3);border-radius:10px;padding:10px 12px;font-size:.82rem;color:#b45309;margin-top:10px">Fullscreen is not available on this device — tab/app switching will still be monitored.</div>':"";
     var btnLabel=(strict&&fsOK)?"Enter Fullscreen & Start":"Start Test";
@@ -425,7 +453,7 @@
   // ---------- 2) TEST ----------
   function screenTest(){
     window.scrollTo(0,0);
-    if(STARTED){ renderTest(); startTimer(); return; }  // medium switch / re-entry: dubara start nahi
+    if(STARTED){ if(SESS){renderTest(); startTimer();} return; }  // medium switch / re-entry: dubara start nahi
     STARTED=true; ANS={};
     // SERVER START: session banao/resume karo — timer server se, reload pe reset nahi.
     api("/exam/"+encodeURIComponent(token)+"/start","POST",{details:window._reg})
@@ -434,20 +462,19 @@
         if(s && s.closed){ STARTED=false; screenClosed(EX); return; }       // window band ho gaya
         SESS=s||null;
         if(s && s.saved_answers){ ANS=s.saved_answers||{}; }               // refresh pe answers wapas
-        if(s && s.seconds_left!=null){ DEADLINE=Date.now()+s.seconds_left*1000; }
-        else { DEADLINE=null; }                                            // untimed test
+        syncClock(s);
+        _saveDone(window._reg.phone,window._reg.name);
         _applyRandomization((s&&s.integrity)||EX.integrity);               // per-student shuffle (ek baar)
         renderTest(); startTimer(); startHeartbeat();
         if(s && s.integrity && s.integrity.monitor){ _vCount=(s.violations||0); startIntegrityWatch(s.integrity); }
       })
-      .catch(function(){
-        // FALLBACK (purana behaviour): server start na chale to client timer — test kabhi block na ho
-        SESS=null; STARTMS=Date.now();
-        DEADLINE=(EX.duration_min?Date.now()+EX.duration_min*60000:null);
-        _applyRandomization(EX.integrity);
-        renderTest(); startTimer();
+      .catch(function(err){
+        STARTED=false; SESS=null; DEADLINE=null;
+        screenRegister();
+        regErr(err.message||"Could not start yet. Check your connection and try again.");
       });
   }
+
   function renderTest(){
     var medSel=HASHI
       ? '<select class="msel" id="msel" title="Language / माध्यम">'
@@ -485,7 +512,7 @@
       +'<button class="mbar-sub js-sub" id="mbar-sub">Submit</button></div>';
     // option select
     Array.prototype.forEach.call(APP.querySelectorAll(".opt"),function(el){
-      el.onclick=function(){ var q=el.getAttribute("data-q"); ANS[q]=el.getAttribute("data-v");
+      el.onclick=function(){ if(SUBMITTED || (!boards()&&DEADLINE!=null&&performance.now()>=DEADLINE))return; var q=el.getAttribute("data-q"); ANS[q]=el.getAttribute("data-v");
         Array.prototype.forEach.call(APP.querySelectorAll('.opt[data-q="'+q+'"]'),function(o){ o.classList.remove("sel"); });
         el.classList.add("sel");
         var pn=document.getElementById("pn-"+q); if(pn) pn.classList.add("done");
@@ -536,26 +563,38 @@
     if(DEADLINE==null) return;   // untimed test (duration 0) -> koi timer nahi
     function tick(){
       var el=document.getElementById("timer"); if(!el){ clearInterval(TIMER); TIMER=null; return; }
-      var left=DEADLINE-Date.now(); var over=left<=0; if(over)left=0;
-      var s=Math.floor(left/1000);
+      var left=DEADLINE-performance.now(); var over=left<=0;
+      if(boards() && over){
+        el.textContent="Late · "+durationLabel(-left/1000);
+        el.title="You can still submit your answers";el.classList.remove("warn");return;
+      }
+      if(over)left=0;
+      var s=Math.ceil(left/1000);
       var h=String(Math.floor(s/3600)).padStart(2,"0"), m=String(Math.floor((s%3600)/60)).padStart(2,"0"), ss=String(s%60).padStart(2,"0");
       var warn=(!over && left<=5*60000);   // 5 min se kam -> blink
       el.innerHTML='<span class="clk">⏱</span> '+h+":"+m+":"+ss; el.classList.toggle("over",over); el.classList.toggle("warn",warn);
       el.title=over?"Time over":(warn?"Less than 5 minutes left!":"Time remaining");
-      if(over && !SUBMITTED){ clearInterval(TIMER); TIMER=null; doSubmit(true); }   // time khatam -> auto-submit
+      if(over && !SUBMITTED){ clearInterval(TIMER); TIMER=null; doSave(); }
     }
-    tick(); TIMER=setInterval(tick,1000);
+    TIMER=setInterval(tick,1000);tick();
   }
-  // ---------- autosave + heartbeat (server-authoritative) ----------
-  function scheduleSave(){ if(!SESS) return; if(SAVE_T) clearTimeout(SAVE_T); SAVE_T=setTimeout(doSave,1200); }
+  // One in-flight write at a time. Older saves must never replace a newer snapshot.
+  var saving=false,queued=false;
+  function scheduleSave(){ if(SESS) doSave(); }
   function doSave(){
-    if(!SESS||SUBMITTED) return;
-    api("/exam/"+encodeURIComponent(token)+"/save","POST",{phone:window._reg.phone,mcq_answers:ANS})
+    if(!SESS||SUBMITTED)return;
+    if(saving){queued=true;return;}
+    saving=true;
+    api("/exam/"+encodeURIComponent(token)+"/save","POST",{session_key:SESS.session_key,phone:window._reg.phone,mcq_answers:ANS})
       .then(function(r){
-        if(!r) return;
-        if(r.seconds_left!=null){ DEADLINE=Date.now()+r.seconds_left*1000; }   // server se time resync
-        if(r.expired && !SUBMITTED){ doSubmit(true); }                         // server bole time khatam -> auto-submit
-      }).catch(function(){});   // network hiccup: local timer chalta rahe, agli heartbeat sync kar legi
+        if(!r || SUBMITTED)return;
+        if(!r.ok){location.reload();return;}
+        syncClock(r);
+        if(r.expired && !boards()){ doSubmit(true); return; }
+        if(!TIMER && DEADLINE!=null)startTimer();
+      }).catch(function(){
+        var e=document.getElementById("t-err");if(e){e.textContent="Could not save. Check your connection. Retrying automatically.";e.style.display="block";}
+      }).finally(function(){saving=false;if(queued){queued=false;doSave();}});
   }
   function startHeartbeat(){ if(HB){ clearInterval(HB); } if(SESS){ HB=setInterval(doSave,15000); } }   // har 15s server se sync + save
 
@@ -591,7 +630,7 @@
       .then(function(r){ if(!r||!r.ok) return;
         _vCount=(r.violations!=null?r.violations:_vCount);
         _showViolationWarn(_vCount, r.max_violations, !!r.limit_reached);
-        if(r.limit_reached && !SUBMITTED){ doSubmit(true); }   // STRICT limit -> auto-submit
+        if(r.limit_reached && !SUBMITTED && !boards() && Object.keys(ANS).length){ doSubmit(true); }   // STRICT limit -> auto-submit
       }).catch(function(){});                                   // network fail -> penalty nahi
   }
   function _showViolationWarn(count, max, reached){
@@ -630,7 +669,8 @@
       +'<div style="width:62px;height:62px;border-radius:17px;margin:0 auto 14px;background:rgba(245,158,11,.12);display:flex;align-items:center;justify-content:center">'
       +'<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#d97706" stroke-width="2"><path d="M12 9v4m0 4h.01"/><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0z"/></svg></div>'
       +'<div style="font-weight:800;font-size:1.2rem;text-align:center;color:#14213d">Submit the test?</div>'
-      +'<div style="display:flex;gap:10px;margin:16px 0 4px">'
+      +(boards()&&DEADLINE!=null&&performance.now()>DEADLINE?scheduleLine("Late by <b>"+durationLabel((performance.now()-DEADLINE)/1000)+"</b>. You can still submit."):"")
+      +'<div style="display:flex;gap:10px;margin:16px 0 4px">' 
       +'<div style="flex:1;background:rgba(46,158,107,.1);border-radius:12px;padding:12px 8px;text-align:center"><div style="font-size:1.5rem;font-weight:900;color:#1f7a52;line-height:1">'+answered+'</div><div style="font-size:.66rem;font-weight:800;color:#1f7a52;text-transform:uppercase;letter-spacing:.04em;margin-top:3px">Attempted</div></div>'
       +'<div style="flex:1;background:rgba(209,68,58,.09);border-radius:12px;padding:12px 8px;text-align:center"><div style="font-size:1.5rem;font-weight:900;color:#c0392b;line-height:1">'+unans+'</div><div style="font-size:.66rem;font-weight:800;color:#c0392b;text-transform:uppercase;letter-spacing:.04em;margin-top:3px">Unanswered</div></div>'
       +'</div>'
@@ -649,21 +689,34 @@
     var answered=Object.keys(ANS).length, total=(EX.questions||[]).length, unans=total-answered;
     // Questions optional hain — skip allowed. Submit par agar kuch skipped hain to premium confirm
     // dikhaao (attempted/unanswered); confirm ke baad hi submit (skipped = 0 marks).
-    if(!auto && unans>0 && !window._subConfirmed){
+    if(auto && boards())return;
+    if(!answered && !auto){
+      var err=document.getElementById("t-err");
+      if(err){err.textContent="Choose at least one answer before submitting.";err.style.display="block";err.scrollIntoView({block:"center"})}
+      return;
+    }
+    if(!auto && (unans>0 || boards()) && !window._subConfirmed){
       sheet(false);
       _showSubmitConfirm(answered, unans, total);
       return;
     }
     window._subConfirmed=false;
+    var overlay=document.getElementById("sub-conf-ov");if(overlay)overlay.remove();
     SUBMITTED=true; sheet(false);
     if(TIMER){ clearInterval(TIMER); TIMER=null; }
     if(HB){ clearInterval(HB); HB=null; } if(SAVE_T){ clearTimeout(SAVE_T); SAVE_T=null; }
     _detachWatch();   // integrity watch band — result ke baad warning na aaye
     try{ var _vc=document.getElementById("vchip"); if(_vc) _vc.remove(); var _vb=document.getElementById("vbanner"); if(_vb) _vb.remove(); }catch(e){}
     subBtns().forEach(function(b){ b.disabled=true; b.textContent="Submitting…"; });
-    api("/exam/"+encodeURIComponent(token)+"/submit","POST",{details:window._reg,mcq_answers:ANS,auto:!!auto})
-      .then(function(r){ try{ _saveDone(window._reg&&window._reg.phone, window._reg&&window._reg.name); }catch(e){} screenResult(r); })
+    api("/exam/"+encodeURIComponent(token)+"/submit","POST",{details:window._reg,mcq_answers:ANS,auto:!!auto,session_key:SESS.session_key})
+      .then(function(r){ try{ _saveDone(window._reg&&window._reg.phone, window._reg&&window._reg.name); }catch(e){} screenResult(r); if(r.late_seconds>0)lateWindow(r.late_seconds); })
       .catch(function(err){ SUBMITTED=false;
+        if(auto && /No answers to submit/.test(err.message)){
+          _detachWatch();
+          fail("Time ended without saved answers. No zero score was recorded.");
+          return;
+        }
+        if(!auto)startTimer();
         subBtns().forEach(function(b){ b.disabled=false; b.textContent=(b.id==="mbar-sub"?"Submit":"Submit Test"); });
         if(HB){ clearInterval(HB); } if(SESS){ HB=setInterval(doSave,15000); }   // heartbeat wapas
         if(_IGCFG && _IGCFG.monitor && !auto){ startIntegrityWatch(_IGCFG); }     // monitoring wapas (manual retry)
@@ -721,12 +774,16 @@
     APP.innerHTML=
       '<div class="narrow"><div class="score"><div><div class="big">'+r.total_awarded+' / '+r.total_marks+'</div><div class="sub">'+r.correct+' of '+r.q_total+' correct</div></div><div class="ring"><div class="pct">'+pct+'%</div></div></div>'
       +breakdown
-      +'<div class="card" style="margin-top:14px"><b>Thank you, '+esc((window._reg&&window._reg.name)||'Student')+'!</b><div class="lead" style="margin:4px 0 0">Your test has been submitted to MVS Foundation. Review your answers below.</div></div>'
+      +(r.schedule_mode==="boards"?scheduleLine(r.late_seconds>0?"Boards · Submitted <b>"+durationLabel(r.late_seconds)+" late</b>":"Boards · Submitted on time"):"")
+      +'<div class="card" style="margin-top:14px"><b>Thank you, '+esc((window._reg&&window._reg.name)||'Student')+'!</b><div class="lead" style="margin:4px 0 0">Your test has been submitted. '+(r.review_pending?'Solutions unlock at '+esc(_fmtSched(r.due_at))+' IST.':'Review your answers below.')+'</div></div>'
       +'<div id="lb-box">'+_lbHtml(r)+'</div>'
       +_marketingHtml()
       +rev
       +'<div class="note" style="margin-top:20px">MVS Foundation · Manish Verma Classes</div></div>';
     H1.textContent="Your Result"; HM.innerHTML="";
+    if(r.review_pending && r.due_ms-r.server_ms<2147482000){
+      setTimeout(function(){location.reload()},Math.max(1000,r.due_ms-r.server_ms+1000));
+    }
     _startLbPoll();   // live ranking (non-scheduled) + scheduled test ka auto-reveal
   }
   function _clsKey(c){ c=(c||"").toLowerCase(); if(c.indexOf("12")>=0) return "12"; if(c.indexOf("10")>=0) return "10"; return ""; }
@@ -810,7 +867,7 @@
 
   // ---------- SCHEDULED: premium countdown + details (test opens automatically) ----------
   function _pad2(n){ return (n<10?"0":"")+n; }
-  function _fmtSched(iso){ try{ return new Date(iso).toLocaleString("en-IN",{weekday:"short",day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"}); }catch(e){ return ""; } }
+  function _fmtSched(iso){ try{ return new Date(iso+"+05:30").toLocaleString("en-IN",{timeZone:"Asia/Kolkata",weekday:"short",day:"numeric",month:"short",year:"numeric",hour:"2-digit",minute:"2-digit"}); }catch(e){ return ""; } }
   function screenScheduled(ex){
     if(HM) HM.innerHTML="";   // test start se pehle koi detail nahi — sirf countdown + instructions
     var secs=Math.max(0,parseInt(ex.seconds_to_start||0,10));
@@ -819,7 +876,7 @@
     // ---- instructions ONLY (generic rules; test ke specifics start hone par dikhenge) ----
     var ins=[];
     ins.push("The test will open <b>automatically</b> at the scheduled time — just keep this page open.");
-    ins.push("Once it opens, a <b>live timer</b> runs and the test <b>submits automatically</b> when the time ends.");
+    ins.push(boards()?"Submit any time after opening. After the timer ends, your paper is <b>marked late</b>. Answers unlock after submission.":"When the timer ends, <b>saved answers</b> are submitted automatically. Empty papers do not receive a score.");
     ins.push("Your answers are <b>saved automatically</b>. Even if the page reloads, your progress and remaining time stay the same.");
     ins.push("All <b>test details and the marking scheme</b> will be shown on screen the moment the test begins.");
     if(igStrict) ins.push("This is a <b>secure test</b> — it runs in fullscreen, and copy, paste and right-click are disabled.");
@@ -882,7 +939,15 @@
   function _saveDone(ph,nm){ try{ if(ph){ localStorage.setItem('mvs_ph_'+token, String(ph)); if(nm) localStorage.setItem('mvs_nm_'+token, String(nm)); } }catch(e){} }
   function _routeOpen(ex){
     if(ex.not_started){ screenScheduled(ex); return; }
-    if(ex.closed){ screenClosed(ex); return; }      // window khatam -> closed (naye students)
+    if(ex.closed){
+      var ph=_savedPhone();
+      if(ph){
+        api("/exam/"+encodeURIComponent(token)+"/start","POST",{details:{name:_savedName()||"Student",phone:ph}})
+          .then(function(s){if(s.already&&s.result)screenResult(s.result);else screenClosed(ex)})
+          .catch(function(){screenClosed(ex)});return;
+      }
+      screenClosed(ex);return;
+    }      // window khatam -> closed (naye students)
     screenRegister();
   }
   function fail(msg){ H1.textContent="Test unavailable"; HM.innerHTML=""; APP.innerHTML='<div class="card center" style="padding:40px 20px"><div style="font-size:2rem">🔒</div><p style="font-weight:700;margin:10px 0 4px">'+esc(msg)+'</p><div class="lead">Please check the link with MVS Foundation.</div></div>'; }

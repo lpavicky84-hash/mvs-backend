@@ -2304,7 +2304,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -5948,7 +5948,11 @@ function startLiveCountdown(entries){
  const _bTest=_studentSlotIsTest(live);
  const _bUpl=!!live.test_id;
  let _bAct, _bTag;
- if(_bTest && !_bUpl){
+ if(_bTest && live.test_start_ms>etNow21()){
+   banner.className='live-banner now';banner.style.background='';
+   _bTag='<span class="lb-tag">Scheduled test</span>';
+   _bAct='<span class="lb-waitup">'+esc(spSchedFmt(new Date(live.test_start_ms)))+' IST</span>';
+ }else if(_bTest && !_bUpl){
    // PENDING test: white text + layout 'now' class se (warna text amber bg par invisible ho
    // jaata tha), sirf background amber/gold override — "live" nahi, "pending" ka premium look.
    banner.className='live-banner now'; banner.style.background='linear-gradient(135deg,#caa033,#9c7415)';
@@ -6356,12 +6360,13 @@ async function openDocViewer(url, name, opts){
     var raw=await r.blob();
     if(!raw||!raw.size) throw new Error('empty');
     // ASAL bytes se type (server content-type par bharosa NAHI) — PDF ko image samajhne ki dikkat yahi thi
-    var _k=await _blobKind(raw);
+    var _k=await _blobKind(raw);if(!ov.isConnected)return;
     var isImg=_k.isImg, isPdf=_k.isPdf;
     var blob=new Blob([raw],{type:_k.type});
     var u=URL.createObjectURL(blob); window._dvUrl=u;
     var body2=document.getElementById('dv-body');
-    if(body2){
+    if(body2&&ov.isConnected){
+      if(typeof opts.onReady21==='function')opts.onReady21();
       if(isImg) body2.innerHTML='<img loading="lazy" class="dv-img" src="'+u+'" alt="'+esc(name||'')+'">';
       else if(isPdf){ body2.innerHTML='<div id="dv-pdf" style="height:100%"></div>';
         var _su=url+(url.indexOf('?')>=0?'&':'?')+'t='+encodeURIComponent(TOKEN);
@@ -6755,7 +6760,7 @@ function viewExtMaterial(id,link,name){
   const url=API+'/api/ext/material/'+encodeURIComponent(id)+'/file';
   return ROLE==='student'?_etReadResource(url,name||'material.pdf'):openDocViewer(url,name||'material.pdf');
 }
-function viewStudentAnswer(attId,name){ try{ _texSeeAttempt(attId); }catch(e){} openDocViewer(API+'/api/teacher/attempt/'+attId+'/answer', 'answer-'+(name||'student')); }
+function viewStudentAnswer(attId,name){const epoch=_sessionEpoch;openDocViewer(API+'/api/teacher/attempt/'+attId+'/answer','answer-'+(name||'student'),{onReady21(){if(epoch===_sessionEpoch)_texSeeAttempt(attId)}});}
 function viewDppAns(aid,name){ openDocViewer(API+'/api/teacher/dpp-answers/'+aid+'/file?inline=1', name||'dpp-answer.pdf', {stream:true}); }
 function viewMyAnswer(id){ openDocViewer(API+'/api/student/exam/'+id+'/answer', 'my-answer-sheet'); }
 // ============ DOUBT NAV BADGES ============
@@ -12858,16 +12863,6 @@ function _mtPaint(wrapId){
   wrap.innerHTML=html;
 }
 
-async function openExamAudience(eid,which){
-  showModal('Student Engagement','<div id="ma-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  try{
-    // eid single id ya grouped test ki csv (2 batches) ho sakti hai -> poore group ka engagement.
-    const _ids=String(eid||'');
-    const _first=_ids.split(',')[0]||_ids;
-    const d=await api('/api/teacher/exam/'+_first+'/audience'+(_ids.indexOf(',')>=0?('?ids='+encodeURIComponent(_ids)):''));
-    _paintAudience(d,which);
-  }catch(e){ document.getElementById('ma-body').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; }
-}
 function _paintAudience(d,which){
   const list=(which==='download'?d.downloaders:d.viewers)||[];
   const m=d.material||{};
@@ -12901,7 +12896,7 @@ async function openCopyToBatch(kind,id){
   }).join('');
   var isTest=(kind==='test');
   var dateField=isTest
-    ? '<div class="form-group"><label>New date &amp; time <span style="color:var(--text-muted);font-weight:400">(blank = abhi se available)</span></label><input type="datetime-local" class="form-control" id="cpb-date"></div>'
+    ? '<div class="form-group"><label>New date &amp; time <span style="color:var(--text-muted);font-weight:400">(IST · required for Boards)</span></label><input type="datetime-local" class="form-control" id="cpb-date"></div>'+etMode21("cpb",item.schedule_mode)
     : '<div class="alert alert-info" style="font-size:.8rem">DPP timetable ke chapter/part se dikhta hai \u2014 naye batch me wahi chapter jab schedule hoga tab apne-aap us date pe aa jaayega. Alag date set karne ki zaroorat nahi.</div>';
   // Test + DPP dono: new independent copy vs same item across batches (premium choice)
   var _iw=isTest?'test':'DPP';
@@ -12923,7 +12918,7 @@ async function submitCopyToBatch(kind,id){
   var bids=[].slice.call(document.querySelectorAll('.cpb-bchk:checked')).map(function(c){return parseInt(c.value,10);}).filter(Boolean);
   if(!bids.length){ toast('Please pick at least one target batch.',true); return; }
   var payload={batch_ids:bids, title:((document.getElementById('cpb-title')||{}).value||'')};
-  if(kind==='test'){ var dv=(document.getElementById('cpb-date')||{}).value||''; if(dv) payload.scheduled_at=dv; }
+  if(kind==='test'){ var dv=(document.getElementById('cpb-date')||{}).value||''; if(!etValid21('cpb'))return; if(dv) payload.scheduled_at=dv; payload.schedule_mode=val('cpb-mode'); }
   var fm=document.querySelector('input[name="cpb-fresh"]:checked'); payload.fresh=(fm&&fm.value==='new');  // test + dpp dono
   var btn=document.getElementById('cpb-btn'); if(btn){ btn.disabled=true; btn.textContent='Copying\u2026'; }
   try{
@@ -13977,7 +13972,7 @@ async function openUploadMission75Pdf(){
   await _dppTtData(true); await _ensureTBatches();
   const subs=_dppAllSubjects();
   showModal('Upload Mission 75 PDF',
-    `<div class="alert alert-info">Upload a ready-made Mission 75 test — <b>Question PDF</b> and <b>Answer PDF</b> are both required. Students see the question paper first; the answer paper unlocks automatically when the time ends.</div>
+    `<div class="alert alert-info">Upload a ready-made Mission 75 test — <b>Question PDF</b> and <b>Answer PDF</b> are both required. Students see the question paper first; answers unlock according to the selected submission rules.</div>
      <div class="form-group"><label>Subject</label><select class="form-control" id="m75-sub">${subs.map(x=>`<option>${esc(x)}</option>`).join('')||'<option>General</option>'}</select></div>
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Class</label><select class="form-control" id="m75-cls"></select></div><div class="form-group"><label>Duration (min)</label><input type="number" min="0" class="form-control" id="m75-dur" placeholder="e.g. 60"></div></div>
      <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div class="form-group"><label>Total Marks</label><input type="number" min="1" class="form-control" id="m75-marks" placeholder="e.g. 100" value="100"></div><div class="form-group"><label>Total Questions</label><input type="number" min="0" class="form-control" id="m75-qcount" placeholder="e.g. 43"></div></div>
@@ -14011,7 +14006,7 @@ async function submitUploadMission75Pdf(){
   const fd=new FormData();
   fd.append('subject',val('m75-sub')||''); fd.append('class_name',val('m75-cls')||''); fd.append('chapter',val('m75-ch')||'');
   fd.append('title',title); fd.append('medium',val('m75-medium')||'English');
-  fd.append('duration_min',val('m75-dur')||'0'); fd.append('scheduled_at',val('m75-sched')||''); fd.append('marks',val('m75-marks')||'100'); fd.append('total_questions',val('m75-qcount')||'0');
+  fd.append('duration_min',val('m75-dur')||'0'); fd.append('scheduled_at',val('m75-sched')||''); if(!etValid21('m75'))return;fd.append('schedule_mode',val('m75-mode')||'competitive'); fd.append('marks',val('m75-marks')||'100'); fd.append('total_questions',val('m75-qcount')||'0');
   fd.append('batch_ids',_multiBatchIds().join(','));
   if(!_appendTestLinks(fd,'m75u',false)) return;
   fd.append('q_pdf',qf[0]); fd.append('s_pdf',sf[0]);
@@ -14037,7 +14032,7 @@ async function openEditMission75Pdf(id, ex){
   await _dppTtData(true); await _ensureTBatches();
   const subs=_dppAllSubjects();
   const _subOpts=(subs.length?subs:[ex.subject||'General']).map(x=>`<option ${x===ex.subject?'selected':''}>${esc(x)}</option>`).join('');
-  let _schedLocal=''; try{ if(ex.scheduled_at) _schedLocal=spSchedLocal(new Date(ex.scheduled_at)); }catch(e){}
+  let _schedLocal=''; try{ if(ex.scheduled_at) _schedLocal=spSchedLocal(spSchedOf(ex)); }catch(e){}
   showModal('Edit Mission 75 PDF',
     `<div class="alert alert-info">Edit the details below. Leave a PDF empty to keep the current one, or choose a new file to replace it.</div>
      <div class="form-group"><label>Subject</label><select class="form-control" id="m75e-sub">${_subOpts}</select></div>
@@ -14057,14 +14052,14 @@ async function openEditMission75Pdf(id, ex){
   const ce=document.getElementById('m75e-cls'); if(ce) ce.addEventListener('change',function(){ _testLinkSlots('m75e','m75e-sub','m75e-cls',id); });
   _bindTestBatches(()=>_testLinkSlots('m75e','m75e-sub','m75e-cls',id));
   fill();
-  _examStudio12('m75e',false,true);
+  _examStudio12('m75e',false,true,ex.schedule_mode);
 }
 async function submitEditMission75Pdf(id){
   const title=(val('m75e-title')||'').trim(); if(!title){ toast('Please enter a title.',true); return; }
   const fd=new FormData();
   fd.append('subject',val('m75e-sub')||''); fd.append('class_name',val('m75e-cls')||''); fd.append('chapter',val('m75e-ch')||'');
   fd.append('title',title); fd.append('medium',val('m75e-medium')||'English');
-  fd.append('duration_min',val('m75e-dur')||'0'); fd.append('scheduled_at',val('m75e-sched')||'');
+  fd.append('duration_min',val('m75e-dur')||'0'); fd.append('scheduled_at',val('m75e-sched')||''); if(!etValid21('m75e'))return;fd.append('schedule_mode',val('m75e-mode')||'competitive');
   fd.append('marks',val('m75e-marks')||'100'); fd.append('total_questions',val('m75e-qcount')||'0');
   if(!_appendTestLinks(fd,'m75e',true)) return;
   var _sb=(typeof _singleBatchId==='function')?_singleBatchId():undefined;
@@ -14598,18 +14593,6 @@ function _singleBatchField(curBid){
 }
 function _singleBatchId(){ var s=document.getElementById('mbf-sel'); if(!s) return undefined; var v=s.value; return v?parseInt(v,10):null; }
 // ===== Teacher Tests — per-device NEW-submission tracking (localStorage) =====
-function _texSeenLoad(){ try{ var v=JSON.parse(localStorage.getItem('mvs_texam_seen')||'null'); return new Set((v&&Array.isArray(v.ids))?v.ids:[]); }catch(e){ return new Set(); } }
-function _texSeenSave(set){ try{ localStorage.setItem('mvs_texam_seen', JSON.stringify({ids:[...set].slice(-6000)})); }catch(e){} }
-function _texMarkSeen(ids){ if(!ids||!ids.length) return; var s=_texSeenLoad(); ids.forEach(function(x){ if(x!=null) s.add(x); }); _texSeenSave(s); }
-// "New to check" = jo copy abhi tak GRADE nahi hui (x.g=false) AUR dekhi bhi nahi (seen set me
-// nahi). GRADED copy kabhi "new to check" nahi — chahe localStorage seen-set purana/alag device
-// ka ho. Isse "All evaluated" ke saath "X new to check" wala contradiction khatam (server ki
-// grading truth hi final). new-to-check hamesha pending (ungraded) ka subset rehta hai.
-function _texNew(e){ var s=window._texSeenSet||(window._texSeenSet=_texSeenLoad()); return (e.subs||[]).filter(function(x){ return x && !x.g && !s.has(x.id); }); }
-// objective test ko "dekh liya" -> uske saare submissions seen (Results kholne pe)
-function _texSeeExamObjective(e){ if(!e) return; var ids=(e.subs||[]).map(function(x){return x.id;}); if(!ids.length) return; _texMarkSeen(ids); window._texSeenSet=_texSeenLoad(); _tTestsRefreshIfOpen(); }
-// subjective: ek student ka paper view/download hote hi uska submission seen
-function _texSeeAttempt(attId){ if(attId==null) return; _texMarkSeen([attId]); window._texSeenSet=_texSeenLoad(); _tTestsRefreshIfOpen(); }
 // ===== DPP NEW-blink (test jaisa) — nayi submissions highlight =====
 function _dppSeenLoad(){ try{ var v=JSON.parse(localStorage.getItem('mvs_dpp_seen')||'null'); return new Set((v&&Array.isArray(v.ids))?v.ids:[]); }catch(e){ return new Set(); } }
 function _dppSeenSave(set){ try{ localStorage.setItem('mvs_dpp_seen', JSON.stringify({ids:[...set].slice(-6000)})); }catch(e){} }
@@ -14670,7 +14653,7 @@ async function _tsubLoadPhotos(root,role){
     var ics=[].slice.call(root.querySelectorAll('.tsub-ic'));
     if(!ics.length) return;
     if(role==='teacher'){
-      if(window._ttSelfPhoto===false) return;
+      if(window._ttSelfPhoto===false||window._sessionHasPhoto===false)return;
       try{
         if(!window._ttSelfPhoto){
           const r=await fetch(API+_selfPhoto('teacher'),{headers:{Authorization:'Bearer '+TOKEN}});
@@ -14700,63 +14683,125 @@ async function _tsubLoadPhotos(root,role){
     }
   }catch(_){}
 }
+// A read receipt follows the exact submission, including a later re-upload of the same attempt.
+function _tcKey21(){
+  const id=ROLE==='teacher'?window._tProfile?.user_id:window._adminMe?.user_id||window._adminMe?.id;
+  return 'exam.seen.21.'+ROLE+'.'+(id||NAME||_sessionEpoch);
+}
+function _tcReceipts21(refresh=false){
+  const key=_tcKey21();
+  if(refresh || key!==window._tcMemo21?.key){
+    let rec;
+    try{rec=JSON.parse(localStorage.getItem(key));}catch(_){}
+    if(!rec || !Array.isArray(rec.seen) || !Number.isFinite(rec.start)){
+      if(window._tcMemo21?.key===key)return window._tcMemo21;
+      rec={start:Date.now()-86400000,seen:[]};
+    }
+    window._tcMemo21={key,start:rec.start,seen:new Set(rec.seen)};
+  }
+  return window._tcMemo21;
+}
+function _texSeenLoad(){
+  return _tcReceipts21(true).seen;
+}
+function _texSeenSave(set){
+  const rec=_tcReceipts21(); rec.seen=set;
+  try{localStorage.setItem(rec.key,JSON.stringify({start:rec.start,seen:Array.from(set).slice(-12000)}))}catch(_){}
+}
+function _tcReceipt21(a){ return 'a'+String(a.attempt_id??a.id)+'@'+(a.submitted_at||''); }
+function _tcIsNew21(a,mcq){
+  if(!mcq&&(a.g||a.status==='graded'))return false;
+  const rec=_tcReceipts21();
+  if(rec.seen.has(_tcReceipt21(a)))return false;
+  return !mcq || _tcDate21(a.submitted_at).getTime()>=rec.start;
+}
+function _texNew(e){ return (e.subs||[]).filter(a=>a&&_tcIsNew21(a,e.test_type==='mcq')); }
+function _tcMarkSeen21(rows){
+  if(!rows.length)return;
+  const seen=_texSeenLoad();
+  for(const a of rows)seen.add(_tcReceipt21(a));
+  _texSeenSave(seen);
+  const list=document.getElementById('t-tests-content');
+  if(list?.isConnected && list._testSession===window._sessNonce)loadTTests(true);
+}
+function _texSeeAttempt(attId){
+  const d=window._examAttData, a=d?.attempts?.find(a=>a.attempt_id===attId);
+  if(!a)return;
+  _tcMarkSeen21([a]);
+  const root=document.getElementById('tc21-results');
+  if(root?.data21===d && root.fresh21.delete(attId)){
+    const row=root.querySelector('[data-attempt="'+attId+'"]');
+    row?.querySelector('.tc21-new')?.remove(); row?.classList.remove('tc21-fresh');
+    root.querySelector('[data-filter="new"] b').textContent=root.fresh21.size;
+  }
+}
+function _tcTime21(when){
+  if(!when)return '';
+  const time=_tcDate21(when);
+  return isNaN(time)?esc(when):esc(time.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'numeric',month:'short',year:'numeric',hour:'numeric',minute:'2-digit',hour12:true}));
+}
+function _tcMode21(e){
+  return e.schedule_mode==='boards'?'Boards':e.scheduled_at?'Competitive':'';
+}
+function _tcLate21(a,e){
+  const n=Math.floor(Number(a.late_seconds)||0);
+  if(n<=0)return ((a.schedule_mode||e.schedule_mode)==='boards'&&a.late_seconds!=null)?'<span class="tc21-ok">On time</span>':'';
+  const period=[[86400,'d'],[3600,'h'],[60,'m'],[1,'s']].map(([unit,label],i,arr)=>{
+    const v=i===0?Math.floor(n/unit):Math.floor(n%arr[i-1][0]/unit);
+    return v?v+label:'';
+  }).filter(Boolean).join(' ');
+  return '<span class="tc21-late">'+ic('clock')+' Late by '+period+'</span>';
+}
+function _tcMeta21(e,batchPill,admin=false){
+  const bits=[admin?e.teacher_name:e.subject,e.class_name,spCleanCh(e.chapter)].filter(Boolean).map(esc);
+  const when=spSchedOf(e),mode=_tcMode21(e),q=(e.q_count&&e.is_pdf)?e.q_count:e.questions;
+  return `<div class="tc21-meta">${bits.length?'<span>'+bits.join(' · ')+'</span>':''}${batchPill||''}
+    <span>${ic('clipboard')} ${q?Number(q)+' Qs · ':''}${Number(e.total_marks||0)} marks</span>
+    <span>${ic('clock')} ${e.duration_min?Number(e.duration_min)+' min':'No time limit'}</span>
+    ${when?`<span>${ic('calendar')} ${esc(spSchedFmt(when))}</span>`:''}${mode?`<strong>${mode}</strong>`:''}</div>`;
+}
+function _tcMetrics21(tests,attempts,pending,graded){
+  return '<div class="tc21-stats">'+[['clipboard','Tests',tests],['users','Submissions',attempts],['clock','To evaluate',pending],['check','Evaluated',graded]].map(([icon,label,value])=>`<div><i>${ic(icon)}</i><span>${label}</span><b>${Number(value).toLocaleString('en-IN')}</b></div>`).join('')+'</div>';
+}
+function _tcPill21(n){return n?`<span class="tc21-new"><i></i>${Number(n)>1?n+' ':''}NEW</span>`:'';}
 function _tExamCardHTML(e){
-  const isM=e.test_type==='mcq';
-  const isPend=(e.attempts||0)>(e.graded||0);
-  const isDone=(e.attempts||0)>0&&(e.attempts||0)===(e.graded||0);
-  const nnew=_texNew(e), nc=nnew.length;
-  const stPill=isPend?`<span class="tx-pill a">NEEDS EVALUATION</span>`:isDone?`<span class="tx-pill g">EVALUATED ✓</span>`:`<span class="tx-pill s">SCHEDULED</span>`;
-  const tyPill=isM?`<span class="tx-pill o">OBJECTIVE</span>`:`<span class="tx-pill v">SUBJECTIVE</span>`;
-  const newPill=nc>0?`<span class="tx-newtag">${ic('bell')} ${nc} NEW</span>`:'';
-  const topCol=nc>0?'linear-gradient(90deg,#dc2626,#f87171)':isPend?'linear-gradient(90deg,#d97706,#f59e0b)':isDone?'linear-gradient(90deg,#059669,#10b981)':(isM?'linear-gradient(90deg,#b8941f,#ffb347)':'linear-gradient(90deg,#a1741a,#d4a94e)');
-  const pct=(e.attempts||0)?Math.round((e.graded||0)/(e.attempts||1)*100):0;
-  const _schT=spSchedOf(e),_schTF=_schT?spSchedFmt(_schT):'';
-  const subBar=(e.attempts||0)>0?`<div style="flex:1;max-width:240px"><div style="display:flex;justify-content:space-between;font-size:.64rem;color:var(--text-muted)"><span>Evaluated</span><b style="color:var(--text)">${e.graded||0}/${e.attempts||0}</b></div><div class="tx-bar" style="margin-top:4px"><i style="width:${pct}%"></i></div></div>`:`<span class="tx-pill s">No submissions yet</span>`;
-  const newNames=nc>0?`<div class="tx-newnames">${ic('users')} New ${isM?'attempt':'submission'}${nc>1?'s':''}: ${esc(nnew.slice(0,6).map(function(x){return x.name;}).join(', '))}${nc>6?(' +'+(nc-6)+' more'):''}${isM?' — open Results to clear.':' — view/download each sheet to clear.'}</div>`:'';
-  // ---- dedup: ek test jo multiple batch me diya ho -> EK card, batch chip + group actions ----
-  // DISTINCT batches (label se) — duplicate batch copies/records ek hi ginein
-  const _exBd=(e._group?_batByLabel((e._ids||[e.id]).map((id,i)=>({id:id,batch_id:(e._batches||[])[i]})), x=>_batLabel(x.batch_id), ()=>0):[]);
-  const _nb=_exBd.length;
-  const grp=(e._group&&_nb>1);
-  const idsCsv=grp?(e._ids||[]).join(','):String(e.id);
+  const isM=e.test_type==='mcq', submitted=e.attempts||0, graded=e.graded||0;
+  const pending=Math.max(0,submitted-graded);
+  const fresh=_texNew(e), nc=fresh.length;
+  const grp=(e._ids||[]).length>1, idsCsv=grp?e._ids.join(','):String(e.id);
+  const batchCount=new Set((e._batches||[]).map(b=>_batLabel(b)||String(b))).size;
   const resClick=grp?`openExamResultsGroup('${idsCsv}')`:`viewExamAttempts(${e.id})`;
   const rankClick=grp?`openExamRankingGroup('${idsCsv}')`:`openExamRanking(${e.id},'teacher')`;
-  const delClick=grp?`examDeleteGroup('${idsCsv}','${esc((e.title||'')).replace(/'/g,'')}',${_nb})`:`examDelete(${e.id})`;
-  const batchPill=grp
-    ? `<span class="tx-pill s" title="Shared in ${_nb} batches — tap to see them" style="border-color:rgba(184,148,31,.5);color:#9a7d1a;cursor:pointer" onclick="openExamBatches('${idsCsv}')">${ic('folder')} ${_nb} batches ›</span>`
-    : (e.batch_id&&_batName(e.batch_id)?`<span class="tx-pill s" title="Batch" style="border-color:rgba(184,148,31,.5);color:#9a7d1a">${ic('folder')} ${esc(_batName(e.batch_id))}</span>`:'');
-  return `<div class="tx-card ${isPend?'tx-live':''}${nc>0?' tx-newblink':''}"><div class="top" style="background:${topCol}"></div><div class="tx-pad">
-    <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
-      <span class="tx-tile ${isM?'o':'v'}">${esc(txInit(e.subject||'GEN'))}</span>
-      <div style="flex:1;min-width:200px">
-        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap"><b style="font-size:.95rem">${esc(e.title)}</b>${tyPill}${stPill}${newPill}</div>
-        <div class="tx-meta">
-          ${e.subject?`<span class="tx-pill nv">${esc(e.subject)}</span>`:''}
-          ${e.class_name?`<span class="tx-pill s" style="border-color:rgba(4,120,87,.4);color:#047857">${esc(e.class_name)}</span>`:`<span class="tx-pill s">All Classes</span>`}
-          ${batchPill}
-          ${spCleanCh(e.chapter)?`<span class="tx-pill s">${esc(spCleanCh(e.chapter))}</span>`:''}
-          <span class="tx-pill s inf">${ic('clipboard')} <b>${e.questions}</b> Qs</span><span class="tx-pill s inf">${ic('chart')} <b>${e.total_marks}</b> marks</span><span class="tx-pill s inf">${ic('clock')} ${e.duration_min?('<b>'+e.duration_min+'</b> min'):'No time limit'}</span>${_schT?`<span class="tx-pill s inf">${ic('calendar')} ${_schTF}</span>`:''}
-        </div>
-        ${newNames}
-        <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-top:10px">${subBar}</div>
-      </div>
+  const safeTitle=encodeURIComponent(e.title||'').replace(/'/g,'%27');
+  const delClick=grp?`examDeleteGroup('${idsCsv}',decodeURIComponent('${safeTitle}'),${batchCount})`:`examDelete(${e.id})`;
+  const batchPill=grp?`<button class="tc21-batch" onclick="openExamBatches('${idsCsv}')">${ic('folder')} ${batchCount} batch${batchCount===1?'':'es'} ›</button>`:
+    (e.batch_id&&_batName(e.batch_id)?`<span>${ic('folder')} ${esc(_batName(e.batch_id))}</span>`:'');
+  const names=fresh.slice(0,2).map(x=>x.name).filter(Boolean).join(', ');
+  return `<article class="tc21-card${nc?' tc21-fresh':''}" data-tests="${idsCsv}">
+    <div class="tc21-head">
+      <span class="tx-tile">${esc(txInit(e.subject||'GEN'))}</span>
+      <div><h3>${esc(e.title||'Untitled test')}</h3><small>${isM?'Objective':e.is_pdf?'Mission 75 · PDF':'Mission 75 · Subjective'}</small></div>
+      <strong class="${pending?'tc21-wait':submitted?'tc21-ok':'tc21-tag'}">${pending?pending+' to evaluate':submitted?'Evaluated':spSchedOf(e)>new Date()?'Scheduled':'No submissions'}</strong>
     </div>
-    <div class="tx-acts" style="display:flex;gap:8px;margin-top:13px;justify-content:flex-end;flex-wrap:wrap;align-items:center">
-      <button class="mt-eng" title="Students who opened this test" onclick="openExamAudience('${idsCsv}','view')">${ic('users')} ${e.views||0}</button>
-      <button class="mt-eng" title="Students who downloaded the paper" onclick="openExamAudience('${idsCsv}','download')">${ic('download')} ${e.downloads||0}</button>
-      <button class="btn btn-ghost btn-sm" title="Edit title / schedule / duration" onclick="examEditTest(${e.id})">${ic('edit')} Edit</button>
-      <button class="btn btn-ghost btn-sm" title="Isi test ko doosre batch (e.g. Crash Course) ke liye nayi date pe copy karo" onclick="openCopyToBatch('test',${e.id})">${ic('copy')} Copy to batch</button>
-      <button class="btn btn-ghost btn-sm tx-del" title="${grp?'Delete this test from all its batches':'Delete this test'}" onclick="${delClick}">${ic('trash')} Delete</button>
-      ${(e.graded||0)>0?`<button class="btn btn-ghost btn-sm" title="${grp?'Ranking across all batches':'Class ranking of this test'}" onclick="${rankClick}">${ic('chart')} Ranking</button>`:''}
-      ${isM?(e.public_enabled
-        ? `<button class="btn btn-sm" style="background:linear-gradient(135deg,#059669,#10b981);color:#fff;border:none;font-weight:800;box-shadow:0 5px 14px -5px rgba(5,150,105,.65)" title="Public link is LIVE — guests can attempt without login. Click to manage or copy the link." onclick="examShareModal(${e.id})">${ic('link')} Link ON <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#fff;box-shadow:0 0 0 3px rgba(255,255,255,.35);margin-left:5px;vertical-align:middle;animation:txBlink 1.4s ease-in-out infinite"></span></button>`
-        : `<button class="btn btn-ghost btn-sm" title="Share this objective test as a public link — guests can attempt without login" onclick="examShareModal(${e.id})">${ic('link')} Share Link</button>`):''}
-      ${e.is_pdf?`<button class="btn btn-ghost btn-sm" onclick="_m75ViewMenu(${e.id})">${ic('eye')} View PDF</button><button class="btn btn-primary btn-sm" onclick="${resClick}">${ic('users')} Results${isPend?` (${e.attempts-e.graded} to grade)`:''}</button>`:`<button class="btn btn-primary btn-sm" onclick="${resClick}">${ic('users')} Results${isPend?` (${e.attempts-e.graded} to grade)`:''}</button>
-      <button class="btn btn-ghost btn-sm" title="View the formatted test (no download)" onclick="examPdfHub(${e.id},1)">${ic('eye')} View</button>
-      <button class="btn btn-primary btn-sm tst-pdfbtn" title="Download the formatted PDF" aria-label="Download PDF" onclick="examPdfHub(${e.id})">${ic('download')}</button>`}
+    ${_tcMeta21(e,batchPill)}
+    ${nc?`<button class="tc21-alert" onclick="${resClick}">${_tcPill21(nc)} <span>${esc(names)||'New submissions'}${nc>2?' +'+(nc-2)+' more':''}</span><b>Review ›</b></button>`:''}
+    <div class="tc21-activity">
+      <div class="tc21-progress"><span>Evaluated <b>${graded} / ${submitted}</b></span><i><b style="width:${submitted?Math.min(100,100*graded/submitted):0}%"></b></i></div>
+      <button data-stat="view" onclick="openExamAudience('${idsCsv}','view')">${ic('eye')} <b>${e.views||0}</b> Viewed</button>
+      <button data-stat="download" onclick="openExamAudience('${idsCsv}','download')">${ic('download')} <b>${e.downloads||0}</b> Downloaded</button>
     </div>
-  </div></div>`;
+    <div class="tc21-actions">
+      <button class="btn btn-ghost btn-sm" onclick="examEditTest(${e.id})">${ic('edit')} Edit</button>
+      <button class="btn btn-ghost btn-sm" onclick="openCopyToBatch('test',${e.id})">${ic('copy')} Copy to batch</button>
+      <button class="btn btn-ghost btn-sm tc21-delete" title="${grp?'Delete from all listed batches':'Delete test'}" onclick="${delClick}">${ic('trash')} Delete</button>
+      <span class="tc21-space"></span>
+      ${isM?`<button class="btn btn-ghost btn-sm" onclick="examShareModal(${e.id})" title="Manage public link">${ic('link')} ${e.public_enabled?'Link active':'Share link'}</button>`:''}
+      ${e.is_pdf?`<button class="btn btn-ghost btn-sm" onclick="_m75ViewMenu(${e.id})">${ic('eye')} View PDF</button>`:`<button class="btn btn-ghost btn-sm" onclick="examPdfHub(${e.id},1)">${ic('eye')} View</button><button class="btn btn-ghost btn-sm" title="Download formatted PDF" onclick="examPdfHub(${e.id})">${ic('download')} PDF</button>`}
+      ${graded?`<button class="btn btn-ghost btn-sm" onclick="${rankClick}">${ic('chart')} Ranking</button>`:''}
+      <button class="btn btn-primary btn-sm" onclick="${resClick}">${ic('users')} Results${pending?' ('+pending+')':''}</button>
+    </div></article>`;
 }
+
 // ===== TEST (EXAM) dedup — ek test multiple batch me diya ho -> EK card =====
 // group_key same wali copies ko milao; attempts/graded/views/downloads jodo; subs merge (NEW blink).
 function _examGroup(arr){
@@ -14772,7 +14817,17 @@ function _examGroup(arr){
       // rep ka public/pdf/schedule original hi rahe; counts merge kiye
     }
   });
-  return order.map(k=>{ const g=m[k]; g._batchn=g._ids.length; return g; });
+  const byId=new Map((arr||[]).map(e=>[e.id,e]));
+  return order.map(k=>{
+    const g=m[k];g._batchn=g._ids.length;
+    if(g._ids.length>1){
+      const copies=g._ids.map(id=>byId.get(id));
+      for(const [field,key] of [['views','viewer_ids'],['downloads','downloader_ids']]){
+        if(copies.every(e=>Array.isArray(e[key])))g[field]=new Set(copies.flatMap(e=>e[key])).size;
+      }
+    }
+    return g;
+  });
 }
 // Batch chip -> premium popup: sabhi batches with session + per-batch attempts + Results + Ranking.
 function openExamBatches(idsCsv){
@@ -14788,8 +14843,8 @@ function openExamBatches(idsCsv){
     return `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--border);border-radius:11px;padding:11px 13px;margin-bottom:8px;flex-wrap:wrap">
       <div style="font-weight:700;color:var(--text)">${ic('folder')} ${esc(b.label)}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="xm-chip">${b.att||0} submission${(b.att||0)===1?'':'s'}</span>${pend>0?`<span class="xm-chip" style="color:#b45309">${pend} to grade</span>`:''}
-      <button class="btn btn-ghost btn-sm" onclick="openExamResultsGroupB('${idsCsv}',${b.batch_id||0})">${ic('users')} Results</button>
-      ${(b.grd||0)>0?`<button class="btn btn-ghost btn-sm" onclick="openExamRankingGroupB('${idsCsv}',${b.batch_id||0})">${ic('chart')} Ranking</button>`:''}</div></div>`;
+      <button class="btn btn-ghost btn-sm" onclick="openExamResultsGroupB('${idsCsv}',${b.batch_id||-1})">${ic('users')} Results</button>
+      ${(b.grd||0)>0?`<button class="btn btn-ghost btn-sm" onclick="openExamRankingGroupB('${idsCsv}',${b.batch_id||-1})">${ic('chart')} Ranking</button>`:''}</div></div>`;
   }).join('');
   showModal(`${esc(rep.title||'Test')} — Batches (${dist.length})`,
     `<div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">This test is shared in <b>${dist.length}</b> batch${dist.length===1?'':'es'}. Each batch keeps its own submissions.</div>${rows}`,
@@ -14801,43 +14856,126 @@ function openExamRankingGroupB(idsCsv, batchId){ window._examGrpRk={ids:idsCsv,b
 // Group Results (grading) — batchwise + all, batch dropdown. Grading per attempt ke apne exam_id pe.
 async function openExamResultsGroup(idsCsv){ window._examGrpR={ids:idsCsv,batch:0}; _renderExamGroupResults(); }
 function examGRbatch(b){ if(window._examGrpR){ window._examGrpR.batch=b; _renderExamGroupResults(); } }
-async function _renderExamGroupResults(){
-  const G=window._examGrpR||{ids:'',batch:0};
-  _examResCss(); _newBlinkCss();
-  showModal('Results','<div class="spinner"></div>','');
-  try{
-    const d=await api(`/api/teacher/exam-group/attempts?ids=${encodeURIComponent(G.ids)}&batch=${G.batch||0}`);
-    window._examAttData=d; window._examGroupCtx=G;   // group context ON (refresh group me rahe)
-    const batches=d.batches||[]; const showBatch=(batches.length>1 && !G.batch);
-    let newSnap; try{ const seen=window._texSeenSet||_texSeenLoad(); newSnap=new Set((d.attempts||[]).filter(a=>a.status!=='graded' && !seen.has(a.attempt_id)).map(a=>a.attempt_id)); }catch(e){ newSnap=new Set(); }
-    // objective test: group Results kholte hi un copies ka NEW blink clear
-    try{ if((d.exam&&d.exam.test_type)==='mcq'){ (d.attempts||[]).forEach(a=>{ const ex=(window._tExams||[]).find(x=>x.id===a.exam_id); if(ex) _texSeeExamObjective(ex); }); } }catch(e){}
-    const rows=(d.attempts||[]).length?(d.attempts.map(a=>_examAttRow(a,d,newSnap,showBatch)).join('')):'<div class="empty-state"><p>No submissions yet.</p></div>';
-    const dd=_dppGrpBatchDD(batches,G.batch||0,'examGRbatch');
-    showModal(`Results — ${esc((d.exam&&d.exam.title)||'Test')} (${(d.attempts||[]).length})`, dd+rows,
-      `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  }catch(e){ showModal('Results',errHtml(e),`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`); }
+function _renderExamGroupResults(){
+  const {ids,batch}=window._examGrpR||{};
+  return _tcResults21(ids,batch||0,true);
 }
+function viewExamAttempts(id){return _tcResults21(String(id),0,false);}
+window.onExamMarksSaved21=function(ids,batch){
+  _apiForget('/api/teacher/exam'); loadTTests();
+  const csv=String(ids||window._examGroupCtx?.ids||window._examAttData?.exam?.id||'');
+  if(!csv)return;
+  if(csv.includes(','))window._examGrpR={ids:csv,batch:Number(batch||0)};
+  return csv.includes(',')?_renderExamGroupResults():viewExamAttempts(+csv);
+};
+function _tcWait21(title){
+  const epoch=_sessionEpoch;
+  showModal(title,'<div id="tc21-loading" class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const loader=document.getElementById('tc21-loading');
+  return ()=>epoch===_sessionEpoch && loader?.isConnected && !!loader.closest('#modal.open');
+}
+async function _tcResults21(idsCsv,batchId,group){
+  const current=_tcWait21('Test results');
+  try{
+    const d=await api(group?'/api/teacher/exam-group/attempts?ids='+encodeURIComponent(idsCsv)+'&batch='+batchId:'/api/teacher/exam/'+Number(idsCsv)+'/attempts');
+    if(!current())return;
+    _examResCss();
+    window._examAttData=d;
+    window._examGroupCtx=group?{ids:idsCsv,batch:batchId}:null;
+    const rows=d.attempts||[], e=d.exam, mcq=e.test_type==='mcq';
+    _texSeenLoad();
+    const fresh=new Set(rows.filter(a=>_tcIsNew21(a,mcq)).map(a=>a.attempt_id));
+    const graded=rows.filter(a=>a.status==='graded').length,late=rows.filter(a=>a.late_seconds>0).length;
+    const counts=[['all','All',rows.length],['new','New',fresh.size],['pending','Pending',rows.length-graded],['graded','Graded',graded],['late','Late',late]];
+    const filters=counts.filter(([k,_,n])=>n||k==='all').map(([k,label,n])=>`<button data-filter="${k}" aria-pressed="${k==='all'}">${label} <b>${n}</b></button>`).join('');
+    const dd=group?_dppGrpBatchDD((d.batches||[]).map(b=>({...b,batch_id:b.batch_id||-1})),batchId,'examGRbatch').replace('<select ','<select aria-label="Filter by batch" '):'';
+    const upload=!mcq&&typeof examMarksButton21==='function'?examMarksButton21(idsCsv,batchId):'';
+    const reset=!group&&rows.length?`<button class="btn btn-ghost btn-sm tc21-delete" onclick="examResetAttempts(${Number(idsCsv)})">${ic('refresh')} Reset all attempts</button>`:'';
+    const info=[e.subject,mcq?'Objective':'Mission 75',_tcMode21(e)].filter(Boolean).map(esc).join(' · ');
+    showModal('Test results',`<section class="tc21-modal" id="tc21-results">
+      <div class="tc21-banner"><div><small>${info}</small><h3>${esc(e.title||'Test')}</h3></div>
+      <div class="tc21-figure"><strong>${graded} / ${rows.length}</strong> Evaluated</div></div>
+      <div class="tc21-tools">${dd}
+        <label class="tc21-search">${ic('search')} <input type="search" placeholder="Find student by name or ID" aria-label="Find student by name or ID"></label>${upload}
+      </div>
+      <div class="tc21-filters" aria-label="Submission filters">${filters}</div>
+      <div class="tc21-list"></div>
+      <button class="btn btn-ghost btn-sm tc21-more" hidden>Show more</button>
+    </section>`,reset+'<button class="btn btn-ghost btn-sm" onclick="closeModal()">Close</button>');
+    const root=document.getElementById('tc21-results'), dest=root.querySelector('.tc21-list'), search=root.querySelector('input[type=search]'), more=root.querySelector('.tc21-more');
+    root.data21=d;root.fresh21=fresh;
+    let filter='all',matches=[],offset=0;
+    function append(){
+      const slice=matches.slice(offset,offset+35);
+      dest.insertAdjacentHTML('beforeend',slice.map(a=>_examAttRow(a,d,fresh,group&&!batchId)).join(''));
+      offset+=slice.length; more.hidden=offset>=matches.length;
+      more.textContent='Show more ('+(matches.length-offset)+' left)';
+    }
+    function render(){
+      const q=search.value.toLowerCase().trim();
+      matches=rows.filter(a=>(filter==='all'||(filter==='new'?fresh.has(a.attempt_id):filter==='late'?a.late_seconds>0:filter==='graded'?a.status==='graded':a.status!=='graded'))
+        && (!q||[a.student_name,a.student_code,a.batch_label,a.batch].join(' ').toLowerCase().includes(q)));
+      dest.innerHTML=matches.length?'':'<div class="tc21-empty">'+ic('clipboard')+'<b>'+(rows.length?'No matching submissions':'No submissions yet')+'</b></div>';
+      offset=0;append();
+    }
+    search.oninput=render;more.onclick=append;
+    root.querySelectorAll('[data-filter]').forEach(b=>b.onclick=()=>{
+      filter=b.dataset.filter;
+      root.querySelectorAll('[data-filter]').forEach(x=>x.setAttribute('aria-pressed',String(x===b)));
+      render();
+    });
+    render();
+    if(mcq&&fresh.size)_tcMarkSeen21(rows.filter(a=>fresh.has(a.attempt_id)));
+  }catch(error){if(current())showModal('Test results',errHtml(error),'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');else console.error(error);}
+}
+function _tcAttemptInfo21(a,d,graded){
+  const total=(d.exam.is_pdf?Number(d.exam.q_count):Number(d.questions?.length))||0;
+  const done=Number(a.attempted_count);
+  const answered=a.attempted_count==null?'':'Answered '+done+(total>=done&&total?'/'+total:'');
+  const score=graded?esc(String(a.total_awarded??'—'))+' / '+Number(d.exam.total_marks)+' marks':'';
+  return [score,graded?esc(a.verdict||''):'',answered,_tcTime21(a.submitted_at),_tcLate21(a,d.exam)].filter(Boolean).join(' · ');
+}
+async function openExamAudience(eid,which){
+  const current=_tcWait21('Student activity');
+  try{
+    const csv=String(eid), first=Number(csv.split(',')[0]);
+    const d=await api('/api/teacher/exam/'+first+'/audience'+(csv.includes(',')?'?ids='+encodeURIComponent(csv):''));
+    if(!current())return;
+    const sets={view:d.viewers||[],download:d.downloaders||[]};
+    for(const key of ['view','download']){
+      const count=document.querySelector('[data-tests="'+csv+'"] [data-stat="'+key+'"] b');
+      if(count)count.textContent=sets[key].length;
+    }
+    showModal('Student activity',`<section class="tc21-modal" id="tc21-audience">
+      <div class="tc21-banner"><div><small>${esc(d.material?.subject||'Test')}</small><h3>${esc(d.material?.title||'Student activity')}</h3></div>
+      <button class="btn btn-ghost btn-sm" id="tc21-reload">${ic('refresh')} Refresh</button></div>
+      <div class="tc21-tools">
+        <div class="tc21-filters"><button data-stat="view">${ic('eye')} Viewed <b>${sets.view.length}</b></button><button data-stat="download">${ic('download')} Downloaded <b>${sets.download.length}</b></button></div>
+        <label class="tc21-search">${ic('search')}<input type="search" placeholder="Search students" aria-label="Search students"></label>
+      </div>
+      <div class="tc21-list"></div><button class="btn btn-ghost btn-sm tc21-more" hidden>Show more</button>
+    </section>`,'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+    const root=document.getElementById('tc21-audience'), list=root.querySelector('.tc21-list'), search=root.querySelector('input'), more=root.querySelector('.tc21-more');
+    let key=which==='download'?'download':'view', limit=50;
+    function paint(){
+      root.querySelectorAll('[data-stat]').forEach(btn=>btn.setAttribute('aria-pressed',String(key===btn.dataset.stat)));
+      const q=search.value.toLowerCase().trim();
+      const rows=sets[key].filter(s=>!q||String(s.name||'').toLowerCase().includes(q)).sort((a,b)=>String(b.at||'').localeCompare(String(a.at||'')));
+      list.innerHTML=rows.slice(0,limit).map(s=>`<div class="tc21-person"><i>${esc(txInit(s.name||'Student'))}</i><b>${esc(s.name||'Student')}</b><time>${_tcTime21(s.at)}</time></div>`).join('')||`<div class="tc21-empty">${ic('users')}<b>${q?'No matches':'No '+(key==='download'?'downloads':'views')+' recorded yet'}</b></div>`;
+      more.hidden=rows.length<=limit;
+    }
+    root.querySelectorAll('[data-stat]').forEach(btn=>btn.onclick=()=>{key=btn.dataset.stat;limit=50;paint()});
+    document.getElementById('tc21-reload').onclick=()=>openExamAudience(csv,key);
+    more.onclick=()=>{limit+=50;paint()};search.oninput=()=>{limit=50;paint()};paint();
+  }catch(error){if(current())showModal('Student activity',errHtml(error),'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');else console.error(error);}
+}
+
 // Group Ranking across all batches (highest marks = rank 1), batch tag + dropdown.
 async function openExamRankingGroup(idsCsv){ window._examGrpRk={ids:idsCsv,batch:0}; _renderExamGroupRanking(); }
 function examRKbatch(b){ if(window._examGrpRk){ window._examGrpRk.batch=b; _renderExamGroupRanking(); } }
 async function _renderExamGroupRanking(){
-  const G=window._examGrpRk||{ids:'',batch:0};
-  showModal('Ranking','<div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  try{
-    const d=await api(`/api/teacher/exam-group/ranking?ids=${encodeURIComponent(G.ids)}&batch=${G.batch||0}`);
-    const rows=d.rows||[]; const ex=d.exam||{}; const batches=d.batches||[]; const showBatch=(batches.length>1 && !G.batch);
-    const dd=_dppGrpBatchDD(batches,G.batch||0,'examRKbatch');
-    if(!rows.length){ showModal(`${esc(ex.title||'Test')} — Ranking`, dd+`<div class="ws-empty"><div class="big">${ic('chart')}</div><p><b>No evaluated submissions yet</b></p><small>Jaise hi copies evaluate hongi, ranking yaha dikhegi.</small></div>`,`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`); return; }
-    const list=rows.map(r=>`<div class="sbb-row">
-      <span class="sbb-rank ${r.rank<=3?'top':''}">${r.rank}</span>
-      <span class="sbb-av">${esc((r.name||'?').slice(0,1).toUpperCase())}</span>
-      <div class="sbb-main"><div class="sbb-nm">${esc(r.name)}${showBatch&&r.batch?` <span class="xm-chip" style="font-size:.58rem;color:#9a7d1a">${ic('folder')} ${esc(r.batch)}</span>`:''}</div><div class="sbb-sub">${r.class_name?'Class '+esc(r.class_name):''}</div></div>
-      <b class="sbb-xp">${r.marks}<small style="font-weight:600;color:var(--text-muted)">/${ex.total_marks||0}</small></b></div>`).join('');
-    showModal(`${esc(ex.title||'Test')} — Ranking (${rows.length})`,
-      `<div style="font-size:.74rem;color:var(--text-muted);margin-bottom:10px">${esc(ex.subject||'')}${ex.chapter?' · '+esc(ex.chapter):''}${ex.class_name?' · '+esc(ex.class_name):''} · highest marks = Rank 1</div>${dd}<div class="hide-scroll" style="max-height:60vh;overflow-y:auto;padding-right:4px">${list}</div>`,
-      `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  }catch(e){ showModal('Ranking',errHtml(e),`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`); }
+  const g=window._examGrpRk;
+  return _er21Open('teacher',g.ids,g.batch);
 }
 async function examDeleteGroup(idsCsv,title,n){
   const ids=String(idsCsv).split(',').map(x=>parseInt(x,10)).filter(Boolean);
@@ -14856,13 +14994,7 @@ async function loadTTests(filterOnly=false){
     if(!current()) return;
     window._tExams=_allExams;
     el._testSession=window._sessNonce;
-    // Pehli baar: abhi ke saare submissions ko baseline "seen" maano -> sirf AAGE aane wale naye
-    // submissions blink karein (warna first visit pe sab purane blink karte). Material NEW-badge jaisa.
-    if(localStorage.getItem('mvs_texam_seen')===null){
-      var _bl=new Set(); (_allExams||[]).forEach(function(e){ (e.subs||[]).forEach(function(x){ if(x&&x.id!=null) _bl.add(x.id); }); });
-      _texSeenSave(_bl);
-    }
-    window._texSeenSet=_texSeenLoad();
+    const seen21=_texSeenLoad(); if(!reuse)_texSeenSave(seen21);
     if(window._tTestBatch===undefined) window._tTestBatch='';
     _tSubCss();
     const exams=_tBatchFilterRows(_allExams||[], window._tTestBatch||'');
@@ -14871,16 +15003,18 @@ async function loadTTests(filterOnly=false){
     const totGrd=exams.reduce((sum,e)=>sum+(e.graded||0),0);
     const pend=Math.max(0,totAtt-totGrd);
     const totNew=exams.reduce((s,e)=>s+_texNew(e).length,0);
-    const statsHtml=`<div class="tx-stats">`
-      +`<div class="tx-stat"><b style="color:#c2410c">${gexams.length}</b><span>Total tests</span></div>`
-      +`<div class="tx-stat"><b>${totAtt}</b><span>Submissions</span></div>`
-      +`<div class="tx-stat"><b style="color:#b45309">${pend}</b><span>Copies to evaluate</span></div>`
-      +`<div class="tx-stat"><b style="color:#047857">${totGrd}</b><span>Evaluated</span></div></div>`;
-    const header=`<div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Tests</h2><div style="font-size:.74rem;color:var(--text-muted);margin-top:3px">Objective auto-graded on submit · Mission 75 graded manually by you</div></div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" onclick="openCreateExam('mcq')">${ic('clipboard')} New Objective Test</button><button class="btn btn-primary btn-sm" onclick="openCreateExam('subjective')">${ic('edit')} New Mission 75 Test</button><button class="btn btn-ghost btn-sm" onclick="openUploadMission75Pdf()">${ic('upload')} Upload Mission 75 PDF</button><button class="btn btn-ghost btn-sm" onclick="tTestTrash()" title="Restore a test you deleted by mistake">${ic('trash')} Recently deleted</button></div></div>`
-      +(window._ttBatchList&&window._ttBatchList.length?`<div style="display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 14px;align-items:center">${_tBatchDropdown(window._tTestBatch||'','tTestBatchPick')}</div>`:'')
-      +statsHtml;
+    const header=`<div class="tc21-title">
+        <div class="tc21-pick">${_tBatchDropdown(window._tTestBatch||'','tTestBatchPick').replace('<select ','<select aria-label="Filter tests by batch" ')}</div>
+        <div class="tc21-actions">
+          <button class="btn btn-ghost btn-sm" onclick="tTestTrash()" title="Recently deleted" aria-label="Recently deleted">${ic('trash')} Deleted</button>
+          <button class="btn btn-ghost btn-sm" onclick="openUploadMission75Pdf()">${ic('upload')} Upload Mission 75 PDF</button>
+          <button class="btn btn-ghost btn-sm" onclick="openCreateExam('mcq')">${ic('clipboard')} New Objective Test</button>
+          <button class="btn btn-primary btn-sm" onclick="openCreateExam('subjective')">${ic('edit')} New Mission 75 Test</button>
+          <button class="btn btn-ghost btn-sm" onclick="loadTTests()" title="Refresh submissions" aria-label="Refresh submissions">${ic('refresh')}</button>
+        </div>
+      </div>`+_tcMetrics21(gexams.length,totAtt,pend,totGrd);
     if(!exams.length){
-      el.innerHTML=header+`<div class="tx-empty"><div class="ic">${ic('clipboard')}</div><b>No tests created yet</b><p>Create an Objective or Mission 75 test — Objective is graded instantly on submit, Mission 75 you grade manually from Results.</p></div>`;
+      el.innerHTML=header+`<div class="tx-empty"><div class="ic">${ic('clipboard')}</div><b>No tests for this selection</b><p>Try another batch or create a new test.</p></div>`;
       return;
     }
     // ----- subject grid (default) -----
@@ -14898,13 +15032,13 @@ async function loadTTests(filterOnly=false){
         const subAtt=list.reduce((s,e)=>s+(e.attempts||0),0);
         const subPend=list.reduce((s,e)=>s+Math.max(0,(e.attempts||0)-(e.graded||0)),0);
         const subNew=list.reduce((s,e)=>s+_texNew(e).length,0);
-        return `<div class="tsub-card" onclick="tSubOpen('${encodeURIComponent(k).replace(/'/g,'%27')}')">
-          ${subNew>0?`<span class="tsub-new">${subNew>99?'99+':subNew}</span>`:''}
+        return `<div class="tsub-card" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" onclick="tSubOpen('${encodeURIComponent(k).replace(/'/g,'%27')}')">
+          ${subNew>0?`<span class="tc21-subnew">${_tcPill21(subNew)}</span>`:''}
           <div class="tsub-top"><span class="tsub-ic">${esc(txInit(_tkSubName(k)))}</span><div style="min-width:0"><div class="tsub-name">${_tkFullName(k)}</div><div class="tsub-sub">${list.length} test${list.length>1?'s':''} · ${subAtt} submission${subAtt===1?'':'s'}</div></div></div>
-          <div class="tsub-foot">${subNew>0?`<span class="tsub-chip pend">${subNew} new to check</span>`:''}${subPend>0?`<span class="tsub-chip pend">${subPend} pending</span>`:''}${subPend===0&&subAtt>0?`<span class="tsub-chip done">All evaluated</span>`:''}</div>
+          <div class="tsub-foot">${subPend>0?`<span class="tsub-chip pend">${subPend} pending</span>`:''}${subPend===0&&subAtt>0?`<span class="tsub-chip done">All evaluated</span>`:''}</div>
         </div>`;
       }).join('');
-      el.innerHTML=header+`<div style="font-size:.78rem;color:var(--text-muted);margin:12px 2px 2px;font-weight:700;text-transform:uppercase;letter-spacing:.04em">${ic('book')} Subjects${totNew>0?` · <span style="color:#dc2626">${totNew} new submission${totNew>1?'s':''}</span>`:''}</div><div class="tsub-grid">${cards}</div>`;
+      el.innerHTML=header+`<div style="font-size:.78rem;color:var(--text-muted);margin:12px 2px 2px;font-weight:700;text-transform:uppercase;letter-spacing:.04em">${ic('book')} Subjects${totNew>0?` · <span class="tc21-hint">${totNew} new submission${totNew>1?'s':''}</span>`:''}</div><div class="tsub-grid">${cards}</div>`;
       _ttCardLogo(el);
       _tsubLoadPhotos(el,'teacher');
       return;
@@ -14921,7 +15055,7 @@ async function loadTTests(filterOnly=false){
     const flt=list.filter(e=> F==='all' ? true : F==='pending' ? isPend(e) : F==='done' ? isDone(e) : (F==='mcq') === (e.test_type==='mcq'));
     const body=flt.length? flt.map(_tExamCardHTML).join('') : `<div class="tx-empty"><div class="ic">${ic('clipboard')}</div><b>No tests in this filter</b><p>Try another tab above.</p></div>`;
     el.innerHTML=header
-      +`<div style="display:flex;align-items:center;gap:12px;margin:12px 2px 6px"><button class="btn btn-ghost btn-sm" onclick="tSubBack()">← Back to subjects</button><h2 style="margin:0;font-size:1.25rem">${_tkFullName(sub)}</h2><span class="tsub-chip">${list.length} test${list.length>1?'s':''}</span></div>`
+      +`<div class="tc21-subhead"><button class="btn btn-ghost btn-sm" onclick="tSubBack()">← Back to subjects</button><h2 style="margin:0;font-size:1.25rem">${_tkFullName(sub)}</h2><span class="tsub-chip">${list.length} test${list.length>1?'s':''}</span></div>`
       +`<div class="tx-tabs">${tabs}</div>`+body;
     _ttCardLogo(el);
   }catch(e){ if(current()) el.innerHTML=errHtml(e); }
@@ -16104,7 +16238,7 @@ function examImgDrop(e,i){ e.preventDefault(); const f=(e.dataTransfer.files||[]
 function examImgPaste(e,i){ const items=(e.clipboardData||{}).items||[]; for(let k=0;k<items.length;k++){ if(items[k].type&&items[k].type.indexOf('image')===0){ const f=items[k].getAsFile(); if(f){ _examReadImg(f).then(d=>_setExamImg(i,d)); e.preventDefault(); } break; } } }
 function examImgRemove(i,ev){ if(ev)ev.stopPropagation(); _examQs[i].image_b64=null; _syncImgSec(i); }
 // Teacher assessment editor. Reuse the original, bound fields and lazy question list.
-function _examStudio12(prefix,dpp,editing){
+function _examStudio12(prefix,dpp,editing,mode){
   if(ROLE!=='teacher') return;
   const get=id=>document.getElementById(id), field=k=>get(prefix+'-'+k);
   const panel=document.querySelector('#modal .modal'), body=get('modal-body'), foot=get('modal-footer');
@@ -16357,7 +16491,8 @@ body #modal .modal.ee12 .ee-upload button[hidden]{display:none!important}
   if(!dpp){
     place(field('dur'),'Duration (min)',true);
     if(files){place(field('marks'),'Total marks',true);place(field('qcount'),'Total questions',true);}
-    place(field('sched'),'Schedule (optional)');
+    place(field('sched'),'Start date & time (IST)');
+    grid.insertAdjacentHTML('beforeend',etMode21(prefix,mode));
   }
   const batch=get('mbf-slot')||get('mbf-wrap')||get('mbf-sel')?.closest('.form-group');
   if(batch&&batch.children.length){
@@ -16400,7 +16535,7 @@ body #modal .modal.ee12 .ee-upload button[hidden]{display:none!important}
       rm.onclick=()=>{input.value='';sync();input.focus();};
       zone.querySelector('label').append(input);main.append(zone);sync();
     }
-    main.insertAdjacentHTML('beforeend','<p class="ee-info">'+icon('clock')+(dpp?'Students see solutions after they submit their answers.':'Students see the questions first. Answers unlock when the test ends.')+'</p>');
+    main.insertAdjacentHTML('beforeend','<p class="ee-info">'+icon('clock')+(dpp?'Students see solutions after they submit their answers.':'Answer PDFs follow the submission rules you select.')+'</p>');
     if(tt) main.append(tt);
   }else{
     const bar=document.createElement('div');bar.className='ee-controls';
@@ -16577,7 +16712,7 @@ async function openCreateExam(type,editData){
     if(!(window._dppMode && window._dppEditId)) _maybeShowQDraft();   // pichla adhoora draft mila to "Continue" ka option dikhao
   }
   try{ examSubjectChange(); }catch(e){}   // language subject -> medium turant lock
-  if(!window._dppMode) _examStudio12('ex',false,!!editData);
+  if(!window._dppMode) _examStudio12('ex',false,!!editData,editData?.ex?.schedule_mode||(window._tExams||[]).find(x=>x.id===editData?.id)?.schedule_mode);
 }
 function _examFillTestCls(auto){
   // Test class targeting — DPP mode me chapter row ka apna class select hota hai
@@ -17064,7 +17199,7 @@ function _qDraftSignature(){
         +(x.image_b64?'I':'')+(x.alt_image_b64?'A':'')+(x.model_answer_image?'M':'')+(x.correct||0)+(x.marks||'')+';';
     }
     s+='|'+val('ex-sub')+'\u0001'+val('ex-cls-test')+'\u0001'+val('ex-dur')+'\u0001'+val('ex-medium')
-      +'\u0001'+val('ex-sched')+'\u0001'+val('ex-title')+'\u0001'+val('ex-ch');
+      +'\u0001'+val('ex-sched')+val('ex-mode')+'\u0001'+val('ex-title')+'\u0001'+val('ex-ch');
     return s;
   }catch(e){ return 'x'+Date.now(); }
 }
@@ -17082,7 +17217,7 @@ function _saveQDraft(){
     var light=(_examQs||[]).map(function(q){ var c=Object.assign({},q);
       delete c.image_b64; delete c.alt_image_b64; delete c.model_answer_image; return c; });
     var form={sub:val('ex-sub'),cls:val('ex-cls-test'),dur:val('ex-dur'),medium:val('ex-medium'),
-              sched:val('ex-sched'),title:val('ex-title'),ch:val('ex-ch')};
+              mode:val('ex-mode'),sched:val('ex-sched'),title:val('ex-title'),ch:val('ex-ch')};
     var payload=JSON.stringify({ts:Date.now(),dpp:!!window._dppMode,type:_examType,qs:light,form:form,noimg:hadImg});
     try{ localStorage.setItem(_qDraftKey(),payload); _qDraftSig=sig; }
     catch(e){
@@ -17112,7 +17247,7 @@ function _restoreQDraft(dr){
     var f=dr.form||{};
     var set=function(id,v){ var el=document.getElementById(id); if(el&&v!=null) el.value=v; };
     if(f.sub){ var s=document.getElementById('ex-sub'); if(s){ if(![].slice.call(s.options).some(function(o){return o.text===f.sub;})){ var op=document.createElement('option'); op.text=f.sub; s.add(op);} s.value=f.sub; } }
-    set('ex-title',f.title); set('ex-ch',f.ch); set('ex-dur',f.dur); set('ex-sched',f.sched);
+    set('ex-title',f.title); set('ex-ch',f.ch); set('ex-dur',f.dur); set('ex-sched',f.sched); if(f.mode){set('ex-mode',f.mode);const mode=document.getElementById('ex-mode'); if(mode)etRule21(mode);}
     if(f.medium){ set('ex-medium',f.medium); _examMedium=f.medium; }
     try{ _examFillTestCls(false); }catch(e){}
     if(f.cls){ var c=document.getElementById('ex-cls-test'); if(c){ if(![].slice.call(c.options).some(function(o){return o.text===f.cls;})){ var op2=document.createElement('option'); op2.text=f.cls; c.add(op2);} c.value=f.cls; } }
@@ -17645,12 +17780,12 @@ function spSchedOf(e){
   const m=String(e.chapter||'').match(/\u27E6S:([^\u27E7]+)\u27E7/);
   const iso=(raw&&raw!=='null'&&raw!=='None'&&raw!=='undefined')?raw:(m?m[1]:'');
   if(!iso)return null;
-  const d=new Date(iso);
+  const d=new Date(/(?:Z|[+-]\d\d:?\d\d)$/i.test(iso)?iso:iso.replace(' ','T')+'+05:30');
   return isNaN(d.getTime())?null:d;
 }
 function spCleanCh(ch){ return String(ch||'').replace(/\s*\u27E6S:[^\u27E7]*\u27E7/g,'').trim(); }
-function spSchedFmt(d){ return d.toLocaleString('en-IN',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}); }
-function spSchedLocal(d){ const p=n=>String(n).padStart(2,'0'); return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate())+'T'+p(d.getHours())+':'+p(d.getMinutes()); }
+function spSchedFmt(d){ return d.toLocaleString('en-IN',{timeZone:'Asia/Kolkata',day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit',hour12:true}); }
+function spSchedLocal(d){return d?new Date(+d+19800000).toISOString().slice(0,16):'';}
 /* live countdown engine — ticks every element carrying data-cd="<epoch ms>" */
 let _examCdTimer=null;
 function spCdStart(){
@@ -17659,7 +17794,7 @@ function spCdStart(){
     if(document.hidden) return;
     const els=document.querySelectorAll('[data-cd]');
     if(!els.length){ clearInterval(_examCdTimer); _examCdTimer=null; return; }
-    const now=Date.now();
+    const now=etNow21();
     els.forEach(el=>{
       const t=+el.getAttribute('data-cd');
       if(t<=now && el.dataset.examOpen){
@@ -17757,7 +17892,7 @@ async function examEdit(id){
       `<div class="form-group"><label>Title</label><input class="form-control" id="ee-title" value="${esc(ex.title||'')}"></div>`
       +`<div class="form-group"><label>Chapter</label><input class="form-control" id="ee-ch" value="${esc(spCleanCh(ex.chapter||''))}"></div>`
       +`<div style="display:flex;gap:12px;flex-wrap:wrap"><div class="form-group" style="width:150px"><label>Duration (min)</label><input type="number" min="0" class="form-control" id="ee-dur" value="${ex.duration_min||''}" placeholder="No limit"></div>`
-      +`<div class="form-group" style="flex:1;min-width:210px"><label>Schedule (students start only after this)</label><input type="datetime-local" class="form-control" id="ee-sched" value="${sch?spSchedLocal(sch):''}"></div></div>`
+      +`<div class="form-group" style="flex:1;min-width:210px"><label>Schedule (students start only after this)</label><input type="datetime-local" class="form-control" id="ee-sched" value="${sch?spSchedLocal(sch):''}"></div></div>${etMode21("ee",ex.schedule_mode)}`
       +`<div class="alert alert-info">A scheduled test appears to students with a countdown — it can only be started after the scheduled time. Leave the time empty to keep the test always open.</div>`,
       `<button class="btn btn-primary" onclick="examEditSave(${id})">Save Changes</button>`);
   }catch(e){ toast(e.message,true); }
@@ -17765,7 +17900,7 @@ async function examEdit(id){
 async function examEditSave(id){
   const sch=(val('ee-sched')||'').trim();
   const chRaw=(val('ee-ch')||'').trim();
-  const body={title:val('ee-title'),chapter:(sch?(chRaw+' \u27E6S:'+sch+'\u27E7'):chRaw),duration_min:(parseInt(val('ee-dur'))||0),scheduled_at:sch||null};
+  const body={title:val('ee-title'),chapter:(sch?(chRaw+' \u27E6S:'+sch+'\u27E7'):chRaw),duration_min:(parseInt(val('ee-dur'))||0),scheduled_at:sch||null,schedule_mode:val('ee-mode')}; if(!etValid21('ee'))return;
   try{
     await api('/api/teacher/exam/'+id,'PATCH',body);
     closeModal(); toast('Test updated successfully.'); loadTTests();
@@ -18005,7 +18140,7 @@ const a10Track=(()=>{
           const t=sum(arr), n=Math.max(0,t.s-t.g), progress=t.s?Math.min(100,100*t.g/t.s):0;
           const fn=idx<0?app+"SubPick('all')":app+"SubPick(decodeURIComponent('"+encodeURIComponent(sub).replace(/'/g,'%27')+"'))";
           return `<button class="tk-sub" onclick="${fn}">
-            <span class="tk-name">${esc(sub)} <em>→</em></span>
+            <span class="tk-name">${esc(sub)} ${tests&&arr.some(e=>e._new21)?_tcPill21(1):''} <em>→</em></span>
             <small>${num(arr.length)} ${label}${arr.length===1?'':'s'} · ${num(t.s)} submission${t.s===1?'':'s'}</small>
             <span class="tk-progress"><i><b style="width:${progress}%"></b></i><span class="${n?'tk-wait':'tk-done'}">${n?num(n)+' pending':t.s?'All done':'No attempts'}</span></span>
           </button>`;
@@ -18561,11 +18696,11 @@ function aTestBatchPick(v){ window._aTestBatch=v; window._aTestSub=''; _renderAT
 // admin batch label (fallback batch_id) — distinct batch ginne ke liye
 function _admBLab(bid){ return _admBatLabel(bid)||('#'+(bid||'—')); }
 function _examAdminGroup(rows){
-  const m={}, order=[];
+  const m={}, order=[];_texSeenSave(_texSeenLoad());
   (rows||[]).forEach(e=>{
     const k=e.group_key||('id:'+e.id);
-    if(!m[k]){ m[k]=Object.assign({},e,{_ids:[e.id],_batches:[e.batch_id],attempts:(e.attempts||0),graded:(e.graded||0)}); order.push(k); }
-    else { const g=m[k]; g._ids.push(e.id); g._batches.push(e.batch_id); g.attempts+=(e.attempts||0); g.graded+=(e.graded||0); }
+    if(!m[k]){ m[k]=Object.assign({},e,{_new21:_tcAdminNew21(e),_ids:[e.id],_batches:[e.batch_id],attempts:(e.attempts||0),graded:(e.graded||0)}); order.push(k); }
+    else { const g=m[k]; g._ids.push(e.id); g._new21=g._new21||_tcAdminNew21(e); g._batches.push(e.batch_id); g.attempts+=(e.attempts||0); g.graded+=(e.graded||0); }
   });
   return order.map(k=>{ const g=m[k]; g._batchn=new Set((g._batches||[]).map(_admBLab)).size; return g; });
 }
@@ -18574,15 +18709,15 @@ function openExamBatchesA(idsCsv){
   const ids=String(idsCsv).split(',').map(x=>parseInt(x,10));
   const exams=(window._aTestsRows||[]).filter(e=>ids.indexOf(e.id)>=0); const rep=exams[0]||{};
   const m={}, order=[];
-  exams.forEach(e=>{ const lab=_admBLab(e.batch_id); if(!m[lab]){ m[lab]={label:lab,batch_id:e.batch_id,rep_id:e.id,att:0,grd:0}; order.push(lab); } m[lab].att+=(e.attempts||0); m[lab].grd+=(e.graded||0); });
+  exams.forEach(e=>{ const lab=_admBLab(e.batch_id); if(!m[lab]){ m[lab]={label:lab,batch_id:e.batch_id,rep_id:e.id,ids21:[],att:0,grd:0}; order.push(lab); } m[lab].ids21.push(e.id); m[lab].att+=(e.attempts||0); m[lab].grd+=(e.graded||0); });
   const dist=order.map(l=>m[l]);
   const rows=dist.map(b=>{
     const pend=Math.max(0,(b.att||0)-(b.grd||0));
     return `<div style="display:flex;justify-content:space-between;align-items:center;gap:12px;border:1px solid var(--border);border-radius:11px;padding:11px 13px;margin-bottom:8px;flex-wrap:wrap">
       <div style="font-weight:700;color:var(--text)">${ic('folder')} ${esc(b.label)}</div>
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="xm-chip">${b.att||0} submitted</span>${pend>0?`<span class="xm-chip" style="color:#b45309">${pend} pending</span>`:''}
-      <button class="btn btn-ghost btn-sm" onclick="openAExamStudents(${b.rep_id},'submitted')">${ic('users')} Students</button>
-      ${(b.grd||0)>0?`<button class="btn btn-ghost btn-sm" onclick="openExamRankingGroupBA('${idsCsv}',${b.batch_id||0})">${ic('chart')} Ranking</button>`:''}</div></div>`;
+      <button class="btn btn-ghost btn-sm" onclick="openAExamStudents('${b.ids21.join(',')}', 'submitted')">${ic('users')} Students</button>
+      ${(b.grd||0)>0?`<button class="btn btn-ghost btn-sm" onclick="openExamRankingGroupBA('${idsCsv}',${b.batch_id||-1})">${ic('chart')} Ranking</button>`:''}</div></div>`;
   }).join('');
   showModal(`${esc(rep.title||'Test')} — Batches (${dist.length})`,
     `<div style="font-size:.78rem;color:var(--text-muted);margin-bottom:12px">This test is shared in <b>${dist.length}</b> batch${dist.length===1?'':'es'}. Each batch keeps its own submissions.</div>${rows}`,
@@ -18592,22 +18727,8 @@ async function openExamRankingGroupA(idsCsv){ window._aExamGRk={ids:idsCsv,batch
 function openExamRankingGroupBA(idsCsv, batchId){ window._aExamGRk={ids:idsCsv,batch:batchId||0}; _renderExamGroupRankingA(); }
 function aExamRKbatch(b){ if(window._aExamGRk){ window._aExamGRk.batch=b; _renderExamGroupRankingA(); } }
 async function _renderExamGroupRankingA(){
-  const G=window._aExamGRk||{ids:'',batch:0};
-  showModal('Ranking','<div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  try{
-    const d=await api(`/api/admin/exam-group/ranking?ids=${encodeURIComponent(G.ids)}&batch=${G.batch||0}`);
-    const rows=d.rows||[]; const ex=d.exam||{}; const batches=d.batches||[]; const showBatch=(batches.length>1 && !G.batch);
-    const dd=_dppGrpBatchDD(batches,G.batch||0,'aExamRKbatch');
-    if(!rows.length){ showModal(`${esc(ex.title||'Test')} — Ranking`, dd+`<div class="ws-empty"><div class="big">${ic('chart')}</div><p><b>No evaluated submissions yet</b></p></div>`,`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`); return; }
-    const list=rows.map(r=>`<div class="sbb-row">
-      <span class="sbb-rank ${r.rank<=3?'top':''}">${r.rank}</span>
-      <span class="sbb-av">${esc((r.name||'?').slice(0,1).toUpperCase())}</span>
-      <div class="sbb-main"><div class="sbb-nm">${esc(r.name)}${showBatch&&r.batch?` <span class="xm-chip" style="font-size:.58rem;color:#9a7d1a">${ic('folder')} ${esc(r.batch)}</span>`:''}</div><div class="sbb-sub">${r.class_name?'Class '+esc(r.class_name):''}</div></div>
-      <b class="sbb-xp">${r.marks}<small style="font-weight:600;color:var(--text-muted)">/${ex.total_marks||0}</small></b></div>`).join('');
-    showModal(`${esc(ex.title||'Test')} — Ranking (${rows.length})`,
-      `<div style="font-size:.74rem;color:var(--text-muted);margin-bottom:10px">${esc(ex.subject||'')}${ex.chapter?' · '+esc(ex.chapter):''}${ex.class_name?' · '+esc(ex.class_name):''} · highest marks = Rank 1</div>${dd}<div class="hide-scroll" style="max-height:60vh;overflow-y:auto;padding-right:4px">${list}</div>`,
-      `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  }catch(e){ showModal('Ranking',errHtml(e),`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`); }
+  const g=window._aExamGRk;
+  return _er21Open('admin',g.ids,g.batch);
 }
 function _renderATests(){
   const el=document.getElementById('a-tests-content'); if(!el)return;
@@ -18620,12 +18741,20 @@ function _renderATests(){
     const pend=Math.max(0,(e.attempts||0)-(e.graded||0));
     const grp=(e._batchn||1)>1; const idsCsv=(e._ids||[e.id]).join(',');
     // multi-batch: student-drill chips batch popup kholte hain (drill per batch); single: seedha drill
-    const subClick=grp?`openExamBatchesA('${idsCsv}')`:`openAExamStudents(${e.id},'submitted')`;
-    const evClick=grp?`openExamBatchesA('${idsCsv}')`:`openAExamStudents(${e.id},'evaluated')`;
-    const pdClick=grp?`openExamBatchesA('${idsCsv}')`:`openAExamStudents(${e.id},'pending')`;
-    const rkClick=grp?`openExamRankingGroupA('${idsCsv}')`:`openExamRanking(${e.id},'admin')`;
-    const bchip=grp?` <span class="xm-chip" style="color:var(--a9-accent);cursor:pointer" title="Shared in ${e._batchn} batches \u2014 tap to see them" onclick="openExamBatchesA('${idsCsv}')">${ic('folder')} ${e._batchn} batches \u203a</span>`:((()=>{const l=_admBatLabel(e.batch_id);return l?` <span class="xm-chip" style="color:var(--a9-accent)">${ic('folder')} ${esc(l)}</span>`:'';})());
-    return `<div class="today-row"><div><div class="tr-sub">${esc(e.title||'')}${bchip}</div><div class="tr-topic">${esc(e.teacher_name||'')}${spCleanCh(e.chapter)?' \u00b7 '+esc(spCleanCh(e.chapter)):''} \u00b7 ${e.questions||0} Qs \u00b7 ${e.total_marks||0} marks \u00b7 ${e.duration_min?e.duration_min+' min':'No time limit'}${sch?' \u00b7 '+spSchedFmt(sch):''}</div></div><div class="tmeta"><span class="tstatus tt-click" title="See which students submitted" onclick="${subClick}">${e.attempts||0} submitted</span><span class="tstatus tt-click ${(e.graded||0)>0?'done':''}" title="See evaluated students" onclick="${evClick}">${e.graded||0} evaluated</span><span class="tstatus tt-click${pend>0?' tt-pendlink':''}" style="color:#b45309" title="See students still pending \u2014 follow up with the teacher" onclick="${pdClick}">${pend} pending</span>${(e.graded||0)>0?`<button class="btn btn-ghost btn-sm" title="${grp?'Ranking across all batches':'Class ranking of this test'}" onclick="${rkClick}">${ic('chart')} Ranking</button>`:''}</div></div>`;
+    const subClick=grp?`openExamBatchesA('${idsCsv}')`:`openAExamStudents('${idsCsv}','submitted')`;
+    const evClick=grp?`openExamBatchesA('${idsCsv}')`:`openAExamStudents('${idsCsv}','evaluated')`;
+    const pdClick=grp?`openExamBatchesA('${idsCsv}')`:`openAExamStudents('${idsCsv}','pending')`;
+    const rkClick=(e._ids||[]).length>1?`openExamRankingGroupA('${idsCsv}')`:`openExamRanking(${e.id},'admin')`;
+    const bchip=grp?`<button class="tc21-batch" onclick="openExamBatchesA('${idsCsv}')">${ic('folder')} ${e._batchn} batches ›</button>`:esc(_admBatLabel(e.batch_id)||'');
+    return `<div class="tc21-admin">
+      <div class="tc21-head"><h3>${esc(e.title||'Test')}</h3>${_tcPill21(e._new21?1:0)}<span class="tc21-tag">${e.test_type==='mcq'?'Objective':'Mission 75'}</span></div>
+      ${_tcMeta21(e,bchip,true)}
+      <div class="tc21-actions">
+        <button class="btn btn-ghost btn-sm" onclick="${subClick}">${ic('users')} ${e.attempts||0} submitted</button>
+        <button class="btn btn-ghost btn-sm" onclick="${evClick}">${ic('check')} ${e.graded||0} graded</button>
+        <button class="btn btn-ghost btn-sm" onclick="${pdClick}">${ic('clock')} ${pend} pending</button>
+        ${e.graded?`<button class="btn btn-primary btn-sm" onclick="${rkClick}">${ic('chart')} Ranking</button>`:''}
+      </div></div>`;
   };
   _aTtkCss();
   const clsPill=(v,lbl)=>`<button class="btn ${cls===v?'btn-primary':'btn-ghost'} btn-sm" onclick="aTestClassPick('${v}')">${lbl}</button>`;
@@ -18649,27 +18778,45 @@ function _aTtkCss(){
   document.head.appendChild(s);
 }
 // Admin drill-down: ek test ke students status-wise (submitted / evaluated / pending) + follow-up actions
-async function openAExamStudents(id, mode){
-  _examResCss(); _aTtkCss();
-  showModal('Loading…','<div class="spinner"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+async function openAExamStudents(id,mode){
+  _examResCss();_aTtkCss();
+  const current=_tcWait21('Student results');
+  const ids=String(id).split(',').map(Number).filter(Boolean);
+  const copies=(window._aTestsRows||[]).filter(e=>ids.includes(e.id));
+  const unread=copies.filter(_tcAdminNew21);
   try{
-    const d=await api('/api/admin/exam/'+id+'/students');
-    const ex=d.exam||{}; let list=d.students||[];
-    if(mode==='evaluated') list=list.filter(s=>s.status==='evaluated');
-    else if(mode==='pending') list=list.filter(s=>s.status==='pending');
-    const title=(mode==='evaluated'?'Evaluated':mode==='pending'?'Pending evaluation':'Submitted')+' — '+(ex.title||'Test');
-    const head=`<div style="font-size:.82rem;color:var(--text-muted);margin-bottom:12px;line-height:1.5">${esc(ex.subject||'')}${ex.teacher_name?' · <b>'+esc(ex.teacher_name)+'</b>':''}<br>${ex.attempts||0} submitted · ${ex.graded||0} evaluated · <span style="color:#b45309">${ex.pending||0} pending</span></div>`;
-    const rows=list.length? a10Track.chunk('es',list,30,s=>{
-      const ph=(s.phone||'').replace(/[^0-9]/g,'');
-      const call=ph?`<a class="btn btn-ghost btn-sm" href="tel:${esc(ph)}">Call</a>`:'';
-      const wa=ph?`<a class="btn btn-ghost btn-sm" href="https://wa.me/${ph.length===10?('91'+ph):esc(ph)}" target="_blank" rel="noopener">WhatsApp</a>`:'';
-      const badge=s.status==='evaluated'?`<span class="tx-pill g">Evaluated${s.score!=null?' · '+s.score+'/'+(ex.total_marks||0):''}</span>`:`<span class="tx-pill a">Pending</span>`;
-      const meta=[s.class_level?('Class '+s.class_level):'',s.batch||'',s.phone||''].filter(Boolean).map(esc).join(' · ');
-      return `<div class="exr"><div class="exr-head"><div class="exr-id"><div class="exr-name">${esc(s.name)}</div><div class="exr-info">${meta||'—'}</div></div>${badge}</div><div class="exr-actions">${call}${wa}</div></div>`;
-    },rows=>rows) : `<div class="ws-empty"><p>No ${mode==='pending'?'pending':mode==='evaluated'?'evaluated':''} students${mode==='submitted'?' yet':''}.</p></div>`;
-    showModal(title, head+rows, '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  }catch(e){ showModal('Error', `<div class="alert alert-danger">${esc((e&&e.message)||'Could not load')}</div>`, '<button class="btn btn-ghost" onclick="closeModal()">Close</button>'); }
+    const records=await Promise.all(ids.map(eid=>api('/api/admin/exam/'+eid+'/students')));
+    if(!current())return;
+    const e=records[0].exam;
+    const rows=records.flatMap(d=>(d.students||[]).map(s=>({...s,exam_id:d.exam.id}))).sort((a,b)=>String(b.submitted_at||'').localeCompare(String(a.submitted_at||'')));
+    const list=mode==='evaluated'||mode==='pending'?rows.filter(s=>s.status===mode):rows;
+    const expected=mode==='evaluated'?'Evaluated':mode==='pending'?'Pending evaluation':list.length===1?'Submission':'Submissions';
+    const items=list.length?a10Track.chunk('es',list,30,s=>{
+      const ph=String(s.phone||'').replace(/\D/g,'');
+      const meta=[s.class_level?'Class '+s.class_level:'',s.batch,s.phone,_tcTime21(s.submitted_at)].filter(Boolean).map(esc).join(' · ');
+      const grade=s.status==='evaluated';
+      const status=grade?`<strong class="tc21-ok">${s.score!=null?+s.score+' / '+Number(e.total_marks):'Evaluated'}</strong>`:'<strong class="tc21-wait">Pending</strong>';
+      const fresh=unread.some(t=>t.id===s.exam_id)&&_tcIsNew21(s,true);
+      return `<article class="exr${fresh?' tc21-fresh':''}"><div class="exr-head"><div class="exr-id">
+        <div class="exr-name">${esc(s.name||'Student')}${_tcPill21(fresh?1:0)}</div><div class="exr-info">${meta} ${_tcLate21(s,e)}</div></div>${status}</div>
+        ${ph?`<div class="exr-actions"><a class="btn btn-ghost btn-sm" href="tel:${ph}">Call</a><a class="btn btn-ghost btn-sm" target="_blank" rel="noopener" href="https://wa.me/${ph.length===10?'91'+ph:ph}">WhatsApp</a></div>`:''}</article>`;
+    },items=>items):'<div class="tc21-empty"><b>No submissions in this view</b></div>';
+    showModal(expected,`<section class="tc21-modal" id="tc21-admin-results">
+      <div class="tc21-banner"><div><small>${[e.teacher_name,e.subject,_tcMode21(e)].filter(Boolean).map(esc).join(' · ')}</small><h3>${esc(e.title||'Test')}</h3></div>
+      <div class="tc21-figure"><strong>${list.length}</strong> ${expected}</div></div>
+      ${items}</section>`,'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+    if(unread.length){
+      const seen=_texSeenLoad();
+      for(const s of list)seen.add(_tcReceipt21(s));
+      for(const copy of unread){
+        if(rows.filter(s=>s.exam_id===copy.id).every(a=>seen.has(_tcReceipt21(a))||!_tcIsNew21(a,true)))seen.add(copy.id+'@'+copy.last_submission);
+      }
+      _texSeenSave(seen);
+      if(document.getElementById('a-tests-content')?.querySelector('.tk-wrap'))_renderATests();
+    }
+  }catch(err){if(current())showModal('Student results',errHtml(err),'<button class="btn btn-ghost" onclick="closeModal()">Close</button>');else console.error(err);}
 }
+
 // Admin: saare tests jinme abhi evaluation pending hai -> teacher follow-up ke liye
 function openAPendingTests(){
   _examResCss(); _aTtkCss();
@@ -20756,8 +20903,8 @@ async function importExamPdf(inp){
   await _importExamFile(f,'/api/teacher/parse-exam-pdf','PDF');
 }
 function downloadStudentAnswer(attId,name){
-  try{ _texSeeAttempt(attId); }catch(e){}
-  try{ api('/api/teacher/attempt/'+attId+'/marking','POST',{}).catch(()=>{}); }catch(e){}
+  const epoch=_sessionEpoch;
+  
   toast('Fetching the answer sheet\u2026');
   fetch(API+'/api/teacher/attempt/'+attId+'/answer',{headers:{Authorization:'Bearer '+TOKEN}}).then(async r=>{
     if(!r.ok){ toast('No answer sheet available for this student.',true); return; }
@@ -20768,7 +20915,9 @@ function downloadStudentAnswer(attId,name){
     const k=await _blobKind(b);
     const u=URL.createObjectURL(new Blob([b],{type:k.type}));
     const a=document.createElement('a'); a.href=u; a.download='answer-'+(name||'student')+'.'+k.ext;
+    if(epoch!==_sessionEpoch){URL.revokeObjectURL(u);return}
     document.body.appendChild(a); a.click(); a.remove();
+    _texSeeAttempt(attId);api('/api/teacher/attempt/'+attId+'/marking','POST',{}).catch(()=>{});
     setTimeout(()=>URL.revokeObjectURL(u),4000);
     toast('Answer sheet downloaded.');
   }).catch(e=>{
@@ -21021,9 +21170,10 @@ async function submitExam(){
             question_text_hi:biling?((q.q_hi||'').trim()||null):null,
             model_answer_hi:biling?((q.model_hi||'').trim()||null):null};
   });
+  if(!window._dppMode&&!etValid21('ex'))return;
   const _sched=(val('ex-sched')||'').trim(); const _chRaw=(val('ex-ch')||'').trim();
   if(!window._editExamId && !_batchGateOK()) return;   // naya test -> kam-se-kam 1 batch zaroori
-  const body={subject:val('ex-sub'),class_name:(val('ex-cls-test')||''),title:title,chapter:(_sched?(_chRaw+' \u27E6S:'+_sched+'\u27E7'):_chRaw),test_type:_examType,medium:_examMedium,duration_min:(parseInt(val('ex-dur'))||0),scheduled_at:_sched||null,questions:questions};
+  const body={subject:val('ex-sub'),class_name:(val('ex-cls-test')||''),title:title,chapter:(_sched?(_chRaw+' \u27E6S:'+_sched+'\u27E7'):_chRaw),test_type:_examType,medium:_examMedium,duration_min:(parseInt(val('ex-dur'))||0),scheduled_at:_sched||null,schedule_mode:val('ex-mode')||'competitive',questions:questions};
   const linkFields=_readTestLinks('ex',!!window._editExamId);
   if(!linkFields)return;
   Object.assign(body,linkFields);
@@ -21727,7 +21877,7 @@ function _svCommHistory(el, posts) {
   const wrap=document.createElement('section');
   el.append(wrap);
   _svList(wrap,posts,{size:6,kind:'posts',state:el.svFilters||={},placeholder:'Search posts',text:p=>[p.title,p.body,p.at,p.poll?.question].join(' '),
-    options:[['All',()=>true],['Pinned',p=>p.pinned]],render:_commMsgHtml,after:_commHydrateImgs,empty:'No posts yet.'});
+    options:[['All',()=>true],['Pinned',p=>p.pinned]],render:el.closest('#cmy-body')?.querySelector('.tc21-popup')?_tcPost21:_commMsgHtml,after:_commHydrateImgs,empty:'No posts yet.'});
 }
 function _svQueue(el,rows){
   _svList(el,rows,{kind:'queue',size:12,state:el.parentElement.svFilters||={},placeholder:'Find a student or session',
@@ -22636,31 +22786,11 @@ function _pshCss(){ if(document.getElementById('psh-css')) return; var s=documen
 ].join(''); document.head.appendChild(s); }
 // Grading/reupload ke baad: group context active ho to group Results refresh, warna single.
 function _examResultsRefresh(examId){ if(window._examGroupCtx){ _renderExamGroupResults(); } else { viewExamAttempts(examId); } }
-async function viewExamAttempts(id){
-  try{
-    window._examGroupCtx=null;   // single-exam Results — group context clear
-    const d=await api('/api/teacher/exam/'+id+'/attempts');
-    window._examAttData=d;
-    // SNAPSHOT which attempts are NEW (not yet seen) BEFORE we mark them seen — so the NEW
-    // badge shows next to the names of students who just attempted.
-    var _newSnap;
-    try{ var _seenNow=window._texSeenSet||_texSeenLoad(); _newSnap=new Set((d.attempts||[]).filter(function(a){return a.status!=='graded' && !_seenNow.has(a.attempt_id);}).map(function(a){return a.attempt_id;})); }catch(e){ _newSnap=new Set(); }
-    // OBJECTIVE test: Results kholte hi "dekh liya" -> us test ka NEW blink hat jaata hai.
-    // (SUBJECTIVE/Mission 75 me blink tab hatega jab teacher har student ka paper view/download karega.)
-    try{ if((d.exam&&d.exam.test_type)==='mcq'){ var _ex=(window._tExams||[]).find(function(x){return x.id===id;}); if(_ex) _texSeeExamObjective(_ex); } }catch(e){}
-    _newBlinkCss();
-    _examResCss();
-    const rows=d.attempts.length?d.attempts.map(a=>_examAttRow(a,d,_newSnap,false)).join(''):'<div class="empty-state"><p>No submissions yet.</p></div>';
-    const resetBar=d.attempts.length?`<div class="exr-resetbar"><button class="btn btn-danger btn-sm" onclick="examResetAttempts(${id})">${ic('refresh')} Allow Re-take (clear attempts)</button></div>`:'';
-    showModal('Results \u2014 '+esc(d.exam.title), resetBar+rows);
-  }catch(e){ toast(e.message,true); }
-}
-// Ek attempt ka row (grading UI) \u2014 single + group Results dono isi ko use karte hain.
-// Grade/reupload hamesha attempt ke APNE exam_id pe chalte hain (group me har copy ka alag id).
 function _examAttRow(a,d,newSnap,showBatch){
   const eid=a.exam_id||(d.exam&&d.exam.id);
   const graded=(a.status==='graded');
-  const info=(graded?('Score: '+a.total_awarded+'/'+d.exam.total_marks+(a.verdict?' \u00b7 '+esc(a.verdict):'')):a.status==='marking'?'Marking in progress':a.status==='grading'?'Pending evaluation':'Awaiting submission')+(a.attempted_count!=null?' \u00b7 Answered '+a.attempted_count+'/'+(d.questions||[]).length:'');
+  const info=_tcAttemptInfo21(a,d,graded);
+  const fresh=newSnap&&newSnap.has(a.attempt_id);
   const stTxt=graded?'Graded':(a.status==='marking'?'Marking':(a.status==='grading'?'Pending':'Awaiting'));
   const nm=esc((a.student_name||'student').replace(/[^A-Za-z0-9]/g,'-'));
   const dl=a.has_answer?`<button class="btn btn-ghost btn-sm" title="View answer sheet" onclick="viewStudentAnswer(${a.attempt_id},'${nm}')">${ic('eye')} View</button><button class="btn btn-ghost btn-sm ansdl-btn" onclick="downloadStudentAnswer(${a.attempt_id},'${nm}')">${ic('download')} Sheet</button>`:'';
@@ -22671,7 +22801,7 @@ function _examAttRow(a,d,newSnap,showBatch){
     ? `<button class="btn btn-ghost btn-sm exr-rebtn${a.reupload_allowed?' on':''}" onclick="allowReupload(${a.attempt_id},${eid})">${ic('refresh')} ${a.reupload_allowed?'Re-upload ON':'Allow Re-upload'}</button>`
     : (graded?`<button class="btn btn-ghost btn-sm exr-rebtn exr-retake${a.reupload_allowed?' on':''}" title="${a.reupload_allowed?'Retake is ON — tap to turn off':'Allow this student to retake the test fresh (new score replaces old)'}" aria-label="Allow retake" onclick="allowRetake(${a.attempt_id},${eid},${a.reupload_allowed?'false':'true'})">${ic('refresh')}${a.reupload_allowed?'<span class="exr-rtx"> Retake ON</span>':''}</button>`:'');
   const reNote=(a.reupload_remark)?`<div class="exr-renote"><span class="exr-renote-h">${ic('refresh')} ${isSubj?'Re-upload':'Retake'} ${a.reupload_allowed?'allowed':'note'}</span><span class="exr-renote-b">${esc(a.reupload_remark)}</span></div>`:'';
-  const bTag=(showBatch&&a.batch_label)?` <span class="xm-chip" style="font-size:.58rem;color:#9a7d1a">${ic('folder')} ${esc(a.batch_label)}</span>`:'';
+  const bTag=(showBatch&&a.batch_label)?` <span class="tc21-tag">${ic('folder')} ${esc(a.batch_label)}</span>`:'';
   const det=[
     ['Student ID', a.student_code],['Phone', a.phone],['Batch', a.batch],
     ['Class', a.class_level?('Class '+a.class_level):null],['Medium', a.medium],
@@ -22679,13 +22809,13 @@ function _examAttRow(a,d,newSnap,showBatch){
   ].filter(x=>x[1]).map(x=>`<div class="sd-item"><span>${x[0]}</span><b>${esc(String(x[1]))}</b></div>`).join('');
   const phone=(a.phone||'').replace(/[^0-9]/g,'');
   const acts=phone?`<div class="sd-acts"><a class="btn btn-ghost btn-sm" href="tel:${esc(phone)}">Call</a><a class="btn btn-ghost btn-sm" href="https://wa.me/${phone.length===10?('91'+phone):esc(phone)}" target="_blank" rel="noopener">WhatsApp</a></div>`:'';
-  return `<div class="exr">
+  return `<div class="exr${fresh?' tc21-fresh':''}" data-attempt="${a.attempt_id}">
       <div class="exr-head">
-        <div class="exr-id sd-toggle" title="Click to see the full student details" onclick="_toggleStuDet(${a.attempt_id})">
-          <div class="exr-name">${esc(a.student_name||('Student #'+a.student_id))}${bTag}${newSnap&&newSnap.has(a.attempt_id)?' <span class="newblink">NEW</span>':''}<span class="sd-chev" id="sdc-${a.attempt_id}">\u203a</span></div>
+        <div class="exr-id sd-toggle" role="button" tabindex="0" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}" title="Click to see the full student details" onclick="_toggleStuDet(${a.attempt_id})">
+          <div class="exr-name">${esc(a.student_name||('Student #'+a.student_id))}${bTag}${_tcPill21(fresh?1:0)}<span class="sd-chev" id="sdc-${a.attempt_id}">\u203a</span></div>
           <div class="exr-info">${info}</div>
         </div>
-        <span class="tag ${graded?'tag-done':'tag-pending'} exr-badge">${stTxt}</span>
+        <span class="${graded?'tc21-ok':'tc21-wait'}">${stTxt}</span>
       </div>
       ${reNote}
       <div class="sd-box" id="sd-${a.attempt_id}" style="display:none">${det?`<div class="sd-grid">${det}</div>${acts}`:'<div class="sd-empty">No extra details are saved for this student yet.</div>'}</div>
@@ -22818,7 +22948,9 @@ function gradeManual(attId,examId){
   const d=window._examAttData; if(!d){ toast('Please reopen Results and try again.',true); return; }
   try{ api('/api/teacher/attempt/'+attId+'/marking','POST',{}).catch(()=>{}); }catch(e){}
   const att=(d.attempts||[]).find(a=>a.attempt_id===attId)||{};
-  const qs=d.questions||[];
+  const qs=d.exam.is_pdf&&att.results?.length>1
+    ? att.results.map(r=>({q_no:Number(r.q_no),max_marks:Number(r.max),question_text:'Question '+Number(r.q_no)}))
+    : d.questions||[];
   const isSubj=(d.exam.test_type||'')!=='mcq';
   const ansBlock=isSubj?`<div class="gm-ans"><div class="gm-ans-lbl" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px">Student's answer sheet<span style="display:flex;gap:8px"><button type="button" class="btn btn-ghost btn-sm" onclick="viewStudentAnswer(${attId},'student')">${ic('eye')} View</button><button type="button" class="btn btn-ghost btn-sm" onclick="downloadStudentAnswer(${attId},'student')">${ic('download')} Download</button></span></div><div id="gm-ans-img-wrap"><img loading="lazy" id="gm-ans-img" class="gm-ans-img" style="display:none"></div></div>`:'';
   // pehle diye hue marks/remark wapas bhar do - warna edit karte waqt sab 0 dikhta tha
@@ -22838,7 +22970,7 @@ function gradeManual(attId,examId){
     if(!isSubj && Array.isArray(q.options) && q.options.length){
       optHtml=`<div class="gm-rv" id="gm-rv-${q.q_no}">`+_mcqReviewHtml(q, (mcqAns[String(q.q_no)]!=null?mcqAns[String(q.q_no)]:mcqAns[q.q_no]), false, med)+`</div>`;
     }
-    return `<div class="gm-q"><div class="gm-qtext"><b>Q${q.q_no}.</b> <span class="gm-qt" id="gm-qt-${q.q_no}">${_gmQText(q,med)}</span></div>${optHtml}<div class="gm-qin"><input type="number" id="gm-m-${q.q_no}" class="form-control" value="${esc(mv)}" placeholder="0" min="0" max="${q.max_marks}" step="0.5" style="width:84px"><span class="gm-max">/ ${q.max_marks}</span><input id="gm-r-${q.q_no}" class="form-control" value="${esc(sv.remark||'')}" placeholder="Remark for this question (optional)"></div></div>`;
+    return `<div class="gm-q"><div class="gm-qtext"><b>Q${q.q_no}.</b> <span class="gm-qt" id="gm-qt-${q.q_no}">${_gmQText(q,med)}</span></div>${optHtml}<div class="gm-qin"><input type="number" id="gm-m-${q.q_no}" class="form-control" value="${esc(mv)}" placeholder="0" min="0" max="${q.max_marks}" step="0.01" style="width:84px"><span class="gm-max">/ ${q.max_marks}</span><input id="gm-r-${q.q_no}" class="form-control" value="${esc(sv.remark||'')}" placeholder="Remark for this question (optional)"></div></div>`;
   }).join('');
   const hasSaved=(att.results||[]).length>0;
   // Agar attempt graded hai lekin per-question marks nahi aaye, matlab backend
@@ -22863,16 +22995,20 @@ function gradeManual(attId,examId){
   if(isSubj) renderMath(document.getElementById('modal-body')), loadAnsImg(attId,'gm-ans-img');
 }
 function _gmTotal(){
-  const d=window._examAttData; const qs=(d&&d.questions)||[];
+  const d=window._examAttData; const qs=window._gmCtx?.qs||d?.questions||[];
   let got=0,max=0;
   qs.forEach(q=>{ const v=parseFloat(val('gm-m-'+q.q_no)); if(!isNaN(v)) got+=v; max+=(+q.max_marks||0); });
   const el=document.getElementById('gm-total');
   if(el) el.innerHTML='Total so far: <b>'+(Math.round(got*100)/100)+' / '+max+'</b>';
 }
 async function submitManualGrade(attId,examId){
-  const d=window._examAttData; const qs=(d&&d.questions)||[];
+  const d=window._examAttData; const qs=window._gmCtx?.qs||d?.questions||[];
+  if(!qs.length||qs.some(q=>{
+    const v=String(val('gm-m-'+q.q_no)).trim();
+    return v&&(!Number.isFinite(+v)||+v<0||+v>+q.max_marks||Math.abs(+v*100-Math.round(+v*100))>0.000001);
+  })){toast('Check the marks for each question. Use up to two decimal places within the maximum.',true);return;}
   const results=qs.map(q=>({q_no:q.q_no,marks:parseFloat(val('gm-m-'+q.q_no))||0,remark:val('gm-r-'+q.q_no)}));
-  try{ await api('/api/teacher/attempt/'+attId+'/grade-manual','POST',{results:results,feedback:val('gm-fb'),verdict:val('gm-verdict')}); toast('Marks saved. Student can see them now.'); _examResultsRefresh(examId); }
+  try{ await api('/api/teacher/attempt/'+attId+'/grade-manual','POST',{results:results,feedback:val('gm-fb'),verdict:val('gm-verdict')}); toast('Marks saved. Student can see them now.');loadTTests(); _examResultsRefresh(examId); }
   catch(e){ toast(e.message,true); }
 }
 async function gradeAttemptNow(attId,examId){
@@ -30060,6 +30196,7 @@ function _commComposer(kind){
   var b=document.getElementById('cmy-body'); if(!b) return;
   window._COMM.images=[]; window._COMM.files=[]; window._COMM.target={scope:'all'}; window._COMM.poll=null;
   b.innerHTML='<div class="sv10-compose">'+_commComposerHtml(kind)+'</div>'+'<div id="cmy-log" style="margin-top:8px"><div class="spinner"></div></div>';
+  if(kind==='popup'){window._COMM._selStu={};_tcPop21(b);}
   _commLoadLog(kind);
 }
 function _commComposerHtml(kind){
@@ -39431,17 +39568,18 @@ function _tcPaint(){
       // TEST entry: Live/Join NAHI. Teacher ne upload kar diya (test_id) -> "Start Test" (click ->
       // seedha us test pe). Warna "Waiting for teacher upload" (future slot ho to "Upcoming").
       if(isTest){
-        if(c.test_id){
+        if(c.test_start_ms>etNow21())chip='<span class="tc-chip">'+esc(spSchedFmt(new Date(c.test_start_ms)))+' IST</span>';
+        else if(c.test_id){
           chip=`<button class="tc-chip tc-opentest" onclick="event.stopPropagation();sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})">Start Test &rsaquo;</button>`;
         } else {
           const _fut=(selDate>todayStr)||(_tcMode==='today'&&_timeKey(c.time)>nowMin);
           chip=_fut?'<span class="tc-chip">Upcoming</span>':`<button class="tc-chip tc-waitup" onclick="event.stopPropagation();sWaitTestPopup()">Waiting for teacher upload</button>`;
         }
       }
-      const _rowClick = (isTest&&c.test_id)
+      const _rowClick = isTest&&c.test_start_ms>etNow21()?"sPage('tests',null)":(isTest&&c.test_id)
         ? `sStartTestFromTT('${encodeURIComponent(c.subject||'')}',${c.test_id})`
         : (isTest?`sWaitTestPopup()`:"sPage('timetable',null)");
-      return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest?(c.test_id?'Start Test':'Waiting for teacher upload'):'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(_sHomeTime(c.time)||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
+      return `<div class="tc-row tc-link" onclick="${_rowClick}" title="${isTest?(c.test_start_ms>etNow21()?'Upcoming':c.test_id?'Start Test':'Waiting for teacher upload'):'Open Time Table'}"><div class="tc-time"><span class="tc-t">${esc(_sHomeTime(c.time)||'TBA')}</span>${actualTm}</div><div class="tc-body"><div class="tc-sub">${esc(c.subject)}${isTest?'<span class="tc-tag">TEST</span>':''}</div>${topic?`<div class="tc-topic">${topic}</div>`:''}</div><div class="tc-teach">${photo}<span class="tc-tname">${esc(c.teacher_name||'\u2014')}</span></div>${chip}${matBtn}<span class="slist-go">&rsaquo;</span></div>`;
     }).join('');
   }
   setIf(wrap,`<div class="card"><div class="card-header" style="flex-wrap:wrap;gap:8px"><h3>${title}</h3><span class="tc-date">${dStr}</span><span class="tc-count">${list.length} class${list.length===1?'':'es'}</span>${dd}</div>${calHtml}<div class="card-body">${rows}</div></div>`);
@@ -40133,8 +40271,9 @@ function _etPracticeList(root,items,isTest,state){
     if(x.submitted||(x.status&&x.status!=='not_attempted')) return 'Submitted';
     const start=spSchedOf(x);
     if(!start) return 'Ready';
-    if(start.getTime()>Date.now()) return 'Upcoming';
-    return Date.now()<start.getTime()+(x.duration_min||60)*60000?'Ready':'Closed';
+    if(start.getTime()>etNow21()) return 'Upcoming';
+    if(x.schedule_mode==='boards')return 'Ready';
+    return etNow21()<start.getTime()+(x.duration_min||60)*60000?'Ready':'Closed';
   };
   root.innerHTML=`<div class="etp-find"><label>${ic('search')}<input type="search" aria-label="Search ${noun}" placeholder="Search papers" maxlength="120"></label>
     <select aria-label="Filter ${noun} by status">${options.map(o=>`<option value="${o}">${o==='All'?'All '+noun:o}</option>`).join('')}</select></div>
@@ -40649,9 +40788,11 @@ async function _pvwAct(container,a){
       const src=st.opts.src||'';
       let u=null;
       if(typeof src==='string'&&src.startsWith('blob:')) u=src;
-      else{ const r=await fetch(src,{headers:{Authorization:'Bearer '+TOKEN}}); const bl=await r.blob(); u=URL.createObjectURL(bl); }
+      else{ const r=await fetch(src,{headers:{Authorization:'Bearer '+TOKEN}}); if(!r.ok)throw Error();const bl=await r.blob();if(!bl.size)throw Error(); u=URL.createObjectURL(bl); }
       const an=document.createElement('a'); an.href=u; an.download=st.opts.downloadName||'document.pdf';
       document.body.appendChild(an); an.click(); an.remove();
+      const paper=String(src).match(/\/api\/student\/exam\/(\d+)\/pdf\?kind=q(?:&|$)/);
+      if(paper)_trackPaperDl(+paper[1]);
       if(u!==src) setTimeout(()=>URL.revokeObjectURL(u),60000);
     }catch(e){ toast('Download failed.',true); }
     return;
@@ -41255,7 +41396,7 @@ async function loadSTests(local=false){
       return el.lastElementChild;
     };
     const body=mount(), groups=new Map();
-    const now=Date.now();
+    etClock21(exams);const now=etNow21();
     let ready=0,soon=0,grading=0,graded=0,score=0,next=null,future=null,soonest=Infinity;
     for(const e of exams){
       const k=_sSubjectOf(e);
@@ -41271,7 +41412,7 @@ async function loadSTests(local=false){
       if(!e.reupload_allowed&&start>now){
         if(start<soonest){ future=e; soonest=start; }
         soon++; g.soon++;
-      }else if(e.reupload_allowed||!start||now<start+(e.duration_min||60)*60000){
+      }else if(e.reupload_allowed||e.schedule_mode==='boards'||!start||now<start+(e.duration_min||60)*60000){
         ready++; g.ready++; if(!next) next=e;
       }
     }
@@ -41328,8 +41469,14 @@ async function _ttCardLogo(el){
 function sTestFilter(f){ window._sTestFilter=f; loadSTests(); }
 // Paper download ko backend pe track karo (fire-and-forget). PDF on-device banta hai isliye
 // alag se log karna padta hai — warna teacher ke card/popup me download count 0 rehta tha.
-function _trackPaperDl(id){
-  try{ api('/api/student/exam/'+id+'/track-download','POST',{}).catch(function(){}); }catch(e){}
+async function _trackPaperDl(id){
+  const token=TOKEN;
+  for(const wait of [0,800,2400]){
+    if(wait)await new Promise(ok=>setTimeout(ok,wait));
+    if(TOKEN!==token)return;
+    try{await api('/api/student/exam/'+id+'/track-download','POST',{});return;}catch(_){}
+  }
+  toast('Download started. Could not sync activity.',true);
 }
 function _sExamMedList(id){
   var ex=((window._sExams||[]).find(function(e){return e.id===id;}))||{};
@@ -41365,14 +41512,14 @@ async function examPdfStudent(id,medium,withSol){
     // ke andar bhi dikhti hai. (_m75View khud answer-lock 403 handle karta hai.)
     if(ex.has_qpdf){
       try{ t.close(); }catch(_){}
-      if(!withSol) _trackPaperDl(id);   // paper download track (solution nahi)
+      if(!withSol){await etPaper21(id);return;}
       try{ _m75View(id, 'student', withSol?'a':'q'); }catch(e){ toast('Could not open the PDF',true); }
       return;
     }
     const qs=ex.questions||[];
     if(!qs.length){ toast('No questions found.',true); try{t.close();}catch(_){} return; }
-    if(withSol&&!ex.expired){ toast('Solutions will be available after the test window ends.',true); try{t.close();}catch(_){} return; }
-    if(!withSol) _trackPaperDl(id);   // paper download track (yaha se paper pakka banega)
+    if(withSol&&!ex.can_view_solution){ toast('Solutions will be available after the test window ends.',true); try{t.close();}catch(_){} return; }
+
     const isM=(ex.test_type==='mcq');
     let logo=null;
     try{ if(ex.teacher_id){ const lr=await fetch(API+'/api/student/teacher/'+ex.teacher_id+'/photo',{headers:{'Authorization':'Bearer '+TOKEN}}); if(lr.ok){ const lb=await lr.blob(); logo=await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>res(null);fr.readAsDataURL(lb);}); } } }catch(e){}
@@ -41410,7 +41557,8 @@ async function examPdfStudent(id,medium,withSol){
     // Hand the finished doc to the tab via a Blob URL (no blocking document.write of a huge string).
     let handed=false;
     try{ const blob=new Blob([html],{type:'text/html'}); const url=URL.createObjectURL(blob); t.nav(url); handed=true; setTimeout(function(){ try{URL.revokeObjectURL(url);}catch(_){} },60000); }catch(e){ handed=false; }
-    if(!handed){ try{ t.write(html); }catch(e){} }
+    if(!handed)t.write(html);
+    if(!withSol)_trackPaperDl(id);
   }catch(e){ toast(e.message,true); try{t.close();}catch(_){} }
 }
 function examCardHTML(e, isNew){
@@ -41419,7 +41567,7 @@ function examCardHTML(e, isNew){
   const _got=(e.score!=null?e.score:(e.awarded!=null?e.awarded:null));
   const newPill=isNew?`<span class="tx-newtag">${ic('bell')} NEW</span>`:'';
   const tyPill=isM?`<span class="tx-pill o">OBJECTIVE</span>`:`<span class="tx-pill v">SUBJECTIVE</span>`;
-  const topCol=isM?'linear-gradient(90deg,#b8941f,#ffb347)':'linear-gradient(90deg,#a1741a,#d4a94e)';
+  const topCol=isM?'linear-gradient(90deg,#15539a,#0e928e)':'linear-gradient(90deg,#4b4c9c,#1d8791)';
   let stPill='', right='';
   if(e.status==='graded'){
     const pct=Math.round((_got||0)/(e.total_marks||1)*100);
@@ -41431,12 +41579,13 @@ function examCardHTML(e, isNew){
   } else if(e.status==='marking'){
     stPill=`<span class="tx-pill a">MARKING BY TEACHER</span>`;
   }
-  const _sch=spSchedOf(e),_future=_sch&&_sch.getTime()>Date.now();
-  const _exp=_sch&&Date.now()>(_sch.getTime()+(e.duration_min||60)*60000);
+  const _board=e.schedule_mode==='boards',_sch=spSchedOf(e),_future=_sch&&_sch.getTime()>etNow21();
+  const _ended=_sch&&etNow21()>=(_sch.getTime()+(e.duration_min||60)*60000);
+  const _exp=!_board&&_ended;
   // Solution availability — ONE rule (also enforced server-side): window over, OR (no schedule
   // AND the student has submitted). Prefer the backend flags; fall back for older payloads.
   const _submitted=(e.submitted!=null)?!!e.submitted:(!!e.status&&e.status!=='not_attempted');
-  const _canSol=(e.can_view_solution!=null)?!!e.can_view_solution:(_exp||(!_sch&&_submitted));
+  const _canSol=!_future&&(_board?_submitted:(_exp||(!_sch&&_submitted)));
   const _hasSol=(e.has_solution!=null)?!!e.has_solution:true;
   if(_exp&&!stPill){
     stPill=`<span class="tx-pill s">NOT ATTEMPTED</span>`;
@@ -41455,12 +41604,14 @@ function examCardHTML(e, isNew){
   if(e.is_pdf && _canSol && _hasSol){
     action=`<button class="btn btn-ghost btn-sm" onclick="_m75View(${e.id},'student','a')">${ic('eye')} View Solution</button>`+action;
   }
-  return `<div class="tx-card ${isNew?'tx-newblink ':''}${e.status!=='graded'&&e.status!=='grading'&&e.status!=='pending'&&e.status!=='marking'?'tx-live':''}"><div class="top" style="background:${isNew?'linear-gradient(90deg,#dc2626,#f87171)':topCol}"></div><div class="tx-pad">
+  return `<div class="tx-card et21-paper ${isNew?'tx-newblink ':''}${e.status!=='graded'&&e.status!=='grading'&&e.status!=='pending'&&e.status!=='marking'?'tx-live':''}"><div class="top" style="background:${isNew?'linear-gradient(90deg,#dc2626,#f87171)':topCol}"></div><div class="tx-pad">
     <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
       <span class="tx-tile ${isM?'o':'v'} tx-tlogo" data-tid="${e.teacher_id||''}">${esc(txInit(e.subject||'GEN'))}</span>
       <div style="flex:1;min-width:190px">
         <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap"><b style="font-size:.93rem">${esc(e.title)}</b>${tyPill}${stPill}${newPill}</div>
         <div class="tx-meta">
+          ${_board?'<span class="et21-badge">Boards · Late work accepted</span>':_sch?'<span class="et21-badge">Competitive · Fixed deadline</span>':''}
+          ${e.late_seconds?'<span class="et21-badge late">'+etLag21(e.late_seconds)+' late</span>':_board&&_ended&&!_submitted?'<span class="et21-badge late">Late submission</span>':''}
           ${e.subject?`<span class="tx-pill nv inf"><b>${esc(e.subject)}</b></span>`:''}
           ${e.class_name?`<span class="tx-pill s" style="border-color:rgba(4,120,87,.4);color:#047857">${esc(e.class_name)}</span>`:''}
           ${spCleanCh(e.chapter)?`<span class="tx-pill s">${esc(spCleanCh(e.chapter))}</span>`:''}
@@ -41470,9 +41621,9 @@ function examCardHTML(e, isNew){
       ${right}
     </div>
     <div class="tx-acts" style="display:flex;gap:8px;margin-top:13px;justify-content:flex-end;flex-wrap:wrap">
-      ${(_future||_exp)?'':`<button class="btn btn-ghost btn-sm" onclick="${e.is_pdf?`_m75View(${e.id},'student','q')`:`downloadPaper(${e.id})`}">${ic('download')} Paper</button>`}
-      ${(_canSol&&_hasSol)?`<button class="btn btn-success btn-sm" onclick="_solHub(${e.id})">${ic('book')} Solution</button>`:''}
-      ${(e.graded||0)>0?`<button class="btn btn-ghost btn-sm" title="Class ranking of this test — attempt na bhi kiya ho to dikh sakta hai" onclick="openExamRanking(${e.id},'student')">${ic('chart')} Ranking</button>`:''}
+      ${(_future||_exp)?'':`<button class="btn btn-ghost btn-sm" onclick="${e.is_pdf?`etPaper21(${e.id}).catch(e=>toast(e.message,true))`:`downloadPaper(${e.id})`}">${ic('download')} Paper</button>`}
+      ${(!e.is_pdf&&_canSol&&_hasSol)?`<button class="btn btn-success btn-sm" onclick="_solHub(${e.id})">${ic('book')} Solution</button>`:''}
+      ${(!_future&&(!_board||_submitted)&&(e.graded||0)>0)?`<button class="btn btn-ghost btn-sm" title="Class ranking of this test — attempt na bhi kiya ho to dikh sakta hai" onclick="openExamRanking(${e.id},'student')">${ic('chart')} Ranking</button>`:''}
       ${action}
     </div>
   </div></div>`;
@@ -41601,80 +41752,241 @@ function _etStudentRanking(kind,id,scope){
 }
 
 
+// Test rankings. The server orders once, so the podium, list and PNG have identical ranks.
 async function openExamRanking(examId,role,scope){
-  role=role||ROLE||'student';
-  if(role==='student') return _etStudentRanking('exam',examId,scope);
-  scope=scope||'class';
-  showModal('Test Ranking','<div class="spinner"></div>','');
-  try{
-    const d=await api(`/api/${role}/exam/${examId}/ranking${role==='student'?('?scope='+scope):''}`);
-    window._rankData=d; window._rankRole=role; window._rankScope=scope;
-    const examScopeTog=(role==='student')
-      ? `<div class="rk-scope"><button class="${scope==='class'?'on':''}" onclick="openExamRanking(${examId},'student','class')">${ic('users')} Your Class</button><button class="${scope==='all'?'on':''}" onclick="openExamRanking(${examId},'student','all')">${ic('chart')} All Students</button></div>` : '';
-    // Student + ranking locked (manual not declared / off) -> marks dikhte hain, ranking nahi
-    if(role==='student' && d.locked){
-      const off=(d.mode==='off');
-      showModal(`${esc((d.exam&&d.exam.title)||'Test')} — Result`,
-        `<div class="ws-empty"><div class="big">${ic(off?'shield':'clock')||ic('chart')}</div>`
-        +`<p><b>${off?'Ranking is not published for this test':'Ranking not declared yet'}</b></p>`
-        +`<small>${off?'Your marks are shown with your result. The teacher has chosen not to publish a ranking for this test.':'Your marks are shown with your result. You’ll see the ranking here as soon as your teacher publishes it.'}</small></div>`,
-        `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-      return;
-    }
-    const rows=d.rows||[];
-    const adminCtl=(role==='admin')?_rankAdminCtl(examId,d,role):'';
-    if(!rows.length){
-      _rkScopeCss();
-      showModal('Test Ranking',examScopeTog+adminCtl+`<div class="ws-empty"><div class="big">${ic('chart')}</div><p><b>No evaluated copies yet</b></p><small>Ranking appears as soon as the checking is done.</small></div>`,`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-      return;
-    }
-    const medal=['#f59e0b','#a2946d','#b45309'];
-    const total=(d.exam&&d.exam.total_marks)||0;
-    const bav=(r,sz)=>`<div style="width:${sz}px;height:${sz}px;border-radius:50%;background:linear-gradient(135deg,#b8941f,#a1741a);color:#241a05;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:${Math.round(sz*.42)}px;border:3px solid #fff;box-shadow:0 3px 10px rgba(0,0,0,.18)">${esc((r.name||'?').slice(0,1).toUpperCase())}</div>`;
-    const _exAll=(scope==='all');
-    const pod=[rows[1],rows[0],rows[2]].filter(Boolean);
-    const podHtml=`<div class="trk-podium">${pod.map(r=>{
-      const h=r.rank===1?104:r.rank===2?80:66; const sz=r.rank===1?60:50;
-      const _pc=(!_exAll&&r.student_id!=null)?` trk-click" onclick="rankClick(${r.student_id})"`:` nosel"`;
-      return `<div class="trk-pod${_pc}><div class="trk-pod-av" style="position:relative">${bav(r,sz)}<span class="trk-medal" style="background:${medal[r.rank-1]}">${r.rank}</span></div>
-        <div class="trk-pod-nm">${esc(r.name)}${((role==='student'&&r.student_id===d.me_id)||(_exAll&&r.me))?' <span class="trk-you">(you)</span>':''}</div><div class="trk-pod-sc">${r.marks}<small>/${total}</small></div>
-        <div class="trk-pod-base" style="height:${h}px;background:linear-gradient(180deg,${medal[r.rank-1]}33,${medal[r.rank-1]}0d);border-top:4px solid ${medal[r.rank-1]}"><b>#${r.rank}</b></div></div>`;
-    }).join('')}</div>`;
-    const meRow=(role==='student')?rows.find(r=>_exAll?r.me:(d.me_id&&r.student_id===d.me_id)):null;
-    const meHtml=meRow?`<div class="trk-me"><div class="trk-me-l"><div class="trk-me-rank">#${meRow.rank}</div><div><b>Your Rank</b><div class="trk-me-sub">of ${rows.length} students &middot; <b>${meRow.marks}/${total}</b></div></div></div><div class="trk-me-hint">Tap any student to compare</div></div>`:'';
-    const _exShowBatch=(scope==='all');
-    const _exBtag=r=>(_exShowBatch&&r.batch)?` <span class="xm-chip" style="font-size:.56rem;color:#9a7d1a;vertical-align:middle">${ic('folder')} ${esc(r.batch)}</span>`:'';
-    const _exClick=r=>(!_exShowBatch&&r.student_id!=null);   // all-scope rows ka student_id nahi — click off
-    const list=rows.map(r=>`<div class="sbb-row ${(role==='student'&&d.me_id&&r.student_id===d.me_id)||(_exShowBatch&&r.me)?'me':''}" ${_exClick(r)?`onclick="rankClick(${r.student_id})"`:''}>
-      <span class="sbb-rank ${r.rank<=3?'top':''}">${r.rank}</span>
-      <span class="sbb-av">${esc((r.name||'?').slice(0,1).toUpperCase())}</span>
-      <div class="sbb-main"><div class="sbb-nm">${esc(r.name)}${((role==='student'&&r.student_id===d.me_id)||(_exShowBatch&&r.me))?' <span class="trk-you">(you)</span>':''}${_exBtag(r)}</div></div>
-      ${r.attempted!=null?`<span style="font-size:.68rem;color:var(--text-muted)">${r.attempted} Qs</span>`:''}
-      <b class="sbb-xp">${r.marks}<small style="font-weight:600;color:var(--text-muted)">/${total}</small></b></div>`).join('');
-    _rkScopeCss();
-    showModal(`${esc(d.exam.title||'Test')} — Ranking`,
-      `${examScopeTog}${adminCtl}<div style="font-size:.74rem;color:var(--text-muted);margin-bottom:10px">${esc(d.exam.subject||'')}${d.exam.chapter?' &middot; '+esc(d.exam.chapter):''} &middot; ${total} marks &middot; ${d.graded} evaluated${_exShowBatch?' across all batches':''}</div>
-       ${podHtml}${meHtml}<div class="hide-scroll" style="max-height:280px;overflow-y:auto;padding-right:4px">${list}</div>
-       ${rows.length>5?`<div class="trk-scroll-hint">Scroll for all ${rows.length} students</div>`:''}`,
-      `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  }catch(e){ showModal('Test Ranking',errHtml(e),`<button class="btn btn-ghost" onclick="closeModal()">Close</button>`); }
+  return _er21Open(role||ROLE,String(examId),0,scope);
 }
-// Admin/teacher control bar inside the ranking modal: choose student visibility (Auto/Manual/Off)
-// + declare/hide for manual. Works for existing tests too.
-function _rankAdminCtl(examId,d,role){
-  var mode=(d.ranking_mode||'auto'); var declared=!!d.ranking_declared;
-  function seg(m,lbl,sub){ var on=mode===m;
-    return '<button class="rkc-seg'+(on?' on':'')+'" onclick="_rankSetMode('+examId+',\''+m+'\',\''+role+'\')"><b>'+lbl+'</b><small>'+sub+'</small></button>'; }
-  var declareBtn='';
-  if(mode==='manual'){
-    declareBtn = declared
-      ? '<div class="rkc-dec"><span class="rkc-live">'+ic('check')+' Ranking is LIVE for students</span><button class="btn btn-ghost btn-sm" onclick="_rankDeclare('+examId+',true,\''+role+'\')">Hide again</button></div>'
-      : '<div class="rkc-dec"><span class="rkc-hold">Ranking hidden from students</span><button class="btn btn-primary btn-sm" onclick="_rankDeclare('+examId+',false,\''+role+'\')">'+ic('check')+' Declare ranking now</button></div>';
+
+function _er21Admin(box,items,valid){
+  if(!items || !items.length) return;
+  box.innerHTML=`<summary>Student visibility</summary><div>
+    <select aria-label="Test copy">${items.map((it,i)=>`<option value="${i}">${esc(it.label)} · #${+it.exam_id}</option>`).join('')}</select>
+    <select aria-label="Ranking visibility"><option value="auto">Automatic</option><option value="manual">Manual</option><option value="off">Off</option></select>
+    <button type="button" class="er-accent"></button></div><small class="er-helper" role="status"></small>`;
+  const [copy,mode]=box.querySelectorAll('select'), declare=box.querySelector('button'), note=box.querySelector('small');
+  const sync=()=>{
+    const item=items[+copy.value];
+    mode.value=item.ranking_mode;
+    declare.hidden=mode.value!=='manual';
+    declare.textContent=item.ranking_declared?'Hide ranking':'Declare ranking';
+    note.textContent=mode.value==='off'?'Students only see their own marks.':
+      mode.value==='auto'?'Ranking is available once test rules allow.':
+      item.ranking_declared?'Declared. Students can view rankings once test rules allow.':'Hidden until you declare this copy.';
+  };
+  const update=async toggle=>{
+    const item=items[+copy.value];
+    copy.disabled=mode.disabled=declare.disabled=true;
+    try{
+      const url='/api/admin/exam/'+item.exam_id+(toggle?'/declare-ranking':'/ranking-mode');
+      const res=await api(url,'POST',toggle?{undo:!!item.ranking_declared}:{mode:mode.value});
+      if(!valid()) return;
+      Object.assign(item,{ranking_mode:res.ranking_mode,ranking_declared:!!res.ranking_declared});
+      toast('Ranking visibility updated.');
+    }catch(e){if(valid()) toast(e.message||'Could not save visibility.',true);}
+    finally{if(valid()){copy.disabled=mode.disabled=declare.disabled=false;sync();}}
+  };
+  copy.onchange=sync; mode.onchange=()=>update(false); declare.onclick=()=>update(true);
+  sync();
+}
+
+async function _er21Open(role,ids,batch=0,scope='class'){
+  if(ROLE!==role||!['teacher','admin','student'].includes(role))return;
+  const staff=role!=='student', admin=role==='admin', epoch=_sessionEpoch, gen=_sBatchEpoch;
+  if(!document.getElementById('et-rank-style')){
+    const style=document.createElement('style');style.id='et-rank-style';style.textContent="#modal .modal:has(.er21){width:min(740px,calc(100vw - 28px))!important;max-width:740px!important;max-height:min(92dvh,980px)!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}\n#modal .modal:has(.er21) :is(.modal-header,.modal-head,.modal-footer){flex:0 0 auto}\n#modal #modal-body:has(.er21){max-height:none!important;min-height:0!important;flex:1 1 auto!important;overflow:auto!important;overscroll-behavior:contain;padding:18px!important}\n#modal .er21{--er-ink:#102c41;--er-note:#546878;--er-line:#dfe7eb;--er-bg:#f2f7f9;--er-card:#fff;--er-ac:#006e61;--er-soft:#dbf6ee;--er-hero:linear-gradient(127deg,#102544,#064c57 62%,#087667);color:var(--er-ink);font-size:14px;line-height:1.45;overflow-wrap:anywhere;min-width:0}\n#modal .er21.er-admin{--er-ink:#1b203f;--er-ac:#493cbb;--er-soft:#eeecff;--er-hero:linear-gradient(127deg,#101937,#282468 62%,#574cc0)}\nbody.dark #modal .er21,html.dark #modal .er21,[data-theme=dark] #modal .er21{--er-ink:#edf6ff;--er-note:#b7c9db;--er-line:#31485c;--er-bg:#122a40;--er-card:#142538;--er-ac:#77ead4;--er-soft:#12463f}\nbody.dark #modal .er21.er-admin,html.dark #modal .er21.er-admin,[data-theme=dark] #modal .er21.er-admin{--er-ac:#c3baff;--er-soft:#333257}\n#modal .er21 :is(button,select){font-family:inherit;cursor:pointer;min-height:40px;margin:0;max-width:100%;box-sizing:border-box;font-size:13px;font-weight:700;appearance:auto;color:var(--er-ink);border:1px solid var(--er-line);background:var(--er-card);border-radius:10px;padding:8px 12px}\n#modal .er21 select{padding-right:14px;font-size:14px;text-overflow:ellipsis;min-width:0}\n#modal .er21 :is(button,select):focus-visible{outline:3px solid #559af7;outline-offset:-3px}\n#modal .er21 button:disabled{opacity:.55;cursor:wait}\n#modal .er21 :is(.er-actions,.er-count,.er-tabs,.er-exports,.er-title,.er-adminbox>div,.er-compare){display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}\n#modal .er21 .er-tabs{gap:4px;background:var(--er-bg);border-radius:13px;padding:4px;margin-bottom:12px}\n#modal .er21 .er-tabs button{flex:1 1 42%;background:none;border-color:transparent;color:var(--er-note);display:flex;align-items:center;justify-content:center;gap:6px;white-space:normal}\n#modal .er21 .er-tabs [aria-pressed=true],#modal .er21 button.er-accent{background:#006f62!important;color:white!important;border-color:transparent!important}\n#modal .er21.er-admin button.er-accent{background:#5142c4!important}\n#modal .er21 .er-title{justify-content:space-between;margin-bottom:12px}\n#modal .er21 .er-title h3{font-size:19px;font-weight:800;line-height:1.28;letter-spacing:-.45px;margin:0;color:var(--er-ink)}\n#modal .er21 :is(.er-title small,.er-helper,.er-note){color:var(--er-note);font-size:13px;display:block}\n#modal .er21 .er-title small{margin-top:4px}\n#modal .er21 .er-actions{margin-bottom:14px;justify-content:space-between}\n#modal .er21 .er-actions>select{flex:1 1 220px}\n#modal .er21 .er-exports{flex-wrap:nowrap}\n#modal .er21 .er-exports button{display:flex;align-items:center;gap:6px;flex-shrink:0}\n#modal .er21 .er-adminbox{border:1px solid var(--er-line);background:var(--er-bg);border-radius:12px;padding:10px 12px;margin-bottom:14px;display:block}\n#modal .er21 .er-adminbox summary{cursor:pointer;font-weight:700;font-size:13px;color:var(--er-ac)}\n#modal .er21 .er-adminbox>div{margin-top:10px}\n#modal .er21 .er-adminbox select{flex:1 1 160px}\n#modal .er21 .er-adminbox .er-helper{margin-top:6px;font-size:12px}\n#modal .er21 .er-note{padding:24px 12px;border-radius:14px;background:var(--er-bg);border:1px solid var(--er-line);text-align:center}\n#modal .er21 .er-note button{display:block;margin:12px auto 0}\n#modal .er21 .er-hero{isolation:isolate;overflow:hidden;position:relative;background:var(--er-hero);border-radius:18px;color:#fff;padding:16px 15px 0}\n#modal .er21 .er-hero:before{content:\"\";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 49% 90%,#ffffff1c,transparent 66%),radial-gradient(#d6fffc29 1px,transparent 1.3px) 0 0/17px 17px;z-index:-1}\n#modal .er21 .er-tag{display:flex;align-items:center;justify-content:center;gap:7px;color:#fff!important;font-size:11px;letter-spacing:1.5px;font-weight:800;text-transform:uppercase}\n#modal .er21 .er-tag svg{color:#ffdc89!important;width:16px;height:16px}\n#modal .er21 .er-podium{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));align-items:end;gap:6px;margin-top:18px}\n#modal .er21 .er-hero .er-place{--metal:#ffe3a0;--base:56px;--icon:55px;display:flex;grid-column:2;grid-row:1;flex-direction:column;align-items:center;min-width:0;gap:5px;white-space:normal;border:none;background:transparent!important;padding:0;box-shadow:none;border-radius:12px 12px 0 0;min-height:0;width:100%;color:#fff!important;text-align:center}\n#modal .er21 .er-hero .er-place.p2{--metal:#c5ddef;--base:41px;--icon:46px;grid-column:1}\n#modal .er21 .er-hero .er-place.p3{--metal:#ffc4a0;--base:34px;--icon:46px;grid-column:3}\n#modal .er21 .er-hero .er-place.p2:first-child{grid-column:1}\n#modal .er21 .er-hero .er-place:only-child{grid-column:1/-1;width:56%;justify-self:center}\n#modal .er21 .er-hero .er-glyph{width:var(--icon);height:var(--icon);border-radius:50%;display:grid;place-items:center;box-shadow:0 0 0 4px #ffffff14;line-height:1;background:#132f47;color:var(--metal)!important;border:2px solid var(--metal);font-size:16px;font-weight:800;margin-bottom:6px}\n#modal .er21 .er-hero .p1 .er-glyph{background:#ffe19b;color:#152439!important;box-shadow:0 0 0 4px #ffdf9740,0 0 24px #ffd47d52}\n#modal .er21 .er-hero .er-pname{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;max-width:100%;line-height:1.24;min-height:2.48em;font-size:14px;font-weight:760;overflow:hidden;word-break:break-word;color:#fff!important}\n#modal .er21 .er-hero .er-points{font-weight:800;color:white!important;font-size:15px;line-height:1.25;font-variant-numeric:tabular-nums}\n#modal .er21 .er-hero .er-points small{color:#daeeff!important;font-size:.84em}\n#modal .er21 .er-hero .er-base{display:flex;justify-content:center;padding-top:6px;background:linear-gradient(#ffffff2b,#ffffff08);border-top:3px solid var(--metal);border-radius:10px 10px 0 0;width:100%;box-sizing:border-box;min-height:var(--base);margin-top:5px;color:var(--metal)!important;font-size:18px;line-height:1.18;font-weight:850}\n#modal .er21 .er-count{justify-content:space-between;margin:14px 0 8px;gap:6px;font-size:14px;color:var(--er-ink)}\n#modal .er21 .er-own{background:var(--er-soft);color:var(--er-ac);border-radius:10px;padding:5px 10px;font-size:12px;font-weight:750}\n#modal .er21 .er-line{display:flex;align-items:center;gap:10px;min-width:0;min-height:56px;width:100%;padding:10px 8px;border:0;border-bottom:1px solid var(--er-line);background:transparent!important;border-radius:0;text-align:left;white-space:normal;box-shadow:none;color:var(--er-ink)!important}\n#modal .er21 .er-line:last-child{border-bottom:none}\n#modal .er21 .er-line b{color:inherit!important}\n#modal .er21 .er-line.er-highlight{background:var(--er-soft)!important}\n#modal .er21 .er-line.er-highlight .er-number{color:var(--er-ac)}\n#modal .er21 .er-line .er-number{color:var(--er-note);min-width:38px;text-align:center;font-size:13px;font-weight:800}\n#modal .er21 .er-line .er-meta{flex:1;min-width:0;line-height:1.36}\n#modal .er21 .er-line .er-meta small{display:block;color:var(--er-note)!important;font-weight:550;margin-top:2px;font-size:12px}\n#modal .er21 .er-line .er-score{font-size:14px;color:var(--er-ac)!important;white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:800}\n#modal .er21 .er-line .er-score small{color:var(--er-note)!important;font-weight:650}\n#modal .er21 .er-line .er-avatar{width:34px;height:34px;display:grid;place-items:center;border-radius:50%;background:var(--er-bg);color:var(--er-ac)!important;font-size:12px;font-weight:800}\n#modal .er21 .er-list:not(:empty){border:1px solid var(--er-line);border-radius:14px;overflow:hidden;margin-top:10px}\n#modal .er21 .er-compare{margin:10px 0 6px;padding:12px 14px;background:var(--er-soft);border-radius:12px;color:var(--er-ink);justify-content:space-between}\n#modal .er21 .er-compare div{flex:1 1 110px;min-width:0}\n#modal .er21 .er-compare strong{display:block;color:var(--er-ac);font-size:15px}\n#modal .er21 .er-compare button{min-height:35px;font-size:12px}\n#modal .er21 .er-more{width:100%;margin-top:10px;color:var(--er-ac)}\n#modal .er21 [hidden]{display:none!important}\n@media(hover:hover){#modal .er21 button.er-line:hover{background:var(--er-bg)!important}#modal .er21 button.er-place:hover .er-glyph{outline:2px solid white;outline-offset:3px}}\n@media(max-width:540px){\n#modal .modal:has(.er21){max-height:96dvh!important;width:calc(100vw - 14px)!important}\n#modal #modal-body:has(.er21){padding:12px!important}\n#modal .er21 .er-hero{border-radius:14px;padding:14px 8px 0}\n#modal .er21 .er-hero .er-pname{font-size:12px}\n#modal .er21 .er-hero .er-points{font-size:13px}\n#modal .er21 .er-tag{font-size:10px;letter-spacing:1px}\n#modal .er21 .er-title h3{font-size:17px}\n#modal .er21 .er-exports{width:100%}\n#modal .er21 .er-exports button{flex:1;justify-content:center}\n#modal .er21 .er-line{gap:6px;padding:10px 6px}\n#modal .er21 .er-line .er-avatar{display:none}\n#modal .er21 .er-line .er-number{min-width:30px;font-size:12px}\n#modal .er21 .er-line .er-score{font-size:13px}\n#modal .er21 .er-tabs button{padding:7px 4px;font-size:12px}\n#modal .er21 select{font-size:16px}\n}\n#modal .modal:has(.er21){--er-dialog:#fff;--er-text:#112e45;--er-divider:#dfe7eb;background:var(--er-dialog)!important;color:var(--er-text)!important}\n#modal .modal:has(.er21.er-admin){--er-text:#1c2142;--er-divider:#e2e2f3}\nbody.dark #modal .modal:has(.er21),[data-theme=dark] #modal .modal:has(.er21){--er-dialog:#112234;--er-text:#f3f9ff;--er-divider:#30445b}\n#modal .modal:has(.er21) :is(.modal-header,#modal-body,#modal-footer){background:var(--er-dialog)!important;border-color:var(--er-divider)!important}\n#modal .modal:has(.er21) :is(#modal-title,.modal-close,.btn-ghost){color:var(--er-text)!important}\n#modal .modal:has(.er21) .btn-ghost{background:transparent!important;border-color:var(--er-divider)!important}\n#modal .er21 .er-podium:has(> :nth-child(2):last-child){grid-template-columns:repeat(2,minmax(0,1fr));max-width:490px;margin-inline:auto}\n";
+    document.head.appendChild(style);
   }
-  _rkcCSS();
-  return '<div class="rkc"><div class="rkc-t">Student visibility</div>'
-    +'<div class="rkc-segs">'+seg('auto','Auto','Shows automatically')+seg('manual','Manual','You declare it')+seg('off','Off','Marks only')+'</div>'
-    +declareBtn+'</div>';
+  // Opening from a filtered card should start in that batch but still allow
+  // switching to the complete test. The server rechecks ownership and identity.
+  if(staff && (admin?window._aTestBatch:window._tTestBatch)){
+    const catalog=admin?window._aTestsRows:window._tExams;
+    if(Array.isArray(catalog)){
+      const chosen=new Set(String(ids).split(',').map(Number));
+      const ref=catalog.find(e=>chosen.has(e.id));
+      if(ref&&ref.group_key){
+        const copies=catalog.filter(e=>e.group_key===ref.group_key);
+        if(copies.length>chosen.size && copies.filter(e=>chosen.has(e.id)).length===chosen.size){
+          ids=copies.map(e=>e.id).join(',');
+          batch=batch||ref.batch_id||-1;
+        }
+      }
+    }
+  }
+  let ticket=0, limit=10;
+  showModal('Test ranking',`<section class="er21${admin?' er-admin':''}">${staff?'':`<div class="er-tabs" aria-label="Ranking group">
+    <button type="button" data-scope="class">${ic('users')} Your class</button>
+    <button type="button" data-scope="all">${ic('chart')} All students</button></div>`}<div class="er-result"></div></section>`,
+    '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  const root=document.querySelector('#modal-body .er21'), result=root.querySelector('.er-result');
+  const tabs=root.querySelectorAll('button[data-scope]');
+  for(const t of tabs)t.onclick=()=>{if(t.dataset.scope!==scope){scope=t.dataset.scope;fetchRanks();}};
+  async function fetchRanks(){
+    const request=++ticket;
+    const valid=()=>request===ticket&&root.isConnected&&root.closest('#modal.open')&&ROLE===role&&epoch===_sessionEpoch&&(staff||gen===_sBatchEpoch);
+    for(const t of tabs)t.setAttribute('aria-pressed',String(t.dataset.scope===scope));
+    result.innerHTML='<div class="er-note" role="status">Loading ranking…</div>';
+    const url=staff?`/api/${role}/exam-group/ranking?ids=${encodeURIComponent(ids)}&batch=${Number(batch)||0}`:
+      `/api/student/exam/${+ids}/ranking?scope=${scope==='all'?'all':'class'}`;
+    try{
+      const data=await api(url);
+      if(!valid())return;
+      const ex={...data.exam,chapter:typeof spCleanCh==="function"?spCleanCh(data.exam.chapter):data.exam.chapter}, rows=data.rows||[], me=rows.find(r=>r.me), total=Number(ex.total_marks)||0;
+      const meta=[ex.subject,ex.class_name,ex.chapter].filter(Boolean).join(' · ');
+      const batches=staff?(data.batches||[]):[], batchLabel=data.selected_batch||(batches.length===1?batches[0].label:'All batches');
+      const head=`<div class="er-title"><div><h3>${esc(ex.title||'Test')}</h3><small>${esc(meta)}</small></div></div>`;
+      if(data.locked){
+        const why={off:'Ranking is off for this test.',manual:'Your ranking will appear after it is declared.',
+          submission:'Submit your test to unlock the ranking.',scheduled:'Ranking is not available yet for this scheduled test.'};
+        result.innerHTML=head+`<div class="er-note" role="status">${why[data.mode]||'Ranking is unavailable.'}</div>`;
+        return;
+      }
+      const action=staff?`<div class="er-actions">
+        ${batches.length>1?`<select aria-label="Filter ranking by batch"><option value="0">All batches (${batches.length})</option>
+          ${batches.map(b=>`<option value="${+b.batch_id}" ${data.selected_batch===b.label?'selected':''}>${esc(b.label)}</option>`).join('')}</select>`:
+          `<span class="er-helper">${esc(batchLabel)}</span>`}
+        ${rows.length?`<div class="er-exports"><select aria-label="Ranks to download"><option value="10">Top 10</option><option value="20">Top 20</option></select>
+          <button type="button" class="er-accent">${ic('download')} Download PNG</button></div>`:''}
+        </div>${admin?'<details class="er-adminbox"></details>':''}`:'';
+      const points=r=>`${+r.marks} <small>/ ${total}</small>`;
+      const detail=r=>[r.batch,r.attempted==null?'':r.attempted+' attempted'].filter(Boolean).join(' · ');
+      const podium=rows.slice(0,3).map(r=>`<button type="button" class="er-place p${+r.rank}" data-rank="${+r.rank}" title="${esc(r.name)}">
+        <span class="er-glyph" aria-hidden="true">${esc(initials(r.name).toUpperCase())}</span>
+        <span class="er-pname">${esc(r.name)}</span><span class="er-points">${points(r)}</span><span class="er-base">#${+r.rank}</span>
+        </button>`).join('');
+      result.innerHTML=head+action+(rows.length?`<div class="er-hero"><div class="er-tag">${ic('trophy')} Highest marks first</div><div class="er-podium">${podium}</div></div>
+        <div class="er-count"><strong>${rows.length} ${rows.length===1?'result':'results'}</strong>
+          ${me?`<span class="er-own">Your rank #${+me.rank} · ${+me.marks} / ${total}</span>`:''}</div>
+        <div class="er-helper">${me?'Select a student to compare scores. ':''}${(staff&&batches.length>1&&!batch)||scope==='all'?'Best score per student. ':''}Ties are ordered by name.</div>
+        <div class="er-compare" hidden></div><div class="er-list"></div><button class="er-more" type="button" hidden></button>`:
+        '<div class="er-note" role="status">No graded submissions in this group yet.</div>');
+      if(admin)_er21Admin(result.querySelector('.er-adminbox'),data.visibility,valid);
+      const picker=result.querySelector('.er-actions>select');
+      if(picker)picker.onchange=()=>{batch=+picker.value;fetchRanks();};
+      if(!rows.length)return;
+      if(staff){
+        const size=result.querySelector('.er-exports select'), download=result.querySelector('.er-exports button');
+        size.value=String(limit);size.onchange=()=>{limit=+size.value;};
+        download.onclick=async()=>{
+          if(!valid()||download.disabled)return;
+          download.disabled=size.disabled=true;
+          try{await _er21PNG(ex,rows.slice(0,limit),batchLabel,admin,valid);}
+          catch(e){if(valid())toast('Could not create a PNG on this device. Please try again.',true);}
+          finally{if(valid())download.disabled=size.disabled=false;}
+        };
+      }
+      const list=result.querySelector('.er-list'), more=result.querySelector('.er-more'), compare=result.querySelector('.er-compare');
+      let offset=3;
+      function append(){
+        const page=rows.slice(offset,offset+50);
+        list.insertAdjacentHTML('beforeend',page.map(r=>`<button type="button" class="er-line${r.me?' er-highlight':''}" data-rank="${+r.rank}">
+          <span class="er-number">#${+r.rank}</span><span class="er-avatar" aria-hidden="true">${esc(initials(r.name).toUpperCase())}</span>
+          <span class="er-meta"><b>${esc(r.name)}${r.me?' (you)':''}</b><small>${esc(detail(r))}</small></span>
+          <span class="er-score">${points(r)}</span></button>`).join(''));
+        offset+=page.length;more.hidden=offset>=rows.length;more.textContent='Show more ('+Math.max(rows.length-offset,0)+' left)';
+      }
+      more.onclick=append;append();
+      result.onclick=ev=>{
+        const btn=ev.target.closest('[data-rank]');if(!btn||!valid())return;
+        const row=rows[+btn.dataset.rank-1];
+        const gap=Math.round((row.marks-(me?me.marks:0))*100)/100;
+        const cell=(r,name)=>`<div>${esc(name)} · #${+r.rank}<strong>${+r.marks} / ${total}</strong><small>${esc(detail(r))}</small></div>`;
+        compare.innerHTML=cell(row,row.me?'You':row.name)+(me&&!row.me?cell(me,'You')+
+          `<b>${gap===0?'Same score':Math.abs(gap)+' marks '+(gap>0?'behind':'ahead')}</b>`:'')+'<button type="button">Close details</button>';
+        compare.hidden=false;
+        const close=compare.querySelector('button');
+        close.onclick=()=>{compare.hidden=true;btn.focus();};
+        close.focus({preventScroll:true});compare.scrollIntoView({block:'nearest'});
+      };
+    }catch(e){
+      if(!valid())return;
+      result.innerHTML=`<div class="er-note" role="alert">${esc(e.message||'Could not load ranking.')}<button type="button">Retry</button></div>`;
+      result.querySelector('button').onclick=fetchRanks;
+    }
+  }
+  return fetchRanks();
+}
+
+// Draw only the currently selected group. No external avatar fetches or DOM snapshots.
+async function _er21PNG(ex,rows,batch,admin,valid){
+  if(!rows.length||!valid())return;
+  const W=1440, n=rows.length, count=Math.max(n-3,0), floor=805, H=floor+count*101+(count?174:95);
+  const c=document.createElement('canvas');c.width=W;c.height=H;
+  const p=c.getContext('2d');
+  const ink='#102840', note='#50667a', navy=admin?'#141c44':'#0a2541', accent=admin?'#5141c2':'#007668', light=admin?'#e6e4ff':'#a3f2df', gold='#ffdf94', white='#fff';
+  function box(x,y,w,h,r,color){
+    p.beginPath();p.moveTo(x+r,y);p.arcTo(x+w,y,x+w,y+h,r);p.arcTo(x+w,y+h,x,y+h,r);p.arcTo(x,y+h,x,y,r);p.arcTo(x,y,x+w,y,r);p.closePath();p.fillStyle=color;p.fill();
+  }
+  function dot(x,y,r,color){p.beginPath();p.arc(x,y,r,0,Math.PI*2);p.fillStyle=color;p.fill();}
+  function line(x,y,x2,y2,color,weight=2){p.strokeStyle=color;p.lineWidth=weight;p.beginPath();p.moveTo(x,y);p.lineTo(x2,y2);p.stroke();}
+  function text(value,x,y,width,size,weight,color=ink,align='left',min=22){
+    let valueText=String(value??'').replace(/\s+/g,' ').trim();
+    const font=()=>{p.font=weight+' '+size+'px "Plus Jakarta Sans","Noto Sans Devanagari","Arial",sans-serif';};
+    font();
+    while(size>min&&p.measureText(valueText).width>width){size-=2;font();}
+    if(p.measureText(valueText).width>width){
+      const a=Array.from(valueText);
+      while(a.length&&p.measureText(a.join('')+'…').width>width)a.pop();
+      valueText=a.join('')+'…';
+    }
+    p.fillStyle=color;p.textAlign=align;p.textBaseline='middle';p.fillText(valueText,x,y,width);
+  }
+  const gradient=p.createLinearGradient(0,0,W,780);
+  gradient.addColorStop(0,navy);gradient.addColorStop(.55,admin?'#292768':'#083f52');gradient.addColorStop(1,accent);
+  p.fillStyle=white;p.fillRect(0,0,W,H);
+  p.fillStyle=gradient;p.fillRect(0,0,W,floor);
+  for(let y=20;y<floor;y+=32)for(let x=20;x<W;x+=32)dot(x,y,1.25,'#ffffff20');
+  for(let r=220;r<=530;r+=95){
+    p.strokeStyle='#ffffff12';p.lineWidth=2;p.beginPath();p.arc(W-18,-48,r,0,Math.PI*2);p.stroke();
+  }
+  box(65,44,56,56,16,gold);
+  p.strokeStyle=ink;p.lineWidth=3;p.beginPath();
+  p.moveTo(82,60);p.bezierCurveTo(82,84,104,84,104,60);p.closePath();p.moveTo(93,78);p.lineTo(93,85);p.moveTo(86,86);p.lineTo(100,86);p.moveTo(82,63);p.bezierCurveTo(72,59,76,75,86,74);p.moveTo(104,63);p.bezierCurveTo(114,59,110,75,100,74);p.stroke();
+  text('MVS FOUNDATION   /   EXAM TUTOR',142,73,960,26,800,white);
+  box(W-266,44,198,56,28,'#ffffff20');
+  text('TOP '+n,W-167,74,169,28,850,gold,'center');
+  text(ex.title||'Test ranking',66,178,W-132,64,800,white);
+  text([ex.subject,ex.class_name,ex.chapter].filter(Boolean).join('  ·  '),68,248,W-132,32,600,light);
+  line(68,302,W-68,302,'#ffffff44');
+  text(batch,W/2,349,W-132,31,700,white,'center');
+  const total=Number(ex.total_marks)||0;
+  rows.slice(0,3).forEach((r,i)=>{
+    const center=n===1?W/2:n===2?[944,496][i]:[720,278,1162][i];
+    const metal=[gold,'#c8e6ff','#ffbe99'][i], y=[460,517,537][i], radius=[60,51,51][i], width=n===1?650:415;
+    dot(center,y,radius+12,metal+'20');dot(center,y,radius+4,metal);dot(center,y,radius,i?navy:gold);
+    text(initials(r.name).toUpperCase(),center,y+2,radius*1.7,38,800,i?metal:ink,'center');
+    text(r.name,center,y+102,width-8,35,800,white,'center',20);
+    text(r.marks+' / '+total,center,y+151,width-12,33,700,metal,'center');
+    const base=y+194,fill=p.createLinearGradient(0,base,0,floor);
+    fill.addColorStop(0,'#ffffff38');fill.addColorStop(1,'#ffffff08');
+    box(center-width/2,base,width,floor-base,17,fill);
+    box(center-width/2,base,width,7,3,metal);
+    text('#'+(i+1),center,base+(floor-base)/2+5,width,47,850,metal,'center');
+  });
+  if(count){
+    p.fillStyle='#eef4f9';p.fillRect(0,floor,W,72);
+    text('RANK',68,floor+38,115,21,800,note);
+    text('STUDENT',208,floor+38,445,21,800,note);
+    text('BATCH',807,floor+38,375,21,800,note);
+    text('MARKS',W-68,floor+38,216,21,800,note,'right');
+    rows.slice(3).forEach((r,i)=>{
+      const y=floor+72+i*101+50;
+      text('#'+r.rank,68,y,106,30,800,note);
+      dot(231,y,29,admin?'#edeaff':'#def6ef');
+      text(initials(r.name).toUpperCase(),231,y,53,20,800,accent,'center');
+      text(r.name,286,y,495,29,700,ink);
+      text(r.batch||batch,807,y,322,25,600,note,'left',18);
+      text(r.marks+' / '+total,W-68,y,222,32,800,accent,'right');
+      line(68,y+50,W-68,y+50,'#e5edf2');
+    });
+  }
+  text('TEST RANKING',68,H-48,278,20,800,accent);
+  text('Best score per student   ·   Equal scores ordered by name',W-68,H-48,980,22,600,note,'right');
+  const blob=await new Promise(resolve=>c.toBlob(resolve,'image/png'));if(!blob)throw Error('PNG unavailable');
+  if(!valid())return;
+  const a=document.createElement('a');
+  a.download=('Top-'+n+'-'+(ex.title||'Ranking')+'-'+batch).replace(/[\\/:*?"<>|\u0000-\u001f]/g,'-').slice(0,130)+'.png';
+  const path=URL.createObjectURL(blob);a.href=path;document.body.appendChild(a);
+  try{a.click();}finally{a.remove();setTimeout(()=>URL.revokeObjectURL(path),60000);}
 }
 function _rkcCSS(){ if(document.getElementById('rkc-css'))return; var s=document.createElement('style'); s.id='rkc-css';
   s.textContent='.rkc{background:var(--card,#fffdf6);border:1px solid var(--border,rgba(184,148,31,.22));border-radius:14px;padding:12px 13px;margin-bottom:14px}'
@@ -41689,50 +42001,7 @@ function _rkcCSS(){ if(document.getElementById('rkc-css'))return; var s=document
     +'.rkc-hold{font-size:.78rem;font-weight:600;color:#b45309}';
   document.head.appendChild(s);
 }
-async function _rankSetMode(examId,mode,role){
-  try{ await api('/api/admin/exam/'+examId+'/ranking-mode','POST',{mode:mode});
-    toast('Ranking visibility: '+mode.toUpperCase()); openExamRanking(examId,role); }
-  catch(e){ toast((e&&e.message)||'Could not update',true); }
-}
-async function _rankDeclare(examId,undo,role){
-  try{ await api('/api/admin/exam/'+examId+'/declare-ranking','POST',{undo:!!undo});
-    toast(undo?'Ranking hidden from students':'Ranking declared — students can see it now'); openExamRanking(examId,role); }
-  catch(e){ toast((e&&e.message)||'Could not update',true); }
-}
-function rankClick(sid,studentResult){
-  const d=studentResult||window._rankData; if(!d) return;
-  const role=studentResult?'student':window._rankRole;
-  const r=(d.rows||[]).find(x=>x.student_id===sid); if(!r) return;
-  const total=d.exam.total_marks||0;
-  if(role==='student'&&d.me_id&&(d.rows||[]).some(x=>x.student_id===d.me_id)){
-    const me=(d.rows||[]).find(x=>x.student_id===d.me_id);
-    if(sid===d.me_id){
-      showModal('That\'s you!',`<p style="font-size:.88rem">You scored <b>${me.marks}/${total}</b> (Rank #${me.rank}). Tap another student to compare.</p>`,`<button class="btn btn-primary btn-sm" onclick="openExamRanking(${d.exam.id},'student')">&larr; Back</button>`);
-      return;
-    }
-    const gap=Math.round((r.marks-me.marks)*10)/10;
-    const ahead=gap>0;
-    const attL=(r.attempted!=null&&me.attempted!=null)?`<div class="sdet-row"><span>Questions attempted</span><b>${r.attempted} vs ${me.attempted} (you)</b></div>`:'';
-    showModal(`${esc(r.name)} — Rank #${r.rank}`,
-      `<div class="trk-cmp-head"><div class="trk-cmp-cell"><div class="trk-cmp-score">${me.marks}</div><div class="trk-cmp-who">You &middot; Rank #${me.rank}</div></div>
-        <div class="trk-cmp-diff ${ahead?'behind':'ahead'}">${gap===0?'Same marks':ahead?gap+' marks behind':Math.abs(gap)+' marks ahead'}</div>
-        <div class="trk-cmp-cell"><div class="trk-cmp-score">${r.marks}</div><div class="trk-cmp-who">${esc(r.name)} &middot; Rank #${r.rank}</div></div></div>
-      <div class="sdet-grid" style="grid-template-columns:1fr;margin-top:6px">${attL}</div>
-      ${gap===0?`<div class="trk-sugg">You both scored the same marks.</div>`:ahead?`<div class="trk-sugg"><b>&#128161; Rank #${r.rank} tak kaise pahunche:</b><div class="trk-sugg-note">Aapko <b>${gap} marks</b> more needed. Review the solutions, note your mistakes, and strengthen those topics in the next test — practising every question closes the gap.</div></div>`
-            :`<div class="trk-sugg"><b>&#127881; You are ahead!</b><div class="trk-sugg-note">${esc(r.name)} se aap <b>${Math.abs(gap)} marks</b> aage ho. Aise hi consistent raho.</div></div>`}`,
-      `<button class="btn btn-ghost" onclick="openExamRanking(${d.exam.id},'student')">&larr; Back</button><button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
-  }else{
-    // teacher / admin — student detail card
-    showModal(`${esc(r.name)} — Test Details`,
-      `<div class="sdet-grid" style="grid-template-columns:1fr 1fr">
-        <div class="sdet-row"><span>Rank</span><b>#${r.rank} of ${d.graded}</b></div>
-        <div class="sdet-row"><span>Marks</span><b>${r.marks} / ${total}</b></div>
-        ${r.attempted!=null?`<div class="sdet-row"><span>Questions attempted</span><b>${r.attempted}</b></div>`:''}
-        ${r.batch?`<div class="sdet-row"><span>Batch</span><b>${esc(r.batch)}</b></div>`:''}
-      </div>`,
-      `<button class="btn btn-ghost" onclick="openExamRanking(${d.exam.id},'${role}')">&larr; Back</button><button class="btn btn-primary btn-sm" onclick="closeModal()">Close</button>`);
-  }
-}
+
 /* ================= DPP RANKING (earliest submission first — podium + full list) ================= */
 function _rkScopeCss(){ if(document.getElementById('rk-scope-css')) return; var s=document.createElement('style'); s.id='rk-scope-css'; s.textContent=[
   '.rk-scope{display:flex;gap:6px;background:#f4efe3;border:1px solid var(--border);border-radius:12px;padding:4px;margin-bottom:12px}',
@@ -41842,18 +42111,6 @@ async function openDppTrack(pid,event){
    medium selection at start + in-test medium toggle + live timer + MCQ palette
    + review-and-submit (attempted / not-answered) + thank-you stats screen */
 let _plMed='en', _plTimerI=null, _plAns={}, _plRev={};
-function _plStart(id){
-  const sk='mvs_start_'+id;
-  if(!localStorage.getItem(sk)) localStorage.setItem(sk,String(Date.now()));
-  return parseInt(localStorage.getItem(sk))||Date.now();
-}
-function _plDurLeft(ex){
-  if(!ex.duration_min)return null;
-  if(window._plDeadline!=null) return window._plDeadline-Date.now();   // server-authoritative (Phase 6)
-  const sch=spSchedOf(ex);
-  if(sch) return sch.getTime()+ex.duration_min*60000-Date.now();   // fixed window end
-  return _plStart(ex.id)+ex.duration_min*60000-Date.now();         // fallback: localStorage
-}
 async function openExamPlayer(id){
   if(window._plSubmitting) return;
   if(window._examPlayerOpen) _plLeavePlayer();
@@ -41872,15 +42129,9 @@ async function openExamPlayer(id){
     ex.id=id; ex._valid=valid;
     window._curExam=ex; window._examFile=null; _plAns={}; _plRev={}; window._examPlayerOpen=true;
     if(ex.already_submitted){ openExamResult(id); return; }
-    const _gsch0=spSchedOf(ex);
-    if(!_gsch0&&ex.duration_min){ const _k='mvs_start_'+id,_st=+localStorage.getItem(_k)||0;
-      if(_st&&_st+ex.duration_min*60000<=Date.now()) localStorage.removeItem(_k); }
-    const _gsch=ex.reupload_allowed?null:spSchedOf(ex);
-    if(_gsch&&_gsch.getTime()>Date.now()){ el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" title="Back" onclick="loadSTests()">${ic('back')}</button><div class="pl-title">${esc(ex.title||'Test')}</div></div><div class="card"><div class="card-body"><div class="ws-empty"><div class="big">${ic('clock')}</div><p><b>This test is scheduled</b></p><small>Start time: ${spSchedFmt(_gsch)} — a live countdown is running on the Tests page.</small></div></div></div>`; return; }
-    const _gend=_gsch?(_gsch.getTime()+(ex.duration_min||60)*60000):null;
-    if(_gend&&Date.now()>_gend){ _expiredView(el,ex,id); return; }
+    if(ex.expired){_expiredView(el,ex,id);return;}
     // Phase 6: server-authoritative timer. Reload/incognito/dusre device pe time reset nahi hota.
-    window._plDeadline=null; window._plAutoDone=false; window._plSessionOn=false; window._plSubmitting=false;
+    window._plAutoDone=false; window._plSessionOn=false; window._plSubmitting=false;
     if(window._plSaveT){ clearTimeout(window._plSaveT); window._plSaveT=null; }
     try{
       const st=await api('/api/student/exam/'+id+'/start','POST',{});
@@ -41892,7 +42143,13 @@ async function openExamPlayer(id){
         ex._sessionKey=st.session_key;
         ex._draftKey=st.session_key?'mvs_mcq_'+id+'_'+st.session_key:null;
         if(st.duration_min) ex.duration_min=st.duration_min;
-        if(st.seconds_left!=null) window._plDeadline=Date.now()+st.seconds_left*1000;
+        ex.schedule_mode=st.schedule_mode||ex.schedule_mode||'competitive';
+        const boards=ex.schedule_mode==='boards';
+        if(!boards && (st.expired_resume||st.seconds_left===0)){
+          etExpired21(ex,id,st.saved_answers);return;
+        }
+        const seconds=boards?st.due_seconds:st.seconds_left;
+        ex._endTick=seconds==null?null:performance.now()+seconds*1000;
         if(st.saved_answers&&typeof st.saved_answers==='object') _plAns=Object.assign({}, st.saved_answers);
       }
         if(ex.test_type==='mcq' && ex._draftKey && st.seconds_left!==0){
@@ -42183,7 +42440,15 @@ function _plTimerStart(ex){
   const tick=()=>{
     const t=document.getElementById('pl-timer'); if(!t || (ex._valid && !ex._valid())){ clearInterval(_plTimerI); _plTimerI=null; return; }
     let left=_plDurLeft(ex); if(left==null)return;
-    const over=left<=0; if(over)left=0;
+    const over=left<=0;
+    if(over&&ex.schedule_mode==='boards'){
+      const elapsed=Math.max(0,-left/1000);
+      t.textContent='Late by '+etLag21(elapsed);t.classList.add('et21-over');
+      t.title='Late work is accepted. Submit to unlock solutions.';
+      if(!ex._noticed&&!window._plSubmitting){ex._noticed=true;etLate21(ex,elapsed,false);}
+      return;
+    }
+    if(over)left=0;
     const warn=(!over && left<=5*60000);   // 5 min warning
     const s=Math.floor(left/1000);
     const h=String(Math.floor(s/3600)).padStart(2,'0'), m=String(Math.floor((s%3600)/60)).padStart(2,'0'), ss=String(s%60).padStart(2,'0');
@@ -42207,7 +42472,7 @@ function _plSaveSoon(){
     try{ sessionStorage.setItem(ex._draftKey,JSON.stringify({answers:_plAns})); }catch(_){}
   }
   clearTimeout(window._plSaveT);
-  if(window._plDeadline!=null && window._plDeadline-Date.now()<5000) _plSaveNow();
+  if(ex._endTick!=null && ex.schedule_mode!=='boards' && _plDurLeft(ex)<5000) _plSaveNow();
   else window._plSaveT=setTimeout(_plSaveNow,350);
 }
 async function _plSaveNow(){
@@ -42224,8 +42489,8 @@ async function _plSaveNow(){
       ex._dirty=false; ex._warned=false; ex._retryCount=0;
       try{ sessionStorage.removeItem(ex._draftKey); }catch(_){}
     }
-    if(d.seconds_left!=null && window._plDeadline!=null) window._plDeadline=Math.min(window._plDeadline,Date.now()+d.seconds_left*1000);
-    if(d.expired && !window._plAutoDone){ window._plAutoDone=true; _plAutoSubmit(ex.id); }
+    if(d.seconds_left!=null&&ex.schedule_mode!=='boards')ex._endTick=performance.now()+d.seconds_left*1000;
+    if(d.expired && ex.schedule_mode!=='boards' && !window._plAutoDone){ window._plAutoDone=true; _plAutoSubmit(ex.id); }
   }catch(e){
     if(ex._valid() && !window._plSubmitting && !ex._warned){
       ex._warned=true; toast('Answers not synced. Check your connection before the timer ends.',true);
@@ -42251,17 +42516,25 @@ window.addEventListener('beforeunload',event=>{
 window.addEventListener('online',()=>{ if(window._examPlayerOpen) _plSaveNow(); });
 // ---- time khatam: MCQ auto-submit (jo answer tab tak the) ----
 async function _plAutoSubmit(id){
-  const ex=window._curExam; if(!ex||window._plSubmitting) return;
+  const ex=window._curExam;
+  if(!ex||ex.id!==id||ex.schedule_mode==='boards'||!ex._valid()||!window._plSessionOn||window._plSubmitting)return;
   if(ex.test_type==='mcq'){
     window._plSubmitting=true;
     _plRev={}; const ans={}; const attempted=[], skipped=[];
     _plReadChoices();
     ex.questions.forEach(q=>{ const v=_plAns[q.q_no];
       if(v!=null&&v!==''){ _plAns[q.q_no]=v; ans[q.q_no]=v; _plRev[q.q_no]=true; attempted.push(q.q_no); } else { skipped.push(q.q_no); } });
+    if(!attempted.length){window._plSubmitting=false;etExpired21(ex,id,{});return;}
     try{ toast('Time is up — submitting your test automatically.'); }catch(e){}
     return _plSubmitSend(id,{mcq_answers:ans,attempted,skipped,finalize_saved:true});
   }
-  // subjective: file ke bina submit nahi ho sakta. File hai to submit, warna upload ka prompt.
+  if(ex.scheduled_at && !ex.reupload_allowed){
+    window._plSessionOn=false; _plTestMode(false);
+    if(ex.has_qpdf)etExpired21(ex,id,{});
+    else _expiredView(document.getElementById('s-tests-content'),ex,id);
+    return;
+  }
+  // A personal untimed upload may still be submitted.
   if(window._examFile){ return _plSubmit(id); }
   try{ toast('Time is up. Please upload and submit your answer sheet now.',true); }catch(e){}
 }
@@ -42357,6 +42630,7 @@ async function _plSubmit(id){
     const ans={};
     _plReadChoices();
     for(const q of ex.questions){ const v=_plAns[q.q_no]; if(v!=null&&v!=='')ans[q.q_no]=v; }
+    if(!Object.keys(ans).length){toast('Answer at least one question before submitting.',true);return;}
     body={mcq_answers:ans,finalize_saved:true};
   } else {
     if(!window._examFile){ toast('Please upload your handwritten answer sheet',true); return; }
@@ -42442,6 +42716,12 @@ async function _plSubmitSend(id, body){
   if(ex._valid && !ex._valid()) return;
   if(lastErr||!r){
     window._plSubmitting=false;
+    if(lastErr?.permanent){
+      clearInterval(_plTimerI); _plTimerI=null; window._plSessionOn=false;
+      window._plRetryBody=null; _plTestMode(false);
+      el.innerHTML=errHtml(lastErr)+`<div style="margin-top:14px;display:flex;justify-content:center"><button class="btn btn-ghost" onclick="loadSTests()">Back to tests</button></div>`;
+      return;
+    }
     el.innerHTML=errHtml(lastErr||new Error('Submit failed'))+`<div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
       <button class="btn btn-primary btn-sm" onclick="_plRetrySubmit()">Retry Submit</button>
       <button class="btn btn-ghost btn-sm" onclick="openExamPlayer(${id})">Reopen Test</button></div>
@@ -42472,9 +42752,11 @@ async function _plSubmitSend(id, body){
     <div class="pl-thanks-ic">${ic('check')}</div>
     <div class="pl-thanks-msg">Thank you!</div>
     <div class="pl-thanks-note">Your answer sheet has been sent to <b>${esc(tName)}</b>.${allDone?' <b>Excellent</b> \u2014 you attempted every question!':''} Your result will be available soon \u2014 you can keep checking the <b>Result Status</b> tab.</div>
+    ${etReceipt21({...r,schedule_mode:ex.schedule_mode})}
     ${statsHtml}
     <div class="tx-pill a" style="margin-top:14px">${r.status==='graded'?'GRADED':'CHECKING SOON'}</div>
     <button class="btn btn-primary" onclick="${r.status==='graded'?('openExamResult('+id+')'):'loadSTests()'}" style="margin-top:16px">${r.status==='graded'?'View Result':'Back to Tests'}</button></div>`;
+  if(r.late_seconds>0)etLate21(ex,r.late_seconds,true);
 }
 window._plRetrySubmit=function(){ if(window._plRetryBody!=null && window._plRetryId!=null) _plSubmitSend(window._plRetryId, window._plRetryBody); };
 function _examPickFile(inp){ const f=inp.files[0]; window._examFile=f; const n=document.getElementById('pl-file-name'); if(n) n.textContent=f?('Selected: '+f.name):''; }
@@ -42571,12 +42853,9 @@ async function openExamResult(id){
       }
       return `<div class="rs-q"><div class="rs-qhead"><div class="rs-qtext"><b>Q${it.q_no}.</b> ${_qTxtHtml(it)}</div><div class="rs-marks">${it.marks}/${it.max}</div></div>${it.remark?`<div class="rs-remark">${esc(it.remark)}</div>`:''}</div>`;
     }).join('');
-    const st=localStorage.getItem('mvs_start_'+id);
-    const dur=r.duration_min||r.duration||0;
-    let dlBlock='';
-    if(dur&&st){ const left=parseInt(st)+dur*60000-Date.now(); if(left>0)dlBlock=`<span class="rs-dl-note">The answer sheet download will be available after the test duration ends.</span>`; }
-    const hasSol=isMcq||((r.results||[]).some(it=>it.model_answer||it.model));
-    el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" title="Back" onclick="loadSTests()">${ic('back')}</button><div class="pl-title">${esc(r.title)} — Result</div></div><div class="rs-score-card"><div><div class="rs-score-big">${r.total_awarded}/${r.total_marks}</div><div class="rs-score-sub">${pct}% scored</div></div><div class="rs-verdict ${vClass}">${esc(r.verdict||'')}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0"><span class="tx-pill g">CHECKING DONE ✓</span>${hasSol?`<button class="btn btn-primary btn-sm" onclick="_solHub(${id})">Solutions</button>`:''}${r.has_answer?(dlBlock||`<button class="btn btn-ghost btn-sm" onclick="viewMyAnswer(${id})">${ic('eye')} View My Answer Sheet</button><button class="btn btn-ghost btn-sm" onclick="downloadMyAnswer(${id})">${ic('download')} Download My Answer Sheet</button>`):''}</div>${(isMcq&&r.reupload_allowed)?`<div style="display:flex;gap:11px;align-items:flex-start;background:linear-gradient(135deg,rgba(184,148,31,.13),rgba(184,148,31,.03));border:1px solid rgba(184,148,31,.4);border-left:4px solid var(--primary,#b8941f);border-radius:14px;padding:13px 15px;margin:4px 0 14px">${ic('refresh')}<div style="min-width:0;flex:1"><div style="font-weight:800;font-size:.98rem;color:var(--text,#2e2716)">Retake allowed by your teacher</div>${r.reupload_remark?`<div style="font-size:.88rem;color:var(--text,#2e2716);margin-top:3px;line-height:1.45">“${esc(r.reupload_remark)}”</div>`:''}<div style="font-size:.78rem;color:var(--text-muted,#8a7c55);margin-top:5px">You can attempt this test again — your new score will replace this one.</div><button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="openExamPlayer(${id})">${ic('refresh')} Retake Test Now</button></div></div>`:''}<div class="rs-list">${items}</div>${(r.feedback||'').trim()?`<div class="rs-feedback"><div class="rs-fb-title">Teacher's Suggestion <span class="rs-fb-lang"><button class="on" id="rsfb-en" onclick="rsFbLang('en')">EN</button><button id="rsfb-hi" onclick="rsFbLang('hi')">हिंदी</button></span></div><div class="rs-fb-text" id="rs-fb-text" data-en="${esc(r.feedback)}">${esc(r.feedback)}</div><div class="rs-fb-teacher">— ${esc(r.teacher_name||'Your Teacher')}</div></div>`:''}`;
+    const dlBlock='';
+    const hasSol=r.can_view_solution!==false&&(isMcq||r.has_solution);
+    el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" title="Back" onclick="loadSTests()">${ic('back')}</button><div class="pl-title">${esc(r.title)} — Result</div></div>${etReceipt21(r)}${r.can_view_solution===false?`<div class="et21-rule">${ic('clock')} Solutions and question review open ${r.solution_at_ms?'on '+esc(spSchedFmt(new Date(r.solution_at_ms)))+' IST':'when this test closes'}.</div>`:''}<div class="rs-score-card"><div><div class="rs-score-big">${r.total_awarded}/${r.total_marks}</div><div class="rs-score-sub">${pct}% scored</div></div><div class="rs-verdict ${vClass}">${esc(r.verdict||'')}</div></div><div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0"><span class="tx-pill g">CHECKING DONE ✓</span>${hasSol?`<button class="btn btn-primary btn-sm" onclick="${r.is_pdf?`_m75View(${id},'student','a')`:`_solHub(${id})`}">Solutions</button>`:''}${r.has_answer?(dlBlock||`<button class="btn btn-ghost btn-sm" onclick="viewMyAnswer(${id})">${ic('eye')} View My Answer Sheet</button><button class="btn btn-ghost btn-sm" onclick="downloadMyAnswer(${id})">${ic('download')} Download My Answer Sheet</button>`):''}</div>${(isMcq&&r.reupload_allowed)?`<div style="display:flex;gap:11px;align-items:flex-start;background:linear-gradient(135deg,rgba(184,148,31,.13),rgba(184,148,31,.03));border:1px solid rgba(184,148,31,.4);border-left:4px solid var(--primary,#b8941f);border-radius:14px;padding:13px 15px;margin:4px 0 14px">${ic('refresh')}<div style="min-width:0;flex:1"><div style="font-weight:800;font-size:.98rem;color:var(--text,#2e2716)">Retake allowed by your teacher</div>${r.reupload_remark?`<div style="font-size:.88rem;color:var(--text,#2e2716);margin-top:3px;line-height:1.45">“${esc(r.reupload_remark)}”</div>`:''}<div style="font-size:.78rem;color:var(--text-muted,#8a7c55);margin-top:5px">You can attempt this test again — your new score will replace this one.</div><button class="btn btn-primary btn-sm" style="margin-top:10px" onclick="openExamPlayer(${id})">${ic('refresh')} Retake Test Now</button></div></div>`:''}<div class="rs-list">${items}</div>${(r.feedback||'').trim()?`<div class="rs-feedback"><div class="rs-fb-title">Teacher's Suggestion <span class="rs-fb-lang"><button class="on" id="rsfb-en" onclick="rsFbLang('en')">EN</button><button id="rsfb-hi" onclick="rsFbLang('hi')">हिंदी</button></span></div><div class="rs-fb-text" id="rs-fb-text" data-en="${esc(r.feedback)}">${esc(r.feedback)}</div><div class="rs-fb-teacher">— ${esc(r.teacher_name||'Your Teacher')}</div></div>`:''}`;
     renderMath(el);
   }catch(e){ if(valid()) el.innerHTML=errHtml(e); }
 }
@@ -70232,48 +70511,114 @@ function loadAAppContent(){
   _acvRender();
 }
 function acvTab(sec){ _ACV_SEC=sec; loadAAppContent(); }
-function acvPrev(){
-  var v=_ytVidId(val('acv-url')); var p=document.getElementById('acv-preview'); if(!p) return;
-  if(v){ p.style.backgroundImage='url('+_ytThumb(v)+')'; p.innerHTML='<span class="pl"><svg viewBox="0 0 24 24" fill="#fff"><circle cx="12" cy="12" r="11" fill="rgba(0,0,0,.45)"/><path d="M10 8l6 4-6 4z" fill="#fff"/></svg></span>'; }
-  else { p.style.backgroundImage=''; p.innerHTML=(val('acv-url')?'Invalid YouTube link':'Thumbnail preview'); }
+// Admin cards use each copy's last server submission time for the per-account NEW indicator.
+function _tcAdminNew21(e){
+  const rec=_tcReceipts21(),at=_tcDate21(e.last_submission);
+  return !!e.last_submission&&at.getTime()>=rec.start&&!rec.seen.has(e.id+'@'+e.last_submission);
 }
-function _acvRender(){
-  var secName=(_ACV_SEC==='live')?'Live Events':'App Tutorial';
-  var body=document.getElementById('acv-body'); if(body) body.innerHTML='<div class="spinner"></div>';
-  api('/api/admin/app-videos?section='+_ACV_SEC).catch(function(){return {videos:[]};}).then(function(r){
-    var list=(r&&r.videos)||[];
-    var form='<div class="acv-form"><div style="font-weight:800;font-size:1rem">Add a '+esc(secName)+' video</div>'
-      +'<div><label>Title (students yahi dekhenge)</label><input class="acv-in" id="acv-title" maxlength="300" placeholder="e.g. How to attempt a test on the app"></div>'
-      +'<div><label>YouTube link</label><input class="acv-in" id="acv-url" oninput="acvPrev()" placeholder="https://youtu.be/... or https://www.youtube.com/watch?v=..."></div>'
-      +'<div class="acv-prevwrap"><div class="acv-prev" id="acv-preview">Thumbnail preview</div>'
-      +'<div style="font-size:.78rem;color:var(--text-muted);max-width:320px;line-height:1.5">Thumbnail YouTube se apne-aap aa jaayega. Sirf title aapka likha hua dikhega — link valid hona chahiye.</div></div>'
-      +'<div><button class="btn btn-primary" id="acv-add" onclick="acvAdd()">'+ic('upload')+' Add video</button></div></div>';
-    var cards=list.length?('<div class="acv-grid">'+list.map(_acvCardHtml).join('')+'</div>')
-      :'<div class="acv-empty">No '+esc(secName)+' videos yet. Add one above — students ko tab tak “SOON” dikhega.</div>';
-    var body2=document.getElementById('acv-body'); if(body2) body2.innerHTML=form+'<div style="font-weight:800;margin:16px 0 10px">Published ('+list.length+')</div>'+cards;
-  });
+function _tcDate21(value){
+  let t=String(value||'').replace(' ','T');
+  if(/^\d{4}-\d\d-\d\dT\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(t))t+='Z';
+  return new Date(t);
+}
+function acvPrev(){
+  const box=document.getElementById('acv-preview');if(!box)return;
+  const link=val('acv-url').trim(),v=_ytVidId(link);
+  const name=val('acv-title').trim();
+  box.querySelector('b').textContent=name||'Your video title';
+  const thumb=box.querySelector('.tc21-thumb');
+  thumb.style.backgroundImage=v?'url('+_ytThumb(v)+')':'';
+  thumb.innerHTML=ic('play')+(v?'':`<span>${link?'Check the YouTube link':'Thumbnail preview'}</span>`);
+  document.getElementById('acv-url').setAttribute('aria-invalid',String(!!link&&!v));
+}
+async function _acvRender(){
+  const body=document.getElementById('acv-body'), sec=_ACV_SEC, live=sec==='live';
+  if(!body)return;
+  const epoch=_sessionEpoch,request=body.request=Symbol();
+  const current=()=>body.isConnected&&body.request===request&&sec===_ACV_SEC&&epoch===_sessionEpoch;
+  if(!body.querySelector('#tc21-library')){
+    body.innerHTML=`<section class="tc21-video">
+      <form onsubmit="event.preventDefault();if(!this.querySelector('#acv-add').disabled)acvAdd()">
+        <div class="tc21-caption"><i>${ic(live?'calendar':'play')}</i><div><h3>${live?'Add a live event':'Add a tutorial'}</h3><small>${live?'Share a YouTube live stream with students.':'Help students find their way around the app.'}</small></div></div>
+        <label for="acv-title">Video title</label><input class="form-control" id="acv-title" required maxlength="300" oninput="acvPrev()" placeholder="${live?'e.g. Live revision class':'e.g. How to submit an answer sheet'}">
+        <label for="acv-url">YouTube link</label><input class="form-control" id="acv-url" required inputmode="url" oninput="acvPrev()" placeholder="https://youtu.be/…">
+        <button class="btn btn-primary btn-sm" id="acv-add" type="submit">${ic('upload')} Publish video</button>
+      </form>
+      <div id="acv-preview"><small>${ic('eye')} Student preview</small><div class="tc21-thumb"></div><b></b></div>
+    </section><div id="tc21-library"></div>`;
+    acvPrev();
+  }
+  const lib=body.querySelector('#tc21-library');
+  lib.innerHTML='<div class="spinner"></div>';
+  try{
+    const r=await api('/api/admin/app-videos?section='+sec);
+    if(!current())return;
+    const rows=r?.videos||[],visible=rows.filter(v=>v.active).length;
+    lib.innerHTML=`<header><h3>${live?'Live events':'Tutorial library'}</h3><span class="tc21-ok">${visible} visible</span>${visible!==rows.length?`<span class="tc21-tag">${rows.length-visible} hidden</span>`:''}</header>
+      ${rows.length?`<div class="tc21-videos">${rows.map(_acvCardHtml).join('')}</div>`:`<div class="tc21-empty">${ic('play')}<b>${live?'No live events yet':'No tutorials yet'}</b><span>Students will see “Coming soon” until you publish a video.</span></div>`}`;
+  }catch(_){
+    if(current())lib.innerHTML='<div class="tc21-empty"><b>Couldn’t load videos</b><button class="btn btn-ghost btn-sm" onclick="_acvRender()">Try again</button></div>';
+  }
 }
 function _acvCardHtml(v){
-  var thumb=v.thumb||_ytThumb(v.video_id);
-  return '<div class="acv-card"><div class="acv-thumb" style="background-image:url('+esc(thumb)+')">'
-    +(v.active?'':'<span class="acv-off">Hidden</span>')
-    +'<span class="pl"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="rgba(0,0,0,.4)"/><path d="M10 8l6 4-6 4z" fill="#fff"/></svg></span></div>'
-    +'<div class="acv-cbody"><div class="acv-ctitle">'+esc(v.title||'')+'</div>'
-    +'<div class="acv-cmeta">'+esc(v.created_at||'')+'</div>'
-    +'<div class="acv-cacts">'
-    +'<button class="btn btn-ghost btn-sm" onclick="window.open(\''+esc(v.youtube_url)+'\',\'_blank\')">'+ic('eye')+' Open</button>'
-    +'<button class="btn btn-ghost btn-sm" onclick="acvEdit('+v.id+')">'+ic('edit')+' Edit</button>'
-    +'<button class="btn btn-ghost btn-sm" onclick="acvToggle('+v.id+','+(v.active?'false':'true')+')">'+(v.active?'Hide':'Show')+'</button>'
-    +'<button class="btn btn-danger btn-sm" onclick="acvDelete('+v.id+')">'+ic('trash')+'</button>'
-    +'</div></div></div>';
+  const video=_ytVidId(v.video_id)||_ytVidId(v.youtube_url);
+  return `<article>
+    ${video?`<a href="https://www.youtube.com/watch?v=${video}" target="_blank" rel="noopener noreferrer" aria-label="Play on YouTube" class="tc21-thumb" style="background-image:url(${_ytThumb(video)})">${ic('play')}</a>`:''}
+    <div><small>${v.active?'Visible':'Hidden'} · ${esc(v.created_at||'')}</small><h3>${esc(v.title||'')}</h3>
+      <footer><button class="btn btn-ghost btn-sm" onclick="acvEdit(${+v.id})">${ic('edit')} Edit</button>
+      <button class="btn btn-ghost btn-sm" onclick="acvToggle(${+v.id},${!v.active})">${ic('eye')} ${v.active?'Hide':'Show'}</button>
+      <button class="btn btn-ghost btn-sm tc21-delete" aria-label="Delete" title="Delete" onclick="acvDelete(${+v.id})">${ic('trash')}</button></footer>
+    </div></article>`;
 }
+function _tcPop21(b){
+  const box=b.querySelector('.cmy-cap');
+  box.parentElement.classList.add('tc21-popup');
+  box.firstElementChild.outerHTML=`<div class="tc21-caption"><i>${ic('bell')}</i><div><h3>Create popup</h3><small>Choose who will see this notice.</small></div></div>`;
+  box.querySelectorAll('.cmy-fld').forEach(f=>{
+    const c=f.querySelector('input,textarea,select');
+    if(c?.id)f.querySelector('label').htmlFor=c.id;
+  });
+  box.querySelector('#cmy-body-in').placeholder='Write your notice…';
+  box.querySelector('.cmy-actbar').insertAdjacentHTML('beforebegin',`<details class="tc21-preview"><summary>${ic('eye')} Preview message <strong></strong></summary><div><b></b><p></p><small></small></div></details>`);
+  const preview=box.querySelector('.tc21-preview');
+  const update=()=>{
+    if(!box.isConnected)return;
+    const t=_commCollectTarget();
+    preview.querySelector('summary strong').textContent=t.scope==='all'?'All students':t.scope==='batches'?t.batch_ids.length+(t.batch_ids.length===1?' batch':' batches'):t.user_ids.length+(t.user_ids.length===1?' student':' students');
+    preview.dataset.style=box.querySelector('#cmy-style').value;
+    preview.querySelector('b').textContent=box.querySelector('#cmy-title').value.trim()||'Notification';
+    preview.querySelector('p').textContent=box.querySelector('#cmy-body-in').value.trim()||'Your message will appear here.';
+    preview.querySelector('small').textContent=box.querySelector('#cmy-link').value.trim();
+  };
+  box.addEventListener('input',update);
+  box.addEventListener('change',update);
+  box.addEventListener('click',ev=>{if(ev.target.closest('.cmy-tb'))update()});
+  update();
+}
+function _tcPost21(p){
+  const raw=_commMsgHtml(p);
+  if(!p.body||p.poll||!raw.includes('class="cmy-msg-b"')||(p.body.length<=340&&p.body.split('\n').length<7))return raw;
+  const body=document.createElement('template');
+  body.innerHTML=raw;
+  const msg=body.content.querySelector('.cmy-msg-b');
+  msg.classList.add('tc21-clipped');
+  msg.insertAdjacentHTML('afterend','<button type="button" class="tc21-expand" aria-expanded="false">Show full message</button>');
+  msg.nextElementSibling.setAttribute('onclick',`const clipped=this.previousElementSibling.classList.toggle('tc21-clipped');this.setAttribute('aria-expanded',String(!clipped));this.textContent=clipped?'Show full message':'Show less'`);
+  return body.innerHTML;
+}
+
 async function acvAdd(){
   var title=(val('acv-title')||'').trim(), url=(val('acv-url')||'').trim();
   if(!title){ toast('Title likho',true); return; }
   if(!_ytVidId(url)){ toast('Valid YouTube link daalo',true); return; }
   var btn=document.getElementById('acv-add'); if(btn){ btn.disabled=true; btn.textContent='Adding...'; }
   try{ await api('/api/admin/app-videos','POST',{section:_ACV_SEC,title:title,youtube_url:url});
-    toast('Video added — students ko ab NEW blink dikhega.'); _acvRender();
+    toast('Video published.');
+    if(btn?.isConnected){
+      btn.disabled=false;btn.innerHTML=ic('upload')+' Publish video';
+      if(val('acv-title').trim()===title&&val('acv-url').trim()===url){btn.closest('form').reset();acvPrev()}
+      _acvRender();
+    }
   }catch(e){ toast((e&&e.message)||'Could not add',true); if(btn){ btn.disabled=false; btn.textContent='Add video'; } }
 }
 function acvEdit(id){
@@ -73399,7 +73744,8 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
     const chapter=String(c.chapter||'').replace(/^\s*test\s*(?:[:–—-]\s*|$)/i,'').trim();
     const part=String(c.part||'').trim();
     const topic=[chapter,part].filter((t,i,a)=>t && a.indexOf(t)===i && t!==subject).join(' · ');
-    const action=id?'_sStartTestTT(null,'+id+')':'sWaitTestPopup()';
+    const wait=c.test_start_ms>etNow21();
+    const action=wait?"sPage('tests',null)":id?'_sStartTestTT(null,'+id+')':'sWaitTestPopup()';
     const tag='<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="3" width="8" height="4" rx="1.6"/><path d="M8 5H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M8 12h8M8 16h5"/></svg>';
     const clock='<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>';
     const arrow='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16M14 6l6 6-6 6"/></svg>';
@@ -73409,7 +73755,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
       (subject&&topic?'<div class="tr">'+esc(topic)+'</div>':'')+'</div>'+
       '<div class="test-foot">'+
       (teacher?'<div class="test-by"><div class="s-tph" aria-hidden="true" id="'+photoId+'">'+esc(initial)+'</div><span>'+esc(teacher)+'</span></div>':'')+
-      (id?'<span class="s-chip s-opentest">Start Test'+arrow+'</span>':'<span class="s-chip s-waitup">'+clock+'Waiting for upload</span>')+
+      (wait?'<span class="s-chip s-waitup">'+clock+esc(spSchedFmt(new Date(c.test_start_ms)))+' IST</span>':id?'<span class="s-chip s-opentest">Start Test'+arrow+'</span>':'<span class="s-chip s-waitup">'+clock+'Waiting for upload</span>')+
       '</div></div>';
   }
 
@@ -73842,7 +74188,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
         if(isTest){
           live=false;
           const id=_sTestId(c);
-          act=id?'<button class="cc-act join" onclick="sStartTestFromTT(null,'+id+')">Test</button>':'<button class="cc-act soon" onclick="sWaitTestPopup()">Pending</button>';
+          act=c.test_start_ms>etNow21()?'<button class="cc-act soon" disabled>Upcoming</button>':id?'<button class="cc-act join" onclick="sStartTestFromTT(null,'+id+')">Test</button>':'<button class="cc-act soon" onclick="sWaitTestPopup()">Pending</button>';
         }else if(live){ act='<button class="cc-act join" data-ln="'+esc(link)+'" onclick="_sClassJoin(this)">Join</button>'; }
         else if(done){ act=link?('<button class="cc-act done" data-ln="'+esc(link)+'" onclick="_sClassJoin(this)">Watch</button>'):'<button class="cc-act done" disabled>Done</button>'; }
         else if(dateKey<_cToday() || (isToday && nowMin>st+90)){
@@ -74097,3 +74443,281 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
 
 // Teacher reply status · R12.9
 ;(()=>{const st=document.createElement("style");st.id="et-teacher-replies-129";st.textContent="body.et-teacher-session #nprog{background:linear-gradient(90deg,#00776b,#46dabc)!important;box-shadow:0 0 6px #19ab931f!important}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor{margin-top:13px;scroll-margin-block:96px}\nbody.et-teacher-session #teacher-app #t-doubts-content .dbt-card .dbt-q{font-weight:480;line-height:1.58;border-radius:13px;color:var(--et-ink);padding:13px 14px}\nbody.et-teacher-session #teacher-app #t-doubts-content .dbt-card :is(.dbt-a,.td-send-state){border:1px solid var(--et-line);border-radius:14px;padding:13px 15px;color:var(--et-ink);background:var(--et-soft);font-size:15px;font-weight:500;line-height:1.55;overflow-wrap:anywhere;scroll-margin-block:96px;text-align:left}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-receipt{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;color:var(--et-accent);font-size:13px;font-weight:800;margin-bottom:6px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-receipt span{display:inline-flex;align-items:center;gap:6px;color:var(--fts-green);font-size:12px;font-weight:700}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-send-state .td-receipt span::before{content:\"\";display:block;width:11px;height:11px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent}\n@media(prefers-reduced-motion:no-preference){body.et-teacher-session #teacher-app #t-doubts-content .td-send-state .td-receipt span::before{animation:td-reply-spin .85s linear infinite}}\n@keyframes td-reply-spin{to{transform:rotate(1turn)}}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-message{white-space:pre-wrap;max-height:11em;overflow:auto}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-media-note{display:flex;gap:6px;font-size:13px;align-items:center;margin-top:6px;font-weight:600}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-media-note svg{flex:none;width:16px;height:16px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .td-send-state.is-error{background:var(--fts-rose);color:var(--fts-ruby);border:0;margin-bottom:10px;font-size:14px;display:grid;gap:4px;justify-items:start}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-send-state.is-error button{margin-top:5px;color:var(--et-ink)!important;background:var(--et-card)!important;min-height:40px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp{border-radius:15px;padding:11px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-ta{color:var(--et-ink)!important;font-size:16px!important;line-height:1.5;min-height:54px;scroll-margin-block:105px;overflow-y:auto}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-bar{gap:8px;align-items:center;border-color:var(--et-line)}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-ib{height:44px;width:44px;min-width:44px;border-radius:12px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-bar .btn-primary{min-height:44px!important;background:#006f64!important;color:#fff!important;border:0!important;border-radius:12px;font-size:14px;font-weight:750;padding:10px 16px;box-shadow:none!important}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-bar .btn-primary:enabled:hover{background:#005d54!important}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .dbt-assign-row{padding-top:10px;margin-top:10px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .dbt-assign-row .btn-ghost{min-height:40px;font-size:13px;background:var(--et-subtle)!important;border-color:var(--et-line)!important}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor :is(button,select):focus-visible{outline:3px solid var(--et-accent);outline-offset:2px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-menu{background:var(--et-card);color:var(--et-ink);border-color:var(--et-line);border-radius:12px}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-menu .cmp-mi:hover{background:var(--et-soft)}\nbody.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-menu .cmp-hint{color:var(--et-muted)}\n@media(max-width:480px){\n body.et-teacher-session #teacher-app #t-doubts-content .dbt-card .dbt-head{gap:9px}\n body.et-teacher-session #teacher-app #t-doubts-content .dbt-card .dbt-meta{text-wrap:pretty}\n body.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-menu .cmp-hint{display:none}\n body.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-chip{max-width:100%}\n body.et-teacher-session #teacher-app #t-doubts-content .td-answer-editor .cmp-bar .btn{min-width:82px;padding-inline:13px}\n}\n@media(max-width:900px){\n body.et-teacher-session #toast{bottom:calc(78px + env(safe-area-inset-bottom,0px))!important;max-width:calc(100vw - 28px);right:14px;padding:11px 15px;font-size:13px;line-height:1.45;border-radius:13px;background:#102e45;box-shadow:0 5px 16px #0a24322b}\n body.et-teacher-session #toast:not(.error){border-left-color:#48d7b9}\n}\n";document.head.appendChild(st)})();
+
+/* Exam Tutor · test schedules / server clock / submission receipts */
+function etMode21(prefix,mode){
+  const board=mode==='boards';
+  return `<div class="et21-mode form-group" data-prefix="${prefix}">
+    <label for="${prefix}-mode">Submission rules</label>
+    <select id="${prefix}-mode" class="form-control" onchange="etRule21(this)">
+      <option value="competitive" ${board?'':'selected'}>Competitive · Fixed deadline</option>
+      <option value="boards" ${board?'selected':''}>Boards · Allow late work</option>
+    </select>
+    <div role="status" class="et21-rule">${etRuleText21(board)}</div>
+  </div>`;
+}
+function etRuleText21(board){
+  return ic('clock')+'<span>'+(board?'Set a start time in IST and a duration. Late work stays open. Each student unlocks solutions only after submitting.':'Scheduled tests close and release solutions at the deadline (IST). A blank scheduled duration means 60 minutes. Unscheduled tests unlock solutions after submission.')+'</span>';
+}
+function etRule21(el){
+  const wrap=el.closest('.et21-mode'),board=el.value==='boards';
+  wrap.querySelector('.et21-rule').innerHTML=etRuleText21(board);
+  ['sched','dur','date'].forEach(k=>{const input=document.getElementById(wrap.dataset.prefix+'-'+k);if(input) input.required=board;});
+}
+function etValid21(prefix){
+  const el=document.getElementById(prefix+'-mode');
+  if(!el||el.value!=='boards')return true;
+  for(const k of ['sched','date','dur']){
+    const f=document.getElementById(prefix+'-'+k);
+    if(f&&(!f.value||(k==='dur'&&!(Number.isInteger(+f.value)&&+f.value>0)))){
+      f.focus();toast(k==='dur'?'Enter the duration in whole minutes.':'Choose a Boards start date and time in IST.',true);return false;
+    }
+  }
+  return true;
+}
+function etClock21(rows){
+  const ms=Number(rows?.[0]?.server_ms);
+  if(!ms||ms<=(window._etClock21?.ms||0))return;
+  window._etClock21={ms,at:performance.now()};
+}
+function etNow21(){
+  const c=window._etClock21;
+  return c?c.ms+performance.now()-c.at:Date.now();
+}
+function etLag21(seconds){
+  const n=Math.max(0,Math.ceil(seconds)),d=Math.floor(n/86400),h=Math.floor(n%86400/3600),m=Math.floor(n%3600/60);
+  return [d&&d+'d',h&&h+'h',m&&m+'m',(n%60||(!d&&!h&&!m))?n%60+'s':''].filter(Boolean).join(' ');
+}
+function etReceipt21(r){
+  if(r.schedule_mode!=='boards'&&!r.late_seconds)return '';
+  return `<div class="et21-receipt ${r.late_seconds?'late':''}">${ic(r.late_seconds?'clock':'check')} Boards · ${r.late_seconds?'Submitted '+etLag21(r.late_seconds)+' late':'Submitted on time'}</div>`;
+}
+function etLate21(ex,seconds,received){
+  const prev=document.getElementById('et21-late');
+  if(prev)prev.remove();
+  const d=document.createElement('dialog');
+  d.id='et21-late';d.setAttribute('aria-labelledby','et21-late-h');
+  d.innerHTML=`<header>${ic(received?'check':'clock')} Boards test</header>
+    <h3 id="et21-late-h">${received?'Submission received':'You can still submit'}</h3>
+    <strong>${etLag21(seconds)} late</strong>
+    <p>${received?'We recorded your submission time. Your teacher can see the delay.':'The scheduled time has ended. Keep working and submit when you’re ready. Your delay is recorded when you submit.'}</p>
+    <button type="button" class="btn btn-primary">${received?'Done':'Continue test'}</button>`;
+  document.body.append(d);
+  d.addEventListener('close',()=>d.remove(),{once:true});
+  d.querySelector('button').onclick=()=>d.close();
+  d.showModal();
+}
+function _plDurLeft(ex){
+  return ex._endTick==null?null:ex._endTick-performance.now();
+}
+function etExpired21(ex,id,saved){
+  clearInterval(_plTimerI); _plTimerI=null; window._plAutoDone=true;
+  const count=Object.values(saved||{}).filter(x=>String(x||'').trim()).length;
+  const el=document.getElementById('s-tests-content');
+  _plTestMode(false);
+  el.innerHTML=`<section class="card"><div class="card-body"><h3>${esc(ex.title||'Test')}</h3>
+    <div class="et21-receipt late">${ic('clock')} Time ended</div>
+    <p>${count?'Your previous timer ended with '+count+' saved answer'+(count===1?'':'s')+'. You can submit those answers for grading.':'No answers were recorded. No score has been added.'}</p>
+    <button class="btn btn-ghost" onclick="loadSTests()">Back to tests</button>
+    ${count?'<button type="button" class="btn btn-primary" id="et21-saved">Submit saved answers</button>':''}</div></section>`;
+  const btn=el.querySelector('#et21-saved');
+  if(btn)btn.onclick=()=>_plSubmitSend(id,{mcq_answers:saved,finalize_saved:true});
+}
+async function etPaper21(id){
+  const resp=await fetch(API+'/api/student/exam/'+id+'/pdf?kind=q',{headers:{Authorization:'Bearer '+TOKEN}});
+  if(!resp.ok)throw Error('The question paper could not be downloaded.');
+  const doc=await resp.blob();
+  if(!doc.size||!(await doc.slice(0,1024).text()).includes('%PDF-'))throw Error('The file is not a readable PDF.');
+  const a=document.createElement('a');a.href=URL.createObjectURL(doc);a.download='Question-Paper-'+id+'.pdf';
+  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
+  _trackPaperDl(id);
+}
+(function(){
+  const st=document.createElement('style');
+  st.textContent=`
+  #modal .et21-mode{grid-column:1/-1;min-width:0}
+  #modal .et21-mode select{font-weight:650;max-width:100%;text-overflow:ellipsis}
+  #modal .et21-mode .et21-rule{display:flex;align-items:flex-start;gap:8px;font-weight:500;font-size:12px;line-height:1.48;padding:10px 12px;border-radius:11px;background:rgba(67,177,156,.09);color:var(--text);margin-top:6px}
+  .et21-rule svg,.et21-receipt svg,#et21-late svg{width:16px;height:16px;flex:none}
+  #et21-late{color:var(--text,#13334b);background:var(--card,#fff);border:1px solid var(--border,#dee9e9);border-radius:22px;padding:24px;width:min(385px,90vw);box-sizing:border-box;box-shadow:0 24px 80px #001c3440;margin:auto}
+  #et21-late::backdrop{background:#01182f84;backdrop-filter:blur(4px)}
+  #et21-late header{font-size:12px;display:flex;align-items:center;gap:8px;font-weight:750;letter-spacing:1px;text-transform:uppercase}
+  #et21-late h3{font-size:21px;letter-spacing:-.4px;margin:14px 0}
+  #et21-late p{line-height:1.6;font-size:14px;margin:14px 0 22px}
+  body:not(.dark):not([data-theme=dark]) #et21-late{background:#fff;color:#112f46}
+  #et21-late header{color:#087768}
+  body.dark #et21-late header,[data-theme=dark] #et21-late header{color:#46d9bf}
+  #et21-late button.btn{width:100%;justify-content:center;min-height:44px;background:linear-gradient(108deg,#006f68,#087969)!important;color:white!important;border:0!important;box-shadow:0 4px 12px #00645822!important}
+  #et21-late button:focus-visible{outline:2px solid #28ad9c!important;outline-offset:3px}
+  .et21-receipt,#et21-late strong,.et21-badge{font-weight:750;display:inline-flex;gap:6px;align-items:center;color:#05665b;background:#dcf9ef;padding:7px 11px;border-radius:9px;font-size:13px;margin:8px 0}
+  .et21-badge{margin:0;padding:5px 9px;font-size:11px}
+  .et21-receipt.late,#et21-late strong,.et21-badge.late,#s-tests-content .pl-timer.et21-over{background:#fff1d9!important;color:#914108!important;border-color:#daa762!important;animation:none!important}
+  #s-tests-content .pl-timer.et21-over{font-size:12px;white-space:normal}
+  #s-tests-content .tx-card.et21-paper{border:1px solid var(--border,#e1ebed);border-radius:17px;overflow:hidden;box-shadow:0 4px 16px #12345608}
+  #s-tests-content .tx-card.et21-paper .tx-acts{border-top:1px solid var(--border,#e1ebed);padding-top:12px}
+  #s-tests-content .et21-paper .tx-acts .btn{min-height:36px;font-size:13px;border-radius:10px}
+  #s-tests-content .et21-paper .tx-newtag{background:#bb204b;color:white;animation:et21fresh 2.2s ease-in-out infinite}
+  #s-tests-content .rs-score-card{background:linear-gradient(115deg,#0c2946,#087969)!important;color:white;border:0;border-radius:18px}
+  #s-tests-content .rs-score-card .rs-score-big,#s-tests-content .rs-score-card .rs-score-sub{color:#fff!important}
+  #s-tests-content .rs-q .rs-marks{font-variant-numeric:tabular-nums;white-space:nowrap;background:#dff7f0;color:#075e50;border-radius:8px;padding:5px 9px}
+  #s-tests-content .rs-q .rs-qtext{min-width:0;overflow-wrap:anywhere}
+  @keyframes et21fresh{50%{box-shadow:0 0 0 4px #e62b521f}}
+  @media(max-width:540px){#s-tests-content .et21-paper .tx-acts .btn{flex:auto;justify-content:center;min-height:40px}}
+  @media(prefers-reduced-motion:reduce){#s-tests-content .tx-newblink,#s-tests-content .tx-newtag{animation:none!important}}
+  `;document.head.appendChild(st);
+})();
+
+;(()=>{const st=document.createElement('style');st.id='et-staff21';st.textContent="/* Tests, video library and community notices. Keep all overrides local to staff surfaces. */\n:is(#t-tests-content,#a-tests-content,#modal:has(.tc21-modal),#a-appcontent-content,#cmy-body:has(.tc21-popup)){\n --t21-accent:#007568;--t21-btn:#006f64;--t21-alert:#bd2148;--t21-green:#087762;--t21-warn:#94510a;\n --t21-paper:var(--card,#fff);--t21-line:var(--border,#dce5ea);--t21-ink:var(--text,#102b40);--t21-muted:var(--text-muted,#53677a);\n --t21-quiet:color-mix(in srgb,var(--t21-accent) 7%,var(--t21-paper));--t21-wash:color-mix(in srgb,var(--t21-accent) 3%,var(--t21-paper));\n --t21-shadow:0 2px 3px #172c4910,0 10px 30px -18px #1124431f;\n}\nbody.et-admin9 :is(#a-tests-content,#modal:has(.tc21-modal),#a-appcontent-content,#cmy-body:has(.tc21-popup)){--t21-accent:#5244c7;--t21-btn:#5044c8}\n:is(body.dark,body[data-theme=dark],html[data-theme=dark]) :is(#t-tests-content,#a-tests-content,#modal:has(.tc21-modal),#a-appcontent-content,#cmy-body:has(.tc21-popup)){\n --t21-accent:#71e4ce;--t21-green:#72debe;--t21-alert:#ff99ac;--t21-warn:#f4c67b\n}\n:is(body.dark,body[data-theme=dark],html[data-theme=dark]) :is(#a-tests-content,#modal:has(#tc21-admin-results),#a-appcontent-content,#cmy-body:has(.tc21-popup)){--t21-accent:#c0b9ff}\n:is(.tc21-modal,.tc21-card,.tc21-admin,.tc21-title,.tc21-stats,.tc21-subhead,.tc21-video,.tc21-videos,.tc21-popup){min-width:0;overflow-wrap:anywhere;color:var(--t21-ink);font-variant-numeric:tabular-nums}\n:is(.tc21-head,.tc21-meta,.tc21-activity,.tc21-actions,.tc21-title,.tc21-subhead,.tc21-banner,.tc21-tools,.tc21-filters,.tc21-caption,.tc21-person){display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n:is(.tc21-caption,.tc21-head,.tc21-banner,.tc21-video,.tc21-videos) h3{margin:0!important;color:inherit!important;line-height:1.35!important;font-size:16px!important;font-weight:780!important;letter-spacing:-.02em!important}\n:is(.tc21-caption,.tc21-head,.tc21-video,.tc21-videos) small{font-size:12px!important;font-weight:550;color:var(--t21-muted)!important;display:block;line-height:1.45;margin-top:2px}\n:is(#t-tests-content,#a-tests-content,#modal:has(.tc21-modal),#a-appcontent-content,#cmy-body:has(.tc21-popup)) :is(.tc21-actions,.tc21-tools,.tc21-banner,.tc21-video,.tc21-videos,.exr-actions) .btn{\n min-height:33px!important;height:auto!important;min-width:0!important;line-height:1.35!important;font-size:12.5px!important;font-weight:680!important;letter-spacing:0!important;gap:6px!important;padding:7px 10px!important;box-shadow:none!important;margin:0!important;border-radius:9px!important;white-space:normal!important\n}\n:is(#t-tests-content,#a-tests-content,#modal:has(.tc21-modal),#a-appcontent-content,#cmy-body:has(.tc21-popup)) :is(.tc21-delete,.tc21-delete:hover){color:var(--t21-alert)!important}\n:is(.tc21-modal,.tc21-card,.tc21-admin,.tc21-title,.tc21-popup,.tc21-videos,.tc21-video) :is(.btn,.tc21-meta,.tc21-activity,.tc21-filters,.tc21-late,.tc21-search) svg{width:15px!important;height:15px!important;flex:none}\n:is(.tc21-modal,.tc21-card,.tc21-admin,.tc21-title,.tc21-stats,.tc21-subhead,.tc21-video,.tc21-videos,.tc21-popup) :is(button,a,summary,[role=button]):focus-visible,#t-tests-content .tsub-card:focus-visible{outline:3px solid var(--t21-accent)!important;outline-offset:2px}\n:is(.tc21-activity,.tc21-filters) button,.tc21-batch,.tc21-alert,.tc21-expand{font:inherit;border:1px solid transparent;color:var(--t21-accent);padding:6px 9px;font-size:12.5px;font-weight:680;background:var(--t21-quiet);border-radius:8px;display:inline-flex;align-items:center;gap:6px;cursor:pointer;line-height:1.45;white-space:normal}\n:is(.tc21-activity,.tc21-filters) button:hover,.tc21-batch:hover,.tc21-alert:hover,.tc21-expand:hover{border-color:currentColor}\n.tc21-new,.tc21-ok,.tc21-wait,.tc21-late,.tc21-tag{display:inline-flex;align-items:center;gap:6px;width:fit-content;max-width:100%;font-size:11.5px!important;line-height:1.35;padding:4px 9px;font-weight:750;letter-spacing:0;border-radius:7px;vertical-align:middle;background:color-mix(in srgb,currentColor 10%,var(--t21-paper))}\n.tc21-tag{color:var(--t21-accent)}.tc21-ok{color:var(--t21-green)}.tc21-wait,.tc21-late{color:var(--t21-warn)}\n.tc21-new,.tc21-hint{color:var(--t21-alert)!important}\n.tc21-new{font-size:10.5px!important;letter-spacing:.04em;gap:7px;white-space:nowrap;flex:none}\n.tc21-new i{background:currentColor;width:6px;height:6px;border-radius:50%;display:block}\n@media(prefers-reduced-motion:no-preference){\n .tc21-new i{animation:tc21-pulse 2.2s ease-out infinite}\n @keyframes tc21-pulse{0%,90%,100%{box-shadow:0 0 0 0 transparent}15%{box-shadow:0 0 0 1px color-mix(in srgb,currentColor 32%,transparent)}80%{box-shadow:0 0 0 6px transparent}}\n}\n.tc21-empty{background:var(--t21-wash);display:flex;flex-direction:column;align-items:center;justify-content:center;border-radius:14px;gap:6px;color:var(--t21-muted);font-size:13px;padding:30px 16px;border:1px dashed var(--t21-line);text-align:center}\n.tc21-empty b{color:var(--t21-ink);font-size:15px}.tc21-empty svg{color:var(--t21-accent);width:22px;height:22px}\n#t-tests-content{container:tests21/inline-size}\n.tc21-title,.tc21-banner{justify-content:space-between;gap:12px}\n.tc21-pick{display:flex;gap:8px;align-items:center;max-width:100%;flex:auto}\n#t-tests-content .tc21-pick select{min-width:0!important;max-width:310px!important;width:100%!important;height:38px!important;line-height:1.3!important;border-radius:10px!important;font-size:13px!important;color:var(--t21-ink)!important;padding:7px 30px 7px 12px!important}\n.tc21-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin:16px 0 20px}\n.tc21-stats>div{background:var(--t21-paper);padding:14px 16px;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:2px 12px;box-shadow:var(--t21-shadow);border:1px solid var(--t21-line);border-radius:14px}\n.tc21-stats span{font-size:12px;font-weight:650;color:var(--t21-muted)}\n.tc21-stats b{font-size:21px;font-weight:780;line-height:1.25}\n.tc21-stats i,.tc21-caption i,.tc21-person i,#t-tests-content .tc21-head .tx-tile,#t-tests-content .tc21-head .tx-tlogo-self{width:39px!important;height:39px!important;display:grid;place-items:center;flex:none;border-radius:12px!important;grid-row:span 2;color:var(--t21-accent)!important;background:var(--t21-quiet)!important;font-size:13px!important;font-weight:760;font-style:normal;box-shadow:none!important}\n.tc21-stats i svg,.tc21-caption i svg{width:19px;height:19px}\n.tc21-stats>div:nth-child(2) i{color:#4774dd!important;background:#638df71c!important}\n.tc21-stats>div:nth-child(3) i{color:var(--t21-warn)!important;background:#efaa421f!important}\n.tc21-stats>div:nth-child(4) i{color:var(--t21-green)!important;background:#11b77119!important}\n.tc21-subhead{margin:16px 0 12px;gap:12px}\n#t-tests-content .tsub-card{box-shadow:var(--t21-shadow)!important;min-width:0;overflow-wrap:anywhere;padding:16px!important}\n#t-tests-content .tsub-card:has(.tc21-subnew){border-color:color-mix(in srgb,var(--t21-alert) 27%,var(--t21-line))!important}\n#t-tests-content .tsub-card .tc21-subnew{margin-bottom:8px;display:block}\n#t-tests-content .tsub-top{padding-right:0!important}\n#t-tests-content .tsub-grid{grid-template-columns:repeat(auto-fill,minmax(min(100%,246px),1fr))!important;gap:12px!important}\n#t-tests-content .tx-tabs{gap:6px!important;flex-wrap:wrap!important;margin:0 0 14px!important}\n#t-tests-content .tx-tab{font-size:12px!important;padding:8px 11px!important;border-radius:10px!important}\n.tc21-card{padding:16px 18px;margin-bottom:14px;background:var(--t21-paper);border:1px solid var(--t21-line);border-radius:16px;box-shadow:var(--t21-shadow)}\n#t-tests-content .tc21-card.tc21-fresh,#modal .tc21-modal .exr.tc21-fresh,#a-tests-content .tk-item:has(.tc21-new){border-color:color-mix(in srgb,var(--t21-alert) 30%,var(--t21-line))!important;box-shadow:inset 3px 0 0 var(--t21-alert),var(--t21-shadow)!important}\n.tc21-head{gap:10px 12px}.tc21-head>div{flex:1 1 180px;min-width:0}\n.tc21-meta{color:var(--t21-muted);font-size:12.5px;font-weight:540;line-height:1.55;gap:5px 14px;margin:10px 0}\n.tc21-meta span{display:inline-flex;gap:6px;align-items:center}\n.tc21-meta strong{color:var(--t21-accent)}\n.tc21-batch{padding:3px 7px;max-width:100%}\n.tc21-alert{width:100%;text-align:left;gap:10px;color:var(--t21-alert);background:color-mix(in srgb,var(--t21-alert) 5%,var(--t21-paper));margin-bottom:8px;padding:6px 9px;justify-content:space-between}\n.tc21-alert span:nth-child(2){flex:1;min-width:0;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;font-weight:620;color:var(--t21-ink)}\n.tc21-activity{gap:6px}\n.tc21-progress{display:flex;gap:10px;align-items:center;margin-right:auto;min-width:min(100%,220px);font-size:12px;color:var(--t21-muted)}\n.tc21-progress span b{color:var(--t21-ink);margin-left:5px}\n.tc21-progress i{border-radius:8px;display:block;height:6px;flex:auto;min-width:60px;max-width:150px;background:var(--t21-quiet);overflow:hidden}\n.tc21-progress i b{display:block;height:100%;border-radius:inherit;background:var(--t21-accent)}\n.tc21-card .tc21-actions,.tc21-admin .tc21-actions{gap:6px;border-top:1px solid var(--t21-line);padding-top:12px;margin-top:12px}\n.tc21-space{flex:auto}\n#a-tests-content .tc21-admin{width:100%;padding:10px 0 0}\n#a-tests-content .tk-item:has(.tc21-admin){display:block!important}\n#a-tests-content .tk-name .tc21-new i{height:6px!important;width:6px!important;background:currentColor!important}\n#a-tests-content .tc21-admin h3{flex:1 1 200px}\n@container tests21 (max-width:760px){\n .tc21-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}\n .tc21-stats>div{gap:3px 9px;padding:11px}\n .tc21-card{padding:13px}\n .tc21-actions .tc21-space{display:none}\n .tc21-progress{width:100%;margin:4px 0}\n .tc21-progress i{max-width:none}\n}\n@container tests21 (max-width:500px){\n #t-tests-content .tc21-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;gap:6px}\n #t-tests-content .tc21-actions .btn{min-height:40px!important;height:100%!important;padding:6px!important}\n #t-tests-content .tc21-title .tc21-actions{display:flex}\n #t-tests-content .tc21-title .btn{flex:1 1 30%}\n #t-tests-content .tc21-title .btn:nth-child(3),#t-tests-content .tc21-title .btn:nth-child(4){flex-basis:45%;order:-1}\n #t-tests-content .tc21-title .btn:last-child{flex:0 0 38px}\n .tc21-activity button{flex:auto;justify-content:center}\n}\n@container tests21 (max-width:345px){\n .tc21-stats>div{display:flex;align-items:flex-start;flex-direction:column}\n .tc21-stats i{display:none}\n .tc21-alert span:nth-child(2){display:none}\n}\n#modal.open .modal:has(.tc21-modal){width:min(94vw,900px)!important;max-width:min(94vw,900px)!important;max-height:92dvh!important;display:flex!important;flex-direction:column!important;overflow:hidden!important}\n#modal.open :is(.modal-header,#modal-footer):has(~ #modal-body .tc21-modal),#modal.open #modal-body:has(.tc21-modal)+#modal-footer{padding:14px 20px!important;display:flex!important;flex-wrap:wrap!important;flex:none!important;gap:8px!important}\n#modal.open #modal-body:has(.tc21-modal){min-height:0!important;max-height:none!important;overflow:auto!important;padding:16px 20px!important;overscroll-behavior:contain}\n#modal.open #modal-body:has(.tc21-modal)+#modal-footer .btn{font-size:13px!important;min-height:36px!important;padding:8px 12px!important}\n#modal.open #modal-body:has(.tc21-modal)+#modal-footer .tc21-delete{margin-right:auto!important}\n.tc21-modal{container:results21/inline-size}\n.tc21-banner{background:linear-gradient(114deg,#102c47,var(--t21-btn));color:white;padding:16px 18px;border-radius:13px;margin-bottom:14px}\n.tc21-banner small{color:#e1eef6;display:block;margin-bottom:4px;font-size:12px;font-weight:570}\n.tc21-banner h3{color:#fff!important;font-size:18px!important}\n.tc21-banner .tc21-figure{font-size:12px;font-weight:600;text-align:right}\n.tc21-figure strong{display:block;font-size:19px;line-height:1.25}\n.tc21-banner>div:first-child{flex:1 1 180px}\n.tc21-tools,.tc21-filters{margin:0 0 12px}\n.tc21-tools .tc21-filters{margin:0}\n.tc21-filters button{color:var(--t21-muted);background:var(--t21-wash);border-color:var(--t21-line);font-size:12.5px;min-height:34px}\n.tc21-filters button b{font-size:11.5px;opacity:.9}\n.tc21-filters button[aria-pressed=true]{color:white;background:var(--t21-btn);border-color:transparent}\n.tc21-filters button[data-filter=new][aria-pressed=false]{color:var(--t21-alert)}\n.tc21-search{flex:1 1 190px;display:flex;align-items:center;gap:8px;min-width:0;padding:4px 11px;color:var(--t21-muted)}\n#modal .tc21-tools :is(.tc21-search,select){height:39px!important;max-width:100%;font-size:13px!important;margin:0!important;color:var(--t21-ink)!important;background-color:var(--t21-paper)!important;border:1px solid var(--t21-line)!important;border-radius:10px!important}\n#modal .tc21-tools select{flex:1 1 180px;padding:6px 30px 6px 10px!important}\n#modal .tc21-tools .tc21-search:focus-within{outline:2px solid var(--t21-accent);outline-offset:1px}\n#modal .tc21-tools input{height:auto!important;box-shadow:none!important;background:transparent!important;color:inherit!important;border:none!important;outline:none!important;flex:auto;min-width:0;width:100%;padding:0!important;margin:0!important;font:inherit!important}\n#modal .tc21-tools .btn{min-height:39px!important;color:var(--t21-accent)!important;background:var(--t21-quiet)!important}\n#modal .tc21-modal .exr{display:grid!important;grid-template-columns:1fr!important;gap:9px!important;border-radius:12px!important;padding:13px 15px!important;background:var(--t21-paper)!important;border:1px solid var(--t21-line)!important;margin-bottom:9px!important;box-shadow:none!important;min-width:0;transition:none!important;transform:none!important}\n#modal .tc21-modal .exr-head{display:flex!important;gap:8px!important;flex-wrap:wrap!important;align-items:flex-start!important;min-width:0}\n#modal .tc21-modal .exr-id{flex:1 1 210px!important;min-width:0!important;cursor:inherit}\n#modal .tc21-modal .exr-id.sd-toggle{cursor:pointer}\n#modal .tc21-modal .exr-name{font-size:15px!important;letter-spacing:0!important;line-height:1.4!important;color:var(--t21-ink)!important;display:flex;align-items:center;gap:7px;flex-wrap:wrap}\n#modal .tc21-modal .exr-info{font-size:12.5px!important;line-height:1.6!important;margin-top:4px!important;color:var(--t21-muted)!important}\n#modal .tc21-modal .exr-actions{display:flex!important;align-items:center!important;justify-content:flex-end!important;flex-wrap:wrap!important;gap:6px!important;margin:0!important;padding:0!important;min-width:0!important}\n#modal .tc21-modal .exr-actions .exr-rebtn:not(.on){background:var(--t21-wash)!important;border-color:var(--t21-line)!important;color:var(--t21-ink)!important}\n#modal .tc21-modal .exr-actions .exr-rebtn.on{color:var(--t21-green)!important;background:var(--t21-quiet)!important}\n#modal .tc21-modal .sd-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,170px),1fr))!important}\n#modal .tc21-modal .sd-box{background:var(--t21-wash)!important;border:1px solid var(--t21-line)!important;border-radius:10px;padding:12px!important;margin:0!important}\n#modal .tc21-modal .tc21-more[hidden]{display:none!important}\n#modal .tc21-modal .tc21-more:not([hidden]){width:100%!important;justify-content:center}\n#modal .tc21-modal .tc21-person{padding:10px 0;border-bottom:1px solid var(--t21-line);gap:10px}\n#modal .tc21-modal .tc21-person b{font-size:14px;flex:1 1 130px}\n#modal .tc21-modal .tc21-person time{color:var(--t21-muted);font-size:12px}\n@container results21 (min-width:690px){\n #modal #tc21-admin-results .exr{grid-template-columns:minmax(0,1fr) auto!important;align-items:center}\n}\n@container results21 (max-width:500px){\n #modal .tc21-modal .exr-actions{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr))!important}\n #modal .tc21-modal .exr-actions .btn{height:100%!important;padding:8px 6px!important;width:100%!important}\n #modal .tc21-modal .exr{padding:11px!important}\n #modal .tc21-tools :is(.tc21-search,select){flex:1 1 100%!important;max-width:100%!important}\n #modal .tc21-tools .btn{width:100%!important}\n #modal .tc21-modal .tc21-filters{gap:5px}\n #modal .tc21-modal .tc21-filters button{padding:5px 8px}\n .tc21-banner{padding:13px}\n .tc21-banner .tc21-figure{display:flex;align-items:baseline;gap:5px}\n .tc21-banner .tc21-figure strong{font-size:14px}\n}\n@media(max-width:600px){\n #modal.open #modal-body:has(.tc21-modal){padding:12px!important}\n #modal.open :is(.modal-header,#modal-footer):has(~ #modal-body .tc21-modal),#modal.open #modal-body:has(.tc21-modal)+#modal-footer{padding:10px 12px!important}\n}\n#a-appcontent-content{container:video21/inline-size}\n.tc21-video,.tc21-videos article,#cmy-body .tc21-popup .cmy-cap{background:var(--t21-paper)!important;border:1px solid var(--t21-line)!important;border-radius:16px!important;box-shadow:var(--t21-shadow)!important;min-width:0}\n.tc21-video{padding:20px;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(240px,1fr);gap:24px;align-items:center}\n.tc21-caption{gap:11px;margin-bottom:16px}\n.tc21-caption>div{flex:1;min-width:0}\n.tc21-video label{display:block;margin:10px 0 5px;font-size:13px;font-weight:650}\n#a-appcontent-content .tc21-video input.form-control{width:100%!important;font-size:13.5px!important;min-height:40px!important;height:40px!important;padding:8px 12px!important}\n#a-appcontent-content .tc21-video input[aria-invalid=true]{border-color:var(--t21-alert)!important}\n#a-appcontent-content .tc21-video #acv-add{margin-top:16px!important;padding:9px 14px!important}\n#acv-preview{min-width:0;border-radius:14px;background:var(--t21-wash);border:1px solid var(--t21-line);padding:13px;display:grid;gap:10px;min-height:0}\n#acv-preview small{display:flex;gap:7px;align-items:center;color:var(--t21-accent)!important;font-weight:680}\n#acv-preview b{font-size:14px;line-height:1.35}\n.tc21-thumb{background:radial-gradient(ellipse at 80% 120%,#5c55b3,transparent 64%),linear-gradient(136deg,#151939,#373367);background-position:center;background-size:cover;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;color:#fff!important;font-size:13px;font-weight:600;border-radius:10px;aspect-ratio:16/9;width:100%;max-height:260px}\n.tc21-thumb svg{background:#17153799;box-shadow:0 0 0 5px #ffffff13;border:1px solid #ffffff47;width:48px!important;height:48px!important;padding:12px;border-radius:50%;color:#fff!important}\n#tc21-library header,.tc21-videos footer{display:flex;gap:8px;align-items:center;flex-wrap:wrap}\n#tc21-library header{margin:22px 0 14px}\n#tc21-library header h3{margin:0 auto 0 0!important;font-size:17px!important}\n.tc21-videos{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,260px),1fr));gap:15px}\n.tc21-videos article{padding:10px;display:flex;flex-direction:column;gap:8px}\n.tc21-videos article>div{padding:4px;display:flex;gap:6px;flex-direction:column;flex:1}\n.tc21-videos footer{margin-top:auto;padding-top:8px;gap:5px}\n#a-appcontent-content .tc21-videos .tc21-delete{margin-left:auto!important}\n@container video21 (max-width:650px){\n .tc21-video{grid-template-columns:minmax(0,1fr);padding:14px;gap:16px}\n}\n#cmy-body:has(.tc21-popup){display:grid!important;grid-template-columns:minmax(0,1fr) minmax(0,1.12fr)!important;align-items:start!important;gap:18px!important}\n#cmy-body .tc21-popup{min-width:0!important}\n#cmy-body .tc21-popup .cmy-cap{padding:18px!important;min-width:0!important}\n#cmy-body .tc21-popup :is(.cmy-sel,.cmy-ta,.cmy-in){font-size:13.5px!important;padding:10px 11px!important;width:100%;border-radius:10px!important;min-width:0;max-width:100%}\n#cmy-body .tc21-popup .cmy-ta{min-height:116px!important;line-height:1.55!important}\n#cmy-body .tc21-popup .cmy-tgt{display:flex!important;flex-wrap:wrap!important;gap:5px!important}\n#cmy-body .tc21-popup .cmy-tb{flex:1;padding:8px!important;font-size:12px!important;white-space:normal;line-height:1.4!important;border-radius:9px!important}\n#cmy-body .tc21-popup .cmy-tb.on{color:#fff!important;background:var(--t21-btn)!important}\n#cmy-body .tc21-popup .cmy-pick label{gap:6px;display:flex}\n.tc21-preview{margin:12px 0 14px;border:1px solid var(--t21-line);border-radius:11px;background:var(--t21-wash)}\n.tc21-preview summary{display:flex;gap:7px;flex-wrap:wrap;align-items:center;padding:11px 12px;cursor:pointer;color:var(--t21-accent);font-size:12.5px;font-weight:680}\n.tc21-preview summary strong{margin-left:auto;color:var(--t21-muted);font-size:12px}\n.tc21-preview>div{padding:12px;margin:0 10px 10px;font-size:13px;background:var(--t21-paper);line-height:1.55;border-left:3px solid #3b75d3;border-radius:9px}\n.tc21-preview[data-style=success]>div{border-color:var(--t21-green)}.tc21-preview[data-style=alert]>div{border-color:var(--t21-alert)}\n.tc21-preview p{margin:6px 0;white-space:pre-wrap}\n#cmy-body:has(.tc21-popup) #cmy-log{min-width:0;margin:0!important;overflow-wrap:anywhere}\n#cmy-body:has(.tc21-popup) #cmy-log .cmy-msg{border-color:var(--t21-line)!important;border-radius:14px!important;box-shadow:var(--t21-shadow)!important;background:var(--t21-paper)!important;padding:16px!important}\n#cmy-body:has(.tc21-popup) #cmy-log .cmy-msg.pinned{box-shadow:inset 3px 0 0 var(--t21-accent),var(--t21-shadow)!important}\n#cmy-body:has(.tc21-popup) #cmy-log .cmy-msg-b{font-size:13.5px!important;line-height:1.6!important;color:var(--t21-muted)!important}\n#cmy-body:has(.tc21-popup) .tc21-clipped{display:-webkit-box!important;-webkit-line-clamp:5;-webkit-box-orient:vertical;overflow:hidden}\n.tc21-expand{margin-top:6px;padding:6px 0;background:none;border:none}\n.tc21-expand:hover{text-decoration:underline}\n@media(max-width:1070px){#cmy-body:has(.tc21-popup){grid-template-columns:minmax(0,1fr)!important}}\n@media(max-width:500px){#cmy-body .tc21-popup .cmy-cap{padding:13px!important}#cmy-body .tc21-popup .cmy-tb{flex-basis:100%}}\n/* Stay readable even when the legacy subject stylesheet loads after the page. */\n#t-tests-content .tc21-pick>span{white-space:nowrap;flex:none}\n#t-tests-content .tc21-pick select{flex:1;width:auto!important}\n#t-tests-content .tx-tabs{padding:0!important;overflow:visible!important}\n#t-tests-content .tx-tab.on{background:var(--t21-btn)!important;color:#fff!important;border-color:var(--t21-btn)!important;box-shadow:none!important}\n#t-tests-content .tx-tab:hover:not(.on){border-color:var(--t21-accent)!important;color:var(--t21-accent)!important}\n#t-tests-content .tsub-card{background:var(--t21-paper)!important}\n#t-tests-content .tsub-card::before{background:var(--t21-accent)!important;width:3px!important}\n#t-tests-content .tsub-card:has(.tc21-new)::before{background:var(--t21-alert)!important}\n#t-tests-content .tsub-card .tsub-ic:not(.tsub-ic-photo){background:var(--t21-quiet)!important;color:var(--t21-accent)!important;box-shadow:none!important}\n#t-tests-content .tsub-ic.tsub-ic-photo{box-shadow:0 0 0 2px var(--t21-quiet)!important}\n#t-tests-content .tsub-foot .tsub-chip.pend{background:color-mix(in srgb,var(--t21-warn) 10%,var(--t21-paper))!important;color:var(--t21-warn)!important}\n#t-tests-content .tsub-foot .tsub-chip.done{background:var(--t21-quiet)!important;color:var(--t21-green)!important}\n#t-tests-content .tsub-card:hover{border-color:var(--t21-accent)!important}\n#t-tests-content .tc21-actions .btn,#modal .tc21-modal :is(.tc21-tools,.exr-actions) .btn{justify-content:center!important}\n#modal .tc21-modal .tc21-tools .btn{min-height:39px!important}\n#a-tests-content #tk-out-tests article.tk-item:has(.tc21-admin){padding:15px 17px!important;border:1px solid var(--t21-line)!important;border-radius:13px!important;box-shadow:var(--t21-shadow)!important;margin:12px 0!important}\n#a-tests-content #tk-out-tests article.tk-item:has(.tc21-admin .tc21-new){border-color:color-mix(in srgb,var(--t21-alert) 28%,var(--t21-line))!important;box-shadow:inset 3px 0 0 var(--t21-alert),var(--t21-shadow)!important}\n#tc21-library .tc21-thumb,#acv-preview .tc21-thumb{background-color:#282455}\n@container results21 (max-width:475px){\n .tc21-banner>div:first-child{flex-basis:100%}\n #modal .tc21-modal .exr-name .tc21-tag{order:2}\n #modal .tc21-modal .exr-name .sd-chev{display:none}\n}\n@media(max-width:600px){\n #a-tests-content #tk-out-tests article.tk-item:has(.tc21-admin){padding:13px!important}\n #a-tests-content .tc21-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}\n #a-tests-content .tc21-actions .btn{font-size:12px!important;padding:7px 3px!important;justify-content:center!important}\n}\n";document.head.append(st)})();
+
+
+// Subjective results · download the roster, validate a read-only preview, then publish.
+;(function(){
+  const safe = value => String(value ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const idsFor = v => String(v).split(',').map(Number).filter(n=>Number.isSafeInteger(n)&&n>0).join(',');
+  window.examMarksButton21=(ids,batch=0)=>`<button type="button" class="btn btn-ghost btn-sm" onclick="openExamMarks21('${idsFor(ids)}',${Number(batch)||0})">${ic('upload')} Excel marks</button>`;
+  window.openExamMarks21=function(ids,batch=0){
+    if(document.getElementById('marks21'))return;
+    const selection=idsFor(ids), group=Number(batch)||0;
+    const url=API+'/api/teacher/exam-marks/', query='?ids='+selection+'&batch='+group;
+    const dialog=document.createElement('dialog');
+    dialog.id='marks21';
+    dialog.setAttribute('aria-labelledby','marks21-title');
+    dialog.innerHTML=`<style>
+#marks21{--mat:color-mix(in srgb,#149f89 9%,var(--card,#fff));border:1px solid var(--border);padding:0;width:min(690px,95vw);max-height:92dvh;background:var(--card,#fff);color:var(--text,#10293e);border-radius:20px;box-shadow:0 28px 110px #07142140;margin:auto;font:inherit}
+#marks21::backdrop{background:#071c3299;backdrop-filter:blur(4px)}
+#marks21 *{box-sizing:border-box}
+#marks21 .mhead,#marks21 .mfoot,#marks21 .mline{display:flex;align-items:center;justify-content:space-between;gap:12px}
+#marks21 .mhead{background:linear-gradient(125deg,#10263c,#075e60);color:white;padding:17px 22px}
+#marks21 .mhead strong{font-size:19px;letter-spacing:-.4px}
+#marks21 .mhead small,#marks21 .mstep{display:block;font-size:11px;letter-spacing:1.1px;text-transform:uppercase;font-weight:750;color:#9df2df;margin-bottom:4px}
+#marks21 .mclose{width:36px;height:36px;border-radius:11px;background:#ffffff16;color:white;cursor:pointer;border:1px solid #ffffff33;font-size:21px}
+#marks21 .mline{padding:14px 16px;background:var(--mat);border-radius:14px;flex-wrap:wrap}
+#marks21 .mline>div{min-width:120px;flex:1 1 180px}
+#marks21 .mstep{color:var(--primary);margin-bottom:5px}
+#marks21 .mbody{padding:18px 21px;overflow:auto;overscroll-behavior:contain}
+#marks21 .mwrap{max-height:91dvh;display:flex;flex-direction:column}
+#marks21 .mbody p,#marks21 .mfoot small{display:block;color:var(--text-muted);font-size:13px;line-height:1.5;margin:5px 0 0}
+#marks21 .mfile{display:block;border:1.5px dashed var(--border);padding:16px;border-radius:14px;margin:12px 0;cursor:pointer;overflow-wrap:anywhere}
+#marks21 .mfile:hover,#marks21 .mfile:focus-visible{border-color:var(--primary);outline:1px solid var(--primary)}
+#marks21 .mbody strong{font-size:15px}
+#marks21 .mfoot{border-top:1px solid var(--border);padding:13px 21px;flex-wrap:wrap}
+#marks21 .mfoot small{flex:1;min-width:150px;margin:0}
+#marks21 .btn{min-height:40px;white-space:normal}
+#marks21 .mpublish{color:#fff;background:#087566;border:none}
+#marks21 button:disabled{opacity:.55;cursor:default}
+#marks21 [hidden]{display:none!important}
+#marks21 .mstatus{font-size:13px;line-height:1.55;font-weight:600;overflow-wrap:anywhere}
+#marks21 .mstatus.error{color:var(--danger,#b12745)}
+#marks21 .mstatus li{margin:5px 0}
+#marks21 details{border-bottom:1px solid var(--border);padding:11px 0;font-size:13px}
+#marks21 summary{cursor:pointer;overflow-wrap:anywhere}
+#marks21 summary b{float:right;color:var(--primary);padding-left:8px}
+#marks21 .mscores{display:flex;flex-wrap:wrap;gap:5px;margin-top:8px}
+#marks21 .mscores span{background:var(--mat);padding:4px 7px;border-radius:6px}
+#marks21 .mcount input{width:85px;padding:7px;margin-left:5px}
+#marks21 .mcount{margin-top:8px;display:block;font-size:13px}
+</style>
+<div class="mwrap">
+<div class="mhead"><div><small>Subjective test • ${group?'Selected batch':'All batches'}</small><strong id="marks21-title">Publish marks from Excel</strong></div>
+<button type="button" class="mclose" aria-label="Close Excel marks">×</button></div>
+<div class="mbody">
+<div class="mline"><div><span class="mstep">01 &nbsp; Prepare marks</span><strong>Download pending submissions</strong>
+<p>Fill row 8 if the paper has no question limits. Enter every mark for each paper you grade. Use 0 for no credit. Leave other students’ rows blank.</p>
+<label hidden class="mcount">Questions in PDF <input type="number" min="1" max="500" step="1" placeholder="43"></label></div>
+<button type="button" class="mdownload btn btn-ghost btn-sm">${ic('download')} Template</button></div>
+<label class="mfile" tabindex="0" role="button"><span class="mstep">02 &nbsp; Review before publishing</span>
+<strong>${ic('upload')} <span class="mfilename">Choose completed workbook</span></strong>
+<p>One or more submissions · .xlsx up to 5 MB · 2 decimal places</p>
+<input hidden type="file" accept=".xlsx" class="minput"></label>
+<div role="status" aria-live="polite" class="mstatus"></div><div class="mresults"></div>
+</div>
+<div class="mfoot"><small>Students receive their marks when you publish.</small><button class="btn mpublish" disabled type="button">Publish results</button></div>
+</div>`;
+    document.body.append(dialog);
+    const $=sel=>dialog.querySelector(sel);
+    const close=$('.mclose'),dl=$('.mdownload'),input=$('.minput'),count=$('.mcount input'),
+      status=$('.mstatus'),list=$('.mresults'),publish=$('.mpublish'),filebox=$('.mfile');
+    let file,preview='',busy=false,publishing=false;
+    const info=(msg,error=false)=>{
+      status.classList.toggle('error',error);
+      status.textContent=msg;
+    };
+    const lock=v=>{
+      busy=v;
+      input.disabled=dl.disabled=count.disabled=v;
+      close.disabled=v&&publishing;
+      publish.disabled=v||!preview;
+      publish.textContent=v&&publishing?'Publishing…':preview?'Publish '+list.childElementCount+' result'+(list.childElementCount===1?'':'s'):'Publish results';
+    };
+    function reset(){
+      preview='';list.replaceChildren();info('');
+      $('.mfoot small').textContent='Students receive their marks when you publish.';
+    }
+    async function request(endpoint,opts={}){
+      const r=await fetch(endpoint,{...opts,headers:{Authorization:'Bearer '+TOKEN},cache:'no-store'});
+      if(r.ok)return r;
+      let d=await r.json().catch(()=>({}));
+      throw Object.assign(new Error(typeof d.detail==='string'?d.detail:d.detail?.message||'Could not process this workbook. Please retry.'),{errors:d.detail?.errors,code:r.status});
+    }
+    close.onclick=()=>dialog.close();
+    dialog.oncancel=e=>{if(publishing)e.preventDefault()};
+    dialog.onclose=()=>dialog.remove();
+    filebox.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();input.click()}};
+    dl.onclick=async()=>{
+      if(busy)return;
+      reset();lock(true);info('Preparing a template…');
+      try{
+        const r=await request(url+'template'+query+'&count='+(Number(count.value)||0));
+        const blob=await r.blob(), link=document.createElement('a');
+        if(!dialog.open)return;
+        link.download='Exam-'+selection.split(',')[0]+'-marks.xlsx';
+        link.href=URL.createObjectURL(blob);dialog.append(link);link.click();link.remove();
+        setTimeout(()=>URL.revokeObjectURL(link.href),30000);
+        info(r.headers.get('X-Question-Limits')==='needed'?'Fill the maximum marks for each question in row 8 first.':'Template ready. Keep columns B–H unchanged.');
+      }catch(e){
+        info(e.message,true);
+        if(e.code===409){$('.mcount').hidden=false;count.focus()}
+      }finally{lock(false)}
+    };
+    async function upload(confirm){
+      if(!file||busy||(confirm&&!preview))return;
+      const data=new FormData();data.set('file',file);
+      if(confirm)data.set('confirm',preview);else reset();
+      publishing=confirm;lock(true);
+      info(confirm?'Publishing marks and notifications…':'Checking each score against the test…');
+      try{
+        const res=await request(url+'import'+query,{method:'POST',body:data});
+        const d=await res.json();
+        if(!dialog.open)return;
+        if(confirm){
+          dialog.close();
+          toast(d.published+' result'+(d.published===1?'':'s')+' published. Students notified.','success');
+          Promise.resolve().then(()=>window.onExamMarksSaved21?.(selection,group)).catch(()=>toast('Refresh Results to see the latest grades.'));
+          return;
+        }
+        preview=d.preview;
+        info((d.title||'Test')+' · '+d.rows.length+' ready · '+d.maxima.length+' questions');
+        list.innerHTML=d.rows.map(row=>`<details><summary><b>${row.total} / ${d.total_marks}</b>${safe(row.student)} · ${safe(row.code)}
+          <p>Row ${row.row} · ${safe(row.batch)}</p></summary><div class="mscores"></div><p>${safe(row.feedback)}</p></details>`).join('');
+        Array.from(list.children).forEach((el,i)=>el.addEventListener('toggle',()=>{
+          const scores=el.querySelector('.mscores');
+          if(el.open&&!scores.childElementCount)scores.innerHTML=d.rows[i].scores.map((x,j)=>`<span>Q${j+1} · ${x} / ${d.maxima[j]}</span>`).join('');
+        }));
+        $('.mfoot small').textContent='Check the scores above. Publishing saves all listed results and notifies these students.';
+      }catch(e){
+        reset();info(e.message,true);
+        if(Array.isArray(e.errors))status.insertAdjacentHTML('beforeend','<ul>'+e.errors.map(msg=>'<li>'+safe(msg)+'</li>').join('')+'</ul>');
+      }finally{publishing=false;lock(false)}
+    }
+    input.onchange=()=>{
+      file=input.files[0];input.value='';
+      if(!file)return;
+      reset();lock(false);$('.mfilename').textContent=file.name;
+      if(file.size>5*1024**2||!file.name.toLowerCase().endsWith('.xlsx')){info('Select an .xlsx file up to 5 MB.',true);return}
+      upload(false);
+    };
+    publish.onclick=()=>upload(true);
+    dialog.showModal();
+  };
+})();
+

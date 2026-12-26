@@ -19,10 +19,11 @@ from sqlalchemy.orm import Session
 from database import get_db
 from models import Exam, ExamQuestion, PublicExamAttempt, PublicExamSession
 import grading
-
-# server-authoritative timer: submit kitne late tak accept ho (network/lag ke liye thodi chhoot).
-# Resume-safe timing isse bachati hai; ye grace sirf honest last-second submits ke liye hai.
-_SUBMIT_GRACE_SEC = 120
+import hashlib
+import secrets
+import math
+from fastapi import Response
+import exam_policy as _ep
 
 router = APIRouter(prefix="/api/public", tags=["public"])
 
@@ -88,9 +89,9 @@ def _ist_now():
 
 def _window_close_at(ex):
     """Scheduled public test ka submission window close time = scheduled_at + duration.
-    Non-scheduled ya bina-duration test ka koi window close nahi (None)."""
+    Unscheduled tests have no fixed window. A scheduled test defaults to 60 minutes."""
     sched = getattr(ex, "scheduled_at", None)
-    dur = int(getattr(ex, "duration_min", 0) or 0)
+    dur = int(getattr(ex, "duration_min", 0) or (60 if sched else 0))
     if sched is None or dur <= 0:
         return None
     return sched + _td(minutes=dur)
@@ -129,16 +130,42 @@ def _rank_rows(db, exam_id):
     return rows
 
 
-def _exam_by_token(db, token):
+def _exam_by_token(db, token, lock=False):
     token = (token or "").strip()
     if not token:
         raise HTTPException(404, "This test link is not available.")
-    ex = db.query(Exam).filter(Exam.public_token == token).first()
+    q = db.query(Exam).filter(Exam.public_token == token, Exam.archive_gen_id.is_(None))
+    ex = (q.with_for_update() if lock else q).first()
     if not ex or not bool(getattr(ex, "public_enabled", False)) or not ex.is_active:
         raise HTTPException(404, "This test link is not available.")
     if (ex.test_type or "") != "mcq":
         raise HTTPException(400, "This test is not available through a public link.")
+    ex._boards = _ep.is_boards(db, ex)
+    if ex._boards and (not ex.scheduled_at or not ex.duration_min or ex.duration_min <= 0):
+        raise HTTPException(409, "Your teacher needs to update this schedule.")
     return ex
+
+
+def _timing(ex, now):
+    due = _ep.due(ex) if ex._boards else _window_close_at(ex)
+    return {"schedule_mode": "boards" if ex._boards else "competitive",
+            "due_at": due.isoformat() if due else None,
+            "due_ms": _ep.ms(due) if due else None,
+            "server_ms": _ep.ms(now),
+            "late_seconds": _ep.delay(ex, now) if ex._boards else 0}
+
+
+def _owner(ex, request, sess=None):
+    """A phone number alone never releases a Boards attempt, draft or answer key."""
+    if not ex._boards:
+        return None
+    key = request.cookies.get("et_boards_" + str(ex.id), "") if request else ""
+    if not _re.fullmatch(r"[a-zA-Z0-9_-]{43}", key):
+        raise HTTPException(403, "Allow cookies and open the test again in your original browser.")
+    digest = hashlib.sha256(key.encode("ascii")).hexdigest()
+    if sess and not secrets.compare_digest((sess.details or {}).get("_et_browser", ""), digest):
+        raise HTTPException(403, "Continue in the browser where you started this test.")
+    return digest
 
 
 def _public_marketing_payload(db):
@@ -188,10 +215,17 @@ def public_test_batch_click(token: str, payload: dict = Body(...), request: Requ
 
 
 @router.get("/exam/{token}")
-def public_get_exam(token: str, db: Session = Depends(get_db)):
+def public_get_exam(token: str, request: Request, response: Response, db: Session = Depends(get_db)):
     """Guest view of the test — questions + options ONLY (no correct answers).
     Also bumps the open/view counter for the admin tracker."""
     ex = _exam_by_token(db, token)
+    response.headers["Cache-Control"] = "private, no-store"
+    if ex._boards:
+        name = "et_boards_" + str(ex.id)
+        if not _re.fullmatch(r"[a-zA-Z0-9_-]{43}", request.cookies.get(name, "")):
+            response.set_cookie(name, secrets.token_urlsafe(32), httponly=True, samesite="lax",
+                                secure=request.url.scheme == "https", path="/api/public/exam",
+                                max_age=365*86400)
     # view counter (link opened) — best-effort, never blocks the page
     try:
         ex.public_views = (int(getattr(ex, "public_views", 0) or 0)) + 1
@@ -201,7 +235,7 @@ def public_get_exam(token: str, db: Session = Depends(get_db)):
     sched = getattr(ex, "scheduled_at", None)
     _mode = (getattr(ex, "exam_mode", None) or "NORMAL").strip().upper()
     meta = {"id": ex.id, "title": ex.title, "subject": ex.subject, "medium": ex.medium,
-            "duration_min": ex.duration_min, "total_marks": ex.total_marks,
+            "duration_min": ex.duration_min or (60 if ex.scheduled_at else 0), "total_marks": ex.total_marks,
             "teacher_name": ex.teacher_name, "fields": public_fields_cfg(ex),
             "scheduled_at": sched.isoformat() if sched else None,
             # Competitive scoring info (frontend: negative-marking notice + correct "out of")
@@ -210,6 +244,7 @@ def public_get_exam(token: str, db: Session = Depends(get_db)):
             "mark_wrong": float(getattr(ex, "mark_wrong", 0.0) or 0),
             "mark_unanswered": float(getattr(ex, "mark_unanswered", 0.0) or 0),
             "integrity": _integrity_cfg(ex)}
+    meta.update(_timing(ex, _ist_now()))
     # universal marketing (banner + batch offers) + joinable batch list — sabhi public tests par
     mk = _public_marketing_payload(db)
     meta["join_batches"] = mk["join_batches"]
@@ -223,12 +258,12 @@ def public_get_exam(token: str, db: Session = Depends(get_db)):
             if _mode == "COMPETITIVE":
                 meta["total_marks"] = round(qn * meta["mark_correct"], 2)
             meta.update({"not_started": True,
-                         "seconds_to_start": max(0, int((sched - now).total_seconds())),
+                         "seconds_to_start": max(1, math.ceil((sched - now).total_seconds())),
                          "question_count": qn, "questions": []})
             return meta
         # WINDOW CLOSED: scheduled_at + duration ke baad test band — naye students ko paper nahi
         close_at = _window_close_at(ex)
-        if close_at is not None and now >= close_at:
+        if not ex._boards and close_at is not None and now >= close_at:
             qn = db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).count()
             if _mode == "COMPETITIVE":
                 meta["total_marks"] = round(qn * meta["mark_correct"], 2)
@@ -258,7 +293,7 @@ def _validate_details(ex, details):
     phone = _re.sub(r"[^0-9]", "", str(details.get("phone") or ""))
     if not name:
         raise HTTPException(400, "Please enter your name.")
-    if len(phone) < 10:
+    if not 10 <= len(phone) <= 20:
         raise HTTPException(400, "Please enter a valid 10-digit phone number.")
     extra = {}
     for f in public_fields_cfg(ex):
@@ -273,12 +308,12 @@ def _validate_details(ex, details):
 def _get_session(db, exam_id, phone):
     return (db.query(PublicExamSession)
             .filter(PublicExamSession.exam_id == exam_id,
-                    PublicExamSession.phone == phone).first())
+                    PublicExamSession.phone == phone).with_for_update().first())
 
 
 def _create_attempt(db, ex, name, phone, details, ans, ip=None,
-                    violations=0, integrity_log=None):
-    """Grade answers through the central service and persist ONE PublicExamAttempt. Returns the row."""
+                    violations=0, integrity_log=None, received=None):
+    """Grade only actual selected answers. The caller commits attempt + session together."""
     details = details or {}
     ans = ans or {}
     extra = {}
@@ -298,6 +333,16 @@ def _create_attempt(db, ex, name, phone, details, ans, ip=None,
           .filter(ExamQuestion.exam_id == ex.id)
           .order_by(ExamQuestion.q_no).all())
     _mode = (getattr(ex, "exam_mode", None) or "NORMAL").strip().upper()
+    if not isinstance(ans, dict):
+        raise HTTPException(422, "Invalid answers. Refresh the page.")
+    ans = {str(q.q_no): ans[str(q.q_no)] for q in qs
+           if isinstance(ans.get(str(q.q_no)), str) and ans[str(q.q_no)].strip()
+           and (not q.options or ans[str(q.q_no)] in [str(o) for o in q.options])}
+    if not ans:
+        raise HTTPException(409, "No answers to submit. No score was recorded.")
+    if ex._boards:
+        extra["_et_timing"] = {"label": "Late by (seconds)",
+                               "value": str(_ep.delay(ex, received or _ist_now()))}
     _results, tot = grading.score_objective(
         qs, ans, exam_mode=_mode,
         mark_correct=getattr(ex, "mark_correct", 1.0),
@@ -318,8 +363,7 @@ def _create_attempt(db, ex, name, phone, details, ans, ip=None,
         violations=viol, flagged=bool(viol > 0), integrity_log=(integrity_log or None),
         ip=((ip or "")[:50]))
     db.add(row)
-    db.commit()
-    db.refresh(row)
+    db.flush()
     return row
 
 
@@ -337,7 +381,7 @@ def _ranking_state(ex):
     sched = getattr(ex, "scheduled_at", None)
     if sched is None:
         return {"visible": True, "mode": "auto", "unlock_at": None, "seconds_to_unlock": 0}
-    dur = int(getattr(ex, "duration_min", 0) or 0)
+    dur = int(getattr(ex, "duration_min", 0) or (60 if sched else 0))
     close = sched + _td(minutes=dur)
     now = _ist_now()
     vis = (now >= close)
@@ -376,9 +420,7 @@ def _leaderboard_payload(db, ex, my_phone=None, my_row=None):
 
 
 def _build_result(db, ex, row):
-    """Result payload kisi bhi attempt row se banao. Score + answers HAMESHA turant dikhte hain.
-    Ranking visibility automatic (_ranking_state): non-scheduled turant live; scheduled test ka
-    time khatam (scheduled_at+duration) hone par auto reveal. Koi manual release nahi."""
+    """Public review opens on submission for Boards, at close for timed scheduled exams."""
     _mode = (getattr(ex, "exam_mode", None) or "NORMAL").strip().upper()
     ans = row.mcq_answers or {}
     qs = (db.query(ExamQuestion)
@@ -409,12 +451,19 @@ def _build_result(db, ex, row):
            "mark_wrong": float(getattr(ex, "mark_wrong", 0.0) or 0),
            "mark_unanswered": float(getattr(ex, "mark_unanswered", 0.0) or 0)}
     out.update(lb)
+    out.update(_timing(ex, _ist_now()))
+    if not ex._boards and out["due_ms"] and out["server_ms"] < out["due_ms"]:
+        out["results"] = []
+        out["review_pending"] = True
+    out["late_seconds"] = int(((row.extra or {}).get("_et_timing") or {}).get("value", 0)) if ex._boards else 0
     return out
 
 
 def _finalize_session(db, ex, sess, auto=False, ip=None):
     """Session ke saved answers se attempt bana ke session ko final mark karo
     (server-side auto-submit: time khatam / student reload pe)."""
+    if ex._boards:
+        raise HTTPException(409, "Use Submit Test to send this paper.")
     row = _create_attempt(db, ex, sess.name or "Student", sess.phone,
                           (sess.details or {}), (sess.answers or {}), ip=ip,
                           violations=int(getattr(sess, "violations", 0) or 0),
@@ -451,7 +500,7 @@ def _integrity_cfg(ex):
     on = (mode != "OFF")
     return {"mode": mode, "monitor": on, "warn": on,
             "require_fullscreen": strict, "max_violations": maxv,
-            "auto_submit": strict, "block_copy": strict, "block_paste": strict,
+            "auto_submit": strict and not getattr(ex, "_boards", False), "block_copy": strict, "block_paste": strict,
             "block_context": strict, "block_print": strict,
             # Randomization (independent of integrity mode — OFF hone par bhi shuffle ho sakta hai)
             "randomize_questions": bool(getattr(ex, "randomize_questions", False)),
@@ -464,87 +513,101 @@ def public_start(token: str, payload: dict = Body(...), request: Request = None,
     """Server-authoritative START: ek attempt session banata/resume karta hai, server `started_at`
     + `expires_at` store karta hai, aur server time + bacha hua time deta hai. Timer isi se chalta
     hai (localStorage se nahi), isliye reload/band karne pe time reset nahi hota."""
-    ex = _exam_by_token(db, token)
-    sched = getattr(ex, "scheduled_at", None)
-    if sched is not None and _ist_now() < sched:
+    ex = _exam_by_token(db, token, lock=True)
+    now = _ist_now()
+    if ex.scheduled_at and now < ex.scheduled_at:
         raise HTTPException(403, "This test has not started yet.")
     name, phone, _extra = _validate_details(ex, payload.get("details") or {})
-    # already submitted (idempotent) -> seedha result do, dubara attempt nahi
-    existing = (db.query(PublicExamAttempt)
-                .filter(PublicExamAttempt.exam_id == ex.id,
-                        PublicExamAttempt.phone == phone).first())
-    if existing:
-        return {"already": True, "result": _build_result(db, ex, existing)}
-    close_at = _window_close_at(ex)
-    now = _ist_now()
-    # SCHEDULED WINDOW CLOSED: time khatam. Jisne pehle start kiya tha (session hai) uska
-    # auto-submit karke result; naya student -> "closed" (dubara attempt nahi bana sakta).
-    if close_at is not None and now >= close_at:
-        _s = _get_session(db, ex.id, phone)
-        if _s is not None and not _s.submitted:
-            row = _finalize_session(db, ex, _s, auto=True, ip=_client_ip(request))
-            return {"already": True, "result": _build_result(db, ex, row)}
-        return {"closed": True, "closed_at": close_at.isoformat()}
-    dur = int(ex.duration_min or 0)
     sess = _get_session(db, ex.id, phone)
+    owner = _owner(ex, request, sess)
+    existing = db.query(PublicExamAttempt).filter_by(exam_id=ex.id, phone=phone).first()
+    if existing:
+        if ex._boards and (not sess or not sess.submitted):
+            raise HTTPException(403, "Return to the original browser to see your result.")
+        return {"already": True, "result": _build_result(db, ex, existing)}
+    if sess and sess.submitted:
+        raise HTTPException(409, "This number has already submitted.")
+    close_at = None if ex._boards else _window_close_at(ex)
+    duration = int(ex.duration_min or (60 if ex.scheduled_at else 0))
+    expired = close_at or (sess.expires_at if sess and not ex._boards else None)
+    if expired and now >= expired:
+        if sess and any(str(v or "").strip() for v in (sess.answers or {}).values()):
+            row = _finalize_session(db, ex, sess, auto=True, ip=_client_ip(request))
+            return {"already": True, "result": _build_result(db, ex, row)}
+        if close_at:
+            return {"closed": True, "closed_at": close_at.isoformat()}
+        # A stale untouched unscheduled session must never create a zero or a stuck timer.
+        if sess:
+            sess.started_at, sess.answers, sess.duration_min = now, {}, duration
+            sess.expires_at = now + _td(minutes=duration) if duration > 0 else None
     if sess is None:
-        sess = PublicExamSession(
-            exam_id=ex.id, phone=phone[:20], name=name[:160],
-            details=(payload.get("details") or {}),
-            started_at=now, duration_min=dur,
-            # scheduled test -> deadline = global window end (late starter ko fresh time nahi)
-            expires_at=(close_at if close_at is not None
-                        else ((now + _td(minutes=dur)) if dur > 0 else None)),
+        details = dict(payload.get("details") or {})
+        details.pop("_et_browser", None)
+        if owner:
+            details["_et_browser"] = owner
+        sess = PublicExamSession(exam_id=ex.id, phone=phone, name=name[:160],
+            details=details, started_at=now, duration_min=duration,
+            expires_at=None if ex._boards else (close_at or
+                (now + _td(minutes=duration) if duration > 0 else None)),
             answers={}, submitted=False)
         db.add(sess)
-        db.commit()
-        db.refresh(sess)
-    elif sess.submitted:
-        # session final ho chuka par attempt nahi mila (rare) -> dubara start block
-        raise HTTPException(400, "You have already submitted this test from this number.")
-    # scheduled resume: deadline hamesha global window end
-    if close_at is not None and sess.expires_at != close_at:
+    elif ex._boards or close_at:
         sess.expires_at = close_at
-        db.commit()
-    # time already khatam + submit nahi -> server abhi finalize kare (reopen auto-submit)
-    if sess.expires_at is not None and now >= sess.expires_at:
-        row = _finalize_session(db, ex, sess, auto=True, ip=_client_ip(request))
-        return {"already": True, "result": _build_result(db, ex, row)}
-    secs_left = (max(0, int((sess.expires_at - now).total_seconds()))
-                 if sess.expires_at is not None else None)
-    return {"already": False, "session_id": sess.id,
-            "started_at": sess.started_at.isoformat() if sess.started_at else None,
-            "expires_at": sess.expires_at.isoformat() if sess.expires_at else None,
-            "server_now": now.isoformat(), "seconds_left": secs_left,
-            "duration_min": sess.duration_min, "saved_answers": (sess.answers or {}),
-            "integrity": _integrity_cfg(ex),
-            "violations": int(getattr(sess, "violations", 0) or 0)}
+    db.flush()
+    out = _session_time(ex, sess, _ist_now())
+    out.update({"already": False, "session_id": sess.id,
+                "started_at": sess.started_at.isoformat() if sess.started_at else None,
+                "expires_at": sess.expires_at.isoformat() if sess.expires_at else None,
+                "duration_min": sess.duration_min, "saved_answers": (sess.answers or {}),
+                "integrity": _integrity_cfg(ex),
+                "violations": int(sess.violations or 0)})
+    db.commit()
+    return out
+
+
+def _session_time(ex, sess, now):
+    out = _timing(ex, now)
+    end = _ep.due(ex) if ex._boards else (_window_close_at(ex) or sess.expires_at)
+    out.update({"server_now": now.isoformat(),
+                "seconds_left": max(0, math.ceil((end-now).total_seconds())) if end else None,
+                "expired": bool(not ex._boards and end and now >= end),
+                "session_key": str(sess.id) + "-" + sess.started_at.isoformat(timespec="seconds")})
+    return out
+
+
+def _active_guest(db, ex, phone, request, payload):
+    if ex.scheduled_at and _ist_now() < ex.scheduled_at:
+        raise HTTPException(403, "This test has not started yet.")
+    sess = _get_session(db, ex.id, phone)
+    if not sess:
+        raise HTTPException(409, "Start this test first.")
+    _owner(ex, request, sess)
+    if payload.get("session_key") and _session_time(ex, sess, _ist_now())["session_key"] != payload["session_key"]:
+        raise HTTPException(409, "Reopen the current attempt.")
+    return sess
 
 
 @router.post("/exam/{token}/save")
-def public_save(token: str, payload: dict = Body(...), db: Session = Depends(get_db)):
+def public_save(token: str, payload: dict = Body(...), request: Request = None, db: Session = Depends(get_db)):
     """Autosave + heartbeat: answers server pe save (refresh pe wapas), aur server ka
     bacha hua time + expired flag wapas. Ek hi writer (phone) hai to last-write-wins safe hai."""
     ex = _exam_by_token(db, token)
     phone = _re.sub(r"[^0-9]", "", str((payload.get("phone")) or ""))
+    sess = _active_guest(db, ex, phone, request, payload)
+    if sess.submitted:
+        return {"ok": False}
     now = _ist_now()
-    sess = _get_session(db, ex.id, phone) if len(phone) >= 10 else None
-    if not sess or sess.submitted:
-        return {"ok": False, "server_now": now.isoformat()}
+    out = _session_time(ex, sess, now)
     ans = payload.get("mcq_answers")
-    if isinstance(ans, dict):
+    if not out["expired"] and isinstance(ans, dict) and ans:
         sess.answers = ans
         sess.updated_at = now
         db.commit()
-    secs_left = (max(0, int((sess.expires_at - now).total_seconds()))
-                 if sess.expires_at is not None else None)
-    expired = (sess.expires_at is not None and now >= sess.expires_at)
-    return {"ok": True, "server_now": now.isoformat(),
-            "seconds_left": secs_left, "expired": bool(expired)}
+    return dict(out, ok=True)
 
 
 @router.post("/exam/{token}/event")
-def public_event(token: str, payload: dict = Body(...), db: Session = Depends(get_db)):
+def public_event(token: str, payload: dict = Body(...), request: Request = None, db: Session = Depends(get_db)):
     """Integrity event report (tab-switch, fullscreen exit, copy/paste, etc.).
     Client ek app-switch ko EK event me coalesce karta hai; server seq se dedup karta hai
     aur violation count badhata hai. STRICT me limit par pahunchte hi limit_reached=True
@@ -552,7 +615,7 @@ def public_event(token: str, payload: dict = Body(...), db: Session = Depends(ge
     ex = _exam_by_token(db, token)
     cfg = _integrity_cfg(ex)
     phone = _re.sub(r"[^0-9]", "", str((payload.get("phone")) or ""))
-    sess = _get_session(db, ex.id, phone) if len(phone) >= 10 else None
+    sess = _active_guest(db, ex, phone, request, payload)
     if not sess or sess.submitted or cfg["mode"] == "OFF":
         return {"ok": False, "violations": (int(getattr(sess, "violations", 0) or 0) if sess else 0),
                 "limit_reached": False}
@@ -580,13 +643,19 @@ def public_event(token: str, payload: dict = Body(...), db: Session = Depends(ge
 
 
 @router.get("/exam/{token}/myresult")
-def public_myresult(token: str, phone: str = "", db: Session = Depends(get_db)):
+def public_myresult(token: str, request: Request, response: Response, phone: str = "", db: Session = Depends(get_db)):
     """Jis phone ne submit kiya hai uska result seedha do — taaki dubara aane par student ko
     form fill na karna pade, direct result page khule. Nahi mila to found:False."""
     ex = _exam_by_token(db, token)
     ph = _re.sub(r"[^0-9]", "", str(phone or ""))
-    if len(ph) < 10:
+    response.headers["Cache-Control"] = "private, no-store"
+    if len(ph) < 10 or (ex.scheduled_at and _ist_now() < ex.scheduled_at):
         return {"found": False}
+    if ex._boards:
+        sess = _get_session(db, ex.id, ph)
+        if not sess or not sess.submitted:
+            return {"found": False}
+        _owner(ex, request, sess)
     row = (db.query(PublicExamAttempt)
            .filter(PublicExamAttempt.exam_id == ex.id,
                    PublicExamAttempt.phone == ph).first())
@@ -596,54 +665,49 @@ def public_myresult(token: str, phone: str = "", db: Session = Depends(get_db)):
 
 
 @router.get("/exam/{token}/leaderboard")
-def public_leaderboard(token: str, phone: str = "", db: Session = Depends(get_db)):
+def public_leaderboard(token: str, request: Request, phone: str = "", db: Session = Depends(get_db)):
     """Live ranking poll — result screen har ~20s ye call karke ranking refresh karti hai.
     Scheduled test me jab tak time khatam na ho, ranking_pending True rehta hai (ranking chhupi)."""
     ex = _exam_by_token(db, token)
+    if ex._boards:
+        sess = _active_guest(db, ex, _re.sub(r"[^0-9]", "", phone), request, {})
+        if not sess.submitted:
+            raise HTTPException(403, "Submit your paper first.")
     return _leaderboard_payload(db, ex, my_phone=phone)
 
 
 @router.post("/exam/{token}/submit")
 def public_submit(token: str, payload: dict = Body(...), request: Request = None,
                   db: Session = Depends(get_db)):
-    ex = _exam_by_token(db, token)
-    _sched = getattr(ex, "scheduled_at", None)
-    if _sched is not None and _ist_now() < _sched:
-        raise HTTPException(403, "This test has not started yet.")
+    ex = _exam_by_token(db, token, lock=True)
     name, phone, _extra = _validate_details(ex, payload.get("details") or {})
-
-    # IDEMPOTENT: is phone ne already submit kiya -> wahi result do (dusra row nahi, error nahi).
-    existing = (db.query(PublicExamAttempt)
-                .filter(PublicExamAttempt.exam_id == ex.id,
-                        PublicExamAttempt.phone == phone).first())
+    sess = _active_guest(db, ex, phone, request, payload)
+    existing = db.query(PublicExamAttempt).filter_by(exam_id=ex.id, phone=phone).first()
     if existing:
-        sess = _get_session(db, ex.id, phone)
-        if sess and not sess.submitted:
-            sess.submitted = True
-            sess.updated_at = _ist_now()
-            db.commit()
+        if ex._boards and not sess.submitted:
+            raise HTTPException(409, "Return to the original attempt.")
         return _build_result(db, ex, existing)
-
-    # SCHEDULED WINDOW CLOSED: jo student window ke andar start nahi hua (koi session nahi)
-    # wo ab submit na kar sake. Jisne start kiya tha (session hai) uska submit accept (wo window me tha).
-    _close_at = _window_close_at(ex)
-    if _close_at is not None and _ist_now() >= _close_at:
-        if _get_session(db, ex.id, phone) is None:
-            raise HTTPException(403, "This test is now closed.")
-
-    ans = payload.get("mcq_answers") or {}
-    # integrity: session se violations lo (attempt me permanently store honge)
-    sess = _get_session(db, ex.id, phone)
-    viol = int(getattr(sess, "violations", 0) or 0) if sess else 0
-    ilog = getattr(sess, "integrity_log", None) if sess else None
-    row = _create_attempt(db, ex, name, phone, payload.get("details") or {},
-                          ans, ip=_client_ip(request),
-                          violations=viol, integrity_log=ilog)
-    # session finalize (agar server timer use hua tha)
-    if sess and not sess.submitted:
+    if sess.submitted:
+        raise HTTPException(409, "Already submitted.")
+    now = _ist_now()
+    expired = _session_time(ex, sess, now)["expired"]
+    if ex._boards and payload.get("auto"):
+        raise HTTPException(409, "Submit the paper yourself when you are ready.")
+    if expired:
+        # Only the last on-time snapshot can be evaluated after a strict deadline.
+        if not (payload.get("auto") is True or payload.get("finalize_saved") is True):
+            raise HTTPException(403, "Time has ended. Only previously saved answers can be graded.")
+        row = _finalize_session(db, ex, sess, auto=True, ip=_client_ip(request))
+    else:
+        if payload.get("auto") and not (_integrity_cfg(ex)["auto_submit"]
+                    and (sess.violations or 0) >= _integrity_cfg(ex)["max_violations"]):
+            raise HTTPException(409, "Time remains. Continue your test.")
+        row = _create_attempt(db, ex, sess.name, phone, sess.details,
+                              payload.get("mcq_answers") or {}, ip=_client_ip(request),
+                              violations=sess.violations, integrity_log=sess.integrity_log, received=now)
         sess.submitted = True
         sess.auto_submitted = bool(payload.get("auto"))
-        sess.updated_at = _ist_now()
+        sess.updated_at = now
         db.commit()
     return _build_result(db, ex, row)
 

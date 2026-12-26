@@ -1,3 +1,4 @@
+import exam_policy as _ep
 import base64
 import json
 import re
@@ -3279,36 +3280,6 @@ def request_class(payload: dict, db: Session = Depends(get_db), current_user=Dep
 
 # ===== TEACHER: SUBJECT-WISE STUDENT COUNTS =====
 
-def _exam_ranking_rows(db, exam_id):
-    """Graded attempts -> ranked rows (top 3 podium + list). Shared by all roles."""
-    from models import Exam, ExamAttempt, StudentProfile
-    exam = db.query(Exam).filter(Exam.id == exam_id).first()
-    if not exam:
-        return None
-    atts = (db.query(ExamAttempt)
-            .filter(ExamAttempt.exam_id == exam_id, ExamAttempt.status == "graded")
-            .all())
-    rows = []
-    for a in atts:
-        sp = db.query(StudentProfile).filter(StudentProfile.id == a.student_id).first()
-        nm = a.student_name or ((sp.user.name if sp and sp.user else "") or "Student")
-        att_n = None
-        if a.attempted:
-            att_n = len(a.attempted)
-        elif a.mcq_answers:
-            att_n = len([v for v in (a.mcq_answers or {}).values() if v not in (None, "", [])])
-        rows.append({"student_id": a.student_id, "name": nm,
-                     "marks": round(float(a.total_awarded or 0), 1),
-                     "attempted": att_n,
-                     "batch": (sp.batch_name if sp else None),
-                     "has_photo": bool(sp and sp.photo_b64)})
-    rows.sort(key=lambda r: (-r["marks"], r["name"].lower()))
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i
-    return {"exam": {"id": exam.id, "title": exam.title, "subject": exam.subject,
-                     "chapter": exam.chapter, "total_marks": exam.total_marks,
-                     "test_type": exam.test_type},
-            "graded": len(rows), "rows": rows}
 
 # ===== Server-side test/DPP draft backup (survives browser cache clears / device switch) =====
 @router.get("/exam-draft")
@@ -3363,12 +3334,8 @@ def teacher_delete_exam_draft(kind: str = "", db: Session = Depends(get_db), me=
 
 @router.get("/exam/{exam_id}/ranking")
 def teacher_exam_ranking(exam_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    tp = get_teacher_profile(current_user, db)
-    data = _exam_ranking_rows(db, exam_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="Test not found")
-    data["me_id"] = None
-    return data
+    from exam_rankings import staff
+    return staff(db, exam_id, teacher=get_teacher_profile(current_user,db).id)
 
 
 # ===================== TEST (EXAM) dedup — ek test jo multiple batch me diya gaya =====================
@@ -3419,43 +3386,8 @@ def _exam_batch_meta(db, exams):
 @router.get("/exam-group/ranking")
 def teacher_exam_group_ranking(ids: str = "", batch: int = 0,
                                db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Aggregated ranking across ALL batch-copies of one test (highest marks = rank 1),
-    each row tagged with its batch. Optional ?batch= narrows to one batch."""
-    from models import ExamAttempt, StudentProfile
-    tp = get_teacher_profile(current_user, db)
-    exams = _exam_group_exams(db, tp, ids)
-    if not exams:
-        raise HTTPException(404, "Test not found")
-    bmeta, bmap = _exam_batch_meta(db, exams)
-    exam_batch = {e.id: getattr(e, "batch_id", None) for e in exams}
-    sel_label = _blabel_from(batch, bmap) if batch else None
-    use_ids = [e.id for e in exams if (not sel_label or _blabel_from(getattr(e, "batch_id", None), bmap) == sel_label)]
-    atts = (db.query(ExamAttempt)
-            .filter(ExamAttempt.exam_id.in_(use_ids), ExamAttempt.status == "graded").all())
-    sids = {a.student_id for a in atts}
-    sp_map = {}
-    if sids:
-        for sp in db.query(StudentProfile).filter(StudentProfile.id.in_(sids)).all():
-            sp_map[sp.id] = sp
-    rows = []
-    for a in atts:
-        sp = sp_map.get(a.student_id)
-        nm = a.student_name or ((sp.user.name if sp and sp.user else "") or "Student")
-        bid = exam_batch.get(a.exam_id)
-        bn, se = bmap.get(bid, ("", ""))
-        blab = bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se)
-        rows.append({"student_id": a.student_id, "name": nm,
-                     "marks": round(float(a.total_awarded or 0), 1),
-                     "class_name": ((sp.class_name if sp else "") or ""),
-                     "batch": (blab or "All students")})
-    rows.sort(key=lambda r: (-r["marks"], r["name"].lower()))
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i
-    rep = exams[0]
-    return {"exam": {"title": rep.title or "Test", "subject": rep.subject or "",
-                     "chapter": rep.chapter or "", "class_name": getattr(rep, "class_name", "") or "",
-                     "total_marks": rep.total_marks, "test_type": rep.test_type},
-            "batches": bmeta, "graded": len(rows), "rows": rows}
+    from exam_rankings import staff
+    return staff(db, ids, batch, teacher=get_teacher_profile(current_user,db).id)
 
 
 # ================== DPP PACKS (Create / Upload / Results) ==================
@@ -6282,7 +6214,7 @@ def _exam_parse_dt(v):
     try:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         if dt.tzinfo is not None:
-            dt = dt.astimezone().replace(tzinfo=None)
+            dt = dt.astimezone(_ep.IST).replace(tzinfo=None)
         return dt
     except Exception:
         pass
@@ -6556,9 +6488,10 @@ def create_exam(payload: dict = Body(...), background_tasks: BackgroundTasks = N
                   subject=_subj_in, title=payload["title"],
                   chapter=_chapter, test_type=ttype,
                   class_name=_cls_name, medium=_medium,
-                  total_marks=total, duration_min=_dur,
+                  total_marks=total, duration_min=(_dur or 0),
                   scheduled_at=_sched, batch_id=_tb)
         db.add(ex); db.flush()
+        _ep.set_mode(db, ex, payload.get("schedule_mode"), new=True)
         for i, q in enumerate(qs, start=1):
             co = q.get("correct_option")
             opts_hi = q.get("options_hi") if ttype == "mcq" else None
@@ -6623,7 +6556,7 @@ def _exam_answers_unlock_at(ex):
 async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""),
                                   class_name: str = Form(""), chapter: str = Form(""),
                                   medium: str = Form("English"), batch_ids: str = Form(""),
-                                  duration_min: str = Form("60"), scheduled_at: str = Form(""),
+                                  duration_min: str = Form("60"), scheduled_at: str = Form(""), schedule_mode: str = Form(""),
                                   marks: str = Form("100"), total_questions: str = Form("0"),
                                   tt_connect: str = Form(""), tt_slot_id: str = Form(""), tt_slot_ids: str = Form(""),
                                   q_pdf: UploadFile = File(...), s_pdf: UploadFile = File(...),
@@ -6633,6 +6566,8 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
     Solution PDF student ko time khatam hone par milta hai. Multi-batch."""
     _ensure_exam_columns(db)
     tp = get_teacher_profile(current_user, db)
+    if schedule_mode == "boards" and (not _exam_parse_dt(scheduled_at) or not _parse_dur(duration_min)):
+        raise HTTPException(422, "Boards requires a scheduled start (IST) and duration.")
     qd = await q_pdf.read(); sd = await s_pdf.read()
     if not qd or not sd:
         raise HTTPException(status_code=400, detail="Both the Question PDF and the Answer PDF are required.")
@@ -6662,8 +6597,9 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
         ex = Exam(teacher_id=tp.id, teacher_name=current_user.name, subject=(subject or "").strip(),
                   title=_title, chapter=((chapter or "").strip() or None), test_type="subjective",
                   class_name=(class_name or "").strip(), medium=medium, total_marks=_marks,
-                  duration_min=_dur, scheduled_at=_sched, batch_id=_tb, q_pdf=qkey, s_pdf=skey, q_count=_qc)
+                  duration_min=(_dur or 0), scheduled_at=_sched, batch_id=_tb, q_pdf=qkey, s_pdf=skey, q_count=_qc)
         db.add(ex); db.flush()
+        _ep.set_mode(db, ex, schedule_mode, new=True)
         db.add(ExamQuestion(exam_id=ex.id, q_no=1, max_marks=_marks,
                question_text="Attempt the full question paper attached above, then upload a clear photo (or PDF) of your complete answer sheet."))
         made.append((ex.id, _tb))
@@ -6698,7 +6634,7 @@ def teacher_mission75_pdf_file(eid: int, kind: str = "q", db: Session = Depends(
 async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = Form(""),
                                 class_name: str = Form(""), chapter: str = Form(""),
                                 medium: str = Form("English"), batch_id: str = Form(""),
-                                duration_min: str = Form("60"), scheduled_at: str = Form(""),
+                                duration_min: str = Form("60"), scheduled_at: str = Form(""), schedule_mode: str = Form(""),
                                 marks: str = Form("100"), total_questions: str = Form("0"),
                                 tt_connect: str = Form(""), tt_slot_id: str = Form(""),
                                 q_pdf: Optional[UploadFile] = File(None), s_pdf: Optional[UploadFile] = File(None),
@@ -6720,6 +6656,7 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
     ex.medium = medium or ex.medium
     ex.duration_min = _parse_dur(duration_min)
     ex.scheduled_at = _exam_parse_dt(scheduled_at) if (scheduled_at or "").strip() else None
+    _ep.set_mode(db, ex, schedule_mode)
     try:
         ex.total_marks = max(1, int(float(marks or "100")))
     except Exception:
@@ -6903,6 +6840,7 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
             .filter(Exam.teacher_id == tp.id, Exam.is_active == True)
             .order_by(Exam.created_at.desc(), Exam.id.desc()).all())
     ids = [e.id for e, _ in rows]
+    boards = _ep.board_ids(db, ids)
     views, downloads = {}, {}
     subs_map = {}   # exam_id -> [{id, name, g}]  (submissions summary for teacher NEW-blink tracking)
     nq_map = {}
@@ -6911,7 +6849,7 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
         for v in (db.query(ExamView.exam_id, ExamView.student_id, ExamView.action)
                   .filter(ExamView.exam_id.in_(ids)).distinct()):
             (downloads if v.action == "download" else views).setdefault(v.exam_id, set()).add(v.student_id)
-        atts = (db.query(ExamAttempt.id, ExamAttempt.exam_id, ExamAttempt.student_id, ExamAttempt.status)
+        atts = (db.query(ExamAttempt.id, ExamAttempt.exam_id, ExamAttempt.student_id, ExamAttempt.status, ExamAttempt.submitted_at)
                 .filter(ExamAttempt.exam_id.in_(ids)).order_by(ExamAttempt.id).all())
         _sids = {a.student_id for a in atts}
         name_map = {}
@@ -6925,6 +6863,7 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
             views.setdefault(a.exam_id, set()).add(a.student_id)
             subs_map.setdefault(a.exam_id, []).append({
                 "id": a.id, "name": name_map.get(a.student_id, "Student"),
+                "submitted_at": a.submitted_at.isoformat() if a.submitted_at else "",
                 "g": (a.status == "graded")})
         # question counts in one grouped query (no per-exam N+1)
         from sqlalchemy import func as _f
@@ -6945,11 +6884,13 @@ def list_exams(db: Session = Depends(get_db), current_user=Depends(get_teacher))
         out.append({"subs": _sl,
                     "id": e.id, "title": e.title, "subject": e.subject, "chapter": e.chapter,
                     "class_name": getattr(e, "class_name", "") or "",
-                    "group_key": _exam_sig(e),
-                    "test_type": e.test_type, "total_marks": e.total_marks, "duration_min": e.duration_min,
+                    "group_key": f"{e.teacher_id}:{e.archive_gen_id}:{e.test_type}:{e.total_marks}:" + _exam_sig(e) + _ep.group(e, e.id in boards),
+                    "schedule_mode": "boards" if e.id in boards else "competitive",
+                    "test_type": e.test_type, "total_marks": e.total_marks, "duration_min": e.duration_min or (60 if e.scheduled_at else 0),
                     "is_pdf": _is_pdf,
                     "medium": e.medium, "questions": nq, "q_count": _qc, "attempts": na, "graded": ng,
                     "views": len(views.get(e.id, ())), "downloads": len(downloads.get(e.id, ())),
+                    "viewer_ids": sorted(views.get(e.id, ())), "downloader_ids": sorted(downloads.get(e.id, ())),
                     "scheduled_at": e.scheduled_at.isoformat() if getattr(e, "scheduled_at", None) else None,
                     "batch_id": getattr(e, "batch_id", None),
                     "public_enabled": bool(getattr(e, "public_enabled", False)),
@@ -6978,6 +6919,15 @@ def copy_exam_to_batch(eid: int, payload: dict = Body(...), background_tasks: Ba
     # fresh=True  -> ye copy(ies) ek NAYA copy_group paate hain -> alag card, apne attempts (purane
     #                batch ke attempts/comparison se bilkul alag). Saare chune batch ek hi naye card me.
     # fresh=False -> source ka copy_group inherit (ya None) -> purane card me hi merge (current behavior).
+    _mode = payload.get("schedule_mode") or _ep.policy(db, src)
+    # Legacy chapter strings include a hidden start marker in their card
+    # identity. Keep it only for a scheduled copy and never clone a stale time.
+    import re
+    marker = re.search(r"⟦S:([^⟧]+)⟧", src.chapter or "")
+    _chapter = re.sub(r"⟦S:[^⟧]+⟧", "", _chapter or "").strip()
+    if marker and _sched:
+        stamp = marker.group(1) if _exam_parse_dt(marker.group(1)) == _sched else _sched.isoformat(timespec="minutes")
+        _chapter = (_chapter + " ⟦S:" + stamp + "⟧").strip()
     _fresh = bool((payload or {}).get("fresh"))
     if _fresh:
         import uuid as _uuid
@@ -6991,9 +6941,11 @@ def copy_exam_to_batch(eid: int, payload: dict = Body(...), background_tasks: Ba
             teacher_id=tp.id, teacher_name=src.teacher_name,
             subject=src.subject, title=_title, chapter=_chapter,
             test_type=src.test_type, class_name=(src.class_name or ""), medium=src.medium,
-            total_marks=src.total_marks, duration_min=src.duration_min,
+            total_marks=src.total_marks, duration_min=src.duration_min or 0,
+            q_pdf=src.q_pdf, s_pdf=src.s_pdf, q_count=src.q_count, ranking_mode=src.ranking_mode,
             scheduled_at=_sched, is_active=True, batch_id=tb, copy_group=_cg)
         db.add(new_ex); db.flush()
+        _ep.set_mode(db, new_ex, _mode, new=True)
         for q in qsrc:
             db.add(ExamQuestion(
                 exam_id=new_ex.id, q_no=q.q_no, question_text=q.question_text, max_marks=q.max_marks,
@@ -7068,6 +7020,9 @@ def exam_reset_attempts(exam_id: int, payload: dict = Body(default={}),
         raise HTTPException(404, "Exam not found")
     only_broken = bool((payload or {}).get("only_broken"))
     atts = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id).all()
+    from models import ExamSession
+    if only_broken and ex.test_type != "mcq":
+        raise HTTPException(400, "Empty attempt recovery is for MCQs only.")
     removed = 0
     for a in atts:
         if only_broken:
@@ -7075,6 +7030,8 @@ def exam_reset_attempts(exam_id: int, payload: dict = Body(default={}),
             has_ans = any(v not in (None, "", []) for v in ma.values())
             if has_ans:
                 continue
+        db.query(ExamSession).filter_by(exam_id=exam_id, student_id=a.student_id).delete(synchronize_session=False)
+        db.query(_ep.SubmissionTiming).filter_by(attempt_id=a.id).delete(synchronize_session=False)
         db.query(ExamResult).filter(ExamResult.attempt_id == a.id).delete(synchronize_session=False)
         db.delete(a)
         removed += 1
@@ -7101,6 +7058,7 @@ def exam_group_attempts(ids: str = "", batch: int = 0,
     atts = (db.query(ExamAttempt).filter(ExamAttempt.exam_id.in_(use_ids))
             .order_by(ExamAttempt.submitted_at.desc()).all())
     out = []
+    late = _ep.late_map(db, [a.id for a in atts])
     for a in atts:
         _atl = getattr(a, "attempted", None)
         _skl = getattr(a, "skipped", None)
@@ -7109,7 +7067,7 @@ def exam_group_attempts(ids: str = "", batch: int = 0,
         bid = exam_batch.get(a.exam_id)
         bn, se = bmap.get(bid, ("", ""))
         blab = bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se)
-        out.append({"attempt_id": a.id, "exam_id": a.exam_id, "student_id": a.student_id,
+        out.append({"attempt_id": a.id, "late_seconds": late.get(a.id, 0), "exam_id": a.exam_id, "student_id": a.student_id,
             "student_name": a.student_name, "batch_label": (blab or "All students"),
             "status": a.status, "total_awarded": a.total_awarded, "verdict": a.verdict,
             "has_answer": bool(a.answer_image_b64),
@@ -7138,7 +7096,7 @@ def exam_group_attempts(ids: str = "", batch: int = 0,
                   "options_hi": q.options_hi, "model_answer_image": q.model_answer_image,
                   "alt_image_b64": getattr(q, "alt_image_b64", None),
                   "explanation": q.explanation, "explanation_hi": q.explanation_hi} for q in qrows]
-    return {"exam": {"id": rep.id, "title": rep.title, "total_marks": rep.total_marks,
+    return {"exam": {"schedule_mode": _ep.policy(db, rep), "id": rep.id, "title": rep.title, "total_marks": rep.total_marks,
                      "test_type": rep.test_type, "subject": rep.subject, "chapter": rep.chapter,
                      "medium": rep.medium, "duration_min": rep.duration_min,
                      "class_name": getattr(rep, "class_name", "") or "",
@@ -7158,12 +7116,13 @@ def exam_attempts(exam_id: int, db: Session = Depends(get_db), current_user=Depe
         raise HTTPException(404, "Exam not found")
     atts = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id).order_by(ExamAttempt.submitted_at.desc()).all()
     out = []
+    late = _ep.late_map(db, [a.id for a in atts])
     for a in atts:
         _atl = getattr(a, "attempted", None)
         _skl = getattr(a, "skipped", None)
         _sp = db.query(StudentProfile).filter(StudentProfile.id == a.student_id).first()
         _su = _sp.user if _sp else None
-        out.append({"attempt_id": a.id, "student_id": a.student_id, "student_name": a.student_name,
+        out.append({"attempt_id": a.id, "late_seconds": late.get(a.id, 0), "student_id": a.student_id, "student_name": a.student_name,
             "status": a.status, "total_awarded": a.total_awarded, "verdict": a.verdict,
             "has_answer": bool(a.answer_image_b64),
             "reupload_allowed": bool(getattr(a, "reupload_allowed", False)),
@@ -7195,7 +7154,7 @@ def exam_attempts(exam_id: int, db: Session = Depends(get_db), current_user=Depe
                   "options_hi": q.options_hi, "model_answer_image": q.model_answer_image,
                   "alt_image_b64": getattr(q, "alt_image_b64", None),
                   "explanation": q.explanation, "explanation_hi": q.explanation_hi} for q in qrows]
-    return {"exam": {"id": ex.id, "title": ex.title, "total_marks": ex.total_marks,
+    return {"exam": {"schedule_mode": _ep.policy(db, ex), "id": ex.id, "title": ex.title, "total_marks": ex.total_marks,
                      "test_type": ex.test_type, "subject": ex.subject, "chapter": ex.chapter,
                      "medium": ex.medium, "duration_min": ex.duration_min,
                      "class_name": getattr(ex, "class_name", "") or "",
@@ -7834,6 +7793,9 @@ def grade_attempt_manual(attempt_id: int, payload: dict = Body(...), db: Session
         raise HTTPException(403, "Not your test")
     qmap = {q.q_no: q for q in db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).all()}
     results = payload.get("results") or []
+    max_map = {r.q_no:r.max_marks for r in db.query(ExamResult).filter_by(attempt_id=att.id)} if ex.q_pdf else {}
+    if len(max_map)>1 and (len(results)!=len(max_map) or {str(r.get('q_no')) for r in results}!={str(i) for i in max_map}):
+        raise HTTPException(422, "Review every question in the imported mark sheet.")
     db.query(ExamResult).filter(ExamResult.attempt_id == att.id).delete()
     total = 0.0
     for r in results:
@@ -7841,7 +7803,7 @@ def grade_attempt_manual(attempt_id: int, payload: dict = Body(...), db: Session
             qn = int(r.get("q_no"))
         except Exception:
             continue
-        mx = qmap[qn].max_marks if qn in qmap else int(r.get("max", 1) or 1)
+        mx = max_map[qn] if len(max_map)>1 else qmap[qn].max_marks if qn in qmap else int(r.get("max", 1) or 1)
         try:
             mk = float(r.get("marks", 0) or 0)
         except Exception:
@@ -8622,7 +8584,17 @@ def _exam_audience(db, exam_id):
 @router.get("/exam/{eid}/audience")
 def teacher_exam_audience(eid: int, ids: str = "", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     # ids = grouped test ke saare batch-copy exam ids (csv). Na ho to single eid.
-    return _exam_audience(db, (ids if (ids or "").strip() else eid))
+    from models import Exam
+    tp = _teacher_report_profile(db, current_user)
+    try:
+        requested = {int(x) for x in ids.split(",") if x.strip()} if ids.strip() else {eid}
+    except ValueError:
+        raise HTTPException(422, "Choose a valid test.")
+    owned = {n for n, in db.query(Exam.id).filter(Exam.teacher_id == tp.id, Exam.is_active == True,
+                                                 Exam.id.in_(requested | {eid}))}
+    if not requested or owned != (requested | {eid}):
+        raise HTTPException(404, "Test not found")
+    return _exam_audience(db, sorted(requested))
 
 # ==================================================================
 #  SMART EXTRA CLASS — auto-shift ke saath
@@ -11235,6 +11207,7 @@ def update_exam(exam_id: int, payload: dict = Body(...), db: Session = Depends(g
         ex.duration_min = _parse_dur(payload.get("duration_min"))
     if "scheduled_at" in payload:
         ex.scheduled_at = _exam_parse_dt(payload.get("scheduled_at"))
+    _ep.set_mode(db, ex, payload.get("schedule_mode"))
     if "batch_id" in payload:                                   # edit pe batch re-target
         _bv = payload.get("batch_id")
         try:

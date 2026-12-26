@@ -1,3 +1,4 @@
+import exam_policy as _ep
 import re
 import secrets
 import string
@@ -4494,49 +4495,11 @@ def reject_class(eid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
 
 # ===== ADMIN: SUBJECT-WISE STUDENT COUNTS =====
 
-def _exam_ranking_rows(db, exam_id):
-    """Graded attempts -> ranked rows (top 3 podium + list). Shared by all roles."""
-    from models import Exam, ExamAttempt, StudentProfile
-    exam = db.query(Exam).filter(Exam.id == exam_id).first()
-    if not exam:
-        return None
-    atts = (db.query(ExamAttempt)
-            .filter(ExamAttempt.exam_id == exam_id, ExamAttempt.status == "graded")
-            .all())
-    rows = []
-    for a in atts:
-        sp = db.query(StudentProfile).filter(StudentProfile.id == a.student_id).first()
-        nm = a.student_name or ((sp.user.name if sp and sp.user else "") or "Student")
-        att_n = None
-        if a.attempted:
-            att_n = len(a.attempted)
-        elif a.mcq_answers:
-            att_n = len([v for v in (a.mcq_answers or {}).values() if v not in (None, "", [])])
-        rows.append({"student_id": a.student_id, "name": nm,
-                     "marks": round(float(a.total_awarded or 0), 1),
-                     "attempted": att_n,
-                     "batch": (sp.batch_name if sp else None),
-                     "has_photo": bool(sp and sp.photo_b64)})
-    rows.sort(key=lambda r: (-r["marks"], r["name"].lower()))
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i
-    return {"exam": {"id": exam.id, "title": exam.title, "subject": exam.subject,
-                     "chapter": exam.chapter, "total_marks": exam.total_marks,
-                     "test_type": exam.test_type},
-            "graded": len(rows), "rows": rows}
 
 @router.get("/exam/{exam_id}/ranking")
 def admin_exam_ranking(exam_id: int, db: Session = Depends(get_db), _=Depends(get_admin)):
-    from models import Exam
-    data = _exam_ranking_rows(db, exam_id)
-    if not data:
-        raise HTTPException(status_code=404, detail="Test not found")
-    data["me_id"] = None
-    ex = db.query(Exam).filter(Exam.id == exam_id).first()
-    if ex:
-        data["ranking_mode"] = (getattr(ex, "ranking_mode", "") or "auto")
-        data["ranking_declared"] = bool(getattr(ex, "ranking_declared", False))
-    return data
+    from exam_rankings import staff
+    return staff(db, exam_id, admin=True)
 
 
 @router.post("/exam/{exam_id}/ranking-mode")
@@ -10915,29 +10878,33 @@ def admin_exams(db: Session = Depends(get_db), _=Depends(get_admin)):
     from sqlalchemy import case, func
     from sqlalchemy.orm import load_only
     rows = db.query(Exam).options(load_only(
-        Exam.id, Exam.title, Exam.subject, Exam.chapter, Exam.teacher_name, Exam.test_type,
+        Exam.id, Exam.title, Exam.subject, Exam.chapter, Exam.teacher_name, Exam.test_type, Exam.teacher_id, Exam.archive_gen_id,
         Exam.medium, Exam.class_name, Exam.copy_group, Exam.total_marks, Exam.duration_min,
-        Exam.batch_id, Exam.scheduled_at, Exam.created_at
+        Exam.batch_id, Exam.q_count, Exam.scheduled_at, Exam.created_at
     )).filter(Exam.is_active == True).order_by(Exam.created_at.desc()).all()
     counts, attempts = {}, {}
     ids = [e.id for e in rows]
+    boards = _ep.board_ids(db, ids)
+    latest = {}
     for offset in range(0, len(ids), 800):
         batch = ids[offset:offset + 800]
         counts.update(dict(db.query(ExamQuestion.exam_id, func.count(ExamQuestion.id))
                           .filter(ExamQuestion.exam_id.in_(batch)).group_by(ExamQuestion.exam_id).all()))
-        for eid, total, checked in db.query(
+        for eid, total, checked, last in db.query(
                 ExamAttempt.exam_id, func.count(ExamAttempt.id),
-                func.sum(case((ExamAttempt.status == "graded", 1), else_=0))
+                func.sum(case((ExamAttempt.status == "graded", 1), else_=0)), func.max(ExamAttempt.submitted_at)
         ).filter(ExamAttempt.exam_id.in_(batch)).group_by(ExamAttempt.exam_id):
+            latest[eid] = last.isoformat() if last else None
             attempts[eid] = (int(total), int(checked))
     out = []
     for e in rows:
-        nq = counts.get(e.id, 0)
+        nq = e.q_count or counts.get(e.id, 0)
         na, ng = attempts.get(e.id, (0, 0))
         out.append({"id": e.id, "title": e.title, "subject": e.subject, "chapter": e.chapter,
                     "teacher_name": e.teacher_name, "test_type": e.test_type, "medium": e.medium,
                     "class_name": getattr(e, "class_name", "") or "",
-                    "group_key": _esig(e),
+                    "group_key": f"{e.teacher_id}:{e.archive_gen_id}:{e.test_type}:{e.total_marks}:" + _esig(e) + _ep.group(e, e.id in boards),
+                    "last_submission": latest.get(e.id), "schedule_mode": "boards" if e.id in boards else "competitive",
                     "total_marks": e.total_marks, "duration_min": e.duration_min,
                     "questions": nq, "attempts": na, "graded": ng,
                     "batch_id": getattr(e, "batch_id", None),
@@ -10967,51 +10934,8 @@ def _adm_exam_group_exams(db, ids_csv):
 @router.get("/exam-group/ranking")
 def admin_exam_group_ranking(ids: str = "", batch: int = 0,
                              db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Aggregated ranking across ALL batch-copies of one test (highest marks = rank 1),
-    each row tagged with its batch. Optional ?batch= narrows to one batch."""
-    from models import StudentProfile
-    try:
-        from teacher_routes import _exam_batch_meta as _bmeta
-    except Exception:
-        _bmeta = None
-    exams = _adm_exam_group_exams(db, ids)
-    if not exams:
-        raise HTTPException(404, "Test not found")
-    if _bmeta:
-        bmeta, bmap = _bmeta(db, exams)
-    else:
-        from models import Batch
-        bmap = {b.id: (b.name or "", getattr(b, "session", "") or "") for b in db.query(Batch).all()}
-        bmeta = []
-    exam_batch = {e.id: getattr(e, "batch_id", None) for e in exams}
-    sel_label = _adm_blabel(batch, bmap) if batch else None
-    use_ids = [e.id for e in exams if (not sel_label or _adm_blabel(getattr(e, "batch_id", None), bmap) == sel_label)]
-    atts = (db.query(ExamAttempt)
-            .filter(ExamAttempt.exam_id.in_(use_ids), ExamAttempt.status == "graded").all())
-    sids = {a.student_id for a in atts}
-    sp_map = {}
-    if sids:
-        for sp in db.query(StudentProfile).filter(StudentProfile.id.in_(sids)).all():
-            sp_map[sp.id] = sp
-    rows = []
-    for a in atts:
-        sp = sp_map.get(a.student_id)
-        nm = a.student_name or ((sp.user.name if sp and sp.user else "") or "Student")
-        bid = exam_batch.get(a.exam_id)
-        bn, se = bmap.get(bid, ("", ""))
-        blab = bn if not se or (se.lower() in (bn or "").lower()) else (bn + " — " + se)
-        rows.append({"student_id": a.student_id, "name": nm,
-                     "marks": round(float(a.total_awarded or 0), 1),
-                     "class_name": ((sp.class_name if sp else "") or ""),
-                     "batch": (blab or "All students")})
-    rows.sort(key=lambda r: (-r["marks"], r["name"].lower()))
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i
-    rep = exams[0]
-    return {"exam": {"title": rep.title or "Test", "subject": rep.subject or "",
-                     "chapter": rep.chapter or "", "class_name": getattr(rep, "class_name", "") or "",
-                     "total_marks": rep.total_marks, "test_type": rep.test_type},
-            "batches": bmeta, "graded": len(rows), "rows": rows}
+    from exam_rankings import staff
+    return staff(db, ids, batch, admin=True)
 
 
 @router.get("/exam/{exam_id}/students")
@@ -11035,9 +10959,10 @@ def admin_exam_students(exam_id: int, db: Session = Depends(get_db), _=Depends(g
             smap[_sid] = {"name": _nm or ("Student #%d" % _sid), "phone": _ph or "",
                           "class_level": _cl or "", "batch": _bn or ""}
     students = []
+    late = _ep.late_map(db, [a.id for a in atts])
     for a in atts:
         info = smap.get(a.student_id, {})
-        students.append({"attempt_id": a.id, "student_id": a.student_id,
+        students.append({"attempt_id": a.id, "late_seconds": late.get(a.id, 0), "student_id": a.student_id,
                          "name": info.get("name", "Student"), "phone": info.get("phone", ""),
                          "class_level": info.get("class_level", ""), "batch": info.get("batch", ""),
                          "status": ("evaluated" if a.status == "graded" else "pending"),
@@ -11045,7 +10970,7 @@ def admin_exam_students(exam_id: int, db: Session = Depends(get_db), _=Depends(g
                          "submitted_at": (a.submitted_at.isoformat() if a.submitted_at else None)})
     na = len(atts)
     ng = sum(1 for a in atts if a.status == "graded")
-    return {"exam": {"id": ex.id, "title": ex.title, "subject": ex.subject,
+    return {"exam": {"schedule_mode": _ep.policy(db, ex), "id": ex.id, "title": ex.title, "subject": ex.subject,
                      "teacher_name": ex.teacher_name, "total_marks": ex.total_marks,
                      "test_type": ex.test_type, "attempts": na, "graded": ng, "pending": max(0, na - ng)},
             "students": students}
