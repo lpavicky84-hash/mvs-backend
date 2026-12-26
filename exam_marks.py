@@ -1,4 +1,4 @@
-"""Teacher marks workbooks. Read-only previews, then one atomic, scoped publish."""
+"""Shared paper rules and atomic publishing for manual and workbook grading."""
 import hashlib
 import io
 import logging
@@ -13,7 +13,7 @@ from openpyxl import Workbook, load_workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 from openpyxl.utils import get_column_letter as col
 from openpyxl.worksheet.datavalidation import DataValidation
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, defer
 
 from database import get_db
 import exam_policy as ep
@@ -39,23 +39,113 @@ def _read(q, lock):
     return (q.with_for_update() if lock else q).all()
 
 
-def _scope(db, teacher, ids, batch, count, lock=False):
+def _copies(db, teacher, ids, lock=False, *, manual=False):
     """Only server-side questions and the teacher's own active copies are authoritative."""
-    if not re.fullmatch(r"[1-9]\d{0,9}(?:,[1-9]\d{0,9}){0,249}", ids):
+    if not isinstance(ids, str) or not re.fullmatch(r"[1-9]\d{0,9}(?:,[1-9]\d{0,9}){0,249}", ids):
         invalid("Select the test again in Results.")
     chosen = sorted(set(map(int, ids.split(","))))
+    # SQLite ignores SELECT FOR UPDATE. Reserve the writer before re-reading
+    # the paper and submission so two tabs cannot both publish a stale grade.
+    if lock and db.get_bind().dialect.name == "sqlite":
+        connection = db.connection()
+        if not connection.connection.in_transaction:
+            connection.exec_driver_sql("BEGIN IMMEDIATE")
     exams = _read(db.query(
         Exam.id, Exam.teacher_name, Exam.batch_id, Exam.title, Exam.subject, Exam.chapter,
         Exam.class_name, Exam.copy_group, Exam.test_type, Exam.total_marks, Exam.q_count,
         Exam.scheduled_at, Exam.duration_min,
         (Exam.q_pdf != "").label("pdf")).filter(
         Exam.id.in_(chosen), Exam.teacher_id == teacher.id, Exam.is_active.is_(True),
-        Exam.archive_gen_id.is_(None), Exam.test_type == "subjective").order_by(Exam.id), lock)
+        Exam.archive_gen_id.is_(None),
+        Exam.test_type.in_(["subjective", "mcq"] if manual else ["subjective"])
+    ).order_by(Exam.id), lock)
     if len(exams) != len(chosen):
-        raise HTTPException(404, "Select one of your active subjective tests.")
+        raise HTTPException(404, "Select one of your active tests.")
     boards = ep.board_ids(db, chosen)
-    if len({(_exam_sig(e), e.total_marks, ep.group(e, e.id in boards)) for e in exams}) != 1:
+    if len({(_exam_sig(e), e.test_type, e.total_marks, ep.group(e, e.id in boards)) for e in exams}) != 1:
         invalid("Select copies of the same test.")
+    return exams
+
+
+def _paper(db, exams, count=0, lock=False, *, manual=False):
+    """A PDF stores one instruction, not one question. Never infer marks from it,
+    the number of pages, or the student's attempted/skipped lists."""
+    ex = exams[0]
+    if not ex.total_marks or ex.total_marks < 1:
+        invalid("Set a positive test total first.")
+    copies = {e.id for e in exams}
+    if any(bool(e.pdf) != bool(ex.pdf) for e in exams):
+        invalid("These copies use different papers. Choose a single test.")
+    limits = []
+    if ex.pdf:
+        counts = {e.q_count for e in exams if e.q_count}
+        if len(counts) > 1:
+            invalid("These copies have different question counts. Choose a single test.")
+        # Lock the same exams in ascending order before either publishing path
+        # reads this rubric. Inspect one marked script per copy, skipping old
+        # paper-wide grades. Only a single numbered question 1 is ambiguous.
+        saved = _read(db.query(ExamAttempt.exam_id, ExamAttempt.id)
+                      .join(ExamResult, ExamResult.attempt_id == ExamAttempt.id)
+                      .filter(ExamAttempt.exam_id.in_(copies), ExamAttempt.status == "graded",
+                              ExamResult.q_no == 2)
+                      .order_by(ExamAttempt.exam_id, ExamAttempt.id), lock)
+        first = {}
+        for eid, aid in saved:
+            first.setdefault(eid, aid)
+        if first:
+            rows = _read(db.query(ExamResult.attempt_id, ExamResult.q_no, ExamResult.max_marks)
+                         .filter(ExamResult.attempt_id.in_(list(first.values())))
+                         .order_by(ExamResult.attempt_id, ExamResult.q_no), lock)
+            by_attempt = defaultdict(list)
+            for row in rows:
+                by_attempt[row.attempt_id].append((row.q_no, row.max_marks))
+            limits = [mx for _, mx in by_attempt[next(iter(first.values()))]]
+            if any(data != list(enumerate(limits, 1)) for data in by_attempt.values()):
+                invalid("Existing PDF grades use different marks or question numbers. Check the selected copies.")
+        n = next(iter(counts), 0) or len(limits) or count
+        if not n:
+            if manual:
+                return 0, []
+            raise HTTPException(409, "Enter the number of questions on this PDF before downloading.")
+        if n == 1 and not limits:
+            limits = [ex.total_marks]
+    else:
+        data = defaultdict(list)
+        qs = _read(db.query(ExamQuestion.exam_id, ExamQuestion.q_no, ExamQuestion.max_marks)
+                   .filter(ExamQuestion.exam_id.in_(copies))
+                   .order_by(ExamQuestion.exam_id, ExamQuestion.q_no), lock)
+        for q in qs:
+            data[q.exam_id].append((q.q_no, q.max_marks))
+        limits = [mx for _, mx in data[ex.id]]
+        n = len(limits)
+        if any(data[e.id] != list(enumerate(limits, 1)) for e in exams):
+            invalid("Question numbers or marks differ across papers. Choose a single batch.")
+    if manual and not ex.pdf:
+        if not n or any(not v or v < 1 for v in limits):
+            invalid("Review the marks for the test questions first.")
+        return n, limits
+    if n < 1 or n > MAX_Q or n > ex.total_marks:
+        invalid("Check the question count and test total. Use 1–500 questions with whole-number maximum marks.")
+    if limits and (len(limits) != n or any(not v or v < 1 for v in limits)
+                   or sum(limits) != ex.total_marks):
+        invalid("The question maximums do not match this test. Check the paper and total marks.")
+    return n, limits
+
+
+def _save_count(db, exams, n):
+    # A previously unknown question count becomes authoritative only after
+    # successful publication. This update rolls back with marks and notifications.
+    missing = [e.id for e in exams if e.pdf and not e.q_count]
+    if missing:
+        changed = db.query(Exam).filter(Exam.id.in_(missing),
+            (Exam.q_count.is_(None) | (Exam.q_count == 0))).update(
+                {Exam.q_count: n}, synchronize_session=False)
+        if changed != len(missing):
+            raise HTTPException(409, "The question count changed. Review the paper again.")
+
+
+def _scope(db, teacher, ids, batch, count, lock=False):
+    group = exams = _copies(db, teacher, ids, lock)
     # Results combines copies with the same displayed batch and session.
     # Limit label lookup to the teacher's already authorised copies. A missing
     # batch must never inherit the fallback "All students" label as its scope.
@@ -73,48 +163,12 @@ def _scope(db, teacher, ids, batch, count, lock=False):
     if not exams:
         invalid("This test is not assigned to the selected batch.")
     ex = exams[0]
-    if not ex.total_marks or ex.total_marks < 1:
-        invalid("Set a positive test total first.")
-    if len({(e.total_marks, bool(e.pdf), e.q_count or 0) for e in exams}) != 1:
-        invalid("These copies use different papers or marks. Choose a single batch.")
     copies = {e.id: e for e in exams}
-    limits = []
-    if ex.pdf:
-        # PDF tests have a single placeholder question. Reuse a saved per-question
-        # rubric if present. The first import must supply the distribution.
-        previous = _read(db.query(ExamAttempt.id, ExamResult.q_no, ExamResult.max_marks)
-                         .join(ExamResult, ExamResult.attempt_id == ExamAttempt.id)
-                         .filter(ExamAttempt.exam_id.in_(copies), ExamAttempt.status == "graded",
-                                 ExamResult.q_no > 1)
-                         .order_by(ExamAttempt.id).limit(1), lock)
-        if previous:
-            rubric = _read(db.query(ExamResult.q_no, ExamResult.max_marks)
-                           .filter(ExamResult.attempt_id == previous[0].id)
-                           .order_by(ExamResult.q_no), lock)
-            if [r.q_no for r in rubric] != list(range(1, len(rubric) + 1)):
-                invalid("The existing PDF marks have inconsistent question numbers. Check them first.")
-            limits = [r.max_marks for r in rubric]
-        n = ex.q_count or len(limits) or count
-        if not n:
-            raise HTTPException(409, "Enter the number of questions on this PDF before downloading.")
-        if not limits and n == 1:
-            limits = [ex.total_marks]
-    else:
-        data = defaultdict(list)
-        qs = _read(db.query(ExamQuestion.exam_id, ExamQuestion.q_no, ExamQuestion.max_marks)
-                   .filter(ExamQuestion.exam_id.in_(copies))
-                   .order_by(ExamQuestion.exam_id, ExamQuestion.q_no), lock)
-        for q in qs:
-            data[q.exam_id].append((q.q_no, q.max_marks))
-        limits = [mx for _, mx in data[ex.id]]
-        n = len(limits)
-        if any(data[e.id] != list(enumerate(limits, 1)) for e in exams):
-            invalid("Question numbers or marks differ across papers. Choose a single batch.")
-    if n < 1 or n > MAX_Q or n > ex.total_marks:
-        invalid("Check the question count and test total. Use 1–500 questions with whole-number maximum marks.")
-    if limits and (len(limits) != n or any(not v or v < 1 for v in limits)
-                   or sum(limits) != ex.total_marks):
-        invalid("The question maximums do not match this test. Check the paper and total marks.")
+    # Use marked sibling copies for batch-filtered workbooks too. Keep the
+    # roster and any changes restricted to the selected batch.
+    shared = (ex.pdf and all(e.pdf for e in group)
+              and len({e.q_count for e in group if e.q_count}) <= 1)
+    n, limits = _paper(db, group if shared else exams, count, lock)
     # Match the same submission the student sees. Never publish a stale or replaced attempt.
     rows = _read(db.query(ExamAttempt.id, ExamAttempt.student_id, ExamAttempt.exam_id,
                           ExamAttempt.student_name, ExamAttempt.submitted_at, ExamAttempt.status,
@@ -130,7 +184,7 @@ def _scope(db, teacher, ids, batch, count, lock=False):
         if key in seen:
             continue
         seen.add(key)
-        if (a.status not in ("pending", "grading") or a.reupload_allowed
+        if (a.status not in ("pending", "grading", "marking") or a.reupload_allowed
                 or not a.sheet or not a.submitted_at):
             continue
         label = _blabel_from(copies[a.exam_id].batch_id, bmap)
@@ -278,6 +332,126 @@ def _number(v, mx, integer=False):
     return int(d) if integer else d
 
 
+def _manual_context(db, teacher, attempt_id, ids, lock=False):
+    """Read the actual submission, never the first test on a grouped results card."""
+    target = db.query(ExamAttempt.exam_id, ExamAttempt.student_id).join(
+        Exam, Exam.id == ExamAttempt.exam_id).filter(
+        ExamAttempt.id == attempt_id, Exam.teacher_id == teacher.id).first()
+    if not target:
+        raise HTTPException(404, "Submission not found in your tests.")
+    group = _copies(db, teacher, str(target.exam_id) if ids == "" else ids, lock, manual=True)
+    ex = next((e for e in group if e.id == target.exam_id), None)
+    if ex is None:
+        invalid("This submission is not in the selected test.")
+    n, limits = _paper(db, group if ex.pdf else [ex], lock=lock, manual=True)
+    current = _read(db.query(ExamAttempt, (ExamAttempt.answer_image_b64 != "").label("sheet"))
+                    .options(defer(ExamAttempt.answer_image_b64), defer(ExamAttempt.mcq_answers))
+                    .filter(ExamAttempt.exam_id == ex.id, ExamAttempt.student_id == target.student_id)
+                    .order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).limit(1), lock)
+    if not current or current[0][0].id != attempt_id:
+        raise HTTPException(409, "A newer submission is available. Refresh Results.")
+    att, has_sheet = current[0]
+    if (not att.submitted_at or att.status not in ("pending", "grading", "marking", "graded")
+            or (ex.pdf and not has_sheet)):
+        raise HTTPException(409, "This submission is not ready for grading.")
+    saved = _read(db.query(ExamResult.q_no, ExamResult.marks_awarded,
+                           ExamResult.max_marks, ExamResult.remark)
+                  .filter(ExamResult.attempt_id == att.id).order_by(ExamResult.q_no), lock)
+    legacy = bool(ex.pdf and n != 1 and len(saved) <= 1 and (saved or att.status == "graded"))
+    if ex.pdf and saved and not legacy and [(r.q_no, r.max_marks) for r in saved] != list(enumerate(limits, 1)):
+        raise HTTPException(409, "This student's saved marks do not match the paper. Check the test first.")
+    # Opening the preview changes grading -> marking. That alone does not
+    # invalidate a sheet. A different rubric, grade, re-upload or test does.
+    state = (teacher.id, tuple(tuple(e) for e in group), att.id, att.student_id,
+             att.submitted_at, att.graded_at, bool(att.reupload_allowed),
+             att.status == "graded", att.total_awarded, att.verdict, att.overall_feedback,
+             n, limits, [tuple(row) for row in saved])
+    revision = hashlib.sha256(repr(state).encode()).hexdigest()
+    sheet = {
+        "attempt_id": att.id, "exam_id": ex.id, "is_pdf": bool(ex.pdf),
+        "q_count": n, "total_marks": ex.total_marks, "limits": limits,
+        "results": [] if legacy else [
+            {"q_no": r.q_no, "marks": r.marks_awarded, "max": r.max_marks,
+             "remark": r.remark or ""} for r in saved],
+        "legacy_total": att.total_awarded if legacy else None,
+        "legacy_remark": (saved[0].remark or "") if legacy and saved else "",
+        "total_awarded": att.total_awarded, "feedback": att.overall_feedback or "",
+        "verdict": att.verdict or "", "status": att.status, "revision": revision,
+        "reupload_allowed": bool(att.reupload_allowed),
+    }
+    return sheet, ex, att, group
+
+
+def grading_sheet(db, teacher, attempt_id, ids):
+    return _manual_context(db, teacher, attempt_id, ids)[0]
+
+
+def _plain(value, field, size):
+    if value is None:
+        return ""
+    if not isinstance(value, str) or len(value) > size or "\x00" in value:
+        invalid(f"Enter plain text of up to {size} characters for {field}.")
+    return value.strip()
+
+
+def publish_manual(db, teacher, attempt_id, payload):
+    from teacher_routes import _notify_exam_result_t
+    sheet, ex, att, group = _manual_context(db, teacher, attempt_id, payload.get("ids", ""), lock=True)
+    if sheet["reupload_allowed"]:
+        raise HTTPException(409, "A new upload was requested. Wait for the replacement sheet.")
+    if (ex.pdf or "revision" in payload) and payload.get("revision") != sheet["revision"]:
+        raise HTTPException(409, "The paper or marks changed. Reopen Results before saving.")
+    rows = payload.get("results")
+    if not isinstance(rows, list) or not rows or (ex.pdf and len(rows) > MAX_Q):
+        invalid("Complete all questions before saving. PDF tests support 1–500 questions.")
+    n = sheet["q_count"] or len(rows)
+    if len(rows) != n:
+        invalid(f"Enter marks for all {n} questions. Use 0 for no credit.")
+    entries, total, maximum = {}, Decimal(0), 0
+    for row in rows:
+        i = _number(row.get("q_no"), n, integer=True) if isinstance(row, dict) else None
+        if i is None or i in entries:
+            invalid(f"Include each question from 1 to {n} exactly once.")
+        fixed = sheet["limits"][i-1] if sheet["limits"] else None
+        mx = _number(row.get("max", fixed), ex.total_marks, integer=True)
+        if mx is None or (fixed is not None and mx != fixed):
+            invalid(f"Check the maximum for Q{i}. " + (
+                f"The saved maximum is {fixed}." if fixed else "Enter a positive whole number."))
+        score = _number(row.get("marks"), mx)
+        if score is None:
+            invalid(f"Enter 0–{mx} marks for Q{i}, with up to two decimal places.")
+        maximum += mx
+        total += score
+        entries[i] = dict(attempt_id=att.id, q_no=i, max_marks=mx, marks_awarded=float(score),
+                          remark=_plain(row.get("remark"), f"Q{i} feedback", 4000))
+    if ex.pdf and maximum != ex.total_marks:
+        invalid(f"Question maximums add up to {maximum}. This paper requires {ex.total_marks} marks.")
+    feedback = _plain(payload.get("feedback"), "overall feedback", 10000)
+    verdict = _plain(payload.get("verdict"), "verdict", 40) or _exam_verdict_t(total, ex.total_marks)
+    student = att.student_id
+    try:
+        if ex.pdf:
+            _save_count(db, group, n)
+        db.query(ExamResult).filter(ExamResult.attempt_id == att.id).delete(synchronize_session=False)
+        db.bulk_insert_mappings(ExamResult, [entries[i] for i in range(1, n+1)])
+        att.total_awarded = float(total)
+        att.status = "graded"
+        att.graded_at = datetime.now(timezone.utc).replace(tzinfo=None)
+        att.verdict = verdict
+        att.overall_feedback = feedback or f"Checked by {ex.teacher_name or 'your teacher'}."
+        _notify_exam_result_t(db, att, ex)
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
+    try:
+        from student_routes import _expire_exam_progress
+        _expire_exam_progress(student)
+    except Exception:
+        log.exception("Could not invalidate cached progress after manual grading")
+    return {"status": "graded", "total_awarded": float(total), "verdict": verdict, "q_count": n}
+
+
 def _plan(rows, exams, roster, limits, tag):
     exam = next(iter(exams.values()))
     n = len(limits)
@@ -370,6 +544,7 @@ def import_marks(ids: str, batch: int = 0, file: UploadFile = File(...), confirm
         raise HTTPException(409, "The file or audience changed. Review the workbook again.")
     now = datetime.now(timezone.utc).replace(tzinfo=None)
     try:
+        _save_count(db, exams.values(), len(maxima))
         for a, d in plan:
             ex = exams[a.exam_id]
             score = d["total"]
@@ -378,7 +553,7 @@ def import_marks(ids: str, batch: int = 0, file: UploadFile = File(...), confirm
                 # The locked selection and receipt already bind submitted_at. Rebinding
                 # it here would fail on SQLite's second-precision server timestamps.
                 ExamAttempt.student_id == a.student_id,
-                ExamAttempt.status.in_(["pending", "grading"]), ExamAttempt.reupload_allowed.isnot(True)
+                ExamAttempt.status.in_(["pending", "grading", "marking"]), ExamAttempt.reupload_allowed.isnot(True)
             ).update(dict(graded_at=now, status="graded", total_awarded=score,
                           verdict=_exam_verdict_t(score, ex.total_marks),
                           overall_feedback=d["feedback"] or f"Checked by {ex.teacher_name or 'your teacher'}."),

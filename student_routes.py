@@ -3980,7 +3980,7 @@ def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_use
     from sqlalchemy import func
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam.id, Exam.scheduled_at, Exam.duration_min, Exam.test_type, Exam.total_marks, Exam.title, Exam.teacher_name, Exam.subject, Exam.medium, Exam.class_name, Exam.archive_gen_id, Exam.batch_id, func.length(Exam.q_pdf).label("has_paper"), func.length(Exam.s_pdf).label("has_key")).filter(Exam.id == exam_id).first()
+    ex = db.query(Exam.id, Exam.q_count, Exam.scheduled_at, Exam.duration_min, Exam.test_type, Exam.total_marks, Exam.title, Exam.teacher_name, Exam.subject, Exam.medium, Exam.class_name, Exam.archive_gen_id, Exam.batch_id, func.length(Exam.q_pdf).label("has_paper"), func.length(Exam.s_pdf).label("has_key")).filter(Exam.id == exam_id).first()
     if not ex:
         raise HTTPException(404, "Test not found")
     _exam_access21(db, sp, ex)
@@ -3998,7 +3998,7 @@ def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_use
     sel_map = att.mcq_answers or {}
     items = []
     for r in res:
-        qq = qmap.get(r.q_no)
+        qq = None if ex.has_paper and ex.test_type != "mcq" else qmap.get(r.q_no)
         it = {"q_no": r.q_no, "question": (qq.question_text if qq else ""),
               "question_hi": (qq.question_text_hi if qq else None),
               "marks": r.marks_awarded, "max": r.max_marks, "remark": r.remark}
@@ -4017,6 +4017,7 @@ def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_use
         items = []
     return {"schedule_mode": "boards" if board else "competitive",
             "can_view_solution": can_view, "is_pdf": bool(ex.has_paper),
+            "q_count": (ex.q_count or 0) if ex.has_paper else len(qmap),
             "solution_at_ms": _ep.ms(_ep.due(ex)) if not can_view else None,
             "has_solution": bool(ex.has_key) if ex.has_paper else any(q.model_answer or q.correct_option or q.explanation for q in qmap.values()),
             "late_seconds": _ep.late_map(db, [att.id]).get(att.id, 0), "status": att.status, "title": ex.title, "teacher_name": ex.teacher_name,

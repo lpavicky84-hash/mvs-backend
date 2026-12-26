@@ -6552,6 +6552,17 @@ def _exam_answers_unlock_at(ex):
     return base + timedelta(minutes=(ex.duration_min or 0))
 
 
+def _pdf_paper_size(marks, questions):
+    from exam_marks import MAX_Q, _number
+    total = _number(marks, 2147483647, integer=True)
+    if not total:
+        raise HTTPException(422, "Total marks must be a positive whole number.")
+    count = 0 if (questions or "").strip() in ("", "0") else _number(questions, MAX_Q, integer=True)
+    if count is None or count > total:
+        raise HTTPException(422, f"Enter 1–{min(MAX_Q, total)} questions with a whole-number maximum for each, or leave the count blank.")
+    return total, count
+
+
 @router.post("/exam-pdf/upload")
 async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""),
                                   class_name: str = Form(""), chapter: str = Form(""),
@@ -6568,6 +6579,7 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
     tp = get_teacher_profile(current_user, db)
     if schedule_mode == "boards" and (not _exam_parse_dt(scheduled_at) or not _parse_dur(duration_min)):
         raise HTTPException(422, "Boards requires a scheduled start (IST) and duration.")
+    _marks, _qc = _pdf_paper_size(marks, total_questions)
     qd = await q_pdf.read(); sd = await s_pdf.read()
     if not qd or not sd:
         raise HTTPException(status_code=400, detail="Both the Question PDF and the Answer PDF are required.")
@@ -6583,14 +6595,6 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
     _title = (title.strip() or ("Mission 75 - " + (chapter.strip() or (subject or "").strip())))
     _dur = _parse_dur(duration_min)
     _sched = _exam_parse_dt(scheduled_at) if (scheduled_at or "").strip() else None
-    try:
-        _marks = max(1, int(float(marks or "100")))
-    except Exception:
-        _marks = 100
-    try:
-        _qc = max(0, int(float(total_questions or "0")))
-    except Exception:
-        _qc = 0
     made = []
     copies = {}
     for _tb in _batch_ids_from_str(batch_ids):
@@ -6635,7 +6639,7 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
                                 class_name: str = Form(""), chapter: str = Form(""),
                                 medium: str = Form("English"), batch_id: str = Form(""),
                                 duration_min: str = Form("60"), scheduled_at: str = Form(""), schedule_mode: str = Form(""),
-                                marks: str = Form("100"), total_questions: str = Form("0"),
+                                marks: str = Form(""), total_questions: str = Form(""),
                                 tt_connect: str = Form(""), tt_slot_id: str = Form(""),
                                 q_pdf: Optional[UploadFile] = File(None), s_pdf: Optional[UploadFile] = File(None),
                                 db: Session = Depends(get_db), current_user=Depends(get_teacher)):
@@ -6657,14 +6661,16 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
     ex.duration_min = _parse_dur(duration_min)
     ex.scheduled_at = _exam_parse_dt(scheduled_at) if (scheduled_at or "").strip() else None
     _ep.set_mode(db, ex, schedule_mode)
-    try:
-        ex.total_marks = max(1, int(float(marks or "100")))
-    except Exception:
-        pass
-    try:
-        ex.q_count = max(0, int(float(total_questions or "0")))
-    except Exception:
-        pass
+    total, count = _pdf_paper_size(marks or ex.total_marks, total_questions or str(ex.q_count or 0))
+    if total != ex.total_marks or count != ex.q_count:
+        # An overall-only legacy grade does not fix the question count. A
+        # question-wise result does, even when imported before q_count was set.
+        saved = (db.query(ExamResult.q_no).join(ExamAttempt, ExamAttempt.id == ExamResult.attempt_id)
+                 .filter(ExamAttempt.exam_id == ex.id).order_by(ExamResult.q_no.desc())
+                 .with_for_update().first())
+        if saved and (total != ex.total_marks or (saved.q_no > 1 and saved.q_no != count)):
+            raise HTTPException(409, "Saved grades use the existing paper. Keep its marks and question count, or create a new test.")
+    ex.total_marks, ex.q_count = total, count
     try:
         _b = int(batch_id) if (batch_id not in ("", None, "0")) else 0
         ex.batch_id = (_b or None)
@@ -7369,7 +7375,7 @@ def _notify_exam_result_t(db, att, ex):
                 sc = str(att.total_awarded)
             db.add(Notification(
                 user_id=sp.user_id,
-                title="Result ready: %s" % (ex.title or "Test"),
+                title=("Result ready: %s" % (ex.title or "Test"))[:200],
                 message="Your test has been checked. You scored %s/%s. Tap to view your result and download your answer sheet." % (sc, ex.total_marks),
                 notif_type="exam_result"))
     except Exception:
@@ -7388,6 +7394,8 @@ def grade_attempt_now(attempt_id: int, db: Session = Depends(get_db), current_us
         raise HTTPException(403, "Not your test")
     if att.status == "graded":
         return {"status": "graded", "message": "Already graded"}
+    if ex.q_pdf and ex.test_type == "subjective":
+        raise HTTPException(409, "Use Grade Manually or Import Excel to mark the questions on a PDF paper.")
     qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).order_by(ExamQuestion.q_no).all()
     teacher = ex.teacher_name or "your teacher"
     if ex.test_type == "mcq":
@@ -7677,25 +7685,28 @@ async def parse_exam_pdf(file: UploadFile = File(...), test_type: str = Form("su
     return {"questions": qs, "count": len(qs), "note": grading.LAST_ERROR or None}
 
 
+def _mark_viewed(db, attempt_id):
+    # A slow preview must not revert an already graded submission.
+    db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id,
+        ExamAttempt.status == "grading", ExamAttempt.reupload_allowed.isnot(True)
+    ).update({ExamAttempt.status: "marking"}, synchronize_session=False)
+    db.commit()
+
+
 @router.get("/attempt/{attempt_id}/answer")
 def attempt_answer_image(attempt_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     _ensure_exam_columns(db)
-    import base64          # ROOT CAUSE: ye import missing tha -> NameError ->
-                           # unhandled 500 (CORS headers ke bina) -> portal par
-                           # "Failed to fetch". Isi wajah se sheet kabhi nahi khulti thi.
-    from fastapi import Response
     tp = get_teacher_profile(current_user, db)
-    att = db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id).first()
+    # Select only the requested answer once, without also loading both exam PDFs.
+    att = (db.query(ExamAttempt.id, ExamAttempt.student_name, ExamAttempt.status, ExamAttempt.answer_image_b64)
+           .join(Exam, Exam.id == ExamAttempt.exam_id)
+           .filter(ExamAttempt.id == attempt_id, Exam.teacher_id == tp.id).first())
     if not att:
-        raise HTTPException(404, "Attempt not found")
-    ex = db.query(Exam).filter(Exam.id == att.exam_id, Exam.teacher_id == tp.id).first()
-    if not ex:
-        raise HTTPException(403, "Not your test")
-    if (att.status or "") == "grading":
-        att.status = "marking"   # teacher opened the sheet -> "being checked"
-        db.commit()
+        raise HTTPException(404, "Submission not found in your tests.")
     if not att.answer_image_b64:
         raise HTTPException(404, "No answer sheet uploaded")
+    if att.status == "grading":
+        _mark_viewed(db, att.id)
     safe = "".join(c for c in (att.student_name or "student") if c.isalnum() or c in " -_").strip() or "student"
     # BULLETPROOF: viewer (openDocViewer) answer sheet ko fetch() se load karta hai. CDN par 302
     # redirect karte to cross-origin fetch pe CORS headers na hone se "Preview couldn't load" aata
@@ -7781,45 +7792,21 @@ def allow_attempt_retake(attempt_id: int, payload: dict = Body(...),
     return {"ok": True, "attempt_id": att.id, "reupload_allowed": allow}
 
 
-@router.post("/attempt/{attempt_id}/grade-manual")
-def grade_attempt_manual(attempt_id: int, payload: dict = Body(...), db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+@router.get("/attempt/{attempt_id}/grading-sheet")
+def attempt_grading_sheet(attempt_id: int, response: Response, ids: str = "",
+                          db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    from exam_marks import grading_sheet
     _ensure_exam_columns(db)
-    tp = get_teacher_profile(current_user, db)
-    att = db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id).first()
-    if not att:
-        raise HTTPException(404, "Attempt not found")
-    ex = db.query(Exam).filter(Exam.id == att.exam_id, Exam.teacher_id == tp.id).first()
-    if not ex:
-        raise HTTPException(403, "Not your test")
-    qmap = {q.q_no: q for q in db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).all()}
-    results = payload.get("results") or []
-    max_map = {r.q_no:r.max_marks for r in db.query(ExamResult).filter_by(attempt_id=att.id)} if ex.q_pdf else {}
-    if len(max_map)>1 and (len(results)!=len(max_map) or {str(r.get('q_no')) for r in results}!={str(i) for i in max_map}):
-        raise HTTPException(422, "Review every question in the imported mark sheet.")
-    db.query(ExamResult).filter(ExamResult.attempt_id == att.id).delete()
-    total = 0.0
-    for r in results:
-        try:
-            qn = int(r.get("q_no"))
-        except Exception:
-            continue
-        mx = max_map[qn] if len(max_map)>1 else qmap[qn].max_marks if qn in qmap else int(r.get("max", 1) or 1)
-        try:
-            mk = float(r.get("marks", 0) or 0)
-        except Exception:
-            mk = 0.0
-        mk = max(0.0, min(mk, float(mx)))
-        total += mk
-        db.add(ExamResult(attempt_id=att.id, q_no=qn, marks_awarded=mk, max_marks=mx, remark=r.get("remark", "")))
-    att.total_awarded = total
-    att.status = "graded"
-    att.graded_at = datetime.utcnow()
-    att.verdict = payload.get("verdict") or _exam_verdict_t(total, ex.total_marks)
-    fb = payload.get("feedback") or ""
-    att.overall_feedback = fb if fb else ("Checked by %s." % (ex.teacher_name or "your teacher"))
-    _notify_exam_result_t(db, att, ex)
-    db.commit()
-    return {"status": "graded", "total_awarded": total, "verdict": att.verdict}
+    response.headers["Cache-Control"] = "private, no-store"
+    return grading_sheet(db, get_teacher_profile(current_user, db), attempt_id, ids)
+
+
+@router.post("/attempt/{attempt_id}/grade-manual")
+def grade_attempt_manual(attempt_id: int, payload: dict = Body(...),
+                         db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    from exam_marks import publish_manual
+    _ensure_exam_columns(db)
+    return publish_manual(db, get_teacher_profile(current_user, db), attempt_id, payload)
 
 
 @router.get("/ai-status")
@@ -11329,15 +11316,13 @@ def attempt_marking(attempt_id: int, db: Session = Depends(get_db), current_user
     """Flip an attempt from 'checking soon' to 'being checked by teacher'."""
     _ensure_exam_columns(db)
     tp = get_teacher_profile(current_user, db)
-    att = db.query(ExamAttempt).filter(ExamAttempt.id == attempt_id).first()
+    att = (db.query(ExamAttempt.id, ExamAttempt.status).join(Exam, Exam.id == ExamAttempt.exam_id)
+           .filter(ExamAttempt.id == attempt_id, Exam.teacher_id == tp.id).first())
     if not att:
-        raise HTTPException(404, "Attempt not found")
-    ex = db.query(Exam).filter(Exam.id == att.exam_id, Exam.teacher_id == tp.id).first()
-    if not ex:
-        raise HTTPException(403, "Not your test")
-    if (att.status or "") == "grading":
-        att.status = "marking"
-        db.commit()
+        raise HTTPException(404, "Submission not found in your tests.")
+    if att.status == "grading":
+        _mark_viewed(db, att.id)
+        return {"status": db.query(ExamAttempt.status).filter_by(id=att.id).scalar()}
     return {"status": att.status}
 
 
