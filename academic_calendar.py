@@ -2,8 +2,8 @@
 Academic Calendar — session-wise NIOS exam schedule.
 
 - Admin defines tentative dates per exam session ("April 2027", "October 2027" ...).
-- A new session is auto-generated from a fixed template (the same tentative timeline,
-  shifted by the session/year), then stays fully editable by the admin.
+- Only admin writes create calendars. April and October start with a template.
+- On Demand is one separate, yearless calendar with explicitly published dates.
 - Students see ONLY their own session (resolved from StudentProfile.exam_session),
   with a live progress timeline, avatar, countdown and tentative-date reminders.
 - Teachers see all sessions, read-only.
@@ -11,16 +11,20 @@ Academic Calendar — session-wise NIOS exam schedule.
 All dates are plain ISO date strings ("YYYY-MM-DD") inside the JSON `data` column, so there
 is zero timezone ambiguity. "Today" for progress/reminders uses IST (ist_today()).
 """
-from fastapi import APIRouter, Depends, HTTPException, Body
+from fastapi import APIRouter, Depends, HTTPException, Body, BackgroundTasks, Response
 from sqlalchemy.orm import Session
 from datetime import date, datetime, timedelta
 import re
+import json
+from types import SimpleNamespace
+from urllib.parse import urlsplit
+from sqlalchemy.exc import IntegrityError
 
 from database import get_db
 from security import get_student, get_teacher, get_admin
 from models import (
-    AcademicCalendar, AcademicCalReminderLog, StudentProfile, User, Batch,
-    StudentBatch, Notification, ist_today,
+    AcademicCalendar, AcademicCalReminderLog, StudentProfile, AppSetting,
+    Notification, ist_today,
 )
 
 router = APIRouter(prefix="/api", tags=["Academic Calendar"])
@@ -61,20 +65,84 @@ def _iso(y, m, d):
 # ---------------------------------------------------------------------------
 # Session parsing -> canonical "April 2027" / "October 2027"
 # ---------------------------------------------------------------------------
+ON_DEMAND = "On Demand"
+# This is a profile session, independent of course name, selected batch and public exam year.
+_OD_STAGES = [{"key": "registration", "title": "Registration", "subtitle": "Registration window", "kind": "window"}] + [
+    _MILE_META[key] for key in ("exam_fee", "practical_exam", "theory_exam", "final_result",
+                                "marksheet_digilocker", "original_marksheet")
+]
+_OD_BY_KEY = {m["key"]: m for m in _OD_STAGES}
+
+
 def canon_session(s):
-    """Any session value -> canonical 'Month YYYY' (e.g. 'April 2027'). '' if not parseable."""
-    s = (s or "").strip()
-    if not s:
+    """Match an explicit session ID or label. Never infer a month from a stream or batch."""
+    t = re.sub(r"[\s\-_/.,'’–—]+", " ", str(s or "").casefold()).strip()
+    if re.search(r"\b(?:on *demand|odes?)(?=\b|20\d\d\b)", t):
+        return ON_DEMAND
+    if not t or re.search(r"\bstream *2\b", t):
         return ""
-    t = re.sub(r"[\s \-_/.,]+", " ", s.lower()).strip()
-    mon = r"(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
-    m = re.search(r"\b" + mon + r"\s*(20\d{2})\b", t)
-    if not m:
-        m = re.search(r"\b(20\d{2})\s*" + mon + r"\b", t)
-        if m:
-            return _MON_FULL[m.group(2)[:3]] + " " + m.group(1)
+    # Require one unambiguous month and a four-digit year. Reject ranges and multiple sessions.
+    month = r"(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)"
+    if len(re.findall(r"(?<![a-z])" + month + r"(?![a-z])", t)) != 1:
         return ""
-    return _MON_FULL[m.group(1)[:3]] + " " + m.group(2)
+    matches = re.findall(r"\b" + month + r" *(20\d{2})\b", t)
+    matches += [(m, y) for y, m in re.findall(r"\b(20\d{2}) *" + month + r"\b", t)]
+    if len(matches) != 1 or len(re.findall(r"20\d{2}", t)) != 1:
+        return ""
+    m, year = matches[0]
+    return _MON_FULL[m[:3]] + " " + year
+
+
+def _profile_resolver(db):
+    """Resolve custom syllabus session IDs once per request, only when needed."""
+    aliases = None
+    memo = {}
+
+    def resolve(raw):
+        nonlocal aliases
+        key = str(raw or "").strip().casefold()
+        if key in memo:
+            return memo[key]
+        value = canon_session(key)
+        if not value and key and not re.fullmatch(r"stream[\s_-]*[12]( examination)?", key):
+            if aliases is None:
+                row = db.query(AppSetting.value).filter(AppSetting.key == "syl_sessions").first()
+                try:
+                    items = json.loads(row[0]) if row and row[0] else []
+                except (TypeError, ValueError):
+                    items = []
+                aliases = {str(x["id"]).strip().casefold(): canon_session(x.get("label"))
+                           for x in (items if isinstance(items, list) else [])
+                           if isinstance(x, dict) and x.get("id")}
+            value = aliases.get(key, "")
+        memo[key] = value
+        return value
+    return resolve
+
+
+def _canonical_profile(db, uid):
+    # Match Student Profile on older installations with duplicate profile rows.
+    from student_routes import get_student_profile
+    return get_student_profile(SimpleNamespace(id=uid), db)
+
+
+def _audiences(db):
+    resolve = _profile_resolver(db)
+    profiles, duplicates = {}, set()
+    for uid, raw in db.query(StudentProfile.user_id, StudentProfile.exam_session):
+        if not uid:
+            continue
+        if uid in profiles:
+            duplicates.add(uid)
+        profiles[uid] = raw
+    for uid in duplicates:
+        profiles[uid] = _canonical_profile(db, uid).exam_session
+    result = {}
+    for uid, raw in profiles.items():
+        key = resolve(raw)
+        if key:
+            result.setdefault(key, []).append(uid)
+    return result
 
 
 def session_parts(session):
@@ -82,6 +150,8 @@ def session_parts(session):
     c = canon_session(session)
     if not c:
         return "", 0
+    if c == ON_DEMAND:
+        return ON_DEMAND, 0
     word, yr = c.split(" ")
     return word, int(yr)
 
@@ -92,6 +162,8 @@ def session_parts(session):
 # ---------------------------------------------------------------------------
 def default_milestones(session_type, year):
     st = (session_type or "").strip().lower()
+    if st not in ("april", "october"):
+        return []
     year = int(year)
     out = []
 
@@ -137,26 +209,12 @@ def default_milestones(session_type, year):
     return out
 
 
-def _get_or_create(db, session_label, create=True):
-    """Fetch a calendar by canonical session, auto-creating from template if missing."""
+def _calendar(db, session_label):
+    """Read-only lookup. Missing or deleted calendars stay unpublished."""
     canon = canon_session(session_label)
     if not canon:
         return None
-    cal = db.query(AcademicCalendar).filter(AcademicCalendar.session == canon).first()
-    if cal or not create:
-        return cal
-    st, yr = session_parts(canon)
-    if not st or not yr:
-        return None
-    cal = AcademicCalendar(
-        session=canon, session_type=st, year=yr,
-        data=default_milestones(st, yr),
-        youtube_url=DEFAULT_YOUTUBE, note="",
-    )
-    db.add(cal)
-    db.commit()
-    db.refresh(cal)
-    return cal
+    return db.query(AcademicCalendar).filter(AcademicCalendar.session == canon).first()
 
 
 # ---------------------------------------------------------------------------
@@ -304,13 +362,7 @@ _RUN_EVERY_SEC = 600  # re-scan at most every 10 minutes
 
 
 def _students_for_session(db, canon):
-    """user ids of students whose exam_session resolves to this canonical session."""
-    uids = []
-    rows = db.query(StudentProfile.user_id, StudentProfile.exam_session).all()
-    for uid, es in rows:
-        if uid and canon_session(es) == canon:
-            uids.append(uid)
-    return uids
+    return _audiences(db).get(canon_session(canon), [])
 
 
 def run_calendar_reminders(db, force=False):
@@ -325,7 +377,7 @@ def run_calendar_reminders(db, force=False):
         cals = db.query(AcademicCalendar).all()
     except Exception:
         return 0
-    session_uids = {}
+    session_uids = None
     for cal in cals:
         for m in (cal.data or []):
             d = _pd(m.get("date"))
@@ -342,9 +394,9 @@ def run_calendar_reminders(db, force=False):
                     exists = None
                 if exists:
                     continue
-                if cal.session not in session_uids:
-                    session_uids[cal.session] = _students_for_session(db, cal.session)
-                uids = session_uids[cal.session]
+                if session_uids is None:
+                    session_uids = _audiences(db)
+                uids = session_uids.get(cal.session, [])
                 title, msg = _reminder_text(m, offset, d)
                 # bulk insert — a session can have thousands of students; one commit each.
                 notifs = [Notification(user_id=uid, title=title, message=msg,
@@ -389,35 +441,45 @@ def _maybe_run_reminders(db):
 # ===========================================================================
 # STUDENT
 # ===========================================================================
+def _background_calendar_reminders():
+    from database import SessionLocal
+    with SessionLocal() as db:
+        _maybe_run_reminders(db)
+
+
 @router.get("/student/academic-calendar")
-def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_student)):
-    sp = db.query(StudentProfile).filter(StudentProfile.user_id == current_user.id).first()
-    if not sp:
+def student_calendar(db: Session = Depends(get_db), current_user=Depends(get_student),
+                     background_tasks: BackgroundTasks = None, response: Response = None):
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+    sp = StudentProfile
+    rows = db.query(
+        sp.id, sp.exam_session,
+        ((sp.photo_b64.isnot(None)) & (sp.photo_b64 != "")).label("has_photo"),
+    ).filter(sp.user_id == current_user.id).all()
+    if not rows:
         raise HTTPException(404, "Student profile not found")
-    raw = sp.exam_session or ""
-    canon = canon_session(raw)
+    row = rows[0]
+    if len(rows) > 1:
+        selected_id = _canonical_profile(db, current_user.id).id
+        row = next(r for r in rows if r.id == selected_id)
+    canon = _profile_resolver(db)(row.exam_session)
     if not canon:
-        # fall back to the student's batch session, if any
-        try:
-            bid = sp.batch_id or sp.active_batch_id
-            if bid:
-                b = db.query(Batch).filter(Batch.id == bid).first()
-                if b:
-                    canon = canon_session(getattr(b, "session", ""))
-        except Exception:
-            canon = ""
-    if not canon:
-        return {"has_session": False,
-                "message": "Your exam session has not been set yet. Please contact the MVS Foundation office so your academic calendar can be shown here."}
-    cal = _get_or_create(db, canon)
-    if not cal:
-        return {"has_session": False,
-                "message": "Your exam session (%s) could not be matched to a calendar yet. Please contact the office." % canon}
-    _maybe_run_reminders(db)
+        return {"has_session": False, "status": "session_required", "session": "",
+                "message": "Please check your exam session in Profile or contact the MVS team."}
+    cal = _calendar(db, canon)
+    if (not cal or cal.session != canon or not cal.data or
+            (canon == ON_DEMAND and not any(_pd(m.get("date")) for m in cal.data))):
+        # Older clients use has_session as the switch for rendering the full timeline.
+        return {"has_session": False, "status": "coming_soon", "session": canon,
+                "message": "Coming soon. Your %s calendar has not been published yet." % canon}
+    if background_tasks is not None:
+        import time
+        if not _last_run["at"] or time.time() - _last_run["at"] >= _RUN_EVERY_SEC:
+            background_tasks.add_task(_background_calendar_reminders)
     out = _cal_public(cal)
-    out["has_session"] = True
-    out["has_photo"] = bool(getattr(sp, "photo_b64", None))
-    out["student_name"] = (current_user.name if getattr(current_user, "name", None) else "")
+    out.update(has_session=True, status="published", has_photo=bool(row.has_photo),
+               student_name=getattr(current_user, "name", "") or "")
     return out
 
 
@@ -442,7 +504,7 @@ def teacher_calendars(db: Session = Depends(get_db), current_user=Depends(get_te
 
 @router.get("/teacher/academic-calendar/{session}")
 def teacher_calendar_one(session: str, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    cal = _get_or_create(db, session, create=False)
+    cal = _calendar(db, session)
     if not cal:
         raise HTTPException(404, "Calendar not found")
     return _cal_public(cal)
@@ -460,50 +522,107 @@ def _sorted_cals(cals):
 @router.get("/admin/academic-calendars")
 def admin_calendars(db: Session = Depends(get_db), _=Depends(get_admin)):
     cals = _sorted_cals(db.query(AcademicCalendar).all())
-    # student counts per session (one scan)
-    counts = {}
-    for (es,) in db.query(StudentProfile.exam_session).all():
-        c = canon_session(es)
-        if c:
-            counts[c] = counts.get(c, 0) + 1
+    counts = {label: len(ids) for label, ids in _audiences(db).items()}
     _maybe_run_reminders(db)
     return {"sessions": [{"session": c.session, "session_type": c.session_type, "year": c.year,
                           "youtube_url": c.youtube_url or DEFAULT_YOUTUBE,
                           "milestones": len(c.data or []),
                           "students": counts.get(c.session, 0)} for c in cals],
+            "on_demand": {"session": ON_DEMAND, "students": counts.get(ON_DEMAND, 0),
+                          "stages": _OD_STAGES, "youtube_url": DEFAULT_YOUTUBE},
             "known_student_sessions": sorted([k for k in counts.keys()]),
             "next_suggestion": _next_suggestion(db)}
 
 
 @router.get("/admin/academic-calendar/{session}")
 def admin_calendar_one(session: str, db: Session = Depends(get_db), _=Depends(get_admin)):
-    cal = _get_or_create(db, session, create=False)
+    cal = _calendar(db, session)
     if not cal:
         raise HTTPException(404, "Calendar not found")
     return _cal_public(cal)
 
 
+def _checked_url(raw):
+    value = str(raw or "").strip()
+    if value:
+        try:
+            u = urlsplit(value)
+            if u.scheme not in ("https", "http") or not u.hostname or len(value) > 500:
+                raise ValueError
+        except ValueError:
+            raise HTTPException(400, "Enter a valid http or https link.")
+    return value
+
+
+def _on_demand_rows(incoming):
+    # Only dated milestones explicitly submitted for this calendar can be published.
+    if not isinstance(incoming, list):
+        raise HTTPException(400, "Enter at least one On Demand date.")
+    rows, seen = [], set()
+    for item in incoming:
+        key = item.get("key") if isinstance(item, dict) else None
+        if not isinstance(key, str) or key not in _OD_BY_KEY or key in seen:
+            raise HTTPException(400, "Use only the On Demand stages, once each.")
+        seen.add(key)
+        meta = _OD_BY_KEY[key]
+        if not any(item.get(k) for k in ("date", "end_date", "hall_ticket", "video_url")):
+            continue
+        days = {}
+        for field in ("date", "end_date", "hall_ticket"):
+            raw = item.get(field)
+            day = _pd(raw)
+            if (raw and (not day or raw != day.isoformat())) or (field == "date" and not day):
+                raise HTTPException(400, "Check the date for %s." % meta["title"])
+            days[field] = raw or None
+        end, hall = days["end_date"], days["hall_ticket"]
+        if end and (meta["kind"] != "window" or end < days["date"]):
+            raise HTTPException(400, "Check the end date for %s." % meta["title"])
+        if hall and (meta["kind"] != "exam" or hall > days["date"]):
+            raise HTTPException(400, "Hall ticket dates must be on or before the exam.")
+        rows.append({**meta, **days, "date_label": None, "video_url": _checked_url(item.get("video_url")) or None})
+    if not rows:
+        raise HTTPException(400, "Enter at least one On Demand date.")
+    return rows
+
+
 @router.post("/admin/academic-calendar")
 def admin_create_calendar(payload: dict = Body(...), db: Session = Depends(get_db), _=Depends(get_admin)):
-    st = (payload.get("session_type") or "").strip().title()
+    st = str(payload.get("session_type") or "").strip().title()
     yr = payload.get("year")
-    # also accept a single "session" string like "April 2027"
-    if (not st or not yr) and payload.get("session"):
-        st, yr = session_parts(payload.get("session"))
-    try:
+    label = payload.get("session")
+    if not st and label:
+        st, yr = session_parts(label)
+    if canon_session(st) == ON_DEMAND:
+        st, yr, canon = ON_DEMAND, 0, ON_DEMAND
+    else:
+        if st not in ("April", "October"):
+            raise HTTPException(400, "Select April, October or On Demand.")
+        if not yr and label:
+            _, yr = session_parts(label)
+        if not re.fullmatch(r"20\d{2}", str(yr)):
+            raise HTTPException(400, "A valid exam year is required")
         yr = int(yr)
-    except Exception:
-        raise HTTPException(400, "A valid exam year is required")
-    if st not in ("April", "October"):
-        raise HTTPException(400, "Session type must be April or October")
-    canon = "%s %d" % (st, yr)
-    if db.query(AcademicCalendar).filter(AcademicCalendar.session == canon).first():
+        canon = "%s %d" % (st, yr)
+    if label and canon_session(label) != canon:
+        raise HTTPException(400, "Session does not match the selected calendar.")
+    if _calendar(db, canon):
         raise HTTPException(409, "Calendar for %s already exists" % canon)
-    cal = AcademicCalendar(session=canon, session_type=st, year=yr,
-                           data=default_milestones(st, yr),
-                           youtube_url=DEFAULT_YOUTUBE, note="")
+    if st == ON_DEMAND:
+        data = _on_demand_rows(payload.get("milestones"))
+        youtube_url = _checked_url(payload.get("youtube_url")) or DEFAULT_YOUTUBE
+        note = str(payload.get("note") or "").strip()
+    else:
+        data, youtube_url, note = default_milestones(st, yr), DEFAULT_YOUTUBE, ""
+    cal = AcademicCalendar(session=canon, session_type=st, year=yr, data=data,
+                           youtube_url=youtube_url, note=note)
     db.add(cal)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        if _calendar(db, canon):
+            raise HTTPException(409, "Calendar for %s already exists" % canon)
+        raise
     db.refresh(cal)
     return _cal_public(cal)
 
@@ -511,10 +630,15 @@ def admin_create_calendar(payload: dict = Body(...), db: Session = Depends(get_d
 @router.put("/admin/academic-calendar/{session}")
 def admin_update_calendar(session: str, payload: dict = Body(...),
                           db: Session = Depends(get_db), _=Depends(get_admin)):
-    cal = _get_or_create(db, session, create=False)
+    cal = _calendar(db, session)
     if not cal:
         raise HTTPException(404, "Calendar not found")
-    if "milestones" in payload and isinstance(payload["milestones"], list):
+    if cal.session == ON_DEMAND:
+        if "milestones" in payload:
+            cal.data = _on_demand_rows(payload["milestones"])
+        if "youtube_url" in payload:
+            _checked_url(payload["youtube_url"])
+    elif "milestones" in payload and isinstance(payload["milestones"], list):
         cal.data = _sanitize_milestones(payload["milestones"], cal.data or [])
     if "youtube_url" in payload:
         cal.youtube_url = (payload.get("youtube_url") or "").strip()
@@ -527,7 +651,7 @@ def admin_update_calendar(session: str, payload: dict = Body(...),
 
 @router.delete("/admin/academic-calendar/{session}")
 def admin_delete_calendar(session: str, db: Session = Depends(get_db), _=Depends(get_admin)):
-    cal = _get_or_create(db, session, create=False)
+    cal = _calendar(db, session)
     if not cal:
         raise HTTPException(404, "Calendar not found")
     db.delete(cal)
@@ -538,9 +662,11 @@ def admin_delete_calendar(session: str, db: Session = Depends(get_db), _=Depends
 @router.post("/admin/academic-calendar/{session}/reset")
 def admin_reset_calendar(session: str, db: Session = Depends(get_db), _=Depends(get_admin)):
     """Restore a session's dates to the default template."""
-    cal = _get_or_create(db, session, create=False)
+    cal = _calendar(db, session)
     if not cal:
         raise HTTPException(404, "Calendar not found")
+    if cal.session == ON_DEMAND:
+        raise HTTPException(400, "On Demand has no template. Edit its dates or delete the calendar.")
     cal.data = default_milestones(cal.session_type, cal.year)
     db.commit()
     db.refresh(cal)

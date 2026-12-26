@@ -1183,7 +1183,7 @@ window.addEventListener('popstate',e=>{
 // Instant re-visit: agar ye section abhi-abhi (TTL ke andar) load hua tha to dobara
 // spinner + refetch mat karo — persisted DOM turant dikhao. Live pages hamesha fresh.
 window._pgLoadedAt = window._pgLoadedAt || {};
-var _PG_ALWAYS_FRESH = {teacher:{doubts:1,notifications:1,tchatmgr:1},admin:{live:1,notifications:1,chatmgr:1,prodtrack:1,prodboard:1,prodmon:1},student:{doubts:1,notifications:1,downloads:1,tutorial:1,live:1}};
+var _PG_ALWAYS_FRESH = {teacher:{acalendar:1,doubts:1,notifications:1,tchatmgr:1},admin:{acalendar:1,live:1,notifications:1,chatmgr:1,prodtrack:1,prodboard:1,prodmon:1},student:{acalendar:1,doubts:1,notifications:1,downloads:1,tutorial:1,live:1}};
 function _pgSkipLoad(scope,page,ttl){
   try{
     if((_PG_ALWAYS_FRESH[scope]||{})[page]) return false;
@@ -2110,7 +2110,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -2422,6 +2422,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   if (window._payoutToken) opts.headers['X-Payout-Token'] = window._payoutToken;
   if (window._earnToken) opts.headers['X-Earnings-Token'] = window._earnToken;
   if (body) opts.body = JSON.stringify(body);
+  if(path==='/api/student/academic-calendar') opts.cache='no-store';
   const _ck=method+' '+path;
   // Use one budget for the entire GET, including redirects, retries, fallback
   // hosts and the response body. Writes are never replayed automatically.
@@ -2550,7 +2551,7 @@ function _etReadPath(page){
     classes:'/api/student/timetable-plan'+q, timetable:'/api/student/timetable-plan'+g,
     dpp:'/api/student/dpp-packs'+g, tests:'/api/student/exams'+g,
     teachers:'/api/student/my-teachers', materials:'/api/student/materials-v2'+q,
-    acalendar:'/api/student/academic-calendar', syllabus:'/api/syllabus/overview',
+    syllabus:'/api/syllabus/overview',
     progress:'/api/student/performance'+q+(q?'&':'?')+'summary=true',
     resultcard:'/api/syllabus/predicted/mine'
   })[page]||'';
@@ -2793,6 +2794,7 @@ function _authReset(){
   window._attBatchList=null; window._batchMaster=null;
   ++_ac10Req; window._attBatch=''; window._attBatchSubs=null; window._attGen=0;
   _attClass=''; _attEntries=[]; _attTeacherMap={}; _attActiveSub=''; _aAcalSel='';
+  window._acalCur=window._aAcalData=null; _acOD=null;
   window._aAcalData=null; window._att10Subject='';
   _a12Watch?.disconnect();
   window._ad12Latest=null;
@@ -38197,7 +38199,12 @@ async function _sProfileWrite(field,route,body,message){
     if(session!==_sessionEpoch) return;
     toast(result?.message || message,!!result?.pending);
     if(document.getElementById(field)===input) closeModal();
-    if(route==='update-profile') loadSProfile();
+    if(route==='update-profile'){
+      const cal=document.getElementById('s-acalendar-content');
+      if(cal){ cal._supportRead=null; cal.replaceChildren(); }
+      window._acalCur=null;
+      loadSProfile();
+    }
   }catch(e){ if(session===_sessionEpoch) toast(e.message||'Could not save changes',true); }
   finally{ if(btn) btn.disabled=false; }
 }
@@ -70816,7 +70823,7 @@ function _acalCountdown(m,today){
   if(!m.date){ return {ic:'live',badge:'live',badgeLabel:'Available',big:esc(m.date_label||'Available now'),sub:'The assignment questions for your session are already available.'}; }
   if(m.kind==='window' && m.end_date && today){
     var ds=_acalDiffDays(m.date,today), de=_acalDiffDays(m.end_date,today);
-    if(ds<=0 && de>=0){ return {ic:'live',badge:'live',badgeLabel:'Ongoing now',big:(de===0?'Closes today':(de+' day'+(de===1?'':'s')+' left')),sub:'The fee window is open until '+_acalFmtLong(m.end_date)+'.'}; }
+    if(ds<=0 && de>=0){ return {ic:'live',badge:'live',badgeLabel:'Ongoing now',big:(de===0?'Closes today':(de+' day'+(de===1?'':'s')+' left')),sub:(m.key==='registration'?'Registration is open until ':'The fee window is open until ')+_acalFmtLong(m.end_date)+'.'}; }
   }
   var n=today?_acalDiffDays(m.date,today):null;
   if(n===null) return {ic:'',badge:'',badgeLabel:'Scheduled',big:(m.date_display||''),sub:'Tentatively scheduled for '+_acalFmtLong(m.date)+'.'};
@@ -70834,7 +70841,7 @@ function _acalCardPopup(key){
   var icCls=cd.ic||'';
   var icon=(m.status==='done'||cd.badge==='done')?_AC_CHECK_SVG:_AC_CLOCK_SVG;
   var rows='';
-  if(m.kind==='window' && m.range_display){ rows+='<div class="acp-row"><span class="k">Fee window</span><span class="v">'+esc(m.range_display)+'</span></div>'; }
+  if(m.kind==='window' && m.range_display){ rows+='<div class="acp-row"><span class="k">'+(m.key==='registration'?'Registration window':'Fee window')+'</span><span class="v">'+esc(m.range_display)+'</span></div>'; }
   else if(m.date){ rows+='<div class="acp-row"><span class="k">Tentative date</span><span class="v">'+esc(_acalFmtLong(m.date))+'</span></div>'; }
   if(m.hall_ticket){ rows+='<div class="acp-row"><span class="k">Hall ticket by</span><span class="v">'+esc(_acalFmtLong(m.hall_ticket))+'</span></div>'; }
   if(m.last_date){ rows+='<div class="acp-row"><span class="k">Last date to submit</span><span class="v red">'+esc(m.last_date)+'</span></div>'; }
@@ -70892,23 +70899,101 @@ function initStudentCalendar(){
     main.appendChild(pg);
   }
 }
-// Keep the active calendar visible on refresh. A late response must never replace a newer session.
+// A calendar is shared by exam session, never by the selected course batch.
+function _etCalendarSoon(session){
+  if(!document.getElementById('et-cal-soon-css')){
+    const s=document.createElement('style');
+    s.id='et-cal-soon-css';
+    s.textContent=`
+      #s-acalendar-content .et-cal-soon{
+        --cs-fg:#0b2d44;--cs-sub:#3c5c6d;--cs-accent:#006b5d;--cs-paper:#fff;--cs-border:#cee4e4;--cs-tint:#e0f7f2;--cs-on:#fff;
+        display:flex;align-items:center;justify-content:space-between;gap:24px;
+        padding:clamp(24px,4.2vw,60px);overflow:hidden;isolation:isolate;box-sizing:border-box;
+        background:linear-gradient(107deg,var(--cs-paper) 38%,var(--cs-tint));border:1px solid var(--cs-border);
+        color:var(--cs-fg);border-radius:24px;box-shadow:0 10px 28px -20px #082b442b
+      }
+      .dark #s-acalendar-content .et-cal-soon{
+        --cs-fg:#f4fbff;--cs-sub:#bbd8e4;--cs-accent:#8bedd7;--cs-border:#255060;--cs-tint:#0d4146;--cs-paper:#0e2b40;--cs-on:#042f2b
+      }
+      .et-cal-soon .cs-copy{max-width:455px;min-width:0}
+      .et-cal-soon .cs-session{display:inline-flex;align-items:center;gap:8px;padding:7px 12px;border-radius:10px;background:var(--cs-tint);color:var(--cs-accent);font-weight:750;font-size:13px;line-height:1.5}
+      .et-cal-soon .cs-session svg,.et-cal-soon .cs-refresh svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.9;fill:none;stroke-linecap:round;stroke-linejoin:round}
+      #s-acalendar-content .et-cal-soon h2{color:inherit;font-size:clamp(29px,3.3vw,48px);line-height:1.12;font-weight:800;letter-spacing:-.04em;margin:19px 0 10px}
+      #s-acalendar-content .et-cal-soon p{color:var(--cs-sub);font-size:15px;line-height:1.6;margin:0;max-width:44ch}
+      #s-acalendar-content .et-cal-soon .cs-refresh{display:inline-flex;align-items:center;justify-content:center;gap:9px;margin-top:24px;padding:12px 18px;border-radius:13px;background:var(--cs-accent);color:var(--cs-on);min-height:46px;font:inherit;font-size:14px;font-weight:750;cursor:pointer;border:0}
+      .et-cal-soon .cs-refresh:hover{filter:brightness(.94)}
+      .et-cal-soon .cs-refresh:focus-visible{outline:3px solid var(--cs-accent);outline-offset:4px}
+      #s-acalendar-content .et-cal-soon .cs-art{width:37%;height:auto;max-width:330px;flex:none;display:block}
+      @media(max-width:680px){
+        #s-acalendar-content .et-cal-soon{flex-direction:column-reverse;gap:17px;text-align:center;padding:25px 19px;border-radius:20px;background:linear-gradient(0deg,var(--cs-paper) 48%,var(--cs-tint))}
+        #s-acalendar-content .et-cal-soon .cs-art{width:min(68%,224px)}
+        #s-acalendar-content .et-cal-soon p{font-size:14px}
+        #s-acalendar-content .et-cal-soon .cs-refresh{width:100%}
+        #s-acalendar-content .et-cal-soon h2{margin:14px 0 9px}
+      }`;
+    document.head.appendChild(s);
+  }
+  return `<section class="et-cal-soon" aria-labelledby="cs-title">
+    <div class="cs-copy">
+      <div class="cs-session"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M7 3v4m10-4v4M3 10h18"/></svg>NIOS · ${esc(session)}</div>
+      <h2 id="cs-title">Coming soon</h2>
+      <p>Your exam dates will appear here once the MVS team publishes the ${esc(session)} calendar.</p>
+      <button type="button" class="cs-refresh" onclick="loadSCalendar()"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1.5 7M20 4v6h-6"/></svg>Check for updates</button>
+    </div>
+    <svg class="cs-art" viewBox="0 0 320 228" aria-hidden="true" fill="none">
+      <defs>
+        <linearGradient id="cs-sea" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#0c5672"/><stop offset="1" stop-color="#10b59d"/></linearGradient>
+        <linearGradient id="cs-page" x1="0" y1="0" x2=".8" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#d9f4f0"/></linearGradient>
+        <linearGradient id="cs-ring" x1="0" y1="0" x2=".6" y2="1"><stop stop-color="#ffebaf"/><stop offset="1" stop-color="#f1ad4b"/></linearGradient>
+      </defs>
+      <circle cx="165" cy="111" r="108" fill="#2ec2a7" opacity=".1"/>
+      <ellipse cx="163" cy="204" rx="101" ry="9" fill="#0b4656" opacity=".1"/>
+      <ellipse cx="162" cy="115" rx="149" ry="65" stroke="#42b7aa" stroke-width="1.4" stroke-dasharray="4 6" transform="rotate(-19 162 115)" opacity=".65"/>
+      <g transform="rotate(-8 145 113)">
+        <rect x="55" y="40" width="174" height="147" rx="22" fill="#0a455d"/>
+        <rect x="60" y="35" width="174" height="147" rx="21" fill="url(#cs-page)" stroke="#95d7cc" stroke-width="2"/>
+        <path d="M60 80V56a21 21 0 0 1 21-21h132a21 21 0 0 1 21 21v24z" fill="url(#cs-sea)"/>
+        <path d="M99 24v25m96-25v25" stroke="#0f384e" stroke-width="12" stroke-linecap="round"/>
+        <path d="M100 23v23m96-23v23" stroke="#ffe09d" stroke-width="6" stroke-linecap="round"/>
+        ${Array.from({length:12},(_,i)=>`<rect x="${82+35*(i%4)}" y="${94+26*Math.floor(i/4)}" width="21" height="15" rx="4" fill="${i===5?'#13a890':'#b4dfdc'}"/>`).join('')}
+      </g>
+      <circle cx="226" cy="162" r="45" fill="#0a4056"/>
+      <circle cx="228" cy="158" r="43" fill="url(#cs-ring)"/>
+      <circle cx="228" cy="158" r="34" fill="#fffbed"/>
+      <path d="M228 136v22l15 8" stroke="#103e54" stroke-width="5" stroke-linecap="round"/>
+      <circle cx="228" cy="158" r="4" fill="#0e8179"/>
+      <path d="m261 23 3 12 12 3-12 3-3 12-3-12-12-3 12-3zM36 96l2 8 9 2-9 2-2 9-2-9-9-2 9-2z" fill="#efac3d"/>
+      <circle cx="287" cy="97" r="4" fill="#16a793"/><circle cx="50" cy="48" r="5" fill="#1fbdac"/>
+    </svg>
+  </section>`;
+}
+
+
 async function loadSCalendar(){
   const el=document.getElementById('s-acalendar-content');
   if(!el) return;
   const ticket=el._supportRead={}, epoch=_sessionEpoch;
   const current=()=>el.isConnected && epoch===_sessionEpoch && ticket===el._supportRead;
-  if(!el.querySelector('.et-dates')) el.innerHTML='<div class="et-cal-wait" role="status">Loading exam dates…</div>';
+  const oldSession=el.querySelector('.et-dates')?.dataset.session;
+  const oldTab=el.querySelector('[data-dates-tab][aria-pressed=true]')?.dataset.datesTab;
+  const oldNote=el.querySelector('.et-dates details')?.open;
+  // Never expose an old timeline while checking a profile change or unpublication.
+  window._acalCur=null;
+  el.innerHTML='<div class="et-cal-wait" role="status">Loading exam dates…</div>';
   try{
     const raw=await api('/api/student/academic-calendar');
     if(!current()) return;
-    if(!raw?.has_session){
-      el.innerHTML='<div class="et-cal-wait">'+ic('calendar')+'<p>'+esc(raw?.message||'Set your exam session to see your dates.')+'</p><button type="button" class="btn btn-primary" onclick="sPage(\'profile\')">View profile</button></div>';
+    if(raw?.session && (raw.status==='coming_soon'||(raw.has_session && !raw.milestones?.length))){
+      el.innerHTML=_etCalendarSoon(raw.session);
       return;
     }
-    const currentDates=el.querySelector('.et-dates');
-    if(_etCareSame(currentDates,raw)) return;
-    const showNote=currentDates?.querySelector('details')?.open ?? (window.innerWidth>910);
+    if(!raw || typeof raw.has_session!=='boolean')throw new Error('Calendar unavailable');
+    if(!raw.has_session){
+      el.innerHTML='<div class="et-cal-wait">'+ic('calendar')+'<p>'+esc(raw.message||'Set your exam session to see your dates.')+'</p><button type="button" class="btn btn-primary" onclick="sPage(\'profile\')">View profile</button></div>';
+      return;
+    }
+    if(!raw.session || !Array.isArray(raw.milestones))throw new Error('Invalid calendar');
+    const showNote=oldSession===raw.session ? oldNote : window.innerWidth>910;
     const webLink=value=>{try{const url=new URL(value);return ['http:','https:'].includes(url.protocol)?url.href:'';}catch(_){return '';}};
     const d={...raw,youtube_url:webLink(raw.youtube_url),milestones:(raw.milestones||[]).map(m=>({...m,video_url:webLink(m.video_url)}))};
     window._acalCur=d;
@@ -70919,7 +71004,7 @@ async function loadSCalendar(){
     const headline=next?(ongoing?'Open now':next.date===d.today?'Today':'Up next'):'Session overview';
     const when=ongoing?'Closes '+_acalFmtLong(next.end_date):next?.date?_acalFmtLong(next.date):'';
     const canSave=next && /^\d{4}-\d{2}-\d{2}$/.test(next.date);
-    const lastTab=el.querySelector('.et-dates')?.dataset.session===d.session ? el.querySelector('[data-dates-tab][aria-pressed=true]')?.dataset.datesTab:null;
+    const lastTab=oldSession===d.session ? oldTab : null;
     el.innerHTML=`<div class="et-dates" data-session="${esc(d.session)}">
       <div class="et-dates-intro">
         <div class="et-dates-hero">
@@ -70962,7 +71047,6 @@ async function loadSCalendar(){
       const row=e.target.closest('[data-stage]'); if(!row) return;
       window._acalCur=d; _acalCss(); _acalCardPopup(events[Number(row.dataset.stage)].key);
     };
-    el.querySelector('.et-dates')._etCareValue=raw;
     if(canSave) el.querySelector('#et-save-date').onclick=()=>_etSaveDate(next,d.session);
   }catch(_){
     if(current()) el.innerHTML='<div class="et-cal-wait" role="alert">Could not load exam dates. <button type="button" class="btn btn-ghost" onclick="loadSCalendar()">Try again</button></div>';
@@ -71134,6 +71218,116 @@ function initAdminCalendar(){
     main.appendChild(pg);
   }
 }
+// On Demand has no public-session template. The first write publishes a dated calendar.
+let _acOD=null;
+function _acODEdit(data){
+  const published=data?.session==='On Demand';
+  const box=document.getElementById('a-acal-detail');
+  if(!box || !_acOD?.stages?.length) return;
+  ++_ac10Req;
+  _aAcalSel='On Demand';
+  document.querySelectorAll('#a-acalendar-content .ac-ses-b').forEach(b=>{
+    const active=b.id==='ac-od-new'||b.dataset.acSession==='On Demand';
+    b.classList.toggle('on',active);
+    b.setAttribute('aria-pressed',String(active));
+  });
+  if(!document.getElementById('ac-od-css')){
+    const css=document.createElement('style');css.id='ac-od-css';
+    css.textContent=`
+      #ac-od-form{--od-ink:var(--a9-ink,var(--text,#11243c));--od-sub:var(--a9-muted,var(--text-muted,#516074));--od-bd:var(--a9-line,var(--border,#dce2ee));--od-ac:var(--a9-accent,#5145c6);--od-soft:var(--a9-soft,#eeedff);min-width:0;color:var(--od-ink)}
+      #ac-od-form .od-lead{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding-bottom:17px}
+      #ac-od-form h3{font-size:1.15rem;letter-spacing:-.025em;margin:0 0 5px}
+      #ac-od-form p{font-size:.86rem;margin:0;line-height:1.55;color:var(--od-sub)}
+      #ac-od-form .od-guide{border-radius:13px;background:var(--od-soft);color:var(--od-ac);padding:12px 15px;font-weight:600;margin-bottom:10px}
+      #ac-od-form .od-row{display:grid;grid-template-columns:minmax(132px,1fr) minmax(0,2.25fr);align-items:start;gap:14px;border-bottom:1px solid var(--od-bd);padding:16px 0}
+      #ac-od-form .od-row h4{font-size:.92rem;margin:3px 0;overflow-wrap:anywhere;line-height:1.45;color:var(--od-ink)}
+      #ac-od-form .od-fields{min-width:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+      #ac-od-form .od-fields :is(details,.od-wide){grid-column:1/-1}
+      #ac-od-form .od-fields label{display:grid;min-width:0;gap:6px;font-size:.78rem;font-weight:650;color:var(--od-sub)}
+      #ac-od-form .od-fields :is(input,textarea){display:block;width:100%;min-width:0;max-width:100%;min-height:44px;box-sizing:border-box;font:inherit;font-size:.88rem;font-weight:500;padding:10px 12px;border:1px solid var(--od-bd);border-radius:10px;color:var(--od-ink);background:var(--a9-paper,var(--card,#fff))}
+      #ac-od-form summary{cursor:pointer;color:var(--od-ac);font-weight:650;font-size:.8rem;padding:3px 0}
+      #ac-od-form details[open] summary{margin-bottom:6px}
+      #ac-od-form .od-actions{display:flex;align-items:center;gap:12px;justify-content:space-between;flex-wrap:wrap;margin-top:16px}
+      #ac-od-form #ac-od-publish{min-height:46px;flex:0 1 auto;margin-left:auto}
+      #ac-od-form .od-actions button:disabled{opacity:.65;cursor:progress}
+      #ac-od-form [role=alert]:not(:empty){padding:10px 0;font-weight:650;color:var(--danger,#ba294b)}
+      @media(max-width:910px){
+        #ac-od-form .od-row{grid-template-columns:minmax(0,1fr);gap:8px}
+        #ac-od-form .od-fields :is(input,textarea){font-size:16px}
+      }
+      @media(max-width:520px){
+        #ac-od-form .od-fields{grid-template-columns:minmax(0,1fr)}
+        #ac-od-form .od-actions button{width:100%}
+      }`;
+    document.head.appendChild(css);
+  }
+  const stages=_acOD.stages, existing=data?.milestones||[];
+  const html=stages.map(meta=>{
+    const item=existing.find(m=>m.key===meta.key)||{};
+    const key=meta.key;
+    const pair=meta.kind==='window'||meta.kind==='exam';
+    const date=(field,title)=>`<label class="${pair?'':'od-wide'}">${title}${_acDateInput(key,field,item[field])}</label>`;
+    const extra=meta.kind==='window'?date('end_date','Ends (optional)'):meta.kind==='exam'?date('hall_ticket','Hall ticket by (optional)'):'';
+    return `<section class="od-row" aria-labelledby="od-${key}"><h4 id="od-${key}">${esc(meta.title)}</h4><div class="od-fields">
+      ${date('date',meta.kind==='window'?'Starts':'Date')}${extra}
+      <details ${item.video_url?'open':''}><summary>Guide video (optional)</summary><input aria-label="${esc(meta.title)} guide video" type="url" maxlength="500" id="acf-${key}-video" value="${esc(item.video_url)}" placeholder="https://"></details>
+      </div></section>`;
+  }).join('');
+  box.innerHTML=`<form class="ac-ed" id="ac-od-form">
+    <div class="od-lead"><div><h3>On Demand calendar</h3><p>Only for students with On Demand as their exam session.</p></div>
+    <button class="btn btn-ghost btn-sm" id="ac-od-cancel" type="button">Cancel</button></div>
+    <p class="od-guide">Add at least one date. Only the stages you fill in will appear for students.</p>
+    ${html}
+    <div class="od-row"><h4>Student updates</h4><div class="od-fields">
+    <label class="od-wide">Channel link<input type="url" id="acf-youtube" maxlength="500" value="${esc(data?.youtube_url||_acOD.youtube_url)}"></label>
+    <label class="od-wide">Note (optional)<textarea id="acf-note" rows="3" placeholder="Add a message about these dates">${esc(data?.note)}</textarea></label></div></div>
+    <div role="alert"></div><div class="od-actions">
+    ${published?'<button type="button" class="btn btn-ghost" id="ac-od-delete">Delete calendar</button>':''}
+    <button type="submit" id="ac-od-publish" class="ac-save">${published?'Save changes':'Publish calendar'}</button>
+    </div></form>`;
+  const form=box.querySelector('form'), submit=form.querySelector('#ac-od-publish');
+  form.querySelector('#ac-od-cancel').onclick=()=>{
+    if(published) aAcalOpen('On Demand');
+    else {_aAcalSel='';loadACalendars();}
+  };
+  if(published)form.querySelector('#ac-od-delete').onclick=()=>aAcalDelete('On Demand');
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    if(submit.disabled || _aAcalSel!=='On Demand')return;
+    const value=id=>form.querySelector('#'+id)?.value?.trim()||'';
+    const milestones=stages.map(({key})=>{
+      const field=name=>value('acf-'+key+'-'+name);
+      return {key,date:field('date'),end_date:field('end_date'),hall_ticket:field('hall_ticket'),video_url:field('video')};
+    }).filter(m=>m.date||m.end_date||m.hall_ticket||m.video_url);
+    const error=form.querySelector('[role=alert]');
+    if(!milestones.length){error.textContent='Enter a date for at least one stage before publishing.';return;}
+    const bad=milestones.find(m=>!m.date||(m.end_date&&m.end_date<m.date)||(m.hall_ticket&&m.hall_ticket>m.date));
+    if(bad){
+      error.textContent='Check the dates for '+stages.find(m=>m.key===bad.key).title+'.';
+      form.querySelector('#acf-'+bad.key+'-date').focus();return;
+    }
+    const fresh=_ac10Token();
+    error.textContent='';
+    form.querySelectorAll('button').forEach(b=>b.disabled=true);
+    const label=submit.textContent; submit.textContent=published?'Saving…':'Publishing…';
+    try{
+      const payload={milestones,note:value('acf-note'),youtube_url:value('acf-youtube'),session_type:'On Demand'};
+      const d=await api('/api/admin/academic-calendar'+(published?'/On%20Demand':''),published?'PUT':'POST',payload);
+      if(!fresh()||!form.isConnected)return;
+      if(d?.session!=='On Demand'||!d.milestones?.length)throw new Error('Check the saved calendar and try again.');
+      toast(published?'On Demand calendar updated.':'On Demand calendar published.');
+      _aAcalSel='On Demand';
+      if(published){window._aAcalData=d;box.innerHTML=_aAcalView(d);}
+      else loadACalendars();
+    }catch(err){
+      if(fresh()&&form.isConnected)error.textContent=err.message||'Could not save. Check your connection and try again.';
+    }finally{
+      if(form.isConnected){submit.textContent=label;form.querySelectorAll('button').forEach(b=>b.disabled=false);}
+    }
+  };
+}
+
+
 var _aAcalSel='', _aAcalNext=null;
 function loadACalendars(){
   const current=_ac10Token();
@@ -71143,7 +71337,11 @@ function loadACalendars(){
     if(!current()) return;
     var ss=(r&&r.sessions)||[]; _aAcalNext=r&&r.next_suggestion;
     if(ss.length && (!_aAcalSel || !ss.some(function(s){return s.session===_aAcalSel;}))) _aAcalSel=ss[0].session;
-    var btns=ss.map(function(s){ return '<button class="ac-ses-b'+(s.session===_aAcalSel?' on':'')+'" onclick="aAcalOpen(\''+esc(s.session)+'\')">'+esc(s.session)+'<span class="ct">'+(s.students||0)+' students</span></button>'; }).join('');
+    _acOD=r.on_demand||null;
+    var btns=ss.map(s=>`<button type="button" data-ac-session="${esc(s.session)}" class="ac-ses-b${s.session===_aAcalSel?' on':''}" aria-pressed="${s.session===_aAcalSel}" onclick="aAcalOpen(this.dataset.acSession)">${esc(s.session)}<span class="ct">${s.students||0} students</span></button>`).join('');
+    if(_acOD && !ss.some(s=>s.session==='On Demand')){
+      btns+=`<button type="button" id="ac-od-new" class="ac-ses-b add" onclick="_acODEdit()">+ On Demand<span class="ct">${_acOD.students||0} students · Set dates</span></button>`;
+    }
     var addLbl=_aAcalNext?('+ Create '+esc(_aAcalNext.session)):'+ New session';
     btns+='<button class="ac-ses-b add" onclick="aAcalCreateForm()">'+addLbl+'</button>';
     el.innerHTML='<div class="ac-wrap"><div class="ac-head">'+(ic('calendar')||'')+'<div><h2>Exam sessions</h2><div class="sub">Choose a session to review or update its milestones.</div></div></div>'+
@@ -71175,7 +71373,11 @@ function aAcalCreate(){
 }
 function aAcalOpen(session,skipBtns){
   _aAcalSel=session;
-  if(!skipBtns){ document.querySelectorAll('#a-acalendar-content .ac-ses-b').forEach(function(b){ b.classList.toggle('on', b.getAttribute('onclick')&&b.getAttribute('onclick').indexOf("'"+session+"'")>=0); }); }
+  if(!skipBtns)document.querySelectorAll('#a-acalendar-content .ac-ses-b').forEach(b=>{
+    const active=b.dataset.acSession===session;
+    b.classList.toggle('on',active);
+    b.setAttribute('aria-pressed',String(active));
+  });
   var box=document.getElementById('a-acal-detail'); if(box) box.innerHTML='<div class="spinner" style="margin:30px auto"></div>';
   const fresh=_ac10Token();
   api('/api/admin/academic-calendar/'+encodeURIComponent(session)).then(function(d){ if(!fresh()) return;
@@ -71190,6 +71392,11 @@ function _aAcalView(d){
     _acalHeroHtml(d,'admin')+_acalNoteHtml(d)+_ac10Milestones(d)+'</div>';
 }
 function aAcalEdit(session){
+  if(session==='On Demand'){
+    if(window._aAcalData?.session===session && _acOD) _acODEdit(window._aAcalData);
+    else loadACalendars();
+    return;
+  }
   var box=document.getElementById('a-acal-detail'); if(!box) return;
   var d=window._aAcalData;
   if(d && d.session===session){ box.innerHTML=_aAcalEditor(d); return; }
@@ -73318,7 +73525,7 @@ try{ document.addEventListener('DOMContentLoaded', function(){ try{ _installMeta
   function _sPrefetchSections(){
     if(!_etCanWarm() || (window._sPrefetchedAt && Date.now()-window._sPrefetchedAt<_API_TTL))return;
     const stamp=window._sPrefetchedAt=Date.now();
-    const paths=['/api/syllabus/overview','/api/student/my-teachers','/api/syllabus/me','/api/student/academic-calendar','/api/syllabus/predicted/mine'];
+    const paths=['/api/syllabus/overview','/api/student/my-teachers','/api/syllabus/me','/api/syllabus/predicted/mine'];
     if(!_sPhone() && _sAvailable('dpp'))paths.unshift('/api/student/dpp-packs'+bq());
     const session=_sessionEpoch, epoch=_sBatchEpoch;
     var run=function(){ paths.forEach(function(p,i){ setTimeout(function(){
