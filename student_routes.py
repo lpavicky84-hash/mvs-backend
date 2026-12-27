@@ -3505,6 +3505,40 @@ def _student_exam_cards(db, sp, batch):
     return list(selected.values()), attempts
 
 
+def _valid_mcq_answers(questions, answers):
+    """Preserve the exact stored option text, including Unicode powers and zero."""
+    if not isinstance(answers, dict):
+        return {}
+    return {str(q.q_no): answers[str(q.q_no)] for q in questions
+            if isinstance(answers.get(str(q.q_no)), str) and answers[str(q.q_no)].strip()
+            and (not q.options or answers[str(q.q_no)] in [str(o) for o in q.options])}
+
+
+def _exam_drafts(db, student_id, exams, attempts, now):
+    """Only check options when a visible test has a non-empty saved draft.
+    Both reads are batched and never load PDF bytes or answer keys."""
+    from sqlalchemy import func
+    candidates = [e.id for e in exams if e.test_type == "mcq"
+                  and (not e.scheduled_at or now >= e.scheduled_at)
+                  and (e.id not in attempts or attempts[e.id].reupload_allowed)]
+    if not candidates:
+        return {}
+    latest = db.query(func.max(ExamSession.id)).filter(
+        ExamSession.student_id == student_id, ExamSession.exam_id.in_(candidates)
+    ).group_by(ExamSession.exam_id)
+    saved = {row.exam_id: row for row in db.query(
+        ExamSession.exam_id, ExamSession.expires_at, ExamSession.answers
+    ).filter(ExamSession.id.in_(latest), ExamSession.submitted.is_(False)) if row.answers}
+    if not saved:
+        return {}
+    questions = {}
+    for row in db.query(ExamQuestion.exam_id, ExamQuestion.q_no, ExamQuestion.options).filter(
+            ExamQuestion.exam_id.in_(list(saved))):
+        questions.setdefault(row.exam_id, []).append(row)
+    return {eid: row.expires_at for eid, row in saved.items()
+            if _valid_mcq_answers(questions.get(eid, ()), row.answers)}
+
+
 @router.get("/exams")
 def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), current_user=Depends(get_student)):
     _ensure_exam_columns(db)
@@ -3519,6 +3553,7 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
     _eids = [e.id for e in rows]
     boards = _ep.board_ids(db, _eids)
     now = ist_now()
+    drafts = _exam_drafts(db, sp.id, rows, _att_map, now)
     late = _ep.late_map(db, [a.id for a in _att_map.values()])
     graded_map = dict(db.query(ExamAttempt.exam_id, _func.count(ExamAttempt.id))
                       .filter(ExamAttempt.status == "graded", ExamAttempt.exam_id.in_(_eids))
@@ -3540,8 +3575,12 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
         board = e.id in boards
         _exp = bool(not board and _scheduled and now >= _ep.due(e))
         _submitted = bool(att and att.status in ("pending", "grading", "marking", "graded"))
-        # SINGLE rule: window over, OR (no schedule AND submitted).
-        _can_sol = _exp or ((board or not _scheduled) and _submitted)
+        resumable = e.id in drafts
+        expired_draft = bool(resumable and not board and (
+            (_exp and not (att and att.reupload_allowed)) or (drafts[e.id] and now >= drafts[e.id])))
+        # The solution viewer uses the same question payload as the player.
+        _can_sol = bool(not expired_draft and not (att and att.reupload_allowed)
+                         and (_exp or ((board or not _scheduled) and _submitted)))
         _has_sol = bool(e.has_solution) if _is_pdf else has_sol
         out.append({"id": e.id, "title": e.title, "subject": e.subject, "chapter": e.chapter,
                     "class_name": getattr(e, "class_name", "") or "",
@@ -3554,6 +3593,7 @@ def student_exams(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), c
                     "late_seconds": late.get(att.id, 0) if att else 0,
                     "answers_unlock_at": (_pdf_unlock_iso(e) if _is_pdf and not board else None),
                     "status": att.status if att else "not_attempted",
+                    "can_resume": resumable, "expired_resume": expired_draft,
                     "submitted": _submitted,
                     "can_view_solution": _can_sol,
                     "has_solution": _has_sol,
@@ -3682,6 +3722,16 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
     # away; scheduled group tests still open only after the window ends.
     _submitted = bool(att and att.status in ("pending", "grading", "marking", "graded"))
     _reveal = _exp or ((board or not ex.scheduled_at) and _submitted)
+    # A reload after a competitive deadline can still finish a previous
+    # autosave. The player gets a zero-second session, never an extra attempt.
+    closed_draft = False
+    if _exp and ex.test_type == "mcq" and not att:
+        existing = db.query(ExamSession.submitted, ExamSession.answers).filter(
+            ExamSession.exam_id == exam_id, ExamSession.student_id == sp.id
+        ).order_by(ExamSession.id.desc()).first()
+        closed_draft = bool(existing and not existing.submitted and
+                            _valid_mcq_answers(qs, existing.answers))
+    _reveal = _reveal and not closed_draft and not _reup
     questions = []
     for q in qs:
         d = {"q_no": q.q_no, "question_text": q.question_text, "max_marks": q.max_marks,
@@ -3690,7 +3740,7 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
              "options_hi": q.options_hi if ex.test_type == "mcq" else None,
              "image_b64": q.image_b64,
              "alt_image_b64": getattr(q, "alt_image_b64", None)}
-        if _reveal:   # solutions visible (attempting stays closed)
+        if _reveal:   # no keys in the player
             d.update({"model_answer": q.model_answer, "model_answer_hi": q.model_answer_hi,
                       "correct_option": q.correct_option, "explanation": q.explanation,
                       "explanation_hi": q.explanation_hi, "model_answer_image": q.model_answer_image})
@@ -3703,12 +3753,13 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
             "schedule_mode": "boards" if board else "competitive",
             "q_count": int(getattr(ex, "q_count", 0) or 0),
             "answers_unlock_at": (_pdf_unlock_iso(ex) if ex.has_paper and not board else None),
-            "expired": (_exp and not _reup),
+            "expired": (_exp and not _reup and not closed_draft),
+            "expired_resume": closed_draft,
             "submitted": _submitted,
             "can_view_solution": _reveal,
             "reupload_allowed": _reup,
             "reupload_remark": (getattr(att, "reupload_remark", None) if att else None),
-            "already_submitted": bool(att and att.status in ("graded", "grading", "marking")) and not _reup}
+            "already_submitted": _submitted and not _reup}
 
 def _lock_exam_student(db, student_id):
     """Serialize start, save and submit even before the first session exists.
@@ -3723,7 +3774,33 @@ def _lock_exam_student(db, student_id):
 def _exam_session(db, exam_id, student_id):
     return (db.query(ExamSession)
             .filter(ExamSession.exam_id == exam_id, ExamSession.student_id == student_id)
-            .order_by(ExamSession.id.desc()).with_for_update().first())
+            .order_by(ExamSession.id.desc()).populate_existing().with_for_update().first())
+
+
+def _exam_key(sess, offset=0):
+    # Keep the wire format used by existing tabs and their local drafts.
+    start = sess.started_at - timedelta(seconds=offset)
+    return str(sess.id) + "-" + start.isoformat(timespec="seconds")
+
+
+def _legacy_exam_keys(sess, previous):
+    """An older client may hold the pre-flush second, one behind DATETIME(0).
+    Require the same session ID, no previous attempt, and independent creation
+    time consistent with rounding up (DB clocks in UTC or IST). No +/- window.
+    New sessions store matching whole-second IST start and UTC creation times."""
+    if previous is not None or not sess.created_at or sess.started_at.microsecond:
+        return []
+    skew = sess.started_at - sess.created_at
+    if skew in (timedelta(seconds=1), timedelta(hours=5, minutes=30, seconds=1)):
+        return [_exam_key(sess, 1)]
+    return []
+
+
+def _check_exam_key(sess, previous, payload):
+    key = payload.get("session_key")
+    if key != _exam_key(sess) and key not in _legacy_exam_keys(sess, previous):
+        raise HTTPException(409, "This attempt has changed. Reopen the test to continue.",
+                            headers={"X-Exam-Conflict": "session"})
 
 
 @router.post("/exam/{exam_id}/start")
@@ -3752,32 +3829,54 @@ def student_exam_start(exam_id: int, db: Session = Depends(get_db), current_user
     if sched and now < sched:
         raise HTTPException(403, "The test has not started yet.")
     dur = int(ex.duration_min or (60 if sched else 0))
-    deadline = (sched or now) + timedelta(minutes=dur) if dur else None
+    # MySQL DATETIME can round a fractional value up to the next second.
+    # Use whole seconds on write and issue the key from the persisted row.
+    start = now.replace(microsecond=0)
+    deadline = (sched or start) + timedelta(minutes=dur) if dur else None
     if board:
         deadline = None
-    if sched and deadline and now >= deadline:
-        raise HTTPException(403, "Test window is over")
     sess = _exam_session(db, exam_id, sp.id)
-    if sess is None:
-        sess = ExamSession(exam_id=exam_id, student_id=sp.id, submitted=False, answers={},
-                           duration_min=dur, started_at=now, expires_at=deadline)
+    saved = {}
+    if sess and not sess.submitted and sess.answers and ex.test_type == "mcq":
+        options = db.query(ExamQuestion.q_no, ExamQuestion.options).filter(
+            ExamQuestion.exam_id == exam_id).all()
+        saved = _valid_mcq_answers(options, sess.answers)
+    if sched and deadline and now >= deadline and not saved:
+        raise HTTPException(403, "Test window is over")
+    if not sess or sess.submitted or (
+            not sched and sess.expires_at and now >= sess.expires_at and not saved):
+        # Rotate the row ID even for a retake granted within the same second.
+        # An older tab cannot write its draft into a new attempt.
+        next_id = None
+        if sess:
+            if db.get_bind().dialect.name == "sqlite":
+                # SQLite can immediately reuse a deleted high rowid. The write
+                # lock in _lock_exam_student serializes allocation here.
+                from sqlalchemy import func
+                next_id = db.query(func.max(ExamSession.id)).scalar() + 1
+            # Some deployments have a unique (exam_id, student_id) index.
+            # Flush deletion first, still within the same locked transaction.
+            db.delete(sess)
+            db.flush()
+        sess = ExamSession(id=next_id, exam_id=exam_id, student_id=sp.id, submitted=False, answers={},
+                           duration_min=dur, started_at=start, expires_at=deadline,
+                           created_at=start - timedelta(hours=5, minutes=30))
         db.add(sess)
-    elif sess.submitted or (not sched and sess.expires_at and now >= sess.expires_at
-                             and not any(str(v or "").strip() for v in (sess.answers or {}).values())):
-        # An allowed MCQ retake gets exactly one fresh timer and empty answers.
-        sess.submitted, sess.answers = False, {}
-        sess.duration_min, sess.started_at, sess.expires_at = dur, now, deadline
+        db.flush()
+        db.refresh(sess, attribute_names=["started_at", "created_at", "expires_at"], with_for_update=True)
     elif sched:
         sess.expires_at = deadline
-    db.flush()
-    saved = dict(sess.answers or {})
-    session_key = str(sess.id) + "-" + sess.started_at.isoformat(timespec="seconds")
+    session_key = _exam_key(sess)
+    legacy_keys = _legacy_exam_keys(sess, previous)
+    owner = str(sp.id)
+    due_seconds = (_ep.due(ex) - now).total_seconds() if board else None
     exp = sess.expires_at
     secs_left = (max(0, (exp - now).total_seconds()) if exp is not None else None)
     db.commit()
     return {"already_submitted": False, "scheduled": (sched is not None),
+            "draft_owner": owner, "legacy_session_keys": legacy_keys,
             "session_key": session_key, "schedule_mode": "boards" if board else "competitive",
-            "due_seconds": (_ep.due(ex)-now).total_seconds() if board else None,
+            "due_seconds": due_seconds,
             "expired_resume": secs_left == 0,
             "server_now": now.isoformat(),
             "expires_at": (exp.isoformat() if exp else None),
@@ -3796,16 +3895,21 @@ def student_exam_save(exam_id: int, payload: dict = Body(...), db: Session = Dep
     now = ist_now()
     if not sess or sess.submitted:
         return {"ok": False, "server_now": now.isoformat()}
-    key = str(sess.id) + "-" + sess.started_at.isoformat(timespec="seconds")
-    if payload.get("session_key") and payload["session_key"] != key:
-        raise HTTPException(409, "Reopen the current test.")
     ex = db.query(Exam.id, Exam.scheduled_at, Exam.duration_min).filter(Exam.id == exam_id, Exam.is_active == True).first()
     if not ex or (ex.scheduled_at and now < ex.scheduled_at):
         raise HTTPException(403, "Test unavailable.")
+    previous = None
+    if ex.scheduled_at or payload.get("session_key") != _exam_key(sess):
+        previous = db.query(ExamAttempt.status, ExamAttempt.reupload_allowed).filter(
+            ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
+        ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).with_for_update().first()
+    _check_exam_key(sess, previous, payload)
     board = _ep.is_boards(db, ex)
     exp = None if board else sess.expires_at
-    if not board and ex.scheduled_at and exp and sess.started_at < _ep.due(ex):
-        exp = min(exp, _ep.due(ex))
+    if not board and ex.scheduled_at and not (previous and previous.reupload_allowed):
+        # A teacher-approved retake has its own new deadline, even if it
+        # started before the original competitive window closed.
+        exp = min(exp, _ep.due(ex)) if exp else _ep.due(ex)
     ans = payload.get("mcq_answers")
     if isinstance(ans, dict) and (not exp or now < exp):
         sess.answers = ans
@@ -3850,12 +3954,10 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     if objective:
         if not _sess or _sess.submitted:
             raise HTTPException(409, "Open the test before submitting.")
-        key = str(_sess.id) + "-" + _sess.started_at.isoformat(timespec="seconds")
-        if payload.get("session_key") and payload["session_key"] != key:
-            raise HTTPException(409, "Reopen the current test.")
+        _check_exam_key(_sess, _prev, payload)
         if not isinstance(payload.get("mcq_answers"), dict):
             raise HTTPException(400, "Missing test answers.")
-        if not board and _sess.expires_at and (now >= _sess.expires_at or
+        if not board and ((_sess.expires_at and now >= _sess.expires_at) or
                 (not _reup and ex.scheduled_at and now >= _ep.due(ex))):
             from_snapshot = True
     if ex.scheduled_at is not None and not _reup:
@@ -3869,10 +3971,7 @@ def student_submit_exam(exam_id: int, payload: dict = Body(...), background_task
     if objective:
         qs = db.query(ExamQuestion.q_no, ExamQuestion.max_marks, ExamQuestion.options, ExamQuestion.correct_option).filter(
             ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
-        answers = dict(_sess.answers or {}) if from_snapshot else payload["mcq_answers"]
-        answers = {str(q.q_no): answers[str(q.q_no)] for q in qs
-                   if isinstance(answers.get(str(q.q_no)), str) and answers[str(q.q_no)].strip()
-                   and (not q.options or answers[str(q.q_no)] in [str(o) for o in q.options])}
+        answers = _valid_mcq_answers(qs, _sess.answers if from_snapshot else payload["mcq_answers"])
         answered = [q.q_no for q in qs if str(q.q_no) in answers]
         if not answered:
             raise HTTPException(409, "No answers were saved before time ran out. No score recorded." if from_snapshot
@@ -4005,13 +4104,16 @@ def student_exam_result(exam_id: int, db: Session = Depends(get_db), current_use
             })
         items.append(it)
     board = _ep.is_boards(db, ex)
-    can_view = board or not ex.scheduled_at or ist_now() >= _ep.due(ex)
+    # The result is a fallback for the solution viewer. Keep the receipt,
+    # but never return prior answer keys during an approved retake.
+    can_view = not att.reupload_allowed and (
+        board or not ex.scheduled_at or ist_now() >= _ep.due(ex))
     if not can_view:
         items = []
     return {"schedule_mode": "boards" if board else "competitive",
             "can_view_solution": can_view, "is_pdf": bool(ex.has_paper),
             "q_count": (ex.q_count or 0) if ex.has_paper else len(qmap),
-            "solution_at_ms": _ep.ms(_ep.due(ex)) if not can_view else None,
+            "solution_at_ms": _ep.ms(_ep.due(ex)) if not can_view and not att.reupload_allowed else None,
             "has_solution": bool(ex.has_key) if ex.has_paper else any(q.model_answer or q.correct_option or q.explanation for q in qmap.values()),
             "late_seconds": _ep.late_map(db, [att.id]).get(att.id, 0), "status": att.status, "title": ex.title, "teacher_name": ex.teacher_name,
             "subject": ex.subject, "duration_min": ex.duration_min or (60 if ex.scheduled_at else 0),
@@ -4504,14 +4606,18 @@ def student_exam_pdf(exam_id: int, kind: str = "q", db: Session = Depends(get_db
         raise HTTPException(status_code=404, detail="Not found")
     _exam_access21(db, sp, ex)
     if kind == "a":
+        att = db.query(ExamAttempt.status, ExamAttempt.reupload_allowed).filter(
+            ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
+        ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).first()
+        if att and att.reupload_allowed:
+            raise HTTPException(403, "Answers unlock after you submit the new attempt.")
         if ex.scheduled_at and not _ep.is_boards(db, ex):
             unlock = ex.scheduled_at + timedelta(minutes=(ex.duration_min or 60))
             if ist_now() < unlock:
                 raise HTTPException(status_code=403, detail="Answers unlock at " + unlock.strftime("%d %b, %I:%M %p"))
+            if not att and _exam_drafts(db, sp.id, [ex], {}, ist_now()):
+                raise HTTPException(403, "Submit your saved answers to unlock the solution.")
         else:
-            from models import ExamAttempt
-            att = db.query(ExamAttempt).filter(ExamAttempt.exam_id == exam_id,
-                                               ExamAttempt.student_id == sp.id).first()
             if not (att and att.status in ("pending", "grading", "marking", "graded")):
                 raise HTTPException(status_code=403, detail="Answers unlock after you submit the test.")
         if not ex.s_pdf:

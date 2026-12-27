@@ -3487,6 +3487,9 @@ function _teacherSessionRevoked(status,detail,epoch){
   return true;
 }
 function _authReset(revokedTeacher=false){
+  try{
+    for(const key of Object.keys(sessionStorage))if(/^mvs_mcq_(?:v33_|[0-9]+_)/.test(key))sessionStorage.removeItem(key);
+  }catch(_){}
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
   etDelivery.reset();
@@ -42833,19 +42836,19 @@ function _etPracticeList(root,items,isTest,state){
   const options=isTest?['All','Ready','Upcoming','Submitted','Closed']:['All','To do','Submitted','In review','Checked','Can resubmit'];
   const status=x=>{
     if(!isTest) return x.submitted?'Submitted':'To do';
-    if(x.reupload_allowed) return 'Ready';
-    if(x.submitted||(x.status&&x.status!=='not_attempted')) return 'Submitted';
-    const start=spSchedOf(x);
-    if(!start) return 'Ready';
-    if(start.getTime()>etNow21()) return 'Upcoming';
-    if(x.schedule_mode==='boards')return 'Ready';
-    return etNow21()<start.getTime()+(x.duration_min||60)*60000?'Ready':'Closed';
+    return _testState33(x).state;
   };
   root.innerHTML=`<div class="etp-find"><label>${ic('search')}<input type="search" aria-label="Search ${noun}" placeholder="Search papers" maxlength="120"></label>
     <select aria-label="Filter ${noun} by status">${options.map(o=>`<option value="${o}">${o==='All'?'All '+noun:o}</option>`).join('')}</select></div>
     <div class="etp-match" role="status"></div><div class="etp-items"></div><button type="button" class="btn btn-ghost etp-more">Show more</button>`;
   const search=root.querySelector('input'), filter=root.querySelector('select'), body=root.querySelector('.etp-items'), more=root.querySelector('button.etp-more'), results=root.querySelector('.etp-match');
+  if(isTest){
+    if(root.previousElementSibling?.classList.contains('t33-heading')) root.prepend(root.previousElementSibling);
+    search.placeholder='Search tests';
+    root.querySelector('.etp-find label').title='Search by test, chapter or teacher';
+  }
   search.value=state.q||''; filter.value=state.status||'All';
+  const freshHere=isTest?new Set():null;
   let visible, count=0;
   function render(append=false){
     if(!root.isConnected) return;
@@ -42859,8 +42862,8 @@ function _etPracticeList(root,items,isTest,state){
     const newIds=[];
     const html=page.map(x=>{
       if(!isTest) return _sDppCardHTML(x,x.id===items[0]?.id&&!x.submitted);
-      const fresh=_sexIsNew(x);
-      if(fresh) newIds.push(x.id);
+      if(_sexIsNew(x)){ freshHere.add(x.id); newIds.push(x.id); }
+      const fresh=freshHere.has(x.id);
       return examCardHTML(x,fresh);
     }).join('');
     body.insertAdjacentHTML('beforeend',html);
@@ -42869,6 +42872,7 @@ function _etPracticeList(root,items,isTest,state){
     more.hidden=count>=visible.length;
     results.textContent=visible.length?`Showing ${count} of ${visible.length}`:'No matches. Try a different title or status.';
     if(isTest){
+      results.classList.toggle('t33-quiet',visible.length>0&&count===items.length);
       if(body.querySelector('[data-cd]')) spCdStart();
       _txLoadLogos(body);
       if(newIds.length){ _sexMarkSeen(newIds); newIds.forEach(id=>window._sexSeenSet.add(id)); }
@@ -43972,20 +43976,19 @@ async function loadSTests(local=false){
       if(_sexIsNew(e)) g.fresh++;
       if(e.status==='graded'&&e.total_marks){ score+=(e.awarded??e.score??0)/e.total_marks*100; graded++; }
       if(['grading','marking','pending'].includes(e.status)) grading++;
-      if(e.submitted||(e.status&&e.status!=='not_attempted')){
-        g.done++; if(!e.reupload_allowed) continue;
-      }
-      const start=spSchedOf(e)?.getTime();
-      if(!e.reupload_allowed&&start>now){
-        if(start<soonest){ future=e; soonest=start; }
+      const s=_testState33(e,now);
+      if(s.submitted) g.done++;
+      if(s.state==='Upcoming'){
+        if(+s.scheduled<soonest){ future=e; soonest=+s.scheduled; }
         soon++; g.soon++;
-      }else if(e.reupload_allowed||e.schedule_mode==='boards'||!start||now<start+(e.duration_min||60)*60000){
-        ready++; g.ready++; if(!next) next=e;
+      }else if(s.state==='Ready'){
+        ready++; g.ready++;
+        if(!next||(!next.can_resume&&s.resume)) next=e;
       }
     }
     const open=window._sTestSub, current=groups.get(open);
     if(current){
-      body.innerHTML=`<div class="etp-back"><button class="btn btn-ghost" onclick="sSubBack()">← Subjects</button><h3 class="etp-h">${esc(open)} <span>${current.items.length} tests</span></h3></div><div></div>`;
+      body.innerHTML=`<div class="etp-back t33-heading"><button type="button" class="btn btn-ghost" onclick="sSubBack()">${ic('back')}Subjects</button><h2>${esc(open)}</h2><span>${current.items.length} ${current.items.length===1?'test':'tests'}</span></div><div class="t33-list"></div>`;
       if(!el._etChoices.has(open)) el._etChoices.set(open,{});
       _etPracticeList(body.lastElementChild,current.items,true,el._etChoices.get(open));
       return;
@@ -43994,7 +43997,7 @@ async function loadSTests(local=false){
     const target=next||future, avg=graded?Math.round(score/graded):null;
     const title=target?.title||(exams.length?'All caught up':'No tests yet');
     const subtitle=target?[esc(_sSubjectOf(target)),target.duration_min?target.duration_min+' min':'',target.total_marks?target.total_marks+' marks':'',!next?spSchedFmt(new Date(soonest)):''].filter(Boolean).join(' · '):'New tests will appear here.';
-    const action=next?`<button type="button" onclick="openExamPlayer(${next.id})">${next.reupload_allowed?'Retry':'Open test'} →</button>`:future?`<span class="tx-cdchip">Starts in <b data-exam-open="${future.id}" data-cd="${soonest}">…</b></span>`:'';
+    const action=next?`<button type="button" onclick="openExamPlayer(${next.id})">${_testStart33(next,_testState33(next,now))} →</button>`:future?`<span class="tx-cdchip">Starts in <b data-exam-open="${future.id}" data-cd="${soonest}">…</b></span>`:'';
     const hero=_etPracticeHero(next?'Next test':future?'Coming up':'Test center',title,subtitle,avg===null?'—':avg+'%','Avg score',avg||0,action,'tx-hero');
     const stats=`<div class="etp-stats">${[[ready,'Ready'],[soon,'Upcoming'],[grading,'In review'],[graded,'Graded']].map(([n,label])=>`<div><b>${n}</b><span>${label}</span></div>`).join('')}</div>`;
     const cards=Array.from(groups.keys()).sort((a,b)=>a.localeCompare(b)).map(k=>{
@@ -44128,72 +44131,83 @@ async function examPdfStudent(id,medium,withSol){
     if(!withSol)_trackPaperDl(id);
   }catch(e){ toast(e.message,true); try{t.close();}catch(_){} }
 }
+// One state for the student test overview, subject filters and actions.
+// A saved, expired attempt is actionable only when the server says so.
+function _testState33(e, now=etNow21()){
+  const scheduled=spSchedOf(e), board=e.schedule_mode==='boards';
+  const future=!!scheduled&&+scheduled>now;
+  const ended=!!scheduled&&now>=+scheduled+(e.duration_min||60)*60000;
+  const closed=!board&&ended, retry=!!e.reupload_allowed;
+  const submitted=!!e.submitted||!!(e.status&&e.status!=='not_attempted');
+  const resume=(!submitted||retry)&&!future&&e.can_resume===true;
+  const saved=resume&&e.expired_resume===true;
+  const state=retry?'Ready':submitted?'Submitted':future?'Upcoming':closed&&!saved?'Closed':'Ready';
+  return {scheduled,board,future,ended,closed,retry,submitted,resume,saved,state};
+}
+function _testStart33(e,s){
+  if(s.saved) return 'Submit saved answers';
+  if(s.resume) return 'Resume Test';
+  if(s.retry) return e.test_type==='mcq'?'Retake Test':'Upload Again';
+  return 'Start Test';
+}
 function examCardHTML(e, isNew){
-  const isM=e.test_type==='mcq';
-  // backend `awarded` bhejta hai; purana card `score` padhta tha -> undefined/45
-  const _got=(e.score!=null?e.score:(e.awarded!=null?e.awarded:null));
-  const newPill=isNew?`<span class="tx-newtag">${ic('bell')} NEW</span>`:'';
-  const tyPill=isM?`<span class="tx-pill o">OBJECTIVE</span>`:`<span class="tx-pill v">SUBJECTIVE</span>`;
-  const topCol=isM?'linear-gradient(90deg,#15539a,#0e928e)':'linear-gradient(90deg,#4b4c9c,#1d8791)';
-  let stPill='', right='';
-  if(e.status==='graded'){
-    const pct=Math.round((_got||0)/(e.total_marks||1)*100);
-    const off=(169.6*(1-pct/100)).toFixed(1);
-    stPill=`<span class="tx-pill g">GRADED</span>`;
-    right=`<div class="tx-ring"><svg width="60" height="60" viewBox="0 0 60 60"><circle cx="30" cy="30" r="27" fill="none" stroke="var(--border)" stroke-width="5"/><circle cx="30" cy="30" r="27" fill="none" stroke="${pct>=60?'#059669':'#d97706'}" stroke-width="5" stroke-linecap="round" stroke-dasharray="169.6" stroke-dashoffset="${off}"/></svg><div class="t">${pct}%</div></div>`;
-  } else if((e.status==='grading'||e.status==='pending')){
-    stPill=`<span class="tx-pill a">CHECKING SOON</span>`;
-  } else if(e.status==='marking'){
-    stPill=`<span class="tx-pill a">MARKING BY TEACHER</span>`;
+  const s=_testState33(e), mcq=e.test_type==='mcq', id=Number(e.id);
+  const graded=e.status==='graded', got=e.awarded??e.score, marks=e.total_marks;
+  const canSol=!s.future&&(s.board?s.submitted:s.closed||(!s.scheduled&&s.submitted))&&e.can_view_solution!==false&&e.has_solution!==false;
+  const chip=(kind,label)=>`<span class="t33-${kind}">${label}</span>`;
+  const kind=chip(mcq?'objective':'subjective',mcq?'Objective':'Subjective');
+  const fresh=isNew?chip('new','<svg width="13" height="13" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true"><path d="M6 1q.8 5.3 6 6.3Q6.8 8.4 6 14 5.2 8.4 0 7.3 5.2 6.3 6 1Zm7-1q.4 2.5 3 3-2.6.5-3 3-.4-2.5-3-3 2.6-.5 3-3Z"/></svg>New'):'';
+  const gradeLabel=mcq?'Instant result':'Graded by teacher';
+  const status=s.saved?chip('notice','Time ended · answers saved'):
+    s.resume?chip('success','In progress'):s.retry?chip('notice','Resubmission open'):
+    graded?chip('success',ic('check')+' Graded'):
+    s.submitted?chip('notice',e.status==='marking'?'Marking by teacher':'Submitted · awaiting grade'):
+    s.closed?chip('muted','Closed · not attempted'):chip('muted',gradeLabel);
+  const pct=graded&&!s.retry&&got!=null&&Number(marks)>0?Math.round(Number(got)*100/Number(marks)):null;
+  const score=Number.isFinite(pct)?`<span class="t33-score" style="--progress:${Math.min(100,Math.max(0,pct))}%" aria-label="Score ${pct} percent"><b>${pct}%</b></span>`:'';
+  const metadata=[e.teacher_name,e.class_name,spCleanCh(e.chapter)].filter(Boolean).map(x=>`<span>${esc(x)}</span>`).join('');
+  const count=(value,unit)=>esc(value)+' '+unit+(Number(value)===1?'':'s');
+  const when=s.scheduled?ic('calendar')+esc(spSchedFmt(s.scheduled))+' IST':'';
+  const policy=s.board?'Boards · Late work accepted':s.scheduled?'Competitive · Fixed deadline':'';
+  const late=e.late_seconds?etLag21(e.late_seconds)+' late':s.board&&s.ended&&!s.submitted?'Late submission':'';
+  const btn=(label,handler,primary=false)=>`<button type="button" class="btn btn-sm ${primary?'btn-primary':'btn-ghost'}" onclick="${handler}">${label}</button>`;
+  const links=[
+    !s.future&&!s.closed?btn(ic('download')+'Paper',e.is_pdf?`etPaper21(${id}).catch(e=>toast(e.message,true))`:`downloadPaper(${id})`):'',
+    canSol?btn(ic('book')+'Solution',e.is_pdf?`_m75View(${id},'student','a')`:`_solHub(${id})`):'',
+    !s.future&&(!s.board||s.submitted)&&e.graded>0?btn(ic('trophy')+'Ranking',`openExamRanking(${id},'student')`):''
+  ].join('');
+  let action='';
+  if(s.state==='Ready'){
+    const restart=s.retry&&!s.resume;
+    const label=(restart?ic('refresh'):'')+_testStart33(e,s)+(restart?'':_etArrow);
+    action=btn(label,`openExamPlayer(${id})`,true);
+  }else if(graded){
+    action=btn('View Result'+(got!=null&&marks!=null?' · '+esc(got)+'/'+esc(marks):''),`openExamResult(${id})`,true);
+  }else if(s.state==='Closed'){
+    action=btn(ic('book')+'View Paper',`openExamPlayer(${id})`,true);
+  }else if(s.state==='Upcoming'){
+    action=`<span class="tx-cdchip">${ic('clock')}Starts in <b data-exam-open="${id}" data-cd="${+s.scheduled}">…</b></span>`;
   }
-  const _board=e.schedule_mode==='boards',_sch=spSchedOf(e),_future=_sch&&_sch.getTime()>etNow21();
-  const _ended=_sch&&etNow21()>=(_sch.getTime()+(e.duration_min||60)*60000);
-  const _exp=!_board&&_ended;
-  // Solution availability — ONE rule (also enforced server-side): window over, OR (no schedule
-  // AND the student has submitted). Prefer the backend flags; fall back for older payloads.
-  const _submitted=(e.submitted!=null)?!!e.submitted:(!!e.status&&e.status!=='not_attempted');
-  const _canSol=!_future&&(_board?_submitted:(_exp||(!_sch&&_submitted)));
-  const _hasSol=(e.has_solution!=null)?!!e.has_solution:true;
-  if(_exp&&!stPill){
-    stPill=`<span class="tx-pill s">NOT ATTEMPTED</span>`;
-  }
-  if(!stPill){
-    stPill=_future?`<span class="tx-pill tx-up">UPCOMING</span>`:(isM?`<span class="tx-pill g">INSTANT RESULT</span>`:`<span class="tx-pill s">TEACHER GRADES</span>`);
-  }
-  let action = e.reupload_allowed
-    ? `<button class="btn btn-primary btn-sm tx-reup" onclick="openExamPlayer(${e.id})">${ic('refresh')} ${isM?'Retake Test':'Upload Again'}</button>`
-    : e.status==='graded'
-    ? `<button class="btn btn-primary btn-sm" onclick="openExamResult(${e.id})">View Result${_got!=null?' \u00b7 '+_got+'/'+e.total_marks:''}</button>`
-    : ((e.status==='grading'||e.status==='pending')||e.status==='marking')
-    ? `<button class="btn btn-ghost btn-sm" disabled>${e.status==='marking'?'Marking by teacher':'Checking soon'}</button>`
-    : (_exp?`<button class="btn btn-primary btn-sm" onclick="openExamPlayer(${e.id})">${ic('book')} View Paper</button>`
-    : (_future?`<span class="tx-cdchip">Starts in <b data-exam-open="${e.id}" data-cd="${_sch.getTime()}">\u2026</b></span>`:`<button class="btn btn-primary btn-sm" onclick="openExamPlayer(${e.id})">Start Test</button>`));
-  if(e.is_pdf && _canSol && _hasSol){
-    action=`<button class="btn btn-ghost btn-sm" onclick="_m75View(${e.id},'student','a')">${ic('eye')} View Solution</button>`+action;
-  }
-  return `<div class="tx-card et21-paper ${isNew?'tx-newblink ':''}${e.status!=='graded'&&e.status!=='grading'&&e.status!=='pending'&&e.status!=='marking'?'tx-live':''}"><div class="top" style="background:${isNew?'linear-gradient(90deg,#dc2626,#f87171)':topCol}"></div><div class="tx-pad">
-    <div style="display:flex;gap:12px;align-items:flex-start;flex-wrap:wrap">
-      <span class="tx-tile ${isM?'o':'v'} tx-tlogo" data-tid="${e.teacher_id||''}">${esc(txInit(e.subject||'GEN'))}</span>
-      <div style="flex:1;min-width:190px">
-        <div style="display:flex;gap:7px;align-items:center;flex-wrap:wrap"><b style="font-size:.93rem">${esc(e.title)}</b>${tyPill}${stPill}${newPill}</div>
-        <div class="tx-meta">
-          ${_board?'<span class="et21-badge">Boards · Late work accepted</span>':_sch?'<span class="et21-badge">Competitive · Fixed deadline</span>':''}
-          ${e.late_seconds?'<span class="et21-badge late">'+etLag21(e.late_seconds)+' late</span>':_board&&_ended&&!_submitted?'<span class="et21-badge late">Late submission</span>':''}
-          ${e.subject?`<span class="tx-pill nv inf"><b>${esc(e.subject)}</b></span>`:''}
-          ${e.class_name?`<span class="tx-pill s" style="border-color:rgba(4,120,87,.4);color:#047857">${esc(e.class_name)}</span>`:''}
-          ${spCleanCh(e.chapter)?`<span class="tx-pill s">${esc(spCleanCh(e.chapter))}</span>`:''}
-          <span class="tx-pill s inf">${ic('clipboard')} <b>${e.questions}</b> Qs</span><span class="tx-pill s inf">${ic('chart')} <b>${e.total_marks}</b> marks</span><span class="tx-pill s inf">${ic('clock')} ${e.duration_min?('<b>'+e.duration_min+'</b> min'):'No time limit'}</span>${_sch?`<span class="tx-pill s inf">${ic('calendar')} ${spSchedFmt(_sch)}</span>`:''}
-        </div>
+  return `<article class="tx-card t33-card" data-test-id="${id}" aria-labelledby="t33-title-${id}">
+    <div class="t33-info">
+      <div class="t33-main">
+      <div class="t33-labels">${kind}${status}${fresh}</div>
+      <h3 id="t33-title-${id}">${esc(e.title||e.subject||'Test')}</h3>
+      ${when||policy||late?`<div class="t33-timing">${when?chip('date',when):''}${policy?chip('policy',policy):''}${late?chip('late',late):''}</div>`:''}
       </div>
-      ${right}
+      <div class="t33-facts">
+        ${e.questions!=null?`<span>${ic('clipboard')}${count(e.questions,'question')}</span>`:''}
+        ${marks!=null?`<span>${ic('target')}${count(marks,'mark')}</span>`:''}
+        <span>${ic('clock')}${e.duration_min?esc(e.duration_min)+' min':'No time limit'}</span>
+      </div>
     </div>
-    <div class="tx-acts" style="display:flex;gap:8px;margin-top:13px;justify-content:flex-end;flex-wrap:wrap">
-      ${(_future||_exp)?'':`<button class="btn btn-ghost btn-sm" onclick="${e.is_pdf?`etPaper21(${e.id}).catch(e=>toast(e.message,true))`:`downloadPaper(${e.id})`}">${ic('download')} Paper</button>`}
-      ${(!e.is_pdf&&_canSol&&_hasSol)?`<button class="btn btn-success btn-sm" onclick="_solHub(${e.id})">${ic('book')} Solution</button>`:''}
-      ${(!_future&&(!_board||_submitted)&&(e.graded||0)>0)?`<button class="btn btn-ghost btn-sm" title="Class ranking of this test — attempt na bhi kiya ho to dikh sakta hai" onclick="openExamRanking(${e.id},'student')">${ic('chart')} Ranking</button>`:''}
-      ${action}
+    ${score}
+    <div class="t33-by">
+      <span class="tx-tlogo" data-tid="${esc(e.teacher_id||'')}" aria-hidden="true">${esc(e.teacher_name?initials(e.teacher_name):txInit(e.subject||'GEN'))}</span>
+      <div>${metadata||esc(e.subject)}</div>
     </div>
-  </div></div>`;
+    ${links||action?`<div class="t33-actions">${links}${action}</div>`:''}
+  </article>`;
 }
 
 /* ================= TEST RANKING (podium + list + compare) ================= */
@@ -44665,22 +44679,21 @@ async function openExamPlayer(id){
       if(st){
         window._plSessionOn=true;
         ex._sessionKey=st.session_key;
-        ex._draftKey=st.session_key?'mvs_mcq_'+id+'_'+st.session_key:null;
+        if(ex.test_type==='mcq'&&!st.session_key)throw Error('Test session could not be confirmed. Please reopen the test.');
+        _plMed=ex.medium==='Hindi'?'hi':'en';
         if(st.duration_min) ex.duration_min=st.duration_min;
         ex.schedule_mode=st.schedule_mode||ex.schedule_mode||'competitive';
         const boards=ex.schedule_mode==='boards';
         if(!boards && (st.expired_resume||st.seconds_left===0)){
+          _plAns={...(st.saved_answers||{})};
+          _plDraft33(ex,st,true);
           etExpired21(ex,id,st.saved_answers);return;
         }
         const seconds=boards?st.due_seconds:st.seconds_left;
         ex._endTick=seconds==null?null:performance.now()+seconds*1000;
         if(st.saved_answers&&typeof st.saved_answers==='object') _plAns=Object.assign({}, st.saved_answers);
       }
-        if(ex.test_type==='mcq' && ex._draftKey && st.seconds_left!==0){
-          try{ const draft=JSON.parse(sessionStorage.getItem(ex._draftKey));
-            if(draft && draft.answers){ _plAns=Object.assign({},draft.answers); ex._dirty=true; }
-          }catch(_){}
-        }
+      _plDraft33(ex,st);
     }catch(e){
       if(!valid()) return;
       throw e;
@@ -44697,8 +44710,8 @@ async function openExamPlayer(id){
     else { _plMed=(ex.medium==='Hindi')?'hi':'en'; await _plRender(id); }
   }catch(e){
     if(!valid()) return;
-    window._examPlayerOpen=false; _plTestMode(false);
-    el.innerHTML=errHtml(e)+'<button class="btn btn-primary" onclick="openExamPlayer('+Number(id)+')">Retry opening test</button>';
+    window._examPlayerOpen=false;window._plSessionOn=false; _plTestMode(false);
+    el.innerHTML='<section class="pl33-state" role="alert"><h3>Could not open this test</h3><p>'+esc(e?.message||'Check your connection and try again.')+'</p><div class="pl33-buttons"><button class="btn btn-ghost" onclick="loadSTests()">Back to tests</button><button class="btn btn-primary" onclick="openExamPlayer('+Number(id)+')">Retry opening test</button></div></section>';
   }
 }
 /* test window over: view-only mode with paper + solutions */
@@ -44816,8 +44829,8 @@ async function _plRender(id){
   }).join('');
   _plExamCss();
   const _N=ex.questions.length;
-  const side=isM?`<aside class="pls-side" id="pls-side"><div class="pls-h"><span>Question Palette</span><button type="button" class="pls-close" onclick="_plSheet(false)" aria-label="Close">✕</button></div><div class="pls-legend"><span><i class="pls-dot done"></i>Answered</span><span><i class="pls-dot cur"></i>Current</span><span><i class="pls-dot"></i>Not answered</span></div><div class="pls-grid">${ex.questions.map(q=>`<button type="button" class="pls-pn" id="plpn-${q.q_no}" onclick="_plJump(${q.q_no})">${q.q_no}</button>`).join('')}</div><div class="pls-foot"><div class="pls-att"><b id="pls-a">0</b> / ${_N} answered</div><button class="btn btn-primary" style="width:100%" onclick="_plReview(${id})">Review &amp; Submit</button></div></aside>`:'';
-  const mbar=isM?`<div class="pls-mbar" id="pls-mbar"><span class="pls-prog"><b id="pls-ma">0</b>/${_N}</span><button type="button" class="pls-palbtn" onclick="_plSheet(true)">▦ Questions</button><button class="btn btn-primary pls-mbtn" onclick="_plReview(${id})">Review</button></div><div class="pls-ov" id="pls-ov" onclick="_plSheet(false)"></div>`:'';
+  const side=isM?`<aside class="pls-side" id="pls-side"><div class="pls-h"><span>Question Palette</span><button type="button" class="pls-close" onclick="_plSheet(false)" aria-label="Close">✕</button></div><div class="pls-legend"><span><i class="pls-dot done"></i>Answered</span><span><i class="pls-dot cur"></i>Current</span><span><i class="pls-dot"></i>Not answered</span></div><div class="pls-grid">${ex.questions.map(q=>`<button type="button" class="pls-pn" id="plpn-${q.q_no}" onclick="_plJump(${q.q_no})">${q.q_no}</button>`).join('')}</div><div class="pls-foot"><div class="pls-att"><b id="pls-a">0</b> / ${_N} answered<span class="pl33-sync" role="status"></span></div><button class="btn btn-primary" style="width:100%" onclick="_plReview(${id})">Review &amp; Submit</button></div></aside>`:'';
+  const mbar=isM?`<div class="pls-mbar" id="pls-mbar"><span class="pls-prog"><b id="pls-ma">0</b>/${_N}<span class="pl33-sync" role="status"></span></span><button type="button" class="pls-palbtn" onclick="_plSheet(true)">▦ Questions</button><button class="btn btn-primary pls-mbtn" onclick="_plReview(${id})">Review</button></div><div class="pls-ov" id="pls-ov" onclick="_plSheet(false)"></div>`:'';
   const medToggle=biling?`<select class="pl-msel" title="Language / माध्यम" onchange="_plSetMed(this.value,${id})"><option value="en"${_plMed==='en'?' selected':''}>English</option><option value="hi"${_plMed==='hi'?' selected':''}>हिंदी</option><option value="hg"${_plMed==='hg'?' selected':''}>Hinglish</option></select>`:'';
   const timer=ex.duration_min?`<div class="pl-timer" id="pl-timer">${ic('clock')} <b>--:--:--</b></div>`:'';
   const upload=!isM?`<div class="pl-upload"><div class="pl-up-title">Upload your handwritten answer sheet</div><div class="pl-up-desc">Write all answers on paper with question numbers, then upload a clear photo (or PDF). Your teacher will check each question and give marks with remarks.</div><input type="file" id="pl-file" accept="image/*,application/pdf" onchange="_examPickFile(this)"><div id="pl-file-name" class="pl-file-name"></div></div>`:'';
@@ -44859,6 +44872,7 @@ function _plPal(input,qno){
   const a=Object.keys(_plAns).length;
   const sa=document.getElementById('pls-a'); if(sa) sa.textContent=a;
   const ma=document.getElementById('pls-ma'); if(ma) ma.textContent=a;
+  _plSync33(ex);
 }
 // mobile palette bottom-sheet + jump + current-highlight (NTA feel)
 function _plSheet(open){ const s=document.getElementById('pls-side'), ov=document.getElementById('pls-ov'); if(s) s.classList.toggle('open',!!open); if(ov) ov.classList.toggle('open',!!open); }
@@ -44990,9 +45004,7 @@ function _plTimerStart(ex){
 function _plSaveSoon(){
   const ex=window._curExam;
   if(!ex || !window._plSessionOn || window._plSubmitting) return;
-  if(ex._draftKey){
-    try{ sessionStorage.setItem(ex._draftKey,JSON.stringify({answers:_plAns})); }catch(_){}
-  }
+  _plPersist33(ex); _plSync33(ex,navigator.onLine===false?'offline':'saving');
   clearTimeout(window._plSaveT);
   if(ex._endTick!=null && ex.schedule_mode!=='boards' && _plDurLeft(ex)<5000) _plSaveNow();
   else window._plSaveT=setTimeout(_plSaveNow,350);
@@ -45002,19 +45014,25 @@ async function _plSaveNow(){
   if(!ex || !ex._dirty || ex.test_type!=='mcq' || !window._plSessionOn || window._plSubmitting || (ex._valid && !ex._valid())) return;
   if(ex._saving){ ex._saveAgain=true; return; }
   ex._saving=true;
+  _plSync33(ex,navigator.onLine===false?'offline':'saving');
   const ans=Object.assign({},_plAns);
   try{
     const d=await api('/api/student/exam/'+ex.id+'/save','POST',{mcq_answers:ans,session_key:ex._sessionKey});
     if(!ex._valid() || !window._plSessionOn || window._plSubmitting) return;
-    if(!d || !d.ok) throw Error('Session closed');
+    if(d?.ok===false)return _plIssue33(ex,{status:409},'save');
+    if(!d?.ok)throw Error('Save not confirmed');
+    if(!d.expired)ex._confirmed=ans;
     if(!d.expired && JSON.stringify(ans)===JSON.stringify(_plAns)){
       ex._dirty=false; ex._warned=false; ex._retryCount=0;
-      try{ sessionStorage.removeItem(ex._draftKey); }catch(_){}
+      _plDropDraft33(ex); _plSync33(ex,'saved');
     }
     if(d.seconds_left!=null&&ex.schedule_mode!=='boards')ex._endTick=performance.now()+d.seconds_left*1000;
     if(d.expired && ex.schedule_mode!=='boards' && !window._plAutoDone){ window._plAutoDone=true; _plAutoSubmit(ex.id); }
   }catch(e){
-    if(ex._valid() && !window._plSubmitting && !ex._warned){
+    if(ex!==window._curExam||!ex._valid()||window._plSubmitting||!window._plSessionOn)return;
+    if([401,403,404,409].includes(e.status))return _plIssue33(ex,e,'save');
+    _plSync33(ex,'offline');
+    if(!ex._warned){
       ex._warned=true; toast('Answers not synced. Check your connection before the timer ends.',true);
     }
     if(ex._valid() && !window._plSubmitting && !ex._saveAgain && (ex._retryCount||0)<3){
@@ -45046,7 +45064,7 @@ async function _plAutoSubmit(id){
     _plReadChoices();
     ex.questions.forEach(q=>{ const v=_plAns[q.q_no];
       if(v!=null&&v!==''){ _plAns[q.q_no]=v; ans[q.q_no]=v; _plRev[q.q_no]=true; attempted.push(q.q_no); } else { skipped.push(q.q_no); } });
-    if(!attempted.length){window._plSubmitting=false;etExpired21(ex,id,{});return;}
+    if(!attempted.length){window._plSubmitting=false;etExpired21(ex,id,ex._confirmed);return;}
     try{ toast('Time is up — submitting your test automatically.'); }catch(e){}
     return _plSubmitSend(id,{mcq_answers:ans,attempted,skipped,finalize_saved:true});
   }
@@ -45093,6 +45111,7 @@ function _plReview(id){
     ${isM?'<div class="pl-rv-t">Check your answers</div><div class="pl-rv-s">Use Back to questions to change an answer.</div>':`<div class="pl-rv-t">Mark the questions you actually attempted</div>
     <div class="pl-rv-s">Keep the questions you actually answered as <b>Attempted</b> and mark the ones you skipped as <b>Not answered</b> — this ensures your teacher receives an accurate report.</div>`}
     <div class="pl-rv-list">${rows}</div>
+    ${isM?'<span class="pl33-sync" role="status"></span>':''}
     <div class="pl-rv-sum" id="pl-rv-sum"></div>
     <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="_plSubmit(${id})">Confirm & Submit Test</button>
   </div></div>`;
@@ -45102,7 +45121,7 @@ function _plReview(id){
     el.querySelector('.pl-head').appendChild(timer);
     _plTimerStart(ex);
   }
-  _plRvSum();
+  _plRvSum(); _plSync33(ex);
 }
 function _plRvSet(qno,att){
   _plRev[qno]=att;
@@ -45182,33 +45201,146 @@ async function _plSubmit(id){
   return _plSubmitSend(id, body);
 }
 /* ---- submit progress UI (in the tests panel) ---- */
-function _plProgUI(id,label,pct){
-  const el=document.getElementById('s-tests-content'); if(!el) return;
-  el.innerHTML='<div style="max-width:460px;margin:60px auto;text-align:center;padding:0 16px">'
-    +'<div style="font-weight:800;font-size:1.05rem;margin-bottom:6px">Submitting your test</div>'
-    +'<div id="pl-prog-label" style="font-size:.84rem;color:var(--text-muted,#8a7f66);margin-bottom:14px">'+esc(label||'Uploading\u2026')+'</div>'
-    +'<div style="height:14px;border-radius:999px;background:rgba(0,0,0,.08);overflow:hidden"><div id="pl-prog-fill" style="height:100%;width:'+(pct||5)+'%;background:linear-gradient(90deg,#b8941f,#e0c063);transition:width .3s;border-radius:999px"></div></div>'
-    +'<div id="pl-prog-pct" style="font-size:.82rem;font-weight:800;margin-top:8px">'+(pct||5)+'%</div>'
-    +'<div style="font-size:.74rem;color:var(--text-muted,#8a7f66);margin-top:6px">Please keep this screen open \u2014 your answers are safe.</div></div>';
+// Pending answers belong to one authenticated student, one paper and one server attempt.
+// Keep the old key only for migrating a draft created by an earlier release.
+function _plDropDraft33(ex){
+  for(const key of ex?._draftKeys||[]){
+    try{sessionStorage.removeItem(key);}catch(_){}
+  }
 }
-function _plProgSet(pct){ const f=document.getElementById('pl-prog-fill'), p=document.getElementById('pl-prog-pct'); if(f)f.style.width=pct+'%'; if(p)p.textContent=Math.round(pct)+'%'; }
-function _plProgLabel(t){ const l=document.getElementById('pl-prog-label'); if(l)l.textContent=t; }
-function _plProgHide(){ /* replaced by success/failure UI */ }
+function _plPersist33(ex){
+  if(!ex._draftKey)return;
+  try{
+    sessionStorage.setItem(ex._draftKey, JSON.stringify({answers:_plAns,base:ex._confirmed||{}}));
+    for(const key of ex._draftKeys)if(key!==ex._draftKey)sessionStorage.removeItem(key);
+  }catch(_){}
+}
+function _plDraft33(ex,st,closed=false){
+  if(ex.test_type!=='mcq'||!st.session_key)return;
+  const old='mvs_mcq_'+ex.id+'_';
+  const ns=st.draft_owner!=null?'mvs_mcq_v33_'+st.draft_owner+'_'+ex.id+'_':old;
+  const allowed=[st.session_key,...(Array.isArray(st.legacy_session_keys)?st.legacy_session_keys:[])];
+  ex._draftKey=ns+st.session_key;
+  ex._draftKeys=[...new Set(allowed.flatMap(key=>[ns+key,old+key]))];
+  ex._confirmed={..._plAns};
+  if(closed)return;
+  for(const key of ex._draftKeys){
+    let draft;
+    try{draft=JSON.parse(sessionStorage.getItem(key));}catch(_){continue;}
+    if(!draft?.answers||typeof draft.answers!=='object') continue;
+    // A newer save on a different tab must not be rolled back by this tab's old snapshot.
+    let conflict=false;
+    for(const q of ex.questions||[]){
+      const n=q.q_no, local=draft.answers[n], remote=ex._confirmed[n];
+      if(local===remote||!local)continue;
+      if(q.options?.length&&!q.options.includes(local)){conflict=true;continue;}
+      if(draft.base&&local===draft.base[n])continue;
+      if(remote&&remote!==draft.base?.[n]){conflict=true;continue;}
+      _plAns[n]=local;
+      ex._dirty=true;
+    }
+    if(conflict)toast('Some answers changed. Check the latest saved choices before submitting.',true);
+    if(ex._dirty)_plPersist33(ex);else _plDropDraft33(ex);
+    break;
+  }
+}
+function _plSync33(ex,state){
+  if(!ex||ex!==window._curExam||ex.test_type!=='mcq')return;
+  if(state)ex._syncState=state;
+  const mode=ex._syncState||(Object.keys(_plAns).length?'saved':'idle');
+  const labels={idle:'Auto-save on',saving:'Saving…',saved:'Saved',offline:'Not synced'};
+  for(const tag of document.querySelectorAll('#s-tests-content .pl33-sync')){
+    tag.dataset.sync=mode;
+    if(tag.textContent!==labels[mode])tag.textContent=labels[mode];
+  }
+}
+function _plIssue33(ex,err,phase){
+  if(ex!==window._curExam||!ex._valid())return;
+  const el=document.getElementById('s-tests-content');
+  clearInterval(_plTimerI);_plTimerI=null;
+  clearTimeout(window._plSaveT);window._plSaveT=null;
+  if(window._plIO)window._plIO.disconnect();
+  window._plSubmitting=false;window._plSessionOn=false;
+  ex._saveAgain=false;
+  const code=Number(err?.status||0);
+  const expired=code===409&&/no answers were saved|time ran out/i.test(err?.message||'');
+  const changed=code===409&&!expired&&!/answer at least one/i.test(err?.message||'');
+  const canRetry=phase==='submit'&&!err?.permanent&&!!window._plRetryBody;
+  if(!canRetry)window._plRetryBody=null;
+  let title='Check your test',detail=err?.message||'Reopen the test to check its status.';
+  if(changed){
+    title='This attempt has changed';
+    detail='Reopen this test to see the current attempt or result. Answers from a different attempt will stay separate.';
+  }else if(expired){
+    title='Time ended';
+    detail='No answers reached the server before the deadline. No score was recorded.';
+  }else if(canRetry){
+    title='Submission not confirmed';
+    detail=(ex.test_type==='mcq'?'Your choices are still in this tab. ':'Your answer sheet is still in this tab. ')+
+      'Check your connection and retry. If your test was received, the saved result will open.';
+  }else if(code===401){
+    title='Sign in again';detail='Your sign-in has expired. Sign in with the same account and open this test to check your saved work.';
+  }else if(code===413||code===422){
+    title=ex.test_type==='mcq'?'Check your answers':'Check your file';
+    if(!err.detail)detail=ex.test_type==='mcq'?'Reopen the test and check the selected options.':'Choose a supported photo or PDF and submit it again.';
+  }
+  const count=Object.values(_plAns).filter(Boolean).length;
+  const retry=canRetry?'Retry submit':expired||code===403||code===404?'':code===401?'Sign in again':'Reopen test';
+  el.innerHTML=`<section class="pl33-state" role="alert" tabindex="-1">
+    <div class="pl33-symbol">${ic(expired?'clock':'refresh')}</div>
+    <div class="pl33-caption">${esc(ex.title||'Test')}</div>
+    <h3>${esc(title)}</h3><p>${esc(detail)}</p>
+    ${canRetry&&ex.test_type==='mcq'&&count?`<span class="pl33-count">${count} answer${count===1?'':'s'} selected</span>`:''}
+    ${canRetry&&ex._endTick!=null&&ex.schedule_mode!=='boards'?'<p class="pl33-note">The timer continues. After time ends, only answers saved before the deadline can be graded.</p>':''}
+    <div class="pl33-buttons"><button class="btn btn-ghost" type="button" data-back>Back to tests</button>
+      ${retry?`<button class="btn btn-primary" type="button" data-retry>${retry}</button>`:''}</div></section>`;
+  _plTestMode(false);
+  el.querySelector('[data-back]').onclick=()=>loadSTests();
+  if(retry)el.querySelector('[data-retry]').onclick=()=>{
+    if(!ex._valid()||window._plSubmitting||ex!==window._curExam)return;
+    if(canRetry)return window._plRetrySubmit();
+    if(code===401)return goHome();
+    return openExamPlayer(ex.id);
+  };
+  el.querySelector('.pl33-state').focus();
+}
+function _plProgUI(id,label,pct){
+  const el=document.getElementById('s-tests-content'); if(!el)return;
+  el.innerHTML=`<section class="pl33-state" role="status" tabindex="-1">
+    <div class="pl33-symbol">${ic('upload')}</div>
+    <div class="pl33-caption">${esc(window._curExam?.title||'Test')}</div>
+    <h3>Submitting your test</h3><p id="pl-prog-label">${esc(label||'Sending answers…')}</p>
+    <progress id="pl-prog-fill" aria-label="Sending answers" max="100"></progress>
+    <p class="pl33-note">Keep this tab open until your submission is confirmed.</p></section>`;
+  el.querySelector('.pl33-state').focus();
+}
+function _plProgSet(pct){
+  const bar=document.getElementById('pl-prog-fill');if(!bar)return;
+  if(pct==null||pct>=100){
+    bar.removeAttribute('value');
+    if(pct>=100)_plProgLabel('Waiting for confirmation…');
+  }else bar.value=pct;
+}
+function _plProgLabel(t){const l=document.getElementById('pl-prog-label'); if(l)l.textContent=t;}
+
+
 function _plXhrSubmit(id, body, onprog){
   return new Promise(function(res,rej){
     var xhr=new XMLHttpRequest(); xhr.open('POST',API+'/api/student/exam/'+id+'/submit');
     xhr.setRequestHeader('Authorization','Bearer '+TOKEN); xhr.setRequestHeader('Content-Type','application/json');
-    xhr.timeout=180000;
+    xhr.timeout=body.mcq_answers?25000:180000;
     if(xhr.upload) xhr.upload.onprogress=function(e){ if(e.lengthComputable&&onprog) onprog(Math.round(e.loaded/e.total*100)); };
     xhr.onload=function(){
       let data=null;
       try{ data=JSON.parse(xhr.responseText); }catch(_){}
       if(xhr.status>=200 && xhr.status<300 && data && ['graded','grading'].includes(data.status)){ res(data); return; }
       const err=new Error((data&&data.detail)||'Submission not confirmed (HTTP '+xhr.status+')');
+      err.status=xhr.status;
+      err.detail=typeof data?.detail==='string'?data.detail:null;
       err.permanent=xhr.status>=400 && xhr.status<500 && ![408,429].includes(xhr.status);
       rej(err);
     };
-    xhr.onerror=function(){ rej(new Error('Network error')); };
+    xhr.onabort=xhr.onerror=function(){ rej(new Error('Network error')); };
     xhr.ontimeout=function(){ rej(new Error('Timed out')); };
     xhr.send(JSON.stringify(body));
   });
@@ -45217,7 +45349,13 @@ async function _plSubmitSend(id, body){
   const ex=window._curExam;
   if(!ex || ex.id!==id || (ex._valid && !ex._valid()) || ex._sending) return;
   ex._sending=true;
-  if(ex.test_type==='mcq') body.session_key=ex._sessionKey;
+  if(ex.test_type==='mcq'){
+    if(!ex._sessionKey||(body.session_key&&body.session_key!==ex._sessionKey)){
+      ex._sending=false;return _plIssue33(ex,{status:409,permanent:true},'submit');
+    }
+    body.session_key=ex._sessionKey;
+    if(ex._dirty)_plPersist33(ex);
+  }
   // student ne jo language/medium chuna (en/hi/hg) wo attempt ke saath bhejo -> result usi
   // language me dikhega (pehle result hamesha Hindi/bilingual dikhta tha — bug).
   try{ if(body && typeof body==='object' && (body.lang==null||body.lang==='')) body.lang=_plMed; }catch(e){}
@@ -45225,32 +45363,32 @@ async function _plSubmitSend(id, body){
   if(window._plSaveT){ clearTimeout(window._plSaveT); window._plSaveT=null; }
   window._plRetryBody=body; window._plRetryId=id;   // keep answers safe for a retry
   const el=document.getElementById('s-tests-content');
-  if(!document.getElementById('pl-prog-fill')) _plProgUI(id,'Uploading your answer sheet\u2026',15);
-  const delays=[0,4000,9000,16000];
+  const current=()=>window._curExam===ex&&ex._valid()&&window._plRetryBody===body;
+  const caption=ex.test_type==='mcq'?'Sending answers…':'Uploading your answer sheet…';
+  _plProgUI(id,caption);
+  const delays=[0,1000,2500];
   let lastErr=null, r=null;
-  for(let a=0;a<delays.length;a++){
-    if(delays[a]){ _plProgLabel('Server is waking up \u2014 retrying in '+(delays[a]/1000)+'s (your answers are safe)\u2026'); await new Promise(x=>setTimeout(x,delays[a])); }
-    if(ex._valid && !ex._valid()) return;
-    try{ r=await _plXhrSubmit(id, body, pct=>_plProgSet(Math.max(15,Math.min(96,pct)))); lastErr=null; break; }
-    catch(e){ lastErr=e; r=null; if(e.permanent) break; }
+  for(const delay of delays){
+    if(!current())return;
+    if(delay){
+      if(navigator.onLine===false)break;
+      _plProgLabel('Checking your submission again…');
+      await new Promise(x=>setTimeout(x,delay));
+      if(!current())return;
+    }
+    try{
+      r=await _plXhrSubmit(id,body,pct=>{if(current())_plProgSet(pct);});
+      lastErr=null;break;
+    }catch(e){
+      lastErr=e;
+      if(e.permanent||e.status===429)break;
+    }
   }
   ex._sending=false;
-  if(ex._valid && !ex._valid()) return;
-  if(lastErr||!r){
-    window._plSubmitting=false;
-    if(lastErr?.permanent){
-      clearInterval(_plTimerI); _plTimerI=null; window._plSessionOn=false;
-      window._plRetryBody=null; _plTestMode(false);
-      el.innerHTML=errHtml(lastErr)+`<div style="margin-top:14px;display:flex;justify-content:center"><button class="btn btn-ghost" onclick="loadSTests()">Back to tests</button></div>`;
-      return;
-    }
-    el.innerHTML=errHtml(lastErr||new Error('Submit failed'))+`<div style="margin-top:12px;display:flex;gap:8px;justify-content:center;flex-wrap:wrap">
-      <button class="btn btn-primary btn-sm" onclick="_plRetrySubmit()">Retry Submit</button>
-      <button class="btn btn-ghost btn-sm" onclick="openExamPlayer(${id})">Reopen Test</button></div>
-      <div style="text-align:center;color:var(--muted);font-size:.82rem;margin-top:8px">Your answers are safe \u2014 just tap <b>Retry Submit</b>.</div>`;
-    return;
-  }
-  if(ex._draftKey){ try{ sessionStorage.removeItem(ex._draftKey); }catch(_){} }
+  if(!current())return;
+  if(lastErr||!r)return _plIssue33(ex,lastErr,'submit');
+  _plDropDraft33(ex); ex._dirty=false;
+  el._etTime=0;
   _apiForget('/api/student/exam'); _apiForget('/api/student/performance'); _apiForget('/api/student/batch-board'); _apiForget('/api/student/workspace');
   if(r.saved_snapshot){ toast('Time ended. The answers saved before the deadline were graded.'); }
   if(r.attempted){ body.attempted=r.attempted; body.skipped=r.skipped||[]; _plRev={}; r.attempted.forEach(n=>{_plRev[n]=true;}); }
@@ -45259,28 +45397,35 @@ async function _plSubmitSend(id, body){
   if(window._plSaveT){ clearTimeout(window._plSaveT); window._plSaveT=null; }
   window._plSessionOn=false;
   window._plRetryBody=null; window._examPlayerOpen=false; window._plSubmitting=false; window._examFile=null;
+  window._sHomeDataAt=0;
   if(r.already_submitted){ _plTestMode(false); openExamResult(id); return; }
-  try{ window._sHomeDataAt=0; }catch(e){}   // test attempt hua -> home ka "Do this next"/badges next buildHome par fresh
   _plTestMode(false);   // test submit ho gaya -> Thank-you/result pe bottom nav wapas
-  let attM=0,skM=0;
-  if(!ex.has_qpdf){ ex.questions.forEach(q=>{ if(_plRev[q.q_no])attM+=q.max_marks||0; else skM+=q.max_marks||0; }); }
   const attempted=body.attempted||[], skipped=body.skipped||[];
-  const allDone=skipped.length===0;
-  const tName=ex.teacher_name||'your teacher';
-  const statsHtml=ex.has_qpdf
-    ? `<div class="pl-tstats"><div><b>${attempted.length}</b><span>Attempted</span></div><div><b>${ex.q_count||(attempted.length+skipped.length)}</b><span>Total questions</span></div><div><b>${skipped.length}</b><span>Not answered</span></div><div><b>${ex.total_marks||0}</b><span>Total marks</span></div></div>`
-    : `<div class="pl-tstats"><div><b>${attempted.length}</b><span>Attempted</span></div><div><b>${attM}</b><span>Attempt marks</span></div><div><b>${skipped.length}</b><span>Not answered</span></div><div><b>${skM}</b><span>Skipped marks</span></div></div>`;
-  el.innerHTML=`<div class="pl-thanks">
-    <div class="pl-thanks-ic">${ic('check')}</div>
-    <div class="pl-thanks-msg">Thank you!</div>
-    <div class="pl-thanks-note">Your answer sheet has been sent to <b>${esc(tName)}</b>.${allDone?' <b>Excellent</b> \u2014 you attempted every question!':''} Your result will be available soon \u2014 you can keep checking the <b>Result Status</b> tab.</div>
+  const graded=r.status==='graded', count=attempted.length+skipped.length;
+  const note=r.saved_snapshot?'Only answers saved before the deadline were graded.':graded?
+    'Your answers have been graded. Your result is ready.':
+    `Your answer sheet is with <b>${esc(ex.teacher_name||'your teacher')}</b>. You can check its status in Tests.`;
+  el.innerHTML=`<section class="pl-thanks pl33-state" role="status" tabindex="-1">
+    <div class="pl33-symbol">${ic('check')}</div>
+    <div class="pl33-caption">${esc(ex.title||'Test')}</div>
+    <h3>Test submitted</h3><p>${note}</p>
     ${etReceipt21({...r,schedule_mode:ex.schedule_mode})}
-    ${statsHtml}
-    <div class="tx-pill a" style="margin-top:14px">${r.status==='graded'?'GRADED':'CHECKING SOON'}</div>
-    <button class="btn btn-primary" onclick="${r.status==='graded'?('openExamResult('+id+')'):'loadSTests()'}" style="margin-top:16px">${r.status==='graded'?'View Result':'Back to Tests'}</button></div>`;
+    ${count?`<div class="pl33-totals">
+      <div><b>${count}</b><span>Questions</span></div>
+      <div><b>${attempted.length}</b><span>Attempted</span></div>
+      <div><b>${skipped.length}</b><span>Skipped</span></div>
+    </div>`:''}
+    <div class="pl33-buttons"><button class="btn ${graded?'btn-ghost':'btn-primary'}" type="button" onclick="loadSTests()">Back to Tests</button>
+    ${graded?`<button type="button" class="btn btn-primary" onclick="openExamResult(${Number(id)})">View Result</button>`:''}</div>
+    </section>`;
+  el.querySelector('.pl-thanks').focus();
+
   if(r.late_seconds>0)etLate21(ex,r.late_seconds,true);
 }
-window._plRetrySubmit=function(){ if(window._plRetryBody!=null && window._plRetryId!=null) _plSubmitSend(window._plRetryId, window._plRetryBody); };
+window._plRetrySubmit=function(){
+  if(!window._plSubmitting&&window._plRetryBody&&window._curExam?.id===window._plRetryId&&window._curExam._valid())
+    return _plSubmitSend(window._plRetryId,window._plRetryBody);
+};
 function _examPickFile(inp){ const f=inp.files[0]; window._examFile=f; const n=document.getElementById('pl-file-name'); if(n) n.textContent=f?('Selected: '+f.name):''; }
 function _finalThumb(t){ try{ var g=t.graphics||{}; if((g.graphics_id||g.graphics_name)&&(g.status||'')!=='approved') return ''; }catch(e){} return (t&&t.thumbnail)||''; }
 function _fileB64(file){ return new Promise((res,rej)=>{ const r=new FileReader(); r.onload=()=>res(r.result); r.onerror=rej; r.readAsDataURL(file); }); }
@@ -77700,15 +77845,19 @@ function _plDurLeft(ex){
   return ex._endTick==null?null:ex._endTick-performance.now();
 }
 function etExpired21(ex,id,saved){
-  clearInterval(_plTimerI); _plTimerI=null; window._plAutoDone=true;
+  clearInterval(_plTimerI); _plTimerI=null; window._plAutoDone=true;window._plSessionOn=false;clearTimeout(window._plSaveT);
   const count=Object.values(saved||{}).filter(x=>String(x||'').trim()).length;
   const el=document.getElementById('s-tests-content');
   _plTestMode(false);
-  el.innerHTML=`<section class="card"><div class="card-body"><h3>${esc(ex.title||'Test')}</h3>
-    <div class="et21-receipt late">${ic('clock')} Time ended</div>
-    <p>${count?'Your previous timer ended with '+count+' saved answer'+(count===1?'':'s')+'. You can submit those answers for grading.':'No answers were recorded. No score has been added.'}</p>
-    <button class="btn btn-ghost" onclick="loadSTests()">Back to tests</button>
+  el.innerHTML=`<section class="pl33-state" role="status" tabindex="-1">
+    <div class="pl33-symbol">${ic('clock')}</div>
+    <div class="pl33-caption">${esc(ex.title||'Test')}</div>
+    <h3>Time ended</h3>
+    <p>${count?`${count} answer${count===1?' was':'s were'} saved before the deadline. Submit ${count===1?'it':'them'} for grading.`:'No answers were recorded. No score has been added.'}</p>
+    <div class="pl33-buttons"><button type="button" class="btn btn-ghost" onclick="loadSTests()">Back to tests</button>
     ${count?'<button type="button" class="btn btn-primary" id="et21-saved">Submit saved answers</button>':''}</div></section>`;
+  el.querySelector('.pl33-state').focus();
+
   const btn=el.querySelector('#et21-saved');
   if(btn)btn.onclick=()=>_plSubmitSend(id,{mcq_answers:saved,finalize_saved:true});
 }
