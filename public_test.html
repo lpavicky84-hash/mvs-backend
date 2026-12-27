@@ -102,25 +102,34 @@
   /* ---- NTA-style exam layout: questions left, sticky palette right ---- */
   .exam{display:flex;gap:18px;align-items:flex-start;margin-top:14px}
   .exam-main{flex:1 1 auto;min-width:0}
-  .exam-side{flex:0 0 302px;width:302px;position:sticky;top:104px;background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 26px -16px rgba(40,30,10,.4);overflow:hidden}
-  .side-h{display:flex;align-items:center;justify-content:space-between;background:linear-gradient(135deg,var(--navy),var(--navy2));color:#fff;font-weight:800;font-size:.8rem;letter-spacing:.05em;text-transform:uppercase;padding:13px 15px}
+  .exam-side{flex:0 0 302px;width:302px;position:sticky;top:var(--palette-top,104px);display:flex;flex-direction:column;max-height:calc(100vh - var(--palette-top,104px) - 12px);max-height:calc(100dvh - var(--palette-top,104px) - 12px);background:var(--card);border:1px solid var(--line);border-radius:16px;box-shadow:0 8px 26px -16px rgba(40,30,10,.4);overflow:hidden}
+  .side-h{display:flex;align-items:center;justify-content:space-between;background:linear-gradient(115deg,var(--navy),#086660);color:#fff;font-weight:800;font-size:.8rem;letter-spacing:.05em;text-transform:uppercase;padding:13px 15px}
+  .side-h .pal-pos{font-size:.8rem;font-weight:700;letter-spacing:0;font-variant-numeric:tabular-nums}
   .side-close{display:none;background:rgba(255,255,255,.15);border:none;color:#fff;width:30px;height:30px;border-radius:9px;font-size:1rem;cursor:pointer;font-family:inherit}
   .legend{display:flex;flex-wrap:wrap;gap:9px 14px;padding:12px 15px;border-bottom:1px solid var(--line);font-size:.72rem;font-weight:700;color:var(--muted)}
   .legend span{display:inline-flex;align-items:center;gap:6px}
   .lg-dot{width:14px;height:14px;border-radius:5px;border:1.5px solid var(--line);background:#fff;display:inline-block;flex:0 0 auto}
-  .lg-dot.done{background:linear-gradient(135deg,var(--ok),#1f7a44);border-color:transparent}
-  .lg-dot.cur{border-color:var(--gold);box-shadow:0 0 0 2px rgba(184,148,31,.3)}
-  .side-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:14px 15px;max-height:44vh;overflow-y:auto}
+  .lg-dot.done{background:#08756a;border-color:transparent}
+  .lg-dot.cur{border:2px solid var(--navy);box-shadow:0 0 0 2px #c2ede6}
+  .side-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:14px 15px;min-height:0;max-height:48vh;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin}
   .side-foot{padding:13px 15px;border-top:1px solid var(--line)}
   .side-att{font-size:.82rem;font-weight:700;color:var(--muted);text-align:center;margin-bottom:11px}
   .side-att b{color:var(--navy);font-size:1.05rem}
   .pn{height:42px;width:100%;border:1.5px solid var(--line);border-radius:10px;background:#fff;color:var(--ink);font-weight:800;font-size:.9rem;cursor:pointer;transition:all .12s;font-family:inherit;font-variant-numeric:tabular-nums}
   .pn:hover{border-color:var(--gold)}
   .pn:focus{outline:none}
-  .pn:focus-visible{outline:2px solid var(--navy);outline-offset:1px}
-  .pn.done{background:linear-gradient(135deg,var(--ok),#1f7a44);color:#fff;border-color:transparent;box-shadow:0 4px 10px -5px rgba(46,158,107,.7)}
-  .pn.cur{border-color:var(--gold);box-shadow:0 0 0 3px rgba(184,148,31,.28)}
-  .pn.done.cur{box-shadow:0 0 0 3px rgba(184,148,31,.5)}
+  .pn:focus-visible{outline:2px solid #915505;outline-offset:2px}
+  .pn.done{background:#08756a;color:#fff;border-color:transparent}
+  .pn.cur{border:2px solid var(--navy);box-shadow:0 0 0 3px #c2ede6}
+  .exam-main .q:focus-visible{outline:2px solid #08756a;outline-offset:1px}
+  html.palette-open{overflow:hidden}
+  @media(min-width:921px) and (max-height:580px){
+    .side-h,.legend,.side-foot{padding:7px 12px}
+    .legend{gap:5px 8px}
+    .side-att{display:none}
+    .side-foot .btn{padding:7px}
+    .side-grid{padding:8px 10px}
+  }
   .sheet-ov{display:none;position:fixed;inset:0;background:rgba(10,15,25,.5);z-index:55;opacity:0;pointer-events:none;transition:opacity .25s}
   .sheet-ov.open{opacity:1;pointer-events:auto}
   /* ---- mobile bottom action bar ---- */
@@ -202,8 +211,9 @@
     .wrap{padding-bottom:88px}
     .exam{display:block}
     .exam-side{position:fixed;left:0;right:0;bottom:0;top:auto;width:100%;flex:none;border:none;border-radius:20px 20px 0 0;transform:translateY(112%);transition:transform .3s cubic-bezier(.4,0,.2,1);z-index:60;max-height:84vh;display:flex;flex-direction:column;box-shadow:0 -12px 34px -10px rgba(0,0,0,.45)}
-    .exam-side.open{transform:translateY(0)}
-    .side-close{display:inline-flex;align-items:center;justify-content:center}
+    .exam-side{visibility:hidden;max-height:86dvh;padding-bottom:env(safe-area-inset-bottom)}
+    .exam-side.open{transform:translateY(0);visibility:visible}
+    .side-close{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px}
     .side-grid{grid-template-columns:repeat(6,1fr);max-height:52vh}
     .side-foot{display:none}
     .sheet-ov{display:block}
@@ -232,6 +242,12 @@
   .sch-insb li+li{border-top:1px solid rgba(20,33,61,.07)}
   .sch-num{flex:0 0 auto;width:clamp(24px,6.2vw,28px);height:clamp(24px,6.2vw,28px);border-radius:50%;background:linear-gradient(145deg,#e8c56b,#b8941f);color:#14213d;font-weight:900;font-size:clamp(.76rem,3vw,.86rem);display:flex;align-items:center;justify-content:center;box-shadow:0 4px 10px -3px rgba(184,148,31,.6),inset 0 1px 0 rgba(255,255,255,.4)}
   .sch-insb li .t{font-size:clamp(.87rem,3.7vw,.94rem);color:#2e2716;line-height:1.55;padding-top:2px}
+  @media(max-width:380px){
+    .mbar{gap:6px;padding-left:9px;padding-right:9px}
+    .mbar-sub,.mbar-pal{padding:12px 9px}
+    .mbar-pal{font-size:.8rem}
+  }
+  @media(prefers-reduced-motion:reduce){.exam-side,.sheet-ov,.pn{transition:none}}
 </style>
 </head>
 <body>
@@ -714,7 +730,10 @@
       });
   }
 
+  var palette=null;
   function renderTest(){
+    var resume=palette && palette.position();
+    if(palette)palette.destroy();
     var medSel=HASHI
       ? '<select class="msel" id="msel" title="Language / माध्यम">'
         +'<option value="en"'+(MED==="en"?" selected":"")+'>English</option>'
@@ -724,8 +743,8 @@
     var timer=EX.duration_min?'<span class="timer" id="timer"><span class="clk">⏱</span> --:--:--</span>':'';
     var N=(EX.questions||[]).length;
     var palNums=(EX.questions||[]).map(function(q,di){ var a=ANS[q.q_no]!=null; return '<button type="button" class="pn'+(a?" done":"")+'" id="pn-'+q.q_no+'" data-go="'+q.q_no+'">'+(di+1)+'</button>'; }).join("");
-    var side='<aside class="exam-side" id="exam-side">'
-      +'<div class="side-h"><span>Question Palette</span><button type="button" class="side-close" id="side-close" aria-label="Close">✕</button></div>'
+    var side='<aside class="exam-side" id="exam-side" aria-label="Question palette">'
+      +'<div class="side-h"><span>Question palette</span><span class="pal-pos" id="pal-pos"></span><button type="button" class="side-close" id="side-close" aria-label="Close">✕</button></div>'
       +'<div class="legend"><span><i class="lg-dot done"></i>Answered</span><span><i class="lg-dot cur"></i>Current</span><span><i class="lg-dot"></i>Not answered</span></div>'
       +'<div class="side-grid" id="side-grid">'+palNums+'</div>'
       +'<div class="side-foot"><div class="side-att"><b id="side-a">0</b> / '+N+' answered</div>'
@@ -738,7 +757,7 @@
         return '<label class="opt'+sel+'" data-q="'+q.q_no+'" data-v="'+esc(o).replace(/\r/g,'&#13;')+'"><span class="k">'+String.fromCharCode(65+oi)+'</span><span class="answer-body">'+optText(q,oi)+'</span><input type="radio" name="q'+q.q_no+'"'+(sel?' checked':'')+'></label>';
       }).join("");
       var img=qFigures32(q);
-      return '<div class="q" id="pq-'+q.q_no+'" data-qn="'+q.q_no+'"><div class="q-h">Q'+(di+1)+'. '+qText(q)+'</div>'+img+'<div class="opts">'+opts+'</div></div>';
+      return '<div class="q" tabindex="-1" id="pq-'+q.q_no+'" data-qn="'+q.q_no+'"><div class="q-h">Q'+(di+1)+'. '+qText(q)+'</div>'+img+'<div class="opts">'+opts+'</div></div>';
     }).join("");
     APP.innerHTML=
       '<div class="tbar"><div class="tbar-row"><span class="tt">'+esc(window._reg.name)+'</span>'+medSel+timer+'</div>'
@@ -747,7 +766,7 @@
       +'<div class="exam"><div class="exam-main">'+qs+'<div class="err" id="t-err"></div></div>'+side+'</div>'
       +'<div class="sheet-ov" id="sheet-ov"></div>'
       +'<div class="mbar" id="mbar"><span class="mbar-prog"><b id="mbar-a">0</b>/'+N+'</span>'
-      +'<button type="button" class="mbar-pal" id="mbar-pal">▦ Questions</button>'
+      +'<button type="button" class="mbar-pal" id="mbar-pal" aria-controls="exam-side" aria-expanded="false" aria-haspopup="dialog">Questions</button>'
       +'<button class="mbar-sub js-sub" id="mbar-sub">Submit</button></div>';
     hydrateMath32();
     // Input changes handle taps and keyboard choices once, always saving the raw value.
@@ -758,36 +777,157 @@
         ANS[q]=el.getAttribute("data-v");
         Array.prototype.forEach.call(APP.querySelectorAll('.opt[data-q="'+q+'"]'),function(o){ o.classList.remove("sel"); });
         el.classList.add("sel");
-        var pn=document.getElementById("pn-"+q); if(pn) pn.classList.add("done");
+        var pn=document.getElementById("pn-"+q); if(pn){ pn.classList.add("done"); describeNumber(pn); }
         updAtt(); scheduleSave(); };
-    });
-    // palette jump (mobile: sheet band ho jaaye jump ke baad)
-    Array.prototype.forEach.call(APP.querySelectorAll(".pn"),function(b){
-      b.onclick=function(){ var t=document.getElementById("pq-"+b.getAttribute("data-go")); if(t) t.scrollIntoView({behavior:"smooth",block:"start"}); sheet(false); };
     });
     var ms=document.getElementById("msel"); if(ms) ms.onchange=function(){ MED=ms.value; renderTest(); startTimer(); };
     Array.prototype.forEach.call(APP.querySelectorAll(".js-sub"),function(b){ b.onclick=function(){ doSubmit(false); }; });
-    var mp=document.getElementById("mbar-pal"); if(mp) mp.onclick=function(){ sheet(true); };
-    var sc=document.getElementById("side-close"); if(sc) sc.onclick=function(){ sheet(false); };
-    var ov=document.getElementById("sheet-ov"); if(ov) ov.onclick=function(){ sheet(false); };
-    setupObserver();
     updAtt();
+    palette=bindPalette(resume);
   }
-  // mobile palette bottom-sheet open/close
-  function sheet(open){ var s=document.getElementById("exam-side"), ov=document.getElementById("sheet-ov"); if(s) s.classList.toggle("open",!!open); if(ov) ov.classList.toggle("open",!!open); }
-  // current-question highlight in palette (NTA feel) — jo question screen par hai uska number gold
-  var IO=null;
-  function setupObserver(){
-    if(IO){ IO.disconnect(); IO=null; }
-    if(!("IntersectionObserver" in window)) return;
-    var vis={};
-    IO=new IntersectionObserver(function(ents){
-      ents.forEach(function(e){ var qn=e.target.getAttribute("data-qn"); if(e.isIntersecting) vis[qn]=1; else delete vis[qn]; });
-      var cur=null; Object.keys(vis).forEach(function(k){ var n=parseInt(k,10); if(cur==null||n<cur) cur=n; });
-      Array.prototype.forEach.call(document.querySelectorAll(".pn.cur"),function(b){ b.classList.remove("cur"); });
-      if(cur!=null){ var pn=document.getElementById("pn-"+cur); if(pn) pn.classList.add("cur"); }
-    },{rootMargin:"-104px 0px -55% 0px",threshold:0.01});
-    Array.prototype.forEach.call(document.querySelectorAll(".q"),function(q){ IO.observe(q); });
+
+  function sheet(open){ if(palette)palette.sheet(open); }
+  function describeNumber(button){
+    button.setAttribute("aria-label","Question "+button.textContent+(button.classList.contains("done")?", answered":", not answered"));
+  }
+
+  // The paper scrolls with the document. Only the palette's own grid may move
+  // to follow it. Display order can differ from the stored question numbers.
+  function bindPalette(resume){
+    var rows=APP.querySelectorAll(".exam-main .q"), nums=APP.querySelectorAll(".side-grid .pn");
+    var side=document.getElementById("exam-side"), grid=document.getElementById("side-grid");
+    var bar=APP.querySelector(".tbar"), bottom=document.getElementById("mbar");
+    var trigger=document.getElementById("mbar-pal"), close=document.getElementById("side-close");
+    var overlay=document.getElementById("sheet-ov"), pos=document.getElementById("pal-pos");
+    var mobile=window.matchMedia("(max-width:920px)");
+    var opened=false, active=-1, top=0, frame=0, chosenY=null, observer=null;
+    var width=window.innerWidth;
+
+    function reveal(){
+      if(active<0 || (mobile.matches && !opened))return;
+      var b=nums[active].getBoundingClientRect(), g=grid.getBoundingClientRect();
+      if(b.top<g.top+4 || b.bottom>g.bottom-4){
+        grid.scrollTop+=b.top-g.top+(b.height-g.height)/2;
+      }
+    }
+    function select(index){
+      if(index===active || !nums[index])return;
+      if(active>=0){
+        nums[active].classList.remove("cur");
+        nums[active].removeAttribute("aria-current");
+      }
+      active=index;
+      nums[index].classList.add("cur");
+      nums[index].setAttribute("aria-current","step");
+      pos.textContent=(index+1)+" / "+rows.length;
+      trigger.textContent="Questions · "+(index+1);
+      reveal();
+    }
+    function track(){
+      frame=0;
+      // A jump near the end can be clamped by the browser. Honour the
+      // explicitly chosen question until the student actually scrolls.
+      if(!rows.length || chosenY===window.scrollY)return;
+      chosenY=null;
+      if(window.scrollY>0 && window.scrollY+window.innerHeight>=document.documentElement.scrollHeight-1){
+        select(rows.length-1);return;
+      }
+      var anchor=top+Math.min(72,Math.max(0,(window.innerHeight-top-bottom.offsetHeight)*0.22));
+      var low=0, high=rows.length;
+      while(low+1<high){
+        var mid=(low+high)>>1;
+        if(rows[mid].getBoundingClientRect().top<=anchor)low=mid;
+        else high=mid;
+      }
+      select(low);
+    }
+    function schedule(){ if(!frame)frame=requestAnimationFrame(track); }
+    function measure(){
+      if(!side.isConnected)return;
+      if(opened && !mobile.matches)toggle(false);
+      top=bar.offsetHeight+12;
+      side.style.setProperty("--palette-top",top+"px");
+      if(width!==window.innerWidth){
+        width=window.innerWidth;
+        // A rotation can reflow every earlier question while the sheet is open.
+        if(active>=0 && window.scrollY>top){
+          window.scrollBy(0,rows[active].getBoundingClientRect().top-top);
+          chosenY=window.scrollY;
+        }
+      }
+      schedule(); reveal();
+    }
+    function toggle(open){
+      open=!!open && mobile.matches;
+      if(opened===open)return;
+      opened=open;
+      side.classList.toggle("open",open);
+      overlay.classList.toggle("open",open);
+      document.documentElement.classList.toggle("palette-open",open);
+      trigger.setAttribute("aria-expanded",String(open));
+      if(open){
+        side.setAttribute("role","dialog");
+        side.setAttribute("aria-modal","true");
+        reveal();
+        close.focus({preventScroll:true});
+      }else{
+        side.removeAttribute("role");
+        side.removeAttribute("aria-modal");
+        if(mobile.matches)trigger.focus({preventScroll:true});
+      }
+    }
+    function keys(e){
+      if(!opened)return;
+      if(e.key==="Escape"){ e.preventDefault(); toggle(false); }
+      if(e.key==="Tab"){
+        var last=nums[nums.length-1]||close;
+        if(e.shiftKey && document.activeElement===close){ e.preventDefault(); last.focus(); }
+        else if(!e.shiftKey && document.activeElement===last){ e.preventDefault(); close.focus(); }
+      }
+    }
+    function jump(index){
+      toggle(false);
+      var row=rows[index];
+      row.focus({preventScroll:true});
+      window.scrollBy(0,row.getBoundingClientRect().top-top);
+      chosenY=window.scrollY;
+      select(index);
+    }
+
+    Array.prototype.forEach.call(nums,function(b,i){
+      describeNumber(b);
+      b.onclick=function(){ jump(i); };
+    });
+    trigger.onclick=function(){ toggle(true); };
+    close.onclick=overlay.onclick=function(){ toggle(false); };
+    side.onkeydown=keys;
+    window.addEventListener("scroll",schedule,{passive:true});
+    window.addEventListener("resize",measure);
+    if(window.ResizeObserver){
+      observer=new ResizeObserver(measure);
+      observer.observe(bar);
+      observer.observe(APP.querySelector(".exam-main"));
+      observer.observe(grid);
+    }
+    measure();
+    if(resume && rows[resume.index]){
+      window.scrollBy(0,rows[resume.index].getBoundingClientRect().top-top-resume.offset);
+      chosenY=window.scrollY;
+      select(resume.index);
+    }else select(0);
+
+    return {
+      sheet:toggle,
+      position:function(){ return active<0?null:{index:active,offset:rows[active].getBoundingClientRect().top-top}; },
+      destroy:function(){
+        toggle(false);
+        if(observer)observer.disconnect();
+        cancelAnimationFrame(frame);
+        window.removeEventListener("scroll",schedule);
+        window.removeEventListener("resize",measure);
+        palette=null;
+      }
+    };
   }
   function updAtt(){
     var N=(EX.questions||[]).length, a=0;
@@ -970,6 +1110,7 @@
   // ---------- 3) RESULT ----------
   function _fmtMk(v){ v=Math.round(v*100)/100; return (v>0?"+":"")+v; }
   function screenResult(r){
+    if(palette)palette.destroy();
     window.scrollTo(0,0); if(TIMER){ clearInterval(TIMER); TIMER=null; }
     var pct=r.total_marks?Math.round(r.total_awarded/r.total_marks*100):0;
     var comp=(r.exam_mode==="COMPETITIVE");
@@ -1192,7 +1333,7 @@
     }      // window khatam -> closed (naye students)
     screenRegister();
   }
-  function fail(msg){ H1.textContent="Test unavailable"; HM.innerHTML=""; APP.innerHTML='<div class="card center" style="padding:40px 20px"><div style="font-size:2rem">🔒</div><p style="font-weight:700;margin:10px 0 4px">'+esc(msg)+'</p><div class="lead">Please check the link with MVS Foundation.</div></div>'; }
+  function fail(msg){ if(palette)palette.destroy(); H1.textContent="Test unavailable"; HM.innerHTML=""; APP.innerHTML='<div class="card center" style="padding:40px 20px"><div style="font-size:2rem">🔒</div><p style="font-weight:700;margin:10px 0 4px">'+esc(msg)+'</p><div class="lead">Please check the link with MVS Foundation.</div></div>'; }
   if(!token){ fail("Invalid test link."); return; }
   api("/exam/"+encodeURIComponent(token)).then(function(ex){
     EX=ex; HASHI=hasHindi(); H1.textContent=ex.title||"Test";

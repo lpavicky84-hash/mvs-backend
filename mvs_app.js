@@ -3487,8 +3487,9 @@ function _teacherSessionRevoked(status,detail,epoch){
   return true;
 }
 function _authReset(revokedTeacher=false){
+  _plDispose34();
   try{
-    for(const key of Object.keys(sessionStorage))if(/^mvs_mcq_(?:v33_|[0-9]+_)/.test(key))sessionStorage.removeItem(key);
+    for(const key of Object.keys(sessionStorage))if(/^mvs_mcq_(?:v33_|[0-9]+_)/.test(key)||key.startsWith('et_view34_'))sessionStorage.removeItem(key);
   }catch(_){}
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
@@ -43935,9 +43936,9 @@ function sSubBack(){ window._sTestSub=null; loadSTests(true); }
 function _plLeavePlayer(){
   const el=document.getElementById('s-tests-content');
   if(window._examPlayerOpen && window._plSessionOn && !window._plSubmitting) _plSaveNow();
+  _plDispose34();
   if(el) el.__studentLoad=(el.__studentLoad||0)+1;
   clearInterval(_plTimerI); clearTimeout(window._plSaveT);
-  if(window._plIO) window._plIO.disconnect();
   window._examPlayerOpen=window._plSessionOn=window._plSubmitting=false;
   window._curExam=window._examFile=window._plRetryBody=null;
   _plTestMode(false);
@@ -44737,15 +44738,32 @@ function _expiredView(el,ex,id){
 }
 function _plMediumScreen(id){
   const ex=window._curExam, el=document.getElementById('s-tests-content');
-  el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" title="Back" onclick="loadSTests()">${ic('back')}</button><div class="pl-title">${esc(ex.title||'Test')}</div></div>
-  <div class="pl-mp"><div class="pl-mp-t">Select Medium · माध्यम चुनें</div>
-  <div class="pm-grid" style="margin-top:16px">
-    <button class="pm-opt" onclick="_plSetMed('en',${id})"><span class="pm-ic">A</span><span class="pm-tx"><b>English</b></span></button>
-    <button class="pm-opt" onclick="_plSetMed('hi',${id})"><span class="pm-ic">अ</span><span class="pm-tx"><b>हिंदी</b></span></button>
-    <button class="pm-opt" onclick="_plSetMed('hg',${id})"><span class="pm-ic" style="font-size:.8rem">Aअ</span><span class="pm-tx"><b>Hinglish</b></span></button>
-  </div></div>`;
+  const count=ex.q_count||ex.questions?.length||0;
+  const options=[['en','A','English'],['hi','अ','हिंदी'],['hg','Aअ','Hinglish']];
+  el.innerHTML=`<section class="rv34 rv34-medium" aria-labelledby="rv34-title">
+    <header class="pl-head">
+      <button class="rv34-back" type="button" title="Back to tests" aria-label="Back to tests" onclick="loadSTests()">${ic('back')}</button>
+      <div><h2 class="pl-title">${esc(ex.title||'Test')}</h2>
+        <div class="rv34-meta">${[ex.subject,count?count+' question'+(count===1?'':'s'):'',ex.total_marks!=null?ex.total_marks+' mark'+(Number(ex.total_marks)===1?'':'s'):''].filter(Boolean).map(x=>esc(x)).join(' · ')}</div>
+      </div>
+    </header>
+    <div class="pl-mp">
+      <h3 class="pl-mp-t" id="rv34-title" tabindex="-1">Choose your language</h3>
+      <p class="rv34-sub" lang="hi">माध्यम चुनें</p>
+      <div class="pm-grid">${options.map(([value,sign,name])=>`<button type="button" class="pm-opt" onclick="_plSetMed('${value}',${id})">
+        <span aria-hidden="true" class="pm-ic">${sign}</span><span class="pm-tx"${value==='hi'?' lang="hi"':''}><b>${name}</b></span>${_etArrow}
+      </button>`).join('')}</div>
+    </div>
+  </section>`;
+  el.querySelector('#rv34-title').focus({preventScroll:true});
 }
-async function _plSetMed(m,id){ _plMed=m; await _plRender(id); const el=document.getElementById('s-tests-content'); el.scrollIntoView(); window.scrollTo(0,0); }
+
+async function _plSetMed(m,id){
+  const ex=window._curExam;
+  if(!ex||ex.id!==id||window._plSubmitting||!ex._valid())return;
+  _plMed=m;
+  await _plRender(id);
+}
 // Render the supplied paper first. Missing Hindi text is filled progressively,
 // without replacing radios, resetting the timer or blocking the first question.
 function _examSafeTranslation32(source,translated){
@@ -44812,44 +44830,144 @@ function _qBodyHTML(text, img, altImg){
     +`<div class="pl-qtext"><span class="rt-or">OR</span></div>`
     +`<div class="pl-qtext">${_examRich32(sp.b)}</div>${im(altImg)}`;
 }
+// Active student test. The controls only navigate the paper. Answers continue to
+// use the original radio values, existing autosave and server-authoritative timer.
+const _plGlyph34=(key)=>{
+  const paths={
+    back:'M19 12H5m6-6-6 6 6 6',
+    left:'m14 6-6 6 6 6',right:'m10 6 6 6-6 6',
+    grid:'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
+    flag:'M5 21V4m0 1q3-3 7-1t7 0v10q-3 2-7 0t-7 1',
+    close:'m6 6 12 12M18 6 6 18',
+    clock:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM12 7v5l3 2',
+    paper:'M9 5H5v16h14V5h-4M9 3h6v4H9zM9 12h6m-6 4h4',
+    expand:'M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5',
+    shrink:'M9 4v5H4m11-5v5h5m0 6h-5v5m-6 0v-5H4',
+    check:'m5 12 4 4 10-10',
+    x:'m8 8 8 8M8 16l8-8'
+  };
+  return `<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
+};
+function _plInfo34(ex,id){
+  const bi=ex.medium==='Bilingual';
+  const lang=bi?`<select class="pl-msel" aria-label="Test language" onchange="_plSetMed(this.value,${id})">
+    ${[['en','English'],['hi','हिंदी'],['hg','Hinglish']].map(([key,label])=>`<option value="${key}"${_plMed===key?' selected':''}>${label}</option>`).join('')}
+  </select>`:'';
+  const clock=ex.duration_min?`<span class="pl-timer" id="pl-timer" role="timer">${_plGlyph34('clock')}<b>--:--:--</b></span>`:'';
+  const meta=[
+    ex.subject?`<span class="pl-sub">${esc(ex.subject)}</span>`:'',
+    (Number(ex.q_count)||ex.questions.length)?`<span>${Number(ex.q_count)||ex.questions.length} ${(Number(ex.q_count)||ex.questions.length)===1?'question':'questions'}</span>`:'',
+    ex.total_marks!=null?`<span>${esc(ex.total_marks)} ${Number(ex.total_marks)===1?'mark':'marks'}</span>`:'',
+    ex.teacher_name?`<span class="p34-author"><span class="pl-tlogo" data-tid="${esc(ex.teacher_id||'')}"></span>${esc(ex.teacher_name)}</span>`:''
+  ].filter(Boolean).join('');
+  return `<header class="pl-head pl-sticky p34-head"><div class="pl-band">
+    <button type="button" class="btn btn-ghost p34-exit" aria-label="Back to tests" title="Back to tests" onclick="_plExit34()">${_plGlyph34('back')}</button>
+    <div class="p34-name"><div class="pl-title" title="${esc(ex.title||'Test')}">${esc(ex.title||'Test')}</div><div class="pl-info">${meta}</div></div>
+    <div class="pl-head-r">${lang}${clock}${ex.test_type==='mcq'?`<button type="button" class="p34-focus" title="Focus mode" aria-label="Focus mode" aria-pressed="${!!ex._focus34}" onclick="window._plNav34?.toggleFocus()">${_plGlyph34(ex._focus34?'shrink':'expand')}</button>`:''}</div>
+  </div></header>`;
+}
+function _plDrawer34(ex,id){
+  const N=ex.questions.length;
+  return `<aside id="pls-side" class="pls-side" aria-label="Question palette">
+    <div class="pls-h"><span class="p34-gi">${_plGlyph34('grid')}</span><h3>Question palette</h3>
+      <span class="p34-current" data-progress34></span>
+      <button type="button" class="pls-close" aria-label="Close palette" onclick="_plSheet(false)">${_plGlyph34('close')}</button>
+    </div>
+    <div class="p34-tracker">
+      <div class="p34-meter" role="progressbar" aria-label="Questions answered" aria-valuemin="0" aria-valuemax="${N}" aria-valuenow="0"><i></i></div>
+      <div class="pls-legend">
+        <span><b id="pls-a">0</b>Answered</span><span><b id="p34-left">${N}</b>Remaining</span><span><b id="p34-flagged">0</b>Flagged</span>
+      </div>
+    </div>
+    <div class="pls-grid">${ex.questions.map(q=>`<button type="button" class="pls-pn" id="plpn-${Number(q.q_no)}" data-n="${Number(q.q_no)}" onclick="_plJump(${Number(q.q_no)})">${Number(q.q_no)}</button>`).join('')}</div>
+    <div class="p34-move">
+      <button type="button" data-step="-1">${_plGlyph34('left')}Previous</button>
+      <button type="button" data-step="1">Next${_plGlyph34('right')}</button>
+    </div>
+    <div class="pls-foot">
+      <button type="button" class="btn btn-primary" onclick="_plReview(${id})">${_plGlyph34('paper')}Review &amp; Submit</button>
+      <span class="pl33-sync" role="status"></span>
+    </div>
+  </aside>`;
+}
+function _plMobile34(ex,id){
+  return `<div class="pls-mbar" id="pls-mbar">
+    <div class="pls-prog"><span><b id="pls-ma">0</b>/${ex.questions.length} <span class="p34-answered">answered</span></span><span class="pl33-sync" role="status"></span></div>
+    <button type="button" class="pls-palbtn" aria-controls="pls-side" aria-label="Question palette" aria-expanded="false" onclick="_plSheet(true)">${_plGlyph34('grid')}<span data-progress34></span></button>
+    <button type="button" class="btn btn-primary pls-mbtn" onclick="_plReview(${id})">Review${_plGlyph34('right')}</button>
+  </div><div class="pls-ov" id="pls-ov" onclick="_plSheet(false)"></div>`;
+}
+function _plRestore34(ex){
+  if(ex._flags34)return;
+  ex._flags34=new Set();
+  if(!ex._draftKey)return;
+  try{
+    const data=JSON.parse(sessionStorage.getItem('et_view34_'+ex._draftKey));
+    const valid=new Set(ex.questions.map(q=>String(q.q_no)));
+    if(data&&valid.has(String(data.q)))ex._at34=String(data.q);
+    if(Array.isArray(data?.flags))for(const n of data.flags)if(valid.has(String(n)))ex._flags34.add(String(n));
+  }catch(_){}
+}
+function _plRemember34(ex){
+  if(!ex?._draftKey||!ex._flags34||!ex._valid?.())return;
+  try{sessionStorage.setItem('et_view34_'+ex._draftKey, JSON.stringify({q:ex._at34,flags:[...ex._flags34]}));}catch(_){}
+}
+function _plDispose34(){window._plNav34?.dispose();}
+function _plExit34(){
+  const ex=window._curExam;
+  if(!ex||window._plSubmitting)return;
+  if(!window._examFile&&ex._dirty&&!confirm('Some answers have not synced. Leave this test while the timer keeps running?'))return;
+  loadSTests();
+}
+function _plSheet(open){window._plNav34?.sheet(open);}
+function _plJump(no){window._plNav34?.jump(String(no));}
+function _plBack34(id,no){
+  const ex=window._curExam;
+  if(!ex||ex.id!==id||window._plSubmitting||!ex._valid?.())return;
+  if(no!=null){ex._at34=String(no);ex._offset34=0;}
+  return _plRender(id);
+}
+
+
 async function _plRender(id){
   const ex=window._curExam, el=document.getElementById('s-tests-content');
+  if(!ex||window._plSubmitting||ex.id!==id)return;
   const isM=ex.test_type==='mcq';
-  if(window._plSubmitting || ex.id!==id) return;
   if(ex._valid && !ex._valid()) return;
-  const biling=ex.medium==='Bilingual';
+  _plDispose34();
+  if(isM)_plRestore34(ex);
   const qs=ex.questions.map(q=>{
     const qBody=_qBodyHTML(_plQText(q), q.image_b64, q.alt_image_b64);
     const qtext=`<div class="pl-qtop"><div class="pl-qtext-wrap">${qBody}</div><span class="pl-marks">${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div>`;
     if(isM){
       const opts=(q.options||[]).map((o,idx)=>`<label class="pl-opt" data-letter="${String.fromCharCode(65+idx)}"><input type="radio" name="pl-${q.q_no}" value="${esc(o)}" ${_plAns[q.q_no]===o?'checked':''} onchange="_plPal(this,${q.q_no})"><span class="pl-opt-content">${_examRich32(_plOptText(q,idx))}</span></label>`).join('');
-      return `<div class="pl-q" id="plq-${q.q_no}" data-qn="${q.q_no}"><div class="pl-qnum">${q.q_no}</div><div class="pl-qbody">${qtext}<div class="pl-opts">${opts}</div></div></div>`;
+      const n=Number(q.q_no);
+      return `<article class="pl-q" id="plq-${n}" data-qn="${n}" aria-label="Question ${n}" tabindex="-1">
+        <div class="p34-tools">
+          <span class="pl-qnum">Question ${n}</span><span class="pl-marks">${esc(q.max_marks)} mark${Number(q.max_marks)===1?'':'s'}</span>
+          <button type="button" class="p34-flag" aria-label="Mark question ${n} for review" aria-pressed="false">${_plGlyph34('flag')}<span>Mark for review</span></button>
+        </div>
+        <div class="pl-qbody"><div class="pl-qtext-wrap" id="p34-text-${n}">${qBody}</div><div class="pl-opts" role="radiogroup" aria-labelledby="p34-text-${n}">${opts}</div></div>
+      </article>`;
     }
     return `<div class="pl-q" id="plq-${q.q_no}" data-qn="${q.q_no}"><div class="pl-qnum">${q.q_no}</div><div class="pl-qbody">${qtext}</div></div>`;
   }).join('');
-  _plExamCss();
-  const _N=ex.questions.length;
-  const side=isM?`<aside class="pls-side" id="pls-side"><div class="pls-h"><span>Question Palette</span><button type="button" class="pls-close" onclick="_plSheet(false)" aria-label="Close">✕</button></div><div class="pls-legend"><span><i class="pls-dot done"></i>Answered</span><span><i class="pls-dot cur"></i>Current</span><span><i class="pls-dot"></i>Not answered</span></div><div class="pls-grid">${ex.questions.map(q=>`<button type="button" class="pls-pn" id="plpn-${q.q_no}" onclick="_plJump(${q.q_no})">${q.q_no}</button>`).join('')}</div><div class="pls-foot"><div class="pls-att"><b id="pls-a">0</b> / ${_N} answered<span class="pl33-sync" role="status"></span></div><button class="btn btn-primary" style="width:100%" onclick="_plReview(${id})">Review &amp; Submit</button></div></aside>`:'';
-  const mbar=isM?`<div class="pls-mbar" id="pls-mbar"><span class="pls-prog"><b id="pls-ma">0</b>/${_N}<span class="pl33-sync" role="status"></span></span><button type="button" class="pls-palbtn" onclick="_plSheet(true)">▦ Questions</button><button class="btn btn-primary pls-mbtn" onclick="_plReview(${id})">Review</button></div><div class="pls-ov" id="pls-ov" onclick="_plSheet(false)"></div>`:'';
-  const medToggle=biling?`<select class="pl-msel" title="Language / माध्यम" onchange="_plSetMed(this.value,${id})"><option value="en"${_plMed==='en'?' selected':''}>English</option><option value="hi"${_plMed==='hi'?' selected':''}>हिंदी</option><option value="hg"${_plMed==='hg'?' selected':''}>Hinglish</option></select>`:'';
-  const timer=ex.duration_min?`<div class="pl-timer" id="pl-timer">${ic('clock')} <b>--:--:--</b></div>`:'';
+  const side=isM?_plDrawer34(ex,id):'';
+  const mbar=isM?_plMobile34(ex,id):'';
   const upload=!isM?`<div class="pl-upload"><div class="pl-up-title">Upload your handwritten answer sheet</div><div class="pl-up-desc">Write all answers on paper with question numbers, then upload a clear photo (or PDF). Your teacher will check each question and give marks with remarks.</div><input type="file" id="pl-file" accept="image/*,application/pdf" onchange="_examPickFile(this)"><div id="pl-file-name" class="pl-file-name"></div></div>`:'';
-  const reupBanner=ex.reupload_allowed?`<div style="display:flex;gap:11px;align-items:flex-start;background:linear-gradient(135deg,rgba(184,148,31,.13),rgba(184,148,31,.03));border:1px solid rgba(184,148,31,.4);border-left:4px solid var(--primary,#b8941f);border-radius:14px;padding:13px 15px;margin:4px 0 14px">${ic('refresh')}<div style="min-width:0"><div style="font-weight:800;font-size:.95rem;color:var(--text,#2e2716)">Re-upload allowed by your teacher</div>${ex.reupload_remark?`<div style="font-size:.88rem;color:var(--text,#2e2716);margin-top:3px;line-height:1.45">“${esc(ex.reupload_remark)}”</div>`:''}<div style="font-size:.78rem;color:var(--text-muted,#8a7c55);margin-top:5px">Please upload your complete answer sheet again below, then submit.</div></div></div>`:'';
-  el.innerHTML=`<div class="pl-head pl-sticky"><div class="pl-band"><button class="btn btn-ghost btn-sm" title="Back" onclick="loadSTests()">${ic('back')}</button><div style="flex:1;min-width:180px"><div class="pl-title">${esc(ex.title)}</div><div class="pl-info">${ex.subject?`<span class="pl-sub">${esc(ex.subject)}</span> · `:''}${ex.q_count||ex.questions.length} questions · ${ex.total_marks} marks${ex.teacher_name?' · <span class="pl-tlogo" data-tid="'+(ex.teacher_id||'')+'"></span>By '+esc(ex.teacher_name):''}</div></div><div class="pl-head-r">${medToggle}${timer}</div></div></div>${reupBanner}<div class="pls-exam"><div class="pls-main">${(ex.has_qpdf?`<div style="margin:6px 0 14px"><div style="font-size:.84rem;color:var(--text-muted);margin-bottom:10px">Solve the questions on paper, then upload a clear photo or PDF of your answer sheet.</div><div id="pl-qpdf-frame"><div class="spinner" style="margin:30px auto"></div></div></div>`:'')}<div class="pl-qs">${qs}</div>${upload}<button class="btn btn-primary" style="width:100%;margin-top:14px" onclick="_plReview(${id})">Review & Submit</button></div>${side}</div>${mbar}`;
+  const reupBanner=ex.reupload_allowed?`<div class="p34-notice">${_plGlyph34('paper')}<div><strong>${isM?'Retake approved':'Re-upload approved'}</strong>${ex.reupload_remark?' · '+esc(ex.reupload_remark):''}</div></div>`:'';
+  const pdf=ex.has_qpdf?'<div class="p34-pdf"><div id="pl-qpdf-frame"><div class="spinner"></div></div></div>':'';
+  const finish=isM?'':`<button type="button" class="btn btn-primary p34-review" onclick="_plReview(${id})">Review &amp; Submit</button>`;
+  el.innerHTML=`${_plInfo34(ex,id)}<div class="pls-exam ${isM?'p34-player':'p34-written'}">
+    <div class="pls-main">${reupBanner}${pdf}<div class="pl-qs">${qs}</div>${upload}${finish}</div>${side}</div>${mbar}`;
   _plTestMode(true);   // test active -> bottom nav hide
   if(window._examFile && !isM) document.getElementById('pl-file-name').textContent='Selected: '+window._examFile.name;
   renderMath(el); _plPal(); _plTimerStart(ex); _txLoadLogos(el);
   const frame=el.querySelector('.pls-exam');
   if(frame && (_plMed==='hi'||_plMed==='hg')) _plEnsureHi(ex,frame).catch(()=>{});
-  if(isM){
-    try{ if(window.innerWidth>920) window.scrollTo(0,0); }catch(e){}
-    _plFrameFit(); _plObserve();
-    setTimeout(function(){ _plFrameFit(); _plObserve(); },90);   // banners/logos settle hone ke baad dobara fit
-    if(!window._plFrameBound){ window._plFrameBound=true;
-      window.addEventListener('resize',function(){ if(!document.querySelector('.pls-exam'))return; try{window.scrollTo(0,0);}catch(e){} _plFrameFit(); _plObserve(); });
-      window.addEventListener('orientationchange',function(){ if(!document.querySelector('.pls-exam'))return; setTimeout(function(){ _plFrameFit(); _plObserve(); },160); });
-    }
-  }
+  if(!frame?.isConnected||window._plSubmitting)return;
+  if(isM)_plBind34(ex,frame);
+  else if(!ex._sheetShown34){ex._sheetShown34=true;window.scrollTo({top:0,behavior:'instant'});}
   if(ex.has_qpdf) setTimeout(function(){ if(frame.isConnected && ex._valid()) _m75EmbedQ(id); },40);
 }
 function _m75EmbedQ(id){
@@ -44873,102 +44991,238 @@ function _plPal(input,qno){
   const sa=document.getElementById('pls-a'); if(sa) sa.textContent=a;
   const ma=document.getElementById('pls-ma'); if(ma) ma.textContent=a;
   _plSync33(ex);
+  window._plNav34?.totals(qno);
 }
-// mobile palette bottom-sheet + jump + current-highlight (NTA feel)
-function _plSheet(open){ const s=document.getElementById('pls-side'), ov=document.getElementById('pls-ov'); if(s) s.classList.toggle('open',!!open); if(ov) ov.classList.toggle('open',!!open); }
-function _plJump(qno){ const t=document.getElementById('plq-'+qno); if(t) t.scrollIntoView({behavior:'smooth',block:'center'}); _plSheet(false); }
-// Desktop frame fit: questions column ko andar-scroll banao taaki palette+header fixed rahein
-function _plFrameFit(){
-  var exam=document.querySelector('.pls-exam'); if(!exam) return;
-  if(window.innerWidth<=920){ exam.classList.remove('pls-frame'); exam.style.height=''; return; }
-  exam.classList.add('pls-frame');
-  var top=exam.getBoundingClientRect().top;          // viewport-top se exam ki doori
-  var h=Math.max(340, Math.round(window.innerHeight - top - 14));
-  exam.style.height=h+'px';
+// Track the paper, not the palette scrollbar. Repositioning a number may only
+// change the grid's own scrollTop. A student can browse the grid independently.
+function _plBind34(ex,frame){
+  const main=frame.querySelector('.pls-main'), head=frame.parentElement.querySelector('.p34-head');
+  const side=frame.querySelector('.pls-side'), grid=side.querySelector('.pls-grid');
+  const bar=frame.parentElement.querySelector('.pls-mbar'), overlay=frame.parentElement.querySelector('.pls-ov');
+  const rows=[...main.querySelectorAll('.pl-qs > .pl-q')], nums=[...grid.children];
+  const steps=side.querySelectorAll('[data-step]'), current=frame.parentElement.querySelectorAll('[data-progress34]');
+  const byNo=new Map(rows.map((row,i)=>[row.dataset.qn,i]));
+  const desk=matchMedia('(min-width:921px)'), phone=()=>!desk.matches;
+  const onPage=()=>frame.isConnected&&ex===window._curExam&&(!ex._valid||ex._valid());
+  let index=-1,open=false,killed=false,raf=0,saveId=0,width=innerWidth,prevDesk=desk.matches;
+  const listeners=[];
+  function listen(root,key,fn,opts){
+    root.addEventListener(key,fn,opts);
+    listeners.push(()=>root.removeEventListener(key,fn,opts));
+  }
+  const updateFlag=(i)=>{
+    const n=rows[i].dataset.qn, flagged=ex._flags34.has(n);
+    const toggle=rows[i].querySelector('.p34-flag');
+    toggle.setAttribute('aria-pressed',String(flagged));
+    toggle.title=flagged?'Remove from review':'Mark for review';
+    toggle.lastElementChild.textContent=flagged?'Flagged':'Mark for review';
+    nums[i].classList.toggle('marked',flagged);
+    nums[i].setAttribute('aria-label','Question '+n+', '+(nums[i].classList.contains('done')?'answered':'unanswered')+(flagged?', flagged for review':''));
+  };
+  function totals(qno){
+    const answered=Object.keys(_plAns).length;
+    side.querySelector('#p34-left').textContent=Math.max(0,rows.length-answered);
+    side.querySelector('#p34-flagged').textContent=ex._flags34.size;
+    const meter=side.querySelector('.p34-meter');
+    meter.setAttribute('aria-valuenow',answered);
+    meter.firstElementChild.style.width=(100*answered/Math.max(1,rows.length))+'%';
+    const i=byNo.get(String(qno));
+    if(i!=null){
+      updateFlag(i);
+      if(index!==i){ex._offset34=0;pin=root().scrollTop;}
+      select(i,true);
+    }
+  }
+  let visibleRows=0;
+  function fitGrid(){
+    if(!grid.clientHeight)return;
+    // Keep the palette aligned to full rows at normal zoom. The grid remains
+    // independently scrollable regardless of question count.
+    const style=getComputedStyle(grid), gap=parseFloat(style.rowGap)||0;
+    const room=grid.clientHeight-parseFloat(style.paddingTop)-parseFloat(style.paddingBottom);
+    const rows=Math.max(1,Math.round((room+gap)/((desk.matches?43:46)+gap)));
+    const size=(room+gap)/rows-gap;
+    visibleRows=size>=38&&size<=54?rows:0;
+    const height=Math.max(38,Math.min(54,Math.floor(size*10)/10))+'px';
+    if(grid.style.getPropertyValue('--p34-tile')!==height)grid.style.setProperty('--p34-tile',height);
+  }
+  function reveal(){
+    if(index<0||(!desk.matches&&!open)||!grid.clientHeight)return;
+    const item=nums[index], mid=item.offsetTop+item.offsetHeight/2;
+    // Centre the current row, clamping the first and last few rows naturally.
+    const first=Math.max(0,Math.floor(index/5)-Math.floor(visibleRows/2));
+    const aligned=visibleRows?nums[first*5].offsetTop-nums[0].offsetTop:mid-grid.clientHeight/2;
+    const goal=Math.round(Math.min(grid.scrollHeight-grid.clientHeight,Math.max(0,aligned)));
+    if(Math.abs(goal-grid.scrollTop)>1)grid.scrollTop=goal;
+  }
+  function select(i,force=false){
+    if(!rows[i])return;
+    if(index!==i){
+      if(index>=0){
+        nums[index].classList.remove('cur');nums[index].removeAttribute('aria-current');
+        rows[index].classList.remove('p34-active');
+      }
+      index=i;ex._at34=rows[i].dataset.qn;
+      nums[i].classList.add('cur');nums[i].setAttribute('aria-current','step');
+      rows[i].classList.add('p34-active');
+      current.forEach(e=>e.textContent='Q '+ex._at34+' / '+rows.length);
+      steps[0].disabled=i===0;steps[1].disabled=i===rows.length-1;
+      clearTimeout(saveId);saveId=setTimeout(()=>_plRemember34(ex),450);
+      force=true;
+    }
+    if(force)reveal();
+  }
+  const topEdge=()=>desk.matches?main.getBoundingClientRect().top:Math.max(0,head.getBoundingClientRect().bottom);
+  const root=()=>desk.matches?main:document.scrollingElement;
+  function follow(){
+    raf=0;
+    if(killed||!onPage()||!rows.length||open)return;
+    const host=root(), top=topEdge();
+    const h=desk.matches?main.clientHeight:innerHeight-top-bar.offsetHeight;
+    if(h<=0)return;
+    const end=host.scrollHeight-host.clientHeight;
+    const anchor=top+Math.min(118,Math.max(24,h*.22));
+    let i=0;
+    if(end>2 && host.scrollTop>=end-2)i=rows.length-1;
+    else if(host.scrollTop>2){
+      // The first row whose bottom clears the reading line, even for a
+      // multi-screen diagram or when several rows share a short viewport.
+      let lo=0,hi=rows.length-1;
+      while(lo<hi){
+        const m=(lo+hi)>>1;
+        if(rows[m].getBoundingClientRect().bottom<anchor)lo=m+1;else hi=m;
+      }
+      i=lo;
+    }
+    if(pin!==null){
+      if(Math.abs(host.scrollTop-pin)<=2)return;
+      pin=null;
+    }
+    const tile=nums[i];
+    // A manual grid scroll is free until the reader scrolls the paper again.
+    const outside=desk.matches&&(tile.offsetTop<grid.scrollTop||tile.offsetTop+tile.offsetHeight>grid.scrollTop+grid.clientHeight);
+    select(i,outside);
+    ex._offset34=Math.max(0,top-rows[i].getBoundingClientRect().top);
+  }
+  let pin=null;
+  function schedule(){if(!raf&&!killed)raf=requestAnimationFrame(follow);}
+  function position(i,offset=0){
+    if(!rows[i]||killed||!onPage())return;
+    const host=root(), box=rows[i].getBoundingClientRect();
+    const dist=Math.max(0,Math.min(offset,box.height-92));
+    const desired=host.scrollTop+box.top-topEdge()+dist-(phone()?9:0);
+    host.scrollTo({top:Math.max(0,desired),behavior:'instant'});
+    pin=host.scrollTop;
+    ex._offset34=dist;
+    select(i,true);
+  }
+  function sheet(show,restore=true){
+    open=!!show&&phone();
+    side.classList.toggle('open',open);
+    overlay.classList.toggle('open',open);
+    bar.querySelector('.pls-palbtn').setAttribute('aria-expanded',String(open));
+    if(open) {
+      side.setAttribute('role','dialog');side.setAttribute('aria-modal','true');
+      side.querySelector('.pls-close').focus({preventScroll:true});
+      reveal();
+    } else {
+      side.removeAttribute('role');side.removeAttribute('aria-modal');
+      if(restore&&phone())bar.querySelector('.pls-palbtn').focus({preventScroll:true});
+    }
+  }
+  function jump(no){
+    const i=byNo.get(no);
+    if(i===undefined)return;
+    if(open)sheet(false,false);
+    position(i);
+    rows[i].focus({preventScroll:true});
+  }
+  function resize(reposition=false){
+    if(killed||!onPage())return;
+    const changed=prevDesk!==desk.matches||width!==innerWidth;
+    const target=byNo.get(String(ex._at34))??0;
+    width=innerWidth;prevDesk=desk.matches;
+    frame.classList.toggle('pls-frame',desk.matches);
+    if(desk.matches){
+      if(open)sheet(false,false);
+      const top=frame.getBoundingClientRect().top+window.scrollY;
+      const height=Math.max(290,Math.floor(innerHeight-top-14));
+      if(frame.style.height!==height+'px')frame.style.height=height+'px';
+    }else frame.style.removeProperty('height');
+    fitGrid();
+    if(changed||reposition){
+      if(desk.matches)window.scrollTo({top:0,behavior:'instant'});
+      else main.scrollTop=0;
+      if(target===0&&!ex._at34){
+        root().scrollTo({top:0,behavior:'instant'});select(0,true);
+      }else position(target,ex._offset34||0);
+    }else{reveal();schedule();}
+  }
+  function toggleFocus(){
+    ex._focus34=!ex._focus34;
+    document.getElementById('student-app').classList.toggle('p34-quiet',ex._focus34);
+    const focus=head.querySelector('.p34-focus');
+    focus.setAttribute('aria-pressed',String(ex._focus34));
+    focus.title=ex._focus34?'Exit focus mode':'Focus mode';
+    focus.innerHTML=_plGlyph34(ex._focus34?'shrink':'expand');
+    resize(true);
+  }
+  function keydown(e){
+    if(!onPage())return;
+    if(e.key==='Escape'&&(open||ex._focus34)){
+      if(document.querySelector('dialog[open],#modal.open'))return;
+      e.preventDefault();e.stopPropagation();
+      if(open)sheet(false);else toggleFocus();
+    }else if(open&&e.key==='Tab'){
+      const stops=[...side.querySelectorAll('button:not(:disabled)')].filter(b=>b.offsetWidth);
+      const boundary=e.shiftKey?stops[0]:stops.at(-1);
+      if(document.activeElement===boundary||!side.contains(document.activeElement)){
+        e.preventDefault();(e.shiftKey?stops.at(-1):stops[0])?.focus();
+      }
+    }
+  }
+  function dispose(){
+    killed=true;cancelAnimationFrame(raf);clearTimeout(saveId);
+    ro?.disconnect();listeners.splice(0).forEach(off=>off());
+    document.getElementById('student-app')?.classList.remove('p34-quiet','p34-live');
+    _plRemember34(ex);
+    window._plNav34=null;
+  }
+  const ro=typeof ResizeObserver!=='undefined'?new ResizeObserver(list=>{
+    if(!onPage())return;
+    if(list.some(entry=>entry.target===head||entry.target===grid))resize();
+    if(list.some(entry=>entry.target===main.querySelector('.pl-qs'))&&pin!==null&&index!==-1&&!open&&Math.abs(root().scrollTop-pin)<2)position(index,ex._offset34);
+    else schedule();
+  }):null;
+  window._plNav34={dispose,totals,sheet,jump,toggleFocus};
+  const app=document.getElementById('student-app');
+  app.classList.add('p34-live');app.classList.toggle('p34-quiet',!!ex._focus34);
+  for(let i=0;i<rows.length;i++)updateFlag(i);
+  totals();
+  listen(main,'click',e=>{
+    const flag=e.target.closest('.p34-flag');
+    if(!flag)return;
+    const n=flag.closest('.pl-q').dataset.qn;
+    if(ex._flags34.has(n))ex._flags34.delete(n);else ex._flags34.add(n);
+    totals(n);_plRemember34(ex);
+  });
+  steps.forEach(b=>listen(b,'click',()=>jump(rows[index+Number(b.dataset.step)]?.dataset.qn)));
+  listen(main,'scroll',schedule,{passive:true});listen(window,'scroll',schedule,{passive:true});
+  listen(document,'keydown',keydown,true);
+  listen(window,'pagehide',()=>_plRemember34(ex));
+  listen(window,'resize',()=>resize(),{passive:true});
+  if(window.visualViewport)listen(visualViewport,'resize',()=>resize(),{passive:true});
+  ro?.observe(head);ro?.observe(grid);ro?.observe(main.querySelector('.pl-qs'));
+  resize(true);
 }
-function _plObserve(){
-  if(window._plIO){ try{ window._plIO.disconnect(); }catch(e){} window._plIO=null; }
-  if(!('IntersectionObserver' in window)) return;
-  const frame=(window.innerWidth>920);
-  const root=frame?document.querySelector('.pls-main'):null;   // frame me main scroll hota hai
-  const vis={};
-  window._plIO=new IntersectionObserver(function(es){
-    es.forEach(function(e){ const n=e.target.getAttribute('data-qn'); if(e.isIntersecting) vis[n]=1; else delete vis[n]; });
-    let cur=null; Object.keys(vis).forEach(function(k){ const n=parseInt(k,10); if(cur==null||n<cur) cur=n; });
-    document.querySelectorAll('.pls-pn.cur').forEach(function(b){ b.classList.remove('cur'); });
-    if(cur!=null){ const pn=document.getElementById('plpn-'+cur); if(pn) pn.classList.add('cur'); }
-  },{root:root,rootMargin:(frame?'-6px 0px -60% 0px':'-96px 0px -55% 0px'),threshold:0.01});
-  document.querySelectorAll('.pl-q').forEach(function(q){ window._plIO.observe(q); });
-}
-// Test dete waqt phone ka bottom nav (Home/Classes/Tests/DPP/More) HIDE karo — warna wo test ke
-// apne "Questions / Review" bar (.pls-mbar) ko dhak deta tha (z-index 940 vs 38). Back/submit pe
-// nav wapas. _plTestMode(true) = test chal raha hai; (false) = chhod diya.
+
+
 function _plTestMode(on){
+  if(!on)_plDispose34();
   try{
     var a=document.getElementById('student-app'); if(a) a.classList.toggle('pl-testmode', !!on);
     document.body.classList.toggle('pl-testmode', !!on);
   }catch(e){}
-}
-function _plExamCss(){
-  if(document.getElementById('pls-exam-css')) return;
-  var s=document.createElement('style'); s.id='pls-exam-css'; s.textContent=[
-    /* test chal raha ho to student ka bottom tab-bar chhupao (nahi to Questions/Review bar cut hota tha) */
-    '#student-app.pl-testmode .s-botnav{display:none!important}',
-    '.pls-exam{display:flex;gap:18px;align-items:flex-start}',
-    '.pls-main{flex:1 1 auto;min-width:0}',
-    '.pls-side{flex:0 0 288px;width:288px;position:sticky;top:92px;align-self:flex-start;background:var(--card,#fffdf7);border:1px solid var(--border,#e8e0cf);border-radius:16px;box-shadow:0 10px 28px -16px rgba(40,30,10,.4);overflow:hidden}',
-    '.pls-h{display:flex;align-items:center;justify-content:space-between;background:linear-gradient(120deg,#14243f,#1f3357);color:#fff;font-weight:800;font-size:.76rem;letter-spacing:.05em;text-transform:uppercase;padding:13px 15px}',
-    '.pls-close{display:none;background:rgba(255,255,255,.16);border:none;color:#fff;width:30px;height:30px;border-radius:9px;font-size:1rem;cursor:pointer;font-family:inherit}',
-    '.pls-legend{display:flex;flex-wrap:wrap;gap:9px 14px;padding:11px 15px;border-bottom:1px solid var(--border,#e8e0cf);font-size:.7rem;font-weight:700;color:var(--text-muted,#8a7c55)}',
-    '.pls-legend span{display:inline-flex;align-items:center;gap:6px}',
-    '.pls-dot{width:13px;height:13px;border-radius:5px;border:1.5px solid var(--border,#e8e0cf);background:var(--card,#fff);display:inline-block;flex:0 0 auto}',
-    '.pls-dot.done{background:#059669;border-color:#059669}',
-    '.pls-dot.cur{border-color:#b8941f;box-shadow:0 0 0 2px rgba(184,148,31,.3)}',
-    '.pls-grid{display:grid;grid-template-columns:repeat(5,1fr);gap:8px;padding:14px 15px;max-height:46vh;overflow-y:auto}',
-    '.pls-pn{height:40px;border:1.5px solid var(--border,#e8e0cf);border-radius:10px;background:var(--card,#fff);color:var(--text,#2e2716);font-weight:800;font-size:.86rem;cursor:pointer;font-variant-numeric:tabular-nums;transition:all .12s;font-family:inherit}',
-    '.pls-pn:hover{border-color:#b8941f}',
-    '.pls-pn:focus{outline:none}.pls-pn:focus-visible{outline:2px solid #14243f;outline-offset:1px}',
-    '.pls-pn.done{background:#059669;border-color:#059669;color:#fff;box-shadow:0 4px 10px -5px rgba(5,150,105,.65)}',
-    '.pls-pn.cur{border-color:#b8941f;box-shadow:0 0 0 3px rgba(184,148,31,.32)}',
-    '.pls-pn.done.cur{box-shadow:0 0 0 3px rgba(184,148,31,.55)}',
-    '.pls-foot{padding:13px 15px;border-top:1px solid var(--border,#e8e0cf)}',
-    '.pls-att{font-size:.8rem;font-weight:700;color:var(--text-muted,#8a7c55);text-align:center;margin-bottom:10px}',
-    '.pls-att b{color:var(--primary,#b8941f);font-size:1.02rem}',
-    '.pls-ov{display:none;position:fixed;inset:0;background:rgba(10,15,25,.5);z-index:40;opacity:0;pointer-events:none;transition:opacity .25s}',
-    '.pls-ov.open{opacity:1;pointer-events:auto}',
-    '.pls-mbar{display:none}',
-    '.pls-prog{display:inline-flex;align-items:center;gap:5px;color:#fff;font-weight:800;font-size:.86rem;font-variant-numeric:tabular-nums}',
-    '.pls-prog b{color:#f0cf6e;font-size:1.02rem}',
-    '.pls-palbtn{flex:1;display:inline-flex;align-items:center;justify-content:center;gap:7px;background:rgba(255,255,255,.15);border:1px solid rgba(255,255,255,.28);color:#fff;border-radius:11px;padding:11px 12px;font-weight:800;font-size:.85rem;cursor:pointer;font-family:inherit}',
-    '.pls-mbtn{width:auto!important;margin:0!important;padding:11px 18px!important;white-space:nowrap}',
-    '.pl-timer.warn{background:linear-gradient(135deg,#ef4444,#b91c1c)!important;box-shadow:0 8px 20px -6px rgba(185,28,28,.6)!important;animation:plsBlink 1s steps(2,start) infinite}',
-    '.pl-timer.warn b{animation:none}',
-    '@keyframes plsBlink{50%{opacity:.42}}',
-    '@media(max-width:920px){',
-    '  .pls-exam{display:block}',
-    '  .pls-side{position:fixed;left:0;right:0;bottom:0;top:auto;width:100%;flex:none;border:none;border-radius:20px 20px 0 0;transform:translateY(112%);transition:transform .3s cubic-bezier(.4,0,.2,1);z-index:45;max-height:84vh;display:flex;flex-direction:column;box-shadow:0 -12px 34px -10px rgba(0,0,0,.45)}',
-    '  .pls-side.open{transform:translateY(0)}',
-    '  .pls-close{display:inline-flex;align-items:center;justify-content:center}',
-    '  .pls-grid{grid-template-columns:repeat(6,1fr);max-height:54vh}',
-    '  .pls-foot{display:none}',
-    '  .pls-ov{display:block}',
-    '  .pls-mbar{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:38;align-items:center;gap:10px;background:linear-gradient(120deg,#14243f,#1f3357);padding:10px 14px calc(10px + env(safe-area-inset-bottom));box-shadow:0 -6px 20px -8px rgba(0,0,0,.45)}',
-    '  .pls-main{padding-bottom:16px}',
-    '}',
-    // DESKTOP: NTA-style self-contained frame — page scroll nahi, sirf questions column
-    // andar scroll hota hai; palette + header hamesha fixed. (portal ke overflow-x:hidden
-    // ki wajah se nested position:sticky toot jaata tha — ye usse poori tarah bypass karta hai.)
-    '@media(min-width:921px){',
-    '  .pls-exam.pls-frame{align-items:stretch;overflow:hidden}',
-    '  .pls-frame .pls-main{overflow-y:auto;overflow-x:hidden;min-height:0;padding-right:8px;scrollbar-width:thin}',
-    '  .pls-frame .pls-main::-webkit-scrollbar{width:8px}',
-    '  .pls-frame .pls-main::-webkit-scrollbar-thumb{background:rgba(120,110,80,.3);border-radius:8px}',
-    '  .pls-frame .pls-side{position:static;top:auto;height:100%;align-self:stretch;display:flex;flex-direction:column}',
-    '  .pls-frame .pls-grid{max-height:none;flex:1 1 auto}',
-    '  .pls-frame .pls-foot{flex:0 0 auto}',
-    '}',
-    '@media(max-width:480px){ .pls-grid{grid-template-columns:repeat(5,1fr)} }'
-  ].join(''); document.head.appendChild(s);
 }
 function _plTimerStart(ex){
   if(_plTimerI){ clearInterval(_plTimerI); _plTimerI=null; }
@@ -45088,80 +45342,146 @@ function _plReadChoices(){
 function _plReview(id){
   const ex=window._curExam;
   if(!ex || ex.id!==id || !ex._valid() || window._plSubmitting) return;
-  if(ex.test_type!=='mcq' && !window._examFile){
-    toast('Select your answer sheet before review.',true);
-    document.getElementById('pl-file')?.scrollIntoView({block:'center'}); return;
-  }
-  if(window._plIO) window._plIO.disconnect();
-  if(ex.has_qpdf) return _plReviewPdf(id);
   const isM=ex.test_type==='mcq';
+  if(!isM&&!window._examFile){
+    toast('Select your answer sheet before review.',true);
+    document.getElementById('pl-file')?.scrollIntoView({block:'center'});return;
+  }
   if(isM) _plReadChoices();
-  ex.questions.forEach(q=>{
-    if(isM) _plRev[q.q_no]=_plAns[q.q_no]!=null && _plAns[q.q_no]!=='';
-    else if(_plRev[q.q_no]===undefined) _plRev[q.q_no]=true;
-  });
+  _plDispose34();
+  if(ex.has_qpdf&&!isM)return _plReviewPdf(id);
   const el=document.getElementById('s-tests-content');
   const rows=ex.questions.map(q=>{
-    const att=_plRev[q.q_no];
-    if(isM) return `<div class="pl-rv-row"><div class="pl-rv-q"><b>Q${q.q_no}</b><span>${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div><strong>${att?'Answered':'Skipped'}</strong></div>`;
-    return `<div class="pl-rv-row" id="plrv-${q.q_no}"><div class="pl-rv-q"><b>Q${q.q_no}</b><span>${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div><div class="pl-rv-tg"><button class="${att?'on':''}" onclick="_plRvSet(${q.q_no},true)">Attempted</button><button class="${!att?'off-on':''}" onclick="_plRvSet(${q.q_no},false)">Not answered</button></div></div>`;
+    const n=Number(q.q_no), marks=Number(q.max_marks)||0;
+    if(isM)_plRev[n]=_plAns[n]!=null&&_plAns[n]!=='';
+    else if(_plRev[n]===undefined)_plRev[n]=true;
+    const att=_plRev[n];
+    const info=`<span class="pl-rv-q"><b>Q${n}</b><span>${marks} mark${marks===1?'':'s'}</span></span>`;
+    if(!isM)return `<div class="pl-rv-row" id="plrv-${n}">${info}
+      <div class="pl-rv-tg" role="group" aria-label="Question ${n}">
+        <button type="button" class="${att?'on':''}" aria-pressed="${att}" onclick="_plRvSet(${n},true)">Attempted</button>
+        <button type="button" class="${!att?'off-on':''}" aria-pressed="${!att}" onclick="_plRvSet(${n},false)">Skipped</button>
+      </div></div>`;
+    const flag=!!ex._flags34?.has(String(n));
+    const idx=att?(q.options||[]).findIndex(o=>String(o)===String(_plAns[n])):-1;
+    const letter=idx>=0&&idx<26?String.fromCharCode(65+idx):'';
+    return `<button type="button" class="pl-rv-row" data-ended="${att}" data-flag="${flag}" onclick="_plBack34(${id},${n})">
+      ${info}
+      ${flag?'<span class="rv34-flag" title="Flagged for review"><svg aria-label="Flagged for review" role="img" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" fill="none"><path d="M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0"/></svg></span>':''}
+      <span class="rv34-picked">${letter?`<span aria-label="Option ${letter}">${letter}</span>`:''}<strong>${att?'Answered':'Skipped'}</strong></span>
+      ${_etArrow}</button>`;
   }).join('');
-  el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" onclick="_plRender(${id})">${ic('back')} Back to questions</button><div class="pl-title">Review & Submit</div></div>
-  <div class="card"><div class="card-body">
-    ${isM?'<div class="pl-rv-t">Check your answers</div><div class="pl-rv-s">Use Back to questions to change an answer.</div>':`<div class="pl-rv-t">Mark the questions you actually attempted</div>
-    <div class="pl-rv-s">Keep the questions you actually answered as <b>Attempted</b> and mark the ones you skipped as <b>Not answered</b> — this ensures your teacher receives an accurate report.</div>`}
-    <div class="pl-rv-list">${rows}</div>
-    ${isM?'<span class="pl33-sync" role="status"></span>':''}
-    <div class="pl-rv-sum" id="pl-rv-sum"></div>
-    <button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="_plSubmit(${id})">Confirm & Submit Test</button>
-  </div></div>`;
-  if(el.closest('.page.active')) window.scrollTo({left:0,top:0,behavior:'instant'});
+  el.innerHTML=`<section class="rv34" aria-labelledby="rv34-title">
+    ${_plReviewHeader34(ex)}
+    <div class="rv34-body">
+      <div class="rv34-table">
+        ${isM?`<div class="rv34-tabs" role="group" aria-label="Filter questions">
+          ${[['all','All'],['skipped','Skipped'],['flag','Flagged']].map(([key,text])=>`<button type="button" aria-pressed="${key==='all'}" data-filter="${key}" onclick="_plFilter34(this)">${text} <span></span></button>`).join('')}
+        </div>`:'<h3>Which questions did you attempt?</h3>'}
+        <div class="pl-rv-list">${rows}</div>
+        <p class="rv34-empty" role="status" hidden></p>
+      </div>
+      <div class="rv34-summary">
+        <div class="rv34-summary-head"><h3>Summary</h3>${isM?'<span class="pl33-sync" role="status"></span>':''}</div>
+        ${isM?'':_plReviewFile34()}
+        <div id="pl-rv-sum" aria-live="polite"></div>
+        ${isM?'<p data-empty class="rv34-sub" hidden>Answer at least one question to submit.</p>':''}
+        <button type="button" class="btn btn-primary rv34-submit" onclick="_plSubmit(${id})">${ic('check')}Confirm &amp; Submit Test</button>
+      </div>
+    </div></section>`;
+  _plRvSum();_plSync33(ex);_plReviewReady34(ex,el);
+}
+function _plReviewHeader34(ex){
+  const back=ex.test_type==='mcq'?'_plBack34':'_plRender';
+  return `<header class="pl-head">
+    <button type="button" class="rv34-back" aria-label="Back to questions" title="Back to questions" onclick="${back}(${Number(ex.id)})">${ic('back')}</button>
+    <div><h2 class="pl-title" id="rv34-title" tabindex="-1">Review &amp; Submit</h2>
+      <div class="rv34-meta">${esc(ex.title||'Test')}</div>
+    </div>
+    </header>`;
+}
+function _plReviewReady34(ex,el){
+  const head=el.querySelector('.pl-head');
   if(ex.duration_min){
-    const timer=document.createElement('div'); timer.id='pl-timer'; timer.className='pl-timer';
-    el.querySelector('.pl-head').appendChild(timer);
-    _plTimerStart(ex);
+    const timer=document.createElement('div');timer.id='pl-timer';timer.className='pl-timer';timer.setAttribute('role','timer');
+    head.appendChild(timer);_plTimerStart(ex);
   }
-  _plRvSum(); _plSync33(ex);
+  if(!head.isConnected)return;
+  head.querySelector('h2').focus({preventScroll:true});
+  if(el.closest('.page.active'))window.scrollTo({left:0,top:0,behavior:'instant'});
+}
+function _plReviewFile34(){
+  return `<div class="rv34-file">${ic('clipboard')}<span>${esc(window._examFile?.name||'Answer sheet')}</span></div>`;
+}
+function _plFilter34(button){
+  const box=button.closest('.rv34-table'), key=button.dataset.filter;
+  box.querySelectorAll('[data-filter]').forEach(b=>b.setAttribute('aria-pressed',String(b===button)));
+  let count=0;
+  const list=box.querySelector('.pl-rv-list');
+  for(const row of list.children){
+    row.hidden=key==='flag'?row.dataset.flag!=='true':key==='skipped'&&row.dataset.ended==='true';
+    if(!row.hidden)count++;
+  }
+  list.scrollTop=0;
+  const empty=box.querySelector('.rv34-empty');
+  empty.hidden=!!count;
+  empty.textContent=count?'':key==='flag'?'No questions flagged for review.':'You answered every question.';
 }
 function _plRvSet(qno,att){
   _plRev[qno]=att;
   const row=document.getElementById('plrv-'+qno);
-  if(row){ const bs=row.querySelectorAll('button'); bs[0].classList.toggle('on',att); bs[1].classList.toggle('off-on',!att); }
+  if(row){
+    const bs=row.querySelectorAll('button');
+    bs[0].classList.toggle('on',att);bs[1].classList.toggle('off-on',!att);
+    bs[0].setAttribute('aria-pressed',String(att));bs[1].setAttribute('aria-pressed',String(!att));
+  }
   _plRvSum();
 }
 function _plRvSum(){
-  const ex=window._curExam; let att=0,attM=0,sk=0,skM=0;
-  ex.questions.forEach(q=>{ if(_plRev[q.q_no]){ att++; attM+=q.max_marks||0; } else { sk++; skM+=q.max_marks||0; } });
-  const el=document.getElementById('pl-rv-sum');
-  if(el)el.innerHTML=`<div><b>${att}</b><span>Attempted</span></div><div><b>${attM}</b><span>Attempt marks</span></div><div><b>${sk}</b><span>Not answered</span></div><div><b>${skM}</b><span>Skipped marks</span></div>`;
+  const ex=window._curExam, el=document.getElementById('pl-rv-sum');
+  if(!el)return;
+  let att=0,attM=0,skM=0,flags=0;
+  for(const q of ex.questions){
+    const m=Number(q.max_marks)||0;
+    if(_plRev[q.q_no]){att++;attM+=m;}else skM+=m;
+    if(ex._flags34?.has(String(q.q_no)))flags++;
+  }
+  const total=ex.questions.length, isM=ex.test_type==='mcq', sk=total-att;
+  const percent=total?Math.round(att*100/total):0;
+  const item=(label,value)=>`<div><span>${label}</span><b>${value}</b></div>`;
+  el.innerHTML=`<div class="rv34-ratio"><b>${att} / ${total}</b> ${isM?'answered':'attempted'}</div>
+    <div class="rv34-meter"><span style="width:${percent}%"></span></div>
+    <div class="rv34-stats">${item('Skipped',sk)}${item('Marks attempted',+attM.toFixed(2))}${item('Marks skipped',+skM.toFixed(2))}</div>`;
+  if(!isM)return;
+  const root=el.closest('.rv34');
+  for(const [k,n] of [['all',total],['skipped',sk],['flag',flags]]) root.querySelector('[data-filter="'+k+'"] span').textContent=n;
+  root.querySelector('[data-empty]').hidden=!!att;
+  root.querySelector('.rv34-submit').disabled=!att;
 }
 function _plReviewPdf(id){
-  const ex=window._curExam; const N=ex.q_count||0;
+  const ex=window._curExam, N=Number(ex.q_count)||0;
   const el=document.getElementById('s-tests-content');
-  el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" onclick="_plRender(${id})">${ic('back')} Back to questions</button><div class="pl-title">Review & Submit</div></div>
-  <div class="card"><div class="card-body">
-    <div class="pl-rv-t">How many questions did you attempt?</div>
-    <div class="pl-rv-s">${N?('This paper has <b>'+N+'</b> questions. '):''}Enter how many you actually attempted so your teacher gets an accurate report.</div>
-    <div style="display:flex;align-items:center;gap:12px;margin:16px 0;flex-wrap:wrap">
-      <label style="font-weight:800">Attempted</label>
-      <input id="pl-pdf-att" type="number" min="0" ${N?('max="'+N+'"'):''} class="form-control" style="width:130px" placeholder="e.g. 40" oninput="window._curExam._attemptCount=this.value" value="${esc(ex._attemptCount??(N||''))}">
-      ${N?('<span style="color:var(--text-muted);font-weight:600">out of '+N+'</span>'):''}
-    </div>
-    <button class="btn btn-primary" style="width:100%;margin-top:8px" onclick="_plSubmit(${id})">Confirm & Submit Test</button>
-  </div></div>`;
-  if(el.closest('.page.active')) window.scrollTo({left:0,top:0,behavior:'instant'});
-  if(ex.duration_min){
-    const timer=document.createElement('div'); timer.id='pl-timer'; timer.className='pl-timer';
-    el.querySelector('.pl-head').appendChild(timer); _plTimerStart(ex);
-  }
+  el.innerHTML=`<section class="rv34 rv34-pdf" aria-labelledby="rv34-title">
+    ${_plReviewHeader34(ex)}
+    <div class="rv34-summary">
+      <h3>Answer sheet</h3>${_plReviewFile34()}
+      <label for="pl-pdf-att">How many questions did you attempt?</label>
+      <div class="rv34-quantity">
+        <input id="pl-pdf-att" type="number" inputmode="numeric" min="0" step="1" required max="${N||500}" class="form-control" placeholder="0" oninput="window._curExam._attemptCount=this.value" value="${esc(ex._attemptCount??(N||''))}">
+        ${N?`<span>out of ${N}</span>`:''}
+      </div>
+      <button class="btn btn-primary rv34-submit" type="button" onclick="if(document.getElementById('pl-pdf-att').reportValidity())_plSubmit(${id})">${ic('check')}Confirm &amp; Submit Test</button>
+    </div></section>`;
+  _plReviewReady34(ex,el);
 }
+
 async function _plSubmit(id){
   const ex=window._curExam; if(!ex || ex.id!==id || window._plSubmitting || !ex._valid()) return; let body={};
   let attempted=[], skipped=[];
-  if(ex.has_qpdf){
-    const N=ex.q_count||0;
-    let k=parseInt(document.getElementById('pl-pdf-att')?.value??ex._attemptCount??0,10); if(isNaN(k)||k<0) k=0;
-    if(N && k>N) k=N;
+  if(ex.has_qpdf && ex.test_type!=='mcq'){
+    const N=Number(ex.q_count)||0;
+    let k=Number(document.getElementById('pl-pdf-att')?.value??ex._attemptCount??0);
+    if(!Number.isSafeInteger(k)||k<0||k>(N||500))k=0;
     const tot=N||k;
     for(let i=1;i<=tot;i++){ (i<=k?attempted:skipped).push(i); }
   } else {
@@ -45259,7 +45579,7 @@ function _plIssue33(ex,err,phase){
   const el=document.getElementById('s-tests-content');
   clearInterval(_plTimerI);_plTimerI=null;
   clearTimeout(window._plSaveT);window._plSaveT=null;
-  if(window._plIO)window._plIO.disconnect();
+  _plDispose34();
   window._plSubmitting=false;window._plSessionOn=false;
   ex._saveAgain=false;
   const code=Number(err?.status||0);
@@ -45305,6 +45625,7 @@ function _plIssue33(ex,err,phase){
   el.querySelector('.pl33-state').focus();
 }
 function _plProgUI(id,label,pct){
+  _plDispose34();
   const el=document.getElementById('s-tests-content'); if(!el)return;
   el.innerHTML=`<section class="pl33-state" role="status" tabindex="-1">
     <div class="pl33-symbol">${ic('upload')}</div>
@@ -45388,6 +45709,7 @@ async function _plSubmitSend(id, body){
   if(!current())return;
   if(lastErr||!r)return _plIssue33(ex,lastErr,'submit');
   _plDropDraft33(ex); ex._dirty=false;
+  if(ex._draftKey){try{sessionStorage.removeItem('et_view34_'+ex._draftKey);}catch(_){}}
   el._etTime=0;
   _apiForget('/api/student/exam'); _apiForget('/api/student/performance'); _apiForget('/api/student/batch-board'); _apiForget('/api/student/workspace');
   if(r.saved_snapshot){ toast('Time ended. The answers saved before the deadline were graded.'); }
