@@ -715,11 +715,38 @@ def _norm_subj(s):
     return (s or "").strip().lower()
 
 
-def _teacher_teaches(tp, subject):
-    subs = getattr(tp, "subjects", None) or []
-    if isinstance(subs, str):
-        subs = [p for chunk in subs.split(",") for p in chunk.split("|")]
-    return _norm_subj(subject) in {_norm_subj(x) for x in subs}
+def _teacher_doubt_course(tp, db, student_id):
+    """Only resolve a doubt to a course shared by this learner and teacher."""
+    from models import StudentProfile as S
+    match = _teacher_directory_matcher(tp, db)
+    sp = _directory_students(db).filter(S.id == student_id).first()
+    level, courses = match(sp) if sp else ("", [])
+    codes = {s["code"] for s in courses}
+
+    def resolve(subject):
+        course = match.catalog.resolve(subject, level) if codes else None
+        return course if course and course["code"] in codes else None
+    resolve.enrolled = bool(codes)
+    resolve.display = match.catalog.display
+    return resolve
+
+
+def _teacher_claims(db, tp):
+    """An unassigned Class 12 doubt must never be claimed via a Class 10 name."""
+    from models import StudentProfile as S
+    match = _teacher_directory_matcher(tp, db)
+    if not match.owned:
+        return []
+    candidates = (_directory_students(db, Doubt.id.label("doubt_id"), Doubt.subject)
+                  .join(Doubt, Doubt.student_id == S.id)
+                  .filter(Doubt.teacher_id.is_(None), Doubt.assigned_to_admin.is_(False)))
+    result = []
+    for row in candidates.yield_per(500):
+        level, courses = match(row)
+        if courses and match.catalog.resolve(row.subject, level) in courses:
+            result.append(row.doubt_id)
+    return result
+
 
 
 @router.get("/doubts")
@@ -747,9 +774,7 @@ def get_doubts(
             _CLAIM_TS.clear(); _CLAIM_TS[tp.id] = _tcl.time()
         # Compare only subjects, then claim still-unassigned rows atomically.
         # Another teacher may have claimed a row since it was selected.
-        candidates = db.query(Doubt.id,Doubt.subject).filter(Doubt.teacher_id.is_(None),
-                         Doubt.assigned_to_admin == False)
-        claim_ids = [did for did, subject in candidates if _teacher_teaches(tp,subject)]
+        claim_ids = _teacher_claims(db, tp)
         for start in range(0,len(claim_ids),800):
             db.query(Doubt).filter(Doubt.id.in_(claim_ids[start:start+800]),
                 Doubt.teacher_id.is_(None), Doubt.assigned_to_admin == False).update(
@@ -919,7 +944,7 @@ def teacher_doubt_respond(doubt_id: int, payload: dict, db: Session = Depends(ge
     return {"message": "Reply added", "responses": thread, "reply_id": last_id, "replayed": replay}
 
 
-def _student_chat_payload(db, student_id, subjects=None):
+def _student_chat_payload(db, student_id, subjects=None, *, teacher=None):
     """Ek student ke doubts + poore threads + media flags — WhatsApp-style chat
     view ke liye (teacher + admin dono use karte hain). created_at ASC (purana pehle).
     Media blobs load NAHI karte — sirf has_* flags length se. Role-neutral: frontend
@@ -937,7 +962,16 @@ def _student_chat_payload(db, student_id, subjects=None):
           .filter(Doubt.student_id == student_id)
           .order_by(Doubt.created_at.asc(), Doubt.id.asc()).all())
     # Teacher view -> sirf apne subject(s) ke doubts (history me bhi). Admin -> subjects=None -> sab.
-    if subjects is not None:
+    if teacher is not None:
+        # Keep any explicitly assigned or transferred thread that this teacher
+        # can already see in the inbox. Directory access alone is class scoped.
+        course = _teacher_doubt_course(teacher, db, student_id)
+        ds = [d for d in ds if d.teacher_id == teacher.id or
+              d.assigned_by_teacher_id == teacher.id or course(d.subject)]
+        if not ds and not course.enrolled:
+            raise HTTPException(403, "No accessible doubts for this student.")
+        has_photo = has_photo and course.enrolled and _teacher_sees_students(teacher, db)
+    elif subjects is not None:
         _allow = {_subj_norm(s) for s in (subjects or []) if s}
         ds = [d for d in ds if _subj_norm(d.subject) in _allow]
     rids = [d.id for d in ds]
@@ -968,8 +1002,9 @@ def _student_chat_payload(db, student_id, subjects=None):
         st = d.status.value if hasattr(d.status, "value") else d.status
         if st == "resolved":
             resolved_n += 1
+        matched = course(d.subject) if teacher is not None else None
         out.append({
-            "id": d.id, "subject": _subj_canon(d.subject),
+            "id": d.id, "subject": course.display(matched) if matched else _subj_canon(d.subject),
             "topic": d.topic, "question": d.question or "", "answer": d.answer or "",
             "status": st, "owner": ("MVS Foundation" if d.assigned_to_admin else owners.get(d.teacher_id,"Unassigned")),
             "created_at": ist_iso(d.created_at), "answered_at": ist_iso(d.resolved_at),
@@ -987,7 +1022,7 @@ def _student_chat_payload(db, student_id, subjects=None):
 _DOUBT_NTYPES = ["new_doubt", "doubt", "doubt_resolved", "doubt_reply", "doubt_reassigned"]
 
 
-def _clear_student_subject_doubts(db, student_id, subject, restrict_subjects=None):
+def _clear_student_subject_doubts(db, student_id, subject, restrict_subjects=None, *, course=None):
     """WhatsApp-style 'Clear chat' — ek student ke EK subject ke SAARE doubts + unke poore
     threads (DoubtResponse) permanently delete. doubts/doubt_responses dono portals (student +
     teacher) ke liye SAME rows hain -> delete karte hi dono taraf se chat clear ho jaata hai.
@@ -997,7 +1032,7 @@ def _clear_student_subject_doubts(db, student_id, subject, restrict_subjects=Non
     apne subject(s) ka clear kar sakta hai (doosre subject wale teacher ki chat ko nahi)."""
     from models import (Doubt, DoubtResponse, StudentProfile, Notification,
                         TeacherProfile, User as _U)
-    sp = db.query(StudentProfile).filter(StudentProfile.id == student_id).first()
+    sp = db.query(StudentProfile.user_id).filter(StudentProfile.id == student_id).first()
     if not sp:
         return {"ok": False, "error": "Student not found", "deleted": 0}
     tgt = _subj_norm(subject or "")
@@ -1008,21 +1043,28 @@ def _clear_student_subject_doubts(db, student_id, subject, restrict_subjects=Non
         if tgt not in _allow:
             return {"ok": False, "error": "You can only clear your own subject's chat.", "deleted": 0}
 
-    ds = [d for d in db.query(Doubt).filter(Doubt.student_id == student_id).all()
-          if _subj_norm(d.subject) == tgt]
-    canon = _subj_canon(subject) or subject
+    query = db.query(Doubt.id, Doubt.subject, Doubt.teacher_id).filter(Doubt.student_id == student_id)
+    if course is not None:
+        target = course(subject)
+        if not target:
+            raise HTTPException(403, "You can only clear a subject you teach this student.")
+        ds = [d for d in query if course(d.subject) == target]
+        canon = target["name"]
+    else:
+        ds = [d for d in query if _subj_norm(d.subject) == tgt]
+        canon = _subj_canon(subject) or subject
     if not ds:
         return {"ok": True, "deleted": 0, "subject": canon}
     ids = [d.id for d in ds]
 
     # Notification cleanup ke liye involved users: student + in doubts ke owning teacher(s).
-    student_uid = sp.user_id or (sp.user.id if sp.user else None)
+    student_uid = sp.user_id
     user_ids = set()
     if student_uid:
         user_ids.add(student_uid)
     _tpids = {d.teacher_id for d in ds if d.teacher_id}
     if _tpids:
-        for tp in db.query(TeacherProfile).filter(TeacherProfile.id.in_(list(_tpids))).all():
+        for tp in db.query(TeacherProfile.user_id).filter(TeacherProfile.id.in_(list(_tpids))).all():
             if tp.user_id:
                 user_ids.add(tp.user_id)
 
@@ -1041,7 +1083,8 @@ def _clear_student_subject_doubts(db, student_id, subject, restrict_subjects=Non
     #        student ki saari is-subject doubt notifications ab stale hain (hum ne us subject ke
     #        saare doubts delete kar diye). Teacher par subject-match NAHI karte — warna doosre
     #        students ke same-subject notifications bhi galti se hat jaate.
-    if student_uid:
+    # A name-only pattern cannot distinguish Science from Social Science.
+    if student_uid and course is None:
         for pat in ("%" + canon + " doubt%", canon + " —%", "%" + canon + " —%",
                     "%" + (subject or "") + " doubt%"):
             if not pat.strip("% —"):
@@ -1066,7 +1109,12 @@ def teacher_clear_doubts(payload: dict = Body(...), db: Session = Depends(get_db
     subject = (payload.get("subject") or "").strip()
     if not sid or not subject:
         raise HTTPException(400, "student_id and subject required")
-    return _clear_student_subject_doubts(db, int(sid), subject, restrict_subjects=(tp.subjects or []))
+    try:
+        student_id = int(sid)
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Invalid student ID.")
+    course = _teacher_doubt_course(tp, db, student_id)
+    return _clear_student_subject_doubts(db, student_id, subject, course=course)
 
 
 # ============ BULK UPLOAD PARSER (Excel -> questions, WITH embedded images) ============
@@ -1319,7 +1367,7 @@ def teacher_student_doubts(student_id: int, db: Session = Depends(get_db),
     style chat khule. Sirf IS teacher ke subject(s) ke doubts (doosre subject wale nahi).
     Full thread + media flags ke saath."""
     tp = _teacher_directory_scope(current_user, db)   # auth guard
-    return _student_chat_payload(db, student_id, subjects=(tp.subjects or []))
+    return _student_chat_payload(db, student_id, teacher=tp)
 
 
 @router.get("/doubts-assign-targets")
@@ -2482,41 +2530,32 @@ def _students_for_subject_class(db, subject, cls):
     return out
 
 def _my_students(db, tp):
-    """v93: teacher ke kisi bhi subject wale students (union)."""
-    mine = {_norm_sub(s) for s in _teacher_subjects(tp)}
-    if not mine:
-        return None   # fallback: sabhi active students
-    from models import User, StudentProfile
-    out = []
-    rows = (db.query(StudentProfile).join(User, StudentProfile.user_id == User.id)
-            .filter(User.is_active == True, User.role == "student").all())
-    for sp in rows:
-        subs = {_norm_sub(x) for x in (sp.subjects or []) if (x or "").strip()}
-        if subs & mine:
-            out.append(sp)
-    return out
+    """Used by the production video fan-out. Never widen an empty scope to everyone."""
+    from models import StudentProfile as S
+    try:
+        match = _teacher_directory_matcher(tp, db)
+        if not match.owned:
+            return []
+        return [row for row in _directory_students(db, S.user_id).yield_per(500) if match(row)[1]]
+    except Exception:
+        # The legacy caller treats a raised exception as permission to send to all.
+        import logging
+        logging.getLogger(__name__).exception("Could not determine assigned students")
+        return []
+
 
 def _teacher_notification_groups(db, profile):
-    """Build one class-aware audience for both the picker and the actual send."""
-    from models import User, StudentProfile as S
+    """Use the same active directory as counts, search, preview and sends."""
+    from models import StudentProfile as S
     from collections import defaultdict
-    from functools import lru_cache
     groups = defaultdict(set)
-    match = _teacher_directory_matcher(profile)
-
-    @lru_cache(maxsize=128)
-    def display(sub, cls):
-        return _SR.canon_display(sub, cls) if _SR else sub
-
-    students = (db.query(S.user_id, S.class_level, S.subjects).join(User, S.user_id == User.id)
-                .filter(User.is_active == True, User.role == "student"))
-    for row in students:
-        cls, names = match(row)
-        for name in names:
-            shown = display(name, cls)
-            if shown:
-                groups[(shown, cls or "?")].add(row.user_id)
-    return groups, bool(profile.subjects or profile.subject_classes)
+    match = _teacher_directory_matcher(profile, db)
+    if match.owned:
+        for row in _directory_students(db, S.user_id).yield_per(500):
+            cls, courses = match(row)
+            for item in courses:
+                groups[(match.catalog.display(item), cls)].add(row.user_id)
+    return groups, bool(match.owned)
 
 
 
@@ -2658,13 +2697,14 @@ def teacher_notify(payload: dict, db: Session = Depends(get_db), current_user=De
             groups, _ = _teacher_notification_groups(db, profile)
             if subject:
                 # Preserve legacy subject-only requests and the class-aware picker.
+                from subject_identity import catalog
+                cat = catalog(db)
                 targets = set()
                 for (display, cls), ids in groups.items():
                     if requested and requested != cls:
                         continue
-                    canon = _SR.canon_key(name, cls) if _SR else _subj_key(name)
-                    actual = _SR.canon_key(display, cls) if _SR else _subj_key(display)
-                    if canon and canon == actual:
+                    target = cat.resolve(name, cls)
+                    if target and cat.display(target) == display:
                         targets.update(ids)
             else:
                 targets = set().union(*groups.values())
@@ -3127,10 +3167,9 @@ def teacher_available_subjects(class_level: str, db: Session = Depends(get_db), 
         except Exception:
             pass
         return sorted(out, key=lambda x: x["name"].lower())
-    from models import AvailableSubject
-    subs = db.query(AvailableSubject).filter(
-        AvailableSubject.class_level == class_level, AvailableSubject.is_active == True).all()
-    return [{"name": s.name, "code": s.code} for s in subs]
+    from subject_identity import active_options
+    return [{"name": s["name"], "code": s["code"]} for s in active_options(db, class_level)]
+
 
 @router.post("/set-subjects")
 def teacher_set_subjects(payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
@@ -3176,18 +3215,31 @@ def teacher_set_subjects(payload: dict, db: Session = Depends(get_db), current_u
             pass
     if not selections:
         raise HTTPException(status_code=400, detail="Select at least 1 subject")
-    # canonicalize ONLY NIOS (10/12) subject names — UG-PG / BOSSE names as-is
-    if _SR is not None:
-        _new = []
-        for x in selections:
-            if not x.get("subject"):
-                continue
-            _cl = str(x.get("class") or x.get("class_name") or "")
-            if _cl in ("10", "12"):
-                _new.append(dict(x, subject=_SR.canon_display(x.get("subject"), _cl)))
-            else:
-                _new.append(dict(x))
-        selections = _new
+    # NIOS assignments are registered class/code pairs. Other boards have their own papers.
+    from subject_identity import active_options, catalog, normalize_class
+    if not isinstance(selections, list):
+        raise HTTPException(422, "Choose subjects from the list.")
+    checked, offered, seen = [], {}, set()
+    for x in selections:
+        if not isinstance(x, dict):
+            raise HTTPException(422, "Choose subjects from the list.")
+        raw = str(x.get("class") or x.get("class_level") or x.get("class_name") or "").strip()
+        if raw.upper() in ("UG-PG", "BOSSE") and isinstance(x.get("subject"), str) and x["subject"].strip():
+            checked.append(dict(x))
+            continue
+        level = normalize_class(raw)
+        if not level:
+            raise HTTPException(422, "Select the class for each subject.")
+        cat = catalog(db)
+        item = _assignment_subject(cat, x)
+        if level not in offered:
+            offered[level] = {s["code"] for s in active_options(db, level)}
+        if not item or item["code"] not in offered[level]:
+            raise HTTPException(422, "Choose an available subject for Class " + level + ".")
+        if (level, item["code"]) not in seen:
+            checked.append({"class": level, "subject": cat.display(item)})
+            seen.add((level, item["code"]))
+    selections = checked
     tp.subject_classes = selections
     tp.subjects = sorted({s.get("subject") for s in selections if s.get("subject")})
     db.commit()
@@ -4731,85 +4783,99 @@ def _teacher_directory_scope(user, db):
     return row
 
 
-def _teacher_directory_matcher(tp):
-    """Canonical subjects and class scope shared by cards, directory and engagement.
-    Memoization lives for this request only, including the teacher's class overrides."""
-    from functools import lru_cache
-    @lru_cache(maxsize=1024)
-    def key(x, cls):
-        return _SR.canon_key(x, cls) if _SR else _subj_key(x)
+def _directory_students(db, *columns):
+    """Only active student accounts can appear in a teacher roster or receive notices."""
+    from models import StudentProfile as S
+    return (db.query(S.id, S.class_level, S.class_name, S.subjects, *columns).select_from(S)
+            .join(User, User.id == S.user_id)
+            .filter(User.role == "student", User.is_active.is_(True),
+                    (S.blocked.is_(False) | S.blocked.is_(None))))
 
-    @lru_cache(maxsize=32)
-    def keys(cls):
-        if not tp.subject_classes:
-            return {key(x, cls) for x in tp.subjects or [] if isinstance(x, str) and x.strip()}
-        out=set()
-        for item in tp.subject_classes:
-            if not isinstance(item, dict) or not isinstance(item.get("subject"), str):
-                continue
-            raw = str(item.get("class") or item.get("class_level") or item.get("class_name") or "").strip()
-            declared = "".join(ch for ch in raw if ch.isdigit())[:2]
-            # Explicit subject codes can resolve to the same registry key even
-            # across grades. Apply the assigned grade before matching aliases.
-            if raw and declared != cls:
-                continue
-            if item["subject"].strip():
-                out.add(key(item["subject"], cls))
-        return out
+
+def _assignment_subject(cat, item):
+    """Reject contradictory or unsupported teacher assignments instead of widening them."""
+    from subject_identity import normalize_class
+    if isinstance(item, str):
+        return cat.resolve(item, "")
+    if not isinstance(item, dict):
+        return None
+    raw = str(item.get("class") or item.get("class_level") or item.get("class_name") or "").strip()
+    cls = normalize_class(raw)
+    if raw and not cls:
+        return None
+    name = item.get("subject") or item.get("name") or ""
+    code = item.get("code") or item.get("subject_code") or ""
+    if not isinstance(name, str):
+        return None
+    if code:
+        target = cat.resolve({"name": name, "code": code}, cls)
+        if not target or str(code).strip() != target["code"]:
+            return None
+        return target
+    return cat.resolve(name, cls)
+
+
+def _teacher_directory_matcher(tp, db):
+    """Use the same authorised class/code pairs on cards, lists, profiles and notices.
+    Flat assignments can be recovered only when their class is unambiguous.
+    Never fall back to flat names when the teacher has explicit assignments.
+    """
+    from subject_identity import catalog
+    from functools import lru_cache
+    cat = catalog(db)
+    entries = tp.subject_classes or tp.subjects or []
+    if not isinstance(entries, (tuple, list)):
+        entries = []
+    owned = set()
+    for item in entries:
+        course = _assignment_subject(cat, item)
+        if course:
+            owned.add((course["class"], course["code"]))
+
+    def resolve(values, level, class_name):
+        level, courses, _ = cat.enrolled(values, level, class_name)
+        return level, [c for c in courses if (level, c["code"]) in owned]
+
+    @lru_cache(maxsize=2048)
+    def repeated(values, level, class_name):
+        return resolve(list(values), level, class_name)
 
     def match(sp):
-        cls = "".join(ch for ch in str(sp.class_level or "") if ch.isdigit())[:2] or None
-        allowed=keys(cls)
-        return cls, [x for x in sp.subjects or [] if isinstance(x, str) and x.strip() and key(x, cls) in allowed]
+        if not owned or not sp.subjects:
+            return "", []
+        vals = sp.subjects
+        level = getattr(sp, "class_level", None)
+        class_name = getattr(sp, "class_name", None)
+        if isinstance(vals, list) and all(isinstance(v, str) for v in vals):
+            return repeated(tuple(vals), level, class_name)
+        return resolve(vals, level, class_name)
+
+    match.owned = owned
+    match.catalog = cat
     return match
 
 
 @router.get("/student-counts")
 def teacher_student_counts(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """Per-subject counts SPLIT BY CLASS LEVEL — English (Class 10, code 202) aur
-    English (Class 12, code 302) alag alag cards. Pehle same-name subjects merge
-    ho jaate the aur Class 10/12 ke bache ek hi list me dikhte the."""
-    from models import StudentProfile, AvailableSubject
-    from functools import lru_cache
-
-    @lru_cache(maxsize=1024)
-    def display_name(subject, level):
-        return _SR.canon_display(subject, level) if _SR else subject
-
     tp = _teacher_directory_scope(current_user, db)
-    match=_teacher_directory_matcher(tp)
-    students = db.query(StudentProfile.id, StudentProfile.class_level, StudentProfile.subjects)
-    # (subject_key, class_level) -> NIOS subject code
-    code_map = {}
-    for a in db.query(AvailableSubject.name, AvailableSubject.class_level, AvailableSubject.code):
-        code_map[(_subj_key(a.name), str(a.class_level or "").strip())] = a.code
-    out_map = {}       # (disp, cls) -> {"count": n, "code": code}
-    total = 0
-    for sp in students.yield_per(500):
-        if not sp.subjects:
-            continue
-        scls, matched = match(sp)
-        if not matched:
-            continue
-        total += 1
-        clskey = scls or "?"
-        seen_disp = set()
-        for x in matched:
-            disp = display_name(x, scls)
-            if disp in seen_disp:
+    if not _teacher_sees_students(tp, db):
+        raise HTTPException(403, "My Students access not enabled for you.")
+    match = _teacher_directory_matcher(tp, db)
+    counts, classes = {}, {"10": 0, "12": 0}
+    if match.owned:
+        for sp in _directory_students(db).yield_per(1000):
+            cls, subjects = match(sp)
+            if not subjects:
                 continue
-            seen_disp.add(disp)
-            key = (disp, clskey)
-            if key not in out_map:
-                code = code_map.get((_subj_key(x), clskey))
-                if _SR is not None:
-                    code = (_SR.canon_subject(x, scls) or {}).get("code") or code
-                out_map[key] = {"count": 0, "code": code}
-            out_map[key]["count"] += 1
-    out = [{"subject": disp, "class": cls, "code": v["code"], "count": v["count"]}
-           for (disp, cls), v in out_map.items()]
-    out.sort(key=lambda x: (-x["count"], (x["subject"] or ""), x["class"]))
-    return {"total": total, "subjects": out}
+            classes[cls] += 1
+            for s in subjects:
+                card = counts.setdefault((cls, s["code"]), {
+                    "subject": s["name"], "class": cls, "code": s["code"], "count": 0})
+                card["count"] += 1
+    out = sorted(counts.values(), key=lambda x: (-x["count"], x["subject"], x["class"], x["code"]))
+    return {"total": sum(classes.values()), "subjects": out, "classes": classes}
+
+
 
 # ===== TEACHER: VIEW SUBMISSIONS + GIVE MARKS =====
 @router.get("/dpp-results")
@@ -4919,12 +4985,13 @@ def teacher_student_photo(sid: int, db: Session = Depends(get_db), current_user=
     tp = _teacher_directory_scope(current_user, db)
     if not _teacher_sees_students(tp, db):
         raise HTTPException(403, "My Students access not enabled for you.")
-    sp = db.query(S.class_level, S.subjects, S.photo_b64).filter(S.id == sid).first()
-    if sp and not _teacher_directory_matcher(tp)(sp)[1]:
+    sp = _directory_students(db).filter(S.id == sid).first()
+    if not sp or not _teacher_directory_matcher(tp, db)(sp)[1]:
         raise HTTPException(403, "This student is not in your subjects.")
-    if not sp or not sp.photo_b64:
+    photo = db.query(S.photo_b64).filter(S.id == sid).scalar()
+    if not photo:
         raise HTTPException(status_code=404, detail="No photo")
-    response = __import__("r2_storage").photo_response(sp.photo_b64)
+    response = __import__("r2_storage").photo_response(photo)
     response.headers["Cache-Control"] = "private, no-store"
     response.headers["Vary"] = "Authorization"
     return response
@@ -4940,158 +5007,117 @@ def _subj_key(name):
     return " ".join(t.split()).strip()
 
 
+def _teacher_roster_rows(db, tp, ids):
+    """One bounded page, with batch names joined once. Never select photo bytes."""
+    from models import StudentProfile as S, Batch
+    from admin_routes import _session_friendly, _session_id_to_batch_label
+    match = _teacher_directory_matcher(tp, db)
+    by_id = {}
+    for start in range(0, len(ids), 800):
+        rows = (_directory_students(
+            db, S.batch_name, S.exam_session, S.phone, S.email, S.medium, S.nios_ref,
+            S.exam_stream, S.goal, S.goal_custom, S.last_seen, S.is_verified,
+            func.length(S.photo_b64).label("photo_present"), User.name,
+            User.user_id.label("login"), Batch.name.label("batch_display"),
+            Batch.session.label("batch_session"))
+            .outerjoin(Batch, Batch.id == S.batch_id)
+            .filter(S.id.in_(ids[start:start+800])))
+        for sp in rows:
+            cls, matched = match(sp)
+            if not matched:
+                continue
+            all_courses, _ = match.catalog.resolve_many(sp.subjects, cls)
+            batch = (sp.batch_display or "").strip() or (sp.batch_name or "").strip()
+            ses = (sp.batch_session or "").strip() or _session_id_to_batch_label(db, sp.exam_session or "")
+            by_id[sp.id] = {
+                "id": sp.id, "name": sp.name or "", "phone": sp.phone, "class": cls,
+                "user_id": sp.login, "batch": batch, "batch_session": ses,
+                "batch_label": " — ".join(s for s in (batch, ses) if s),
+                "medium": sp.medium, "email": sp.email, "class_name": sp.class_name,
+                "nios_ref": sp.nios_ref, "exam_session": sp.exam_session,
+                "exam_session_label": _session_friendly(sp.exam_session or ""),
+                "exam_stream": sp.exam_stream, "goal": sp.goal_custom if sp.goal == "other" else sp.goal,
+                "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
+                "is_verified": bool(sp.is_verified), "has_photo": bool(sp.photo_present),
+                "all_subjects": [match.catalog.display(s) for s in all_courses],
+                "subjects": [match.catalog.display(s) for s in matched],
+                "subject_codes": [s["code"] for s in matched]}
+    return [by_id[k] for k in ids if k in by_id]
+
+
+def _directory_level(value):
+    from subject_identity import normalize_class
+    cls = normalize_class(value)
+    if str(value or "").strip() and not cls:
+        raise HTTPException(422, "Select Class 10 or Class 12.")
+    return cls
+
+
 @router.get("/my-students-list")
 def teacher_my_students_list(q: str = "", subject: str = "", cls: str = "", db: Session = Depends(get_db),
                              current_user=Depends(get_teacher), page: int = 0, size: int = 30,
-                             session: str = "", medium: str = ""):
-    from models import StudentProfile as S, User, Batch
-    from functools import lru_cache
-    from admin_routes import _session_friendly as _sfr, _session_id_to_batch_label as _sidlbl
-    @lru_cache(maxsize=1024)
-    def subject_key(name, level):
-        return _SR.canon_key(name, level) if _SR else _subj_key(name)
-
+                             session: str = "", medium: str = "", code: str = ""):
+    from models import StudentProfile as S, Batch
     tp = _teacher_directory_scope(current_user, db)
     if not _teacher_sees_students(tp, db):
-        return []
-    match = _teacher_directory_matcher(tp)
-    want_cls = (cls or "").strip()
-    tokens = (q or "").lower().split()
-    items = []
-    sessions, no_session = set(), 0
-    # Canonical subjects are stored as legacy JSON. Resolve membership before paging
-    # so search, totals and session choices cover all records, including aliases.
-    candidates = (db.query(S.id, S.class_level, S.subjects, S.exam_session, S.medium,
-                            User.name, User.user_id.label("code"))
-                  .outerjoin(User, User.id == S.user_id))
-    if tokens:
-        candidates = candidates.add_columns(S.phone, S.batch_name)
-    for sp in candidates.yield_per(500):
-        scls, matched = match(sp)
-        if not matched or (want_cls and (scls or "?") != want_cls):
-            continue
-        if subject:
-            target = subject_key(subject, scls)
-            if not any(subject_key(x, scls) == target for x in matched):
-                continue
-        if sp.exam_session:
-            sessions.add(sp.exam_session)
-        else:
-            no_session += 1
-        if session and (sp.exam_session or "__none__") != session:
-            continue
-        if medium and sp.medium != medium:
-            continue
-        nm = sp.name or ""
+        raise HTTPException(403, "My Students access not enabled for you.")
+    match = _teacher_directory_matcher(tp, db)
+    want_cls = _directory_level(cls)
+    allowed = {pair for pair in match.owned if not want_cls or pair[0] == want_cls}
+    if subject or code:
+        allowed = {pair for pair in allowed
+                   if (course := _assignment_subject(match.catalog, {
+                       "class": pair[0], "subject": subject, "code": code}))
+                   and course["code"] == pair[1]}
+    from sqlalchemy import or_
+    tokens = q.strip().split()[:10]
+    items, sessions, no_session = [], set(), 0
+    if allowed:
+        candidates = _directory_students(db, S.exam_session, S.medium, User.name)
         if tokens:
-            hay = " ".join([nm, sp.phone or "", sp.code or "", sp.batch_name or ""]).lower()
-            if not all(t in hay for t in tokens):
+            candidates = candidates.outerjoin(Batch, Batch.id == S.batch_id)
+            for token in tokens:
+                pattern = "%" + token.replace("!", "!!").replace("%", "!%").replace("_", "!_") + "%"
+                candidates = candidates.filter(or_(*(field.ilike(pattern, escape="!") for field in
+                    (User.name, User.user_id, S.phone, S.batch_name, Batch.name))))
+        for sp in candidates.yield_per(1000):
+            level, matched = match(sp)
+            if not any((level, s["code"]) in allowed for s in matched):
                 continue
-        items.append((nm,sp.id,sp.code,scls,matched))
-    items.sort(key=lambda x:(x[0].lower(),x[1]))
+            exam_session = (sp.exam_session or "").strip()
+            if exam_session:
+                sessions.add(exam_session)
+            else:
+                no_session += 1
+            if session and (exam_session or "__none__") != session:
+                continue
+            if medium and (sp.medium or "").strip().casefold() != medium.strip().casefold():
+                continue
+            nm = (sp.name or "").casefold()
+            items.append((nm, sp.id))
+    items.sort()
     total = len(items)
     if page > 0:
-        size = max(1, min(size,100))
-        page = min(page,max(1,(total+size-1)//size))
-        items=items[(page-1)*size:page*size]
-    details={}
-    for start in range(0,len(items),800):
-        ids=[row[1] for row in items[start:start+800]]
-        query=(db.query(S.id,S.subjects,S.class_level,S.class_name,S.batch_name,S.batch_id,S.exam_session,
-                         S.phone,S.email,S.medium,S.nios_ref,S.exam_stream,S.goal,S.goal_custom,S.last_seen,
-                         S.is_verified,func.length(S.photo_b64).label("photo_length"),
-                         Batch.name.label("batch_display"),Batch.session.label("batch_session"))
-               .outerjoin(Batch,Batch.id==S.batch_id).filter(S.id.in_(ids)))
-        details.update({r.id:r for r in query})
-    out=[]
-    def _batflds(sp):
-        nm = (sp.batch_name or "").strip(); ses = ""
-        nm = (sp.batch_display or "").strip() or nm
-        ses = (sp.batch_session or "").strip()
-        if not ses and _sidlbl:
-            ses = _sidlbl(db, getattr(sp, "exam_session", "") or "")
-        lbl = (nm + (" — " + ses if ses else "")) if nm else ""
-        esl = _sfr(getattr(sp, "exam_session", "") or "") if _sfr else (sp.exam_session or "")
-        return nm, ses, lbl, esl
-    for nm, sid, code, scls, matched in items:
-        sp=details.get(sid)
-        if sp is None:
-            continue
-        ssubs = sp.subjects or []
-        _bnm, _bses, _blbl, _esl = _batflds(sp)
-        out.append({"id": sp.id, "name": nm, "phone": sp.phone, "class": sp.class_level,
-                    "user_id": code,
-                    "batch": sp.batch_name, "batch_session": _bses, "batch_label": _blbl,
-                    "medium": sp.medium,
-                    "email": sp.email,
-                    "class_name": sp.class_name, "nios_ref": sp.nios_ref,
-                    "exam_session": sp.exam_session, "exam_session_label": _esl,
-                    "exam_stream": sp.exam_stream,
-                    "goal": (sp.goal_custom if sp.goal == "other" else sp.goal),
-                    "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
-                    "is_verified": bool(sp.is_verified),
-                    "all_subjects": (_SR.canon_list(ssubs, scls) if _SR else ssubs),
-                    "subjects": (_SR.canon_list(matched, scls) if _SR else matched),
-                    "has_photo": bool(sp.photo_length)})
-    result={"total":total,"students":out}
+        size = max(1, min(size, 100))
+        page = min(page, max(1, (total + size - 1)//size))
+        items = items[(page-1)*size:page*size]
+    result = {"total": total, "students": _teacher_roster_rows(db, tp, [sid for _, sid in items])}
     if page > 0:
-        result.update(page=page,size=size,sessions=sorted(sessions),no_session=no_session)
+        result.update(page=page, size=size, sessions=sorted(sessions), no_session=no_session)
     return result
 
 
 @router.get("/student/{sid}/profile")
 def teacher_student_profile(sid: int, db: Session = Depends(get_db),
                             current_user=Depends(get_teacher)):
-    """Ek student ki poori (read-only) profile — teacher ke Doubts/My-Students se
-    khulne wale 'Profile' button ke liye. Sirf un teachers ko jinke paas My Students
-    access hai, aur sirf apne (subject-matched) students ki hi detail milti hai."""
-    from models import StudentProfile
     tp = _teacher_directory_scope(current_user, db)
-    if not tp or not _teacher_sees_students(tp, db):
-        raise HTTPException(status_code=403, detail="My Students access not enabled for you.")
-    from models import User
-    S = StudentProfile
-    sp = (db.query(S.id, S.subjects, S.class_level, S.batch_name, S.batch_id, S.exam_session,
-                   S.phone, S.email, S.medium, S.class_name, S.nios_ref, S.exam_stream,
-                   S.goal, S.goal_custom, S.last_seen, S.is_verified,
-                   func.length(S.photo_b64).label("photo_length"), User.name, User.user_id.label("code"))
-          .outerjoin(User, User.id == S.user_id).filter(S.id == sid).first())
-    if not sp:
-        raise HTTPException(status_code=404, detail="Student not found")
-    ssubs = sp.subjects or []
-    scls, matched = _teacher_directory_matcher(tp)(sp)
-    if not matched:
-        raise HTTPException(status_code=403, detail="This student is not in your subjects.")
-    nm = sp.name or ""
-    # batch ka session hamesha naam ke saath (linked Batch se, warna exam_session se)
-    _bses, _blabel, _eslabel = "", (sp.batch_name or ""), (sp.exam_session or "")
-    try:
-        from admin_routes import _session_friendly, _session_id_to_batch_label
-        from models import Batch as _B
-        if sp.batch_id:
-            _bb = db.query(_B.session).filter(_B.id == sp.batch_id).first()
-            if _bb and (_bb.session or "").strip():
-                _bses = _bb.session.strip()
-        if not _bses:
-            _bses = _session_id_to_batch_label(db, sp.exam_session or "")
-        _bnm = (sp.batch_name or "").strip()
-        _blabel = (_bnm + (" — " + _bses if _bses else "")) if _bnm else ""
-        _eslabel = _session_friendly(sp.exam_session or "")
-    except Exception:
-        pass
-    return {"id": sp.id, "name": nm, "phone": sp.phone, "class": sp.class_level,
-            "user_id": sp.code,
-            "batch": sp.batch_name, "batch_session": _bses, "batch_label": _blabel,
-            "medium": sp.medium, "email": sp.email,
-            "class_name": sp.class_name, "nios_ref": sp.nios_ref,
-            "exam_session": sp.exam_session, "exam_session_label": _eslabel,
-            "exam_stream": sp.exam_stream,
-            "goal": (sp.goal_custom if sp.goal == "other" else sp.goal),
-            "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
-            "is_verified": bool(sp.is_verified),
-            "all_subjects": (_SR.canon_list(ssubs, scls) if _SR else ssubs),
-            "subjects": (_SR.canon_list(matched, scls) if _SR else matched),
-            "has_photo": bool(sp.photo_length)}
+    if not _teacher_sees_students(tp, db):
+        raise HTTPException(403, "My Students access not enabled for you.")
+    records = _teacher_roster_rows(db, tp, [sid])
+    if not records:
+        raise HTTPException(403, "This student is not in your subjects.")
+    return records[0]
+
 
 
 # ===== TEACHER -> ADMIN MESSAGE =====
@@ -6355,82 +6381,141 @@ def teacher_material_analytics(db: Session = Depends(get_db), current_user=Depen
     return out
 
 # ===== TEACHER: STUDENT ENGAGEMENT =====
+def _directory_activity(match, subject, class_name, cls, codes):
+    """Count only interactions with a course shared by the teacher and learner."""
+    from subject_identity import normalize_class
+    explicit = normalize_class(class_name)
+    if explicit and explicit != cls:
+        return None
+    course = match.catalog.resolve(subject, cls)
+    if course and course["code"] in codes:
+        return match.catalog.display(course)
+    return None
+
+
 @router.get("/student-engagement")
-def teacher_student_engagement(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    from models import Material, MaterialView, StudentProfile as S, User
+def teacher_student_engagement(db: Session = Depends(get_db), current_user=Depends(get_teacher),
+                               page: int = 0, size: int = 30, cls: str = ""):
+    from models import Material as M, MaterialView as V, StudentProfile as S, DppPack, DppAnswer
     from sqlalchemy.orm import aliased
-    from sqlalchemy import case
+    from sqlalchemy import literal, case
     tp = _teacher_directory_scope(current_user, db)
     if not _teacher_sees_students(tp, db):
-        return []
-    subs = tp.subjects or []
-    match = _teacher_directory_matcher(tp)
-    students = [s for s in db.query(S.id,S.class_level,S.subjects,S.phone,User.name)
-                .outerjoin(User, User.id==S.user_id) if match(s)[1]]
-    totals, dl_map, last_map = {}, {}, {}
-    parent = aliased(Material)
-    for start in range(0,len(students),800):
-        sids = [sp.id for sp in students[start:start+800]]
-        for sid,n_dpp,n_test in (db.query(Material.student_id,
-                func.count(case((parent.material_type=="dpp",1))),
-                func.count(case((parent.material_type=="test",1))))
-                .join(parent, parent.id==Material.parent_id)
-                .filter(Material.material_type=="answer", Material.student_id.in_(sids))
-                .group_by(Material.student_id)):
-            totals[sid] = n_dpp,n_test
-        for sid, cnt, mx in (db.query(MaterialView.student_id,func.count(case((
-                    (MaterialView.action=="download") & Material.subject.in_(subs),1))),
-                    func.max(MaterialView.created_at))
-                .outerjoin(Material, Material.id==MaterialView.material_id)
-                .filter(MaterialView.student_id.in_(sids)).group_by(MaterialView.student_id)):
-            dl_map[sid] = cnt
-            last_map[sid] = mx
+        raise HTTPException(403, "My Students access not enabled for you.")
+    match = _teacher_directory_matcher(tp, db)
+    want_cls = _directory_level(cls)
+    students = {}
+    if match.owned:
+        candidates = _directory_students(db, User.name)
+        if page <= 0:
+            candidates = candidates.add_columns(S.phone)
+        for sp in candidates.yield_per(1000):
+            level, subjects = match(sp)
+            if subjects and (not want_cls or want_cls == level):
+                students[sp.id] = (sp, level, subjects, {s["code"] for s in subjects})
+
+    # A single grouped result per student/course/type across the old Materials
+    # workflow and the current DPP and exam tables. No answer or PDF contents.
+    paper = aliased(M)
+    totals = {}
+    ids = list(students)
+    # Each of the four SELECTs binds the same IDs. Bound the combined statement
+    # below both the 32K parameter ceiling and older SQLite's 999-variable limit.
+    chunk_size = 6000
+    dialect = db.get_bind().dialect
+    if dialect.name == "sqlite" and (dialect.server_version_info or ()) < (3, 32, 0):
+        chunk_size = 200
+    for start in range(0, len(ids), chunk_size):
+        chunk = ids[start:start+chunk_size]
+
+        def activity(model, owner, ref, when, kind, count, *filters):
+            group = [model.student_id, owner.subject, owner.class_name]
+            if isinstance(kind, str):
+                kind = literal(kind)
+            else:
+                group.append(kind)
+            return (db.query(model.student_id, owner.subject, owner.class_name, kind,
+                             count, func.max(when))
+                    .join(owner, owner.id == ref)
+                    .filter(model.student_id.in_(chunk), *filters)
+                    .group_by(*group))
+
+        legacy = activity(M, paper, M.parent_id, M.created_at, paper.material_type,
+                          func.count(func.distinct(M.parent_id)), M.material_type == "answer",
+                          paper.material_type.in_(("test", "dpp")))
+        downloads = activity(V, M, V.material_id, V.created_at, "download",
+                             func.count(case((V.action == "download", 1))))
+        dpps = activity(DppAnswer, DppPack, DppAnswer.pack_id, DppAnswer.submitted_at,
+                        "dpp", func.count(func.distinct(DppAnswer.pack_id)),
+                        DppAnswer.submitted_at.isnot(None))
+        exams = activity(ExamAttempt, Exam, ExamAttempt.exam_id, ExamAttempt.submitted_at,
+                         "test", func.count(func.distinct(ExamAttempt.exam_id)),
+                         ExamAttempt.submitted_at.isnot(None))
+        for sid, subject, level, kind, count, last in legacy.union_all(downloads, dpps, exams):
+            _, scls, _, codes = students[sid]
+            if not _directory_activity(match, subject, level, scls, codes):
+                continue
+            info = totals.setdefault(sid, {"dpp": 0, "test": 0, "download": 0, "at": None})
+            info[kind] += count
+            if last and (not info["at"] or info["at"] < last):
+                info["at"] = last
+
+    def order(sid):
+        info = totals.get(sid, {})
+        return (-sum(info.get(k, 0) for k in ("dpp", "test", "download")),
+                (students[sid][0].name or "").casefold(), sid)
+
+    ids.sort(key=order)
+    if page > 0:
+        size = max(1, min(size, 100))
+        page = min(page, max(1, (len(ids) + size - 1)//size))
+        ids = ids[(page-1)*size:page*size]
     out = []
-    for sp in students:
-        dpp_done,test_done = totals.get(sp.id,(0,0))
-        out.append({
-            "id": sp.id,
-            "name": sp.name or "Student",
-            "phone": sp.phone, "subjects": sp.subjects or [],
-            "class_level": sp.class_level,
-            "dpp_completed": dpp_done, "tests_completed": test_done,
-            "material_downloads": dl_map.get(sp.id, 0),
-            "last_active": str(last_map.get(sp.id))[:16] if last_map.get(sp.id) else None,
-        })
-    out.sort(key=lambda x: (x["material_downloads"] + x["dpp_completed"] + x["tests_completed"]), reverse=True)
+    for sid in ids:
+        sp, level, subjects, _ = students[sid]
+        info = totals.get(sid, {})
+        record = {"id": sid, "name": sp.name or "Student",
+                  "subjects": [match.catalog.display(s) for s in subjects], "class_level": level,
+                  "dpp_completed": info.get("dpp", 0), "tests_completed": info.get("test", 0),
+                  "material_downloads": info.get("download", 0),
+                  "last_active": str(info["at"])[:16] if info.get("at") else None}
+        if page <= 0:
+            record["phone"] = sp.phone
+        out.append(record)
+    if page > 0:
+        return {"total": len(students), "page": page, "size": size, "students": out}
     return out
 
 
 @router.get("/student-downloads/{student_id}")
 def teacher_student_downloads(student_id: int, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    """List the materials a student has downloaded, limited to this teacher's subjects."""
-    from models import Material, MaterialView, StudentProfile
+    """Apply the same course and class checks as the engagement totals."""
+    from models import Material, MaterialView, StudentProfile as S
     tp = _teacher_directory_scope(current_user, db)
-    subs = tp.subjects or []
-    from models import User
-    sp = (db.query(StudentProfile.subjects,StudentProfile.class_level,User.name)
-          .outerjoin(User,User.id==StudentProfile.user_id).filter(StudentProfile.id==student_id).first())
-    if not sp or not _teacher_sees_students(tp, db) or not _teacher_directory_matcher(tp)(sp)[1]:
-        return {"student_name":"Student","downloads":[]}
-    student_name = sp.name or "Student"
-    views=(db.query(Material.title,Material.filename,Material.chapter,Material.material_type,
-                    Material.subject,Material.part,Material.class_name,MaterialView.created_at)
-           .join(MaterialView,MaterialView.material_id==Material.id)
-           .filter(MaterialView.student_id==student_id,MaterialView.action=="download",
-                   Material.subject.in_(subs)).order_by(MaterialView.created_at.desc()))
-    items=[]
+    if not _teacher_sees_students(tp, db):
+        raise HTTPException(403, "My Students access not enabled for you.")
+    match = _teacher_directory_matcher(tp, db)
+    sp = _directory_students(db, User.name).filter(S.id == student_id).first()
+    level, subjects = match(sp) if sp else ("", [])
+    if not subjects:
+        raise HTTPException(403, "This student is not in your subjects.")
+    codes = {s["code"] for s in subjects}
+    views = (db.query(Material.title, Material.filename, Material.chapter, Material.material_type,
+                      Material.subject, Material.part, Material.class_name, MaterialView.created_at)
+             .join(MaterialView, MaterialView.material_id == Material.id)
+             .filter(MaterialView.student_id == student_id, MaterialView.action == "download")
+             .order_by(MaterialView.created_at.desc()))
+    items = []
     for m in views:
-        name = (m.title or m.filename or m.chapter or "Material")
-        items.append({
-            "title": name,
-            "type": (m.material_type or "").upper(),
-            "subject": m.subject or "",
-            "chapter": m.chapter or "",
-            "part": m.part or "",
-            "class_name": m.class_name or "",
-            "downloaded_at": str(m.created_at)[:16] if m.created_at else "",
-        })
-    return {"student_name": student_name, "downloads": items}
+        subject = _directory_activity(match, m.subject, m.class_name, level, codes)
+        if subject:
+            items.append({"title": m.title or m.filename or m.chapter or "Material",
+                          "type": (m.material_type or "").upper(), "subject": subject,
+                          "chapter": m.chapter or "", "part": m.part or "",
+                          "class_name": m.class_name or "",
+                          "downloaded_at": str(m.created_at)[:16] if m.created_at else ""})
+    return {"student_name": sp.name or "Student", "downloads": items}
+
 
 
 # ===================== EXAM / TEST ENGINE (teacher) =====================

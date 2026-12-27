@@ -134,7 +134,13 @@ def _deliverable():
 def _student(db=Depends(get_db), user=Depends(get_student)):
     if user.role != UserRole.student or not user.is_active:
         raise HTTPException(403, "This account is unavailable.")
-    profile = get_student_profile(user, db)
+    # Repeated polling should not load the whole profile, including its
+    # credentials. For legacy duplicate logins, preserve canonical selection.
+    rows = (db.query(Student.id, Student.user_id, Student.blocked)
+            .filter(Student.user_id == user.id).limit(2).all())
+    if not rows:
+        raise HTTPException(404, "Student profile not found.")
+    profile = rows[0] if len(rows) == 1 else get_student_profile(user, db)
     if profile.blocked or profile.user_id != user.id:
         raise HTTPException(403, "This account is unavailable.")
     return _Thread(profile.id, "student", user.id, user.id)
@@ -231,24 +237,66 @@ def recipients(search: _RecipientSearch, actor=Depends(_inbox_admin), db=Depends
                          for r in rows[:20]], "has_more": len(rows) > 20}
 
 
+@router.get("/admin/team-chat/{student_id}/profile")
+def inbox_profile(pair=Depends(_admin), viewer=Depends(get_admin), db=Depends(get_db)):
+    """Fetch on demand only. Inbox access never grants directory or credential access."""
+    grants = getattr(viewer, "allowed_sections", ())
+    if viewer.id != pair.actor_id or (grants is not None and "students" not in grants):
+        raise HTTPException(403, "Student directory access required.")
+    from models import Batch, StudentBatch
+    from admin_routes import _directory_students28
+    from subject_identity import catalog
+    sid = pair.student_id
+    row = (db.query(Student.id, Student.phone, Student.class_level,
+                    Student.subjects, Student.batch_name, Student.batch_id,
+                    Student.medium, Student.email, Student.class_name,
+                    Student.nios_ref, Student.exam_session, Student.exam_stream,
+                    Student.source, Student.goal, Student.goal_custom,
+                    Student.last_seen, Student.is_verified, Student.blocked,
+                    Student.block_reason, Student.blocked_at, Student.created_at,
+                    Student.active_batch_id, Student.study_target, Student.exam_date,
+                    Student.welcome_sent_at, func.length(Student.photo_b64).label("has_photo"),
+                    User.name.label("student_name"), User.user_id.label("student_login"),
+                    User.is_active.label("is_active"), Batch.name.label("name"), Batch.session.label("session"))
+           .select_from(Student).join(User, User.id == Student.user_id)
+           .outerjoin(Batch, Batch.id == Student.batch_id)
+           .filter(Student.id == sid, User.role == UserRole.student).first())
+    if not row:
+        raise HTTPException(404, "Student profile not found.")
+    data = _directory_students28(db, [row], catalog(db))[0]
+    membership = db.query(StudentBatch.batch_id).filter(StudentBatch.student_id == sid)
+    batches = db.query(Batch.id, Batch.name, Batch.session).filter(
+        or_(Batch.id == row.batch_id, Batch.id.in_(membership))).order_by(Batch.name, Batch.id)
+    data.update(active=bool(row.is_active), created_at=_iso(row.created_at) if row.created_at else None,
+                welcome_sent_at=_iso(row.welcome_sent_at) if row.welcome_sent_at else None,
+                study_target=row.study_target, exam_date=row.exam_date,
+                batches=[dict(id=b.id, name=b.name, session=b.session, primary=b.id == row.batch_id,
+                              active=b.id == row.active_batch_id) for b in batches])
+    return data
+
+
+
 @router.get("/admin/team-chat")
 def team_inbox(q: str = Query("", max_length=100), offset: int = Query(0, ge=0, le=_MAX_ID),
                student_id: Optional[int] = Query(None, gt=0, le=_MAX_ID),
                unread_only: bool = False, actor=Depends(_inbox_admin), db=Depends(get_db)):
     # Group on the covering student/id index, then fetch one row per visible
     # student. Neither full message bodies nor student photos are selected.
-    last = (db.query(TeamMessage.student_id, func.max(TeamMessage.id).label("last_id"))
-              .group_by(TeamMessage.student_id).subquery())
     incoming = _incoming(db, "admin")
+    # Filter before grouping. Opening one inbox notification must never scan
+    # the history of every other student, even on older MySQL query planners.
+    groups = db.query(TeamMessage.student_id, func.max(TeamMessage.id).label("last_id"))
+    if student_id is not None:
+        groups = groups.filter(TeamMessage.student_id == student_id)
+    if unread_only:
+        groups = groups.filter(TeamMessage.student_id.in_(
+            incoming.with_entities(TeamMessage.student_id).correlate(None)))
+    last = groups.group_by(TeamMessage.student_id).subquery()
     query = (db.query(Student.id, User.name, Student.class_level, Student.class_name, Student.batch_name,
                       last.c.last_id, TeamMessage.sender, TeamMessage.created_at, TeamMessage.preview)
                .select_from(last).join(Student, Student.id == last.c.student_id)
                .join(User, User.id == Student.user_id).join(TeamMessage, TeamMessage.id == last.c.last_id)
                .filter(User.role == UserRole.student))
-    if student_id is not None:
-        query = query.filter(Student.id == student_id)
-    if unread_only:
-        query = query.filter(Student.id.in_(incoming.with_entities(TeamMessage.student_id)))
     term = q.strip()
     if term:
         pattern = _pattern(term)
@@ -374,14 +422,15 @@ async def _body(request: Request):
                 raise MultiPartException("The upload is too large.")
             yield block
 
-    parser = (MultiPartParser(request.headers, chunks(), max_files=4, max_fields=2)
+    parser = (MultiPartParser(request.headers, chunks(), max_files=4, max_fields=3)
               if is_multi else FormParser(request.headers, chunks()))
     try:
         form = await parser.parse()
     except (MultiPartException, ValueError) as exc:
         raise HTTPException(413, "Use up to 4 files, 15 MB total, with a valid message.") from exc
     try:
-        if set(form) - {"client_id", "text", "files"} or len(form.getlist("text")) > 1 or len(form.getlist("client_id")) > 1:
+        fields = {"client_id", "text", "reply_to_id"}
+        if set(form) - fields - {"files"} or any(len(form.getlist(k)) > 1 for k in fields):
             raise HTTPException(422, "Unexpected message fields.")
         yield form
     finally:
@@ -410,15 +459,187 @@ def _attachments(items):
     return files
 
 
-def _messages(db, rows):
+class TeamActivity(Base):
+    """One current snapshot per changed message. No table rewrite for legacy chats."""
+    __tablename__ = "mvs_team_activity"
+    message_id = Column(Integer, ForeignKey("mvs_team_messages.id", ondelete="CASCADE"), primary_key=True)
+    reply_to_id = Column(Integer, ForeignKey("mvs_team_messages.id", ondelete="SET NULL"), nullable=True, index=True)
+    student_id = Column(Integer, nullable=False)
+    revision = Column(Integer, nullable=False)
+    edit_version = Column(Integer, nullable=False, default=0)
+    edited_at = Column(DateTime)
+    reactions = Column(Text, nullable=False, default="{}")
+    __table_args__ = (
+        UniqueConstraint("student_id", "revision", name="uq_mvs_team_revision"),
+        _CHARSET,
+    )
+
+
+_REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👏", "🔥", "✅", "👎", "😊")
+
+
+class _Edit(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    text: str = Field(max_length=4000)
+    edit_version: int = Field(ge=0, le=_MAX_ID)
+
+
+class _Reaction(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    emoji: str = Field(max_length=8)
+
+
+def _who(pair):
+    return f"{pair.role}/{pair.actor_id}"
+
+
+def _reaction_counts(activity, pair):
+    if not activity:
+        return []
+    votes = json.loads(activity.reactions)
+    counts = {}
+    for value in votes.values():
+        counts[value] = counts.get(value, 0) + 1
+    mine = votes.get(_who(pair))
+    # Keep other staff anonymous; expose only aggregate counts and the viewer's vote.
+    return [{"emoji": value, "count": counts[value], "mine": value == mine}
+            for value in _REACTIONS if value in counts]
+
+
+def _own(row, pair):
+    return row.sender == pair.role and row.actor_id == pair.actor_id
+
+
+def _quotes(db, sid, ids):
+    # Quote only the current short preview. No stored copy of pre-edit content,
+    # no attached bytes, no recursive chain and no references across threads.
+    if not ids:
+        return {}
+    sources = db.query(TeamMessage.id, TeamMessage.sender, TeamMessage.preview).filter(
+        TeamMessage.student_id == sid, TeamMessage.id.in_(ids))
+    return {s.id: dict(id=s.id, sender=s.sender, text=(s.preview or "Attachment")[:160]) for s in sources}
+
+
+def _messages(db, rows, pair, activity=None, quotes=None):
     if not rows:
         return []
     files = {row.id: [] for row in rows}
     if any(row.file_bytes for row in rows):
         for f in db.query(TeamFile).filter(TeamFile.message_id.in_(list(files))).order_by(TeamFile.id):
             files[f.message_id].append(dict(id=f.id, name=f.name, mime=f.mime, size=f.size))
-    return [dict(id=row.id, client_id=row.client_id, sender=row.sender, text=row.text,
-                 created_at=_iso(row.created_at), seen=bool(row.seen), files=files[row.id]) for row in rows]
+    if activity is None:
+        activity = {r.message_id: r for r in db.query(TeamActivity).filter(
+            TeamActivity.student_id == pair.student_id, TeamActivity.message_id.in_(list(files)))}
+    if quotes is None:
+        quotes = _quotes(db, pair.student_id, {a.reply_to_id for a in activity.values() if a and a.reply_to_id})
+    result = []
+    for row in rows:
+        state = activity.get(row.id)
+        result.append(dict(id=row.id, client_id=row.client_id, sender=row.sender, text=row.text,
+                           created_at=_iso(row.created_at), seen=bool(row.seen), files=files[row.id],
+                           revision=state.revision if state else 0,
+                           edit_version=state.edit_version if state else 0,
+                           edited_at=_iso(state.edited_at) if state and state.edited_at else None,
+                           can_edit=pair.owner_id is not None and _own(row, pair),
+                           reply_to=quotes.get(state.reply_to_id) if state else None,
+                           reactions=_reaction_counts(state, pair)))
+    return result
+
+
+def _next_revision(db, sid):
+    last = (db.query(func.max(TeamActivity.revision)).filter(TeamActivity.student_id == sid).scalar() or 0)
+    return last + 1
+
+
+def _update_message(db, pair, mid, action):
+    if not 0 < mid <= _MAX_ID:
+        raise HTTPException(404, "Message not found.")
+    sid = pair.student_id
+    if isinstance(action, _Edit):
+        value = action.text.strip()
+        if not value or "\x00" in value:
+            raise HTTPException(422, "Enter a message of up to 4,000 characters.")
+    else:
+        value = action.emoji
+        if value and value not in _REACTIONS:
+            raise HTTPException(422, "Choose an available reaction.")
+    _lock_writer(db, pair)
+    row = db.query(TeamMessage).filter_by(student_id=sid, id=mid).with_for_update().first()
+    if row is None:
+        raise HTTPException(404, "Message not found.")
+    state = db.query(TeamActivity).filter_by(student_id=sid, message_id=mid).with_for_update().first()
+    if not state:
+        state = TeamActivity(student_id=sid, message_id=mid, reactions="{}", edit_version=0, revision=0)
+    changed = False
+    if isinstance(action, _Edit):
+        if not _own(row, pair):
+            raise HTTPException(403, "You can only edit messages you sent.")
+        # A retry after a lost response is safe. Never clobber a newer draft from another device.
+        if action.edit_version != state.edit_version and row.text != value:
+            raise HTTPException(409, "This message has changed. Reopen it before editing.")
+        if row.text != value:
+            row.text = value
+            row.preview = " ".join(value.split())[:160]
+            state.edited_at = datetime.now(timezone.utc).replace(tzinfo=None)
+            state.edit_version += 1
+            changed = True
+            # Keep the original fingerprint, message time, read receipts, links to
+            # attachments and client ID. Retrying a send cannot undo an edit.
+    else:
+        votes = json.loads(state.reactions)
+        key = _who(pair)
+        if votes.get(key, "") != value:
+            if value:
+                votes[key] = value
+            else:
+                votes.pop(key, None)
+            state.reactions = json.dumps(votes, ensure_ascii=True, separators=(",", ":"))
+            changed = True
+    if changed:
+        state.revision = _next_revision(db, sid)
+        db.add(state)
+        db.flush()
+    result = _messages(db, [row], pair, {mid: state})[0]
+    db.commit()
+    return result
+
+
+def _lock_writer(db, pair):
+    sid, actor_id, sender = pair.student_id, pair.actor_id, pair.role
+    # On SQLite FOR UPDATE is a no-op. Acquire its writer slot before reading
+    # the next revision, including on older pysqlite transaction modes.
+    if db.get_bind().dialect.name == "sqlite":
+        db.query(TeamMessage).filter(TeamMessage.id == -1).update(
+            {TeamMessage.seen: TeamMessage.seen}, synchronize_session=False)
+
+    # Serialize writers in a single conversation before assigning IDs. Without
+    # this, a larger upload could commit *after* the next ID from the same chat
+    # and be missed by a reader polling with ?after=. Acquire this lock before
+    # the first snapshot read so quotas and retries see the preceding commit.
+    profile = (db.query(Student.user_id, Student.blocked)
+               .filter(Student.id == sid)
+               .with_for_update().first())
+    if not profile:
+        raise HTTPException(404, "Support conversation not found.")
+    # Check permissions again after potentially slow network uploads.
+    account = (db.query(User.role, User.is_active, User.allowed_sections)
+               .filter(User.id == actor_id).with_for_update(read=True).first())
+    if not account or not account.is_active:
+        raise HTTPException(403, "This account is unavailable.")
+    if sender == "admin":
+        if not _can_reply(account):
+            raise HTTPException(403, "This conversation is unavailable.")
+        # The first nonlocking read must follow the profile lock on InnoDB.
+        duplicate = db.query(Student.id).filter(Student.user_id == profile.user_id,
+                                               Student.id != sid).first()
+        if (not pair.owner_id or pair.owner_id != profile.user_id or profile.blocked
+                or duplicate or not db.query(User.id).filter(
+                    User.id == pair.owner_id, User.role == UserRole.student, User.is_active.is_(True)
+                ).with_for_update(read=True).first()):
+            raise HTTPException(409, "This student is no longer available. Search again before sending.")
+    elif account.role != UserRole.student or profile.blocked or profile.user_id != actor_id:
+        raise HTTPException(403, "This account is unavailable.")
+    return profile
 
 
 def _send(db, pair, form):
@@ -432,43 +653,31 @@ def _send(db, pair, form):
     files = _attachments(form.getlist("files"))
     if not text and not files:
         raise HTTPException(422, "Type a message or attach a file.")
-    fingerprint = sha256(json.dumps([text, [(name, sha256(raw).hexdigest()) for name, _, raw in files]],
-                                    ensure_ascii=True).encode("ascii")).hexdigest()
+    # Preserve the exact legacy fingerprint for sends without a quote.
+    parts = [text, [(name, sha256(raw).hexdigest()) for name, _, raw in files]]
+    reply_id = form.get("reply_to_id")
+    if reply_id is not None:
+        if (not isinstance(reply_id, str) or not re.fullmatch("[1-9][0-9]{0,9}", reply_id)
+                or int(reply_id) > _MAX_ID):
+            raise HTTPException(422, "Invalid reply reference.")
+        reply_id = int(reply_id)
+        parts.append(reply_id)
+    fingerprint = sha256(json.dumps(parts, ensure_ascii=True).encode("ascii")).hexdigest()
     identity = dict(student_id=sid, sender=sender, actor_id=actor_id, client_id=client_id)
     duplicate = db.query(TeamMessage).filter_by(**identity)
 
     def existing(row):
         if not row or row.client_id != client_id or row.fingerprint != fingerprint:
             raise HTTPException(409, "This message reference has already been used.")
-        return _messages(db, [row])[0]
+        return _messages(db, [row], pair)[0]
 
-    # Serialize writers in a single conversation before assigning IDs. Without
-    # this, a larger upload could commit *after* the next ID from the same chat
-    # and be missed by a reader polling with ?after=. Acquire this lock before
-    # the first snapshot read so quotas and retries see the preceding commit.
-    profile = (db.query(Student.user_id, Student.blocked, _single_profile().label("unique_owner"))
-               .filter(Student.id == sid)
-               .with_for_update().first())
-    if not profile:
-        raise HTTPException(404, "Support conversation not found.")
-    # Check permissions again after potentially slow network uploads.
-    account = (db.query(User.role, User.is_active, User.allowed_sections)
-               .filter(User.id == actor_id).with_for_update(read=True).first())
-    if not account or not account.is_active:
-        raise HTTPException(403, "This account is unavailable.")
-    if sender == "admin":
-        if not _can_reply(account):
-            raise HTTPException(403, "This conversation is unavailable.")
-        if (not pair.owner_id or pair.owner_id != profile.user_id or profile.blocked
-                or not profile.unique_owner or not db.query(User.id).filter(
-                    User.id == pair.owner_id, User.role == UserRole.student, User.is_active.is_(True)
-                ).with_for_update(read=True).first()):
-            raise HTTPException(409, "This student is no longer available. Search again before sending.")
-    elif account.role != UserRole.student or profile.blocked or profile.user_id != actor_id:
-        raise HTTPException(403, "This account is unavailable.")
+    profile = _lock_writer(db, pair)
     prior = duplicate.first()
     if prior is not None:
         return existing(prior)
+    quotes = _quotes(db, sid, [reply_id] if reply_id else [])
+    if reply_id and reply_id not in quotes:
+        raise HTTPException(422, "This message is unavailable. Remove the quote or choose another message.")
     when = datetime.now(timezone.utc).replace(tzinfo=None)
     usage = db.query(TeamMessage).filter_by(student_id=sid, sender=sender)
     if (usage.with_entities(TeamMessage.id).filter(TeamMessage.created_at >= when - timedelta(minutes=1))
@@ -485,6 +694,13 @@ def _send(db, pair, form):
     db.add(row)
     try:
         db.flush()
+        activity = {}
+        if reply_id:
+            state = TeamActivity(message_id=row.id, student_id=sid, reply_to_id=reply_id,
+                                 revision=_next_revision(db, sid))
+            db.add(state)
+            db.flush()
+            activity[row.id] = state
         for name, mime, raw in files:
             file = TeamFile(message_id=row.id, name=name, size=len(raw), mime=mime)
             db.add(file)
@@ -508,7 +724,7 @@ def _send(db, pair, form):
                     db.add(Notification(user_id=recipient.id, title="New student message",
                                         message="Open Student inbox to read and reply.",
                                         notif_type="team_message", link="mvsnav:%d" % sid))
-        result = _messages(db, [row])[0]
+        result = _messages(db, [row], pair, activity, quotes)[0]
         db.commit()
         return result
     except IntegrityError:
@@ -644,22 +860,49 @@ def _conversation(path, principal):
     @router.get(path)
     def history(after: Optional[int] = Query(None, ge=0, le=_MAX_ID),
                 before: Optional[int] = Query(None, gt=0, le=_MAX_ID),
+                since: Optional[int] = Query(None, ge=0, le=_MAX_ID),
                 pair=Depends(principal), db=Depends(get_db)):
         if after is not None and before is not None:
             raise HTTPException(422, "Choose after or before.")
+        if since is not None and after is None:
+            raise HTTPException(422, "Include after when requesting changes.")
         sid, role = pair.student_id, pair.role
-        thread = db.query(TeamMessage).filter_by(student_id=sid)
-        latest = thread.filter_by(sender=role, seen=True).with_entities(func.max(TeamMessage.id)).scalar()
+        # Read an upper bound first. On READ COMMITTED a concurrent change can
+        # be seen twice, but can never be skipped between history and polling.
+        receipts = (db.query(func.max(TeamMessage.id))
+                    .filter_by(student_id=sid, sender=role, seen=True).scalar_subquery())
+        latest, cursor = db.query(receipts, func.max(TeamActivity.revision)).filter(
+            TeamActivity.student_id == sid).one()
+        cursor = cursor or 0
+        thread = (db.query(TeamMessage, TeamActivity)
+                  .outerjoin(TeamActivity, and_(TeamActivity.message_id == TeamMessage.id,
+                                                TeamActivity.student_id == sid))
+                  .filter(TeamMessage.student_id == sid))
         if after is not None:
             page = thread.filter(TeamMessage.id > after).order_by(TeamMessage.id)
         else:
             page = thread.filter(TeamMessage.id < before) if before is not None else thread
             page = page.order_by(TeamMessage.id.desc())
         rows = page.limit(51).all()
-        messages = _messages(db, rows[:50])
+        changes = []
+        if since is not None and since < cursor and after:
+            changes = (db.query(TeamMessage, TeamActivity).select_from(TeamActivity)
+                       .join(TeamMessage, TeamMessage.id == TeamActivity.message_id)
+                       .filter(TeamActivity.student_id == sid, TeamMessage.student_id == sid,
+                               TeamActivity.revision > since, TeamActivity.revision <= cursor,
+                               TeamActivity.message_id <= after)
+                       .order_by(TeamActivity.revision).limit(51).all())
+        if len(changes) > 50:
+            cursor = changes[49][1].revision
+        # One batched attachment lookup even when edits and new messages coexist.
+        batch = rows[:50] + changes[:50]
+        rendered = _messages(db, [m for m, _ in batch], pair, {m.id: a for m, a in batch})
+        n = min(50, len(rows))
+        messages = rendered[:n]
         if after is None:
             messages.reverse()
-        result = {"messages": messages, "has_more": len(rows) > 50, "seen_through": latest or 0}
+        result = {"messages": messages, "has_more": len(rows) > 50, "seen_through": latest or 0,
+                  "cursor": cursor, "changes": rendered[n:], "changes_more": len(changes) > 50}
         if role == "admin":
             result["can_send"] = pair.owner_id is not None
         return result
@@ -675,6 +918,14 @@ def _conversation(path, principal):
     @router.post(path)
     def send(pair=Depends(prepare), form=Depends(_body), db=Depends(get_db)):
         return _send(db, pair, form)
+
+    @router.post(path + "/messages/{message_id}/edit")
+    def edit(message_id: int, body: _Edit, pair=Depends(prepare), db=Depends(get_db)):
+        return _update_message(db, pair, message_id, body)
+
+    @router.post(path + "/messages/{message_id}/reaction")
+    def react(message_id: int, body: _Reaction, pair=Depends(prepare), db=Depends(get_db)):
+        return _update_message(db, pair, message_id, body)
 
     @router.post(path + "/read")
     def read(through: int = Query(..., gt=0, le=_MAX_ID), pair=Depends(principal), db=Depends(get_db)):

@@ -63,8 +63,42 @@ router = APIRouter(tags=["Categories"])
 @router.get("/api/admin/categories")
 def admin_list_categories(db: Session = Depends(get_db), _=Depends(admin_guard)):
     cats = CS.all_categories(db, include_inactive=True)
-    return {"categories": [CS.category_dict(db, c) for c in cats],
+    from sqlalchemy import func
+    from category_models import TeacherCategory, CategorySubject
+
+    # One grouped count per relation for the entire list, irrespective of size.
+    rows = [CS.category_dict(db, c, with_counts=False) for c in cats]
+    if rows:
+        for model, field, criteria in (
+            (TeacherCategory, "teacher_count", ()),
+            (CategorySubject, "subject_count", (CategorySubject.status == "active",)),
+            (CategoryFeature, "feature_count", (CategoryFeature.enabled.is_(True),)),
+        ):
+            counts = dict(db.query(model.category_id, func.count(model.id))
+                          .filter(*criteria).group_by(model.category_id).all())
+            for row in rows:
+                row[field] = counts.get(row["id"], 0)
+    return {"categories": rows,
             "features": [{"key": k, "label": lbl} for k, lbl in FEATURE_CATALOG]}
+
+
+def _checked_category_fields(payload):
+    fields = dict(payload)
+    for key, size in (("display_name", 120), ("short_name", 40), ("icon", 40), ("description", 300)):
+        if key in fields:
+            value = str(fields[key] or "").strip()
+            if len(value) > size or (key == "display_name" and not value):
+                raise HTTPException(status_code=422, detail="Invalid " + key.replace("_", " ") + ".")
+            fields[key] = value
+    if fields.get("display_order") is not None:
+        try:
+            order = int(str(fields["display_order"]).strip())
+            if not -2147483648 <= order <= 2147483647:
+                raise ValueError
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Order must be a whole number.")
+        fields["display_order"] = order
+    return fields
 
 
 @router.post("/api/admin/categories")
@@ -73,16 +107,19 @@ def admin_create_category(payload: dict = Body(...),
     name = str((payload or {}).get("display_name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="Display name is required.")
-    key = str((payload or {}).get("internal_key") or "").strip() or CS.unique_key(db, name)
-    key = CS.slugify_key(key)
-    if db.query(Category).filter(Category.internal_key == key).first():
-        key = CS.unique_key(db, key)
+    payload = _checked_category_fields(payload)
+    base = CS.slugify_key(str(payload.get("internal_key") or "").strip() or name)[:40]
+    key, n = base, 1
+    while db.query(Category.id).filter(Category.internal_key == key).first():
+        n += 1
+        suffix = "_" + str(n)
+        key = base[:40 - len(suffix)] + suffix
     order = payload.get("display_order")
     if order is None:
         order = (db.query(Category).count() or 0) + 1
     cat = Category(
         internal_key=key, display_name=name,
-        short_name=str(payload.get("short_name") or "").strip() or name,
+        short_name=payload.get("short_name") or name[:40],
         description=str(payload.get("description") or "").strip() or None,
         icon=str(payload.get("icon") or "").strip() or None,
         display_order=int(order), status="active")
@@ -103,6 +140,7 @@ def admin_edit_category(cid: int, payload: dict = Body(...),
     cat = db.query(Category).filter(Category.id == cid).first()
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found.")
+    payload = _checked_category_fields(payload)
     # internal_key is immutable — silently ignored if sent
     if "display_name" in payload and str(payload["display_name"]).strip():
         cat.display_name = str(payload["display_name"]).strip()
@@ -127,7 +165,9 @@ def admin_toggle_category(cid: int, payload: dict = Body(...),
     if not cat:
         raise HTTPException(status_code=404, detail="Category not found.")
     st = str((payload or {}).get("status") or "").strip()
-    cat.status = "inactive" if st == "inactive" else "active"
+    if st not in ("active", "inactive"):
+        raise HTTPException(status_code=422, detail="Select active or inactive.")
+    cat.status = st
     db.commit()
     return {"ok": True, "status": cat.status}
 
@@ -930,7 +970,14 @@ def _mc_auto_under_review(db, m, admin_user=None):
     ko haath nahi lagate (woh admin manually set karta hai)."""
     try:
         if m and (m.status or "") in ("submitted", "resubmitted"):
-            m.status = "under_review"
+            from category_models import MaterialSubmission as S
+            # An open/download request must never override a concurrent decision or resubmission.
+            changed = db.query(S).filter(S.id == m.id, S.status == m.status,
+                                          S.current_version == m.current_version).update(
+                {S.status: "under_review"}, synchronize_session=False)
+            if not changed:
+                return
+            db.refresh(m)
             try:
                 _log_event(db, m.category_id, m.teacher_id, m.id,
                            getattr(admin_user, "id", None), "admin", "under_review", None)
@@ -1067,7 +1114,7 @@ async def teacher_resubmit(sid: int, file: UploadFile = File(...),
                            me=Depends(get_teacher)):
     from category_models import MaterialSubmission
     tid = CS.teacher_id_for_user(db, me)
-    m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).first()
+    m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).with_for_update().first()
     if not m or m.teacher_id != tid:
         raise HTTPException(status_code=404, detail="Submission not found.")
     if m.status in ("approved", "rejected"):
@@ -1129,7 +1176,7 @@ def teacher_submit_material_json(data: dict = Body(...), db: Session = Depends(g
 def teacher_resubmit_json(sid: int, data: dict = Body(...), db: Session = Depends(get_db), me=Depends(get_teacher)):
     from category_models import MaterialSubmission
     tid = CS.teacher_id_for_user(db, me)
-    m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).first()
+    m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).with_for_update().first()
     if not m or m.teacher_id != tid:
         raise HTTPException(status_code=404, detail="Submission not found.")
     if m.status in ("approved", "rejected"):
@@ -1202,12 +1249,16 @@ def admin_submission_detail(sid: int, db: Session = Depends(get_db), _=Depends(a
 def admin_review_submission(sid: int, payload: dict = Body(...),
                             db: Session = Depends(get_db), me=Depends(admin_guard)):
     from category_models import MaterialSubmission, MaterialVersion
-    m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).first()
+    m = db.query(MaterialSubmission).filter(MaterialSubmission.id == sid).with_for_update().first()
     if not m:
         raise HTTPException(status_code=404, detail="Submission not found.")
     expected = (payload or {}).get("expected_version")
     if expected is not None and str(expected) != str(m.current_version or 0):
         raise HTTPException(status_code=409, detail="The file has changed. Reopen the latest version to review it.")
+    prior = payload.get("expected_status")
+    auto_review = prior in ("submitted", "resubmitted") and m.status == "under_review"
+    if prior and prior != m.status and not auto_review:
+        raise HTTPException(status_code=409, detail="Another reviewer updated this submission. Reopen the latest review.")
     decision = str((payload or {}).get("decision") or "").strip()
     if decision and decision not in _MS_DECISIONS:
         raise HTTPException(status_code=400, detail="Invalid decision.")
@@ -1251,7 +1302,8 @@ def _download_version(db, vid, is_admin, user, inline=False):
             raise HTTPException(status_code=403, detail="Not your submission.")
     else:
         # Admin ne kholte/download karte hi -> auto Under Review + teacher notify
-        _mc_auto_under_review(db, m, user)
+        if m.current_version == v.version_no:
+            _mc_auto_under_review(db, m, user)
     r2 = __import__("r2_storage")
     return r2.proxy_response(v.file_url, v.mime or "application/octet-stream",
                              _hsafe(v.filename or "file"), (not inline), sniff=True)

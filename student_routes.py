@@ -2149,7 +2149,7 @@ def get_profile(db: Session = Depends(get_db), current_user=Depends(get_student)
         "email": sp.email,
         "class_level": sp.class_level,
         "medium": sp.medium,
-        "subjects": sp.subjects or [],
+        "subjects": _catalog28(db).labels(sp.subjects,sp.class_level,sp.class_name),
         "batch": sp.batch,
         "batch_name": sp.batch_name,
         "batch_session": _bses,
@@ -2328,14 +2328,12 @@ def student_my_requests(db: Session = Depends(get_db), current_user=Depends(get_
     return {"pending": pend}
 
 
+from subject_identity import (active_options as _options28, validated_labels as _validate28,
+                              catalog as _catalog28, normalize_class as _level28)
+
 @router.get("/available-subjects")
 def available_subjects(class_level: str, db: Session = Depends(get_db), current_user=Depends(get_student)):
-    from models import AvailableSubject
-    subs = db.query(AvailableSubject).filter(
-        AvailableSubject.class_level == class_level,
-        AvailableSubject.is_active == True
-    ).all()
-    return [{"name": s.name, "code": s.code} for s in subs]
+    return [{"name":s["name"],"code":s["code"]} for s in _options28(db,class_level)]
 
 # Batch master list: name -> (class_level, session_bucket)
 STUDENT_BATCHES = {
@@ -2407,6 +2405,9 @@ def set_subjects(payload: dict, db: Session = Depends(get_db), current_user=Depe
         raise HTTPException(status_code=400, detail="Please select Hindi or English medium")
     if not subjects:
         raise HTTPException(status_code=400, detail="Please select at least one subject")
+    if _level28(sp.class_level) and _level28(sp.class_level) != class_level:
+        raise HTTPException(400,"Choose subjects for your registered class.")
+    subjects = _validate28(db,class_level,subjects,active_only=True)
     if len(subjects) > 7:
         raise HTTPException(status_code=400, detail="Maximum 7 subjects are allowed")
     sp.class_level = class_level
@@ -2480,6 +2481,7 @@ def setup_profile(payload: dict = Body(...), db: Session = Depends(get_db), curr
         raise HTTPException(status_code=400,
             detail=f"Your admission is for Class {admission_class}. Please choose a Class {admission_class} batch.")
     class_level = batch_class if batch_class in ("10", "12") else (admission_class or "12")
+    subjects = _validate28(db,class_level,subjects,active_only=True)
     if len(subjects) > 7:
         raise HTTPException(status_code=400, detail="Maximum 7 subjects are allowed.")
     # ---- save
@@ -2531,7 +2533,7 @@ def setup_status(db: Session = Depends(get_db), current_user=Depends(get_student
         "class_level": sp.class_level or "",
         "batch_name": sp.batch_name or "",
         "medium": sp.medium or "",
-        "subjects": sp.subjects or [],
+        "subjects": _catalog28(db).labels(sp.subjects,sp.class_level,sp.class_name),
         "exam_session": sp.exam_session or "",
         "nios_ref": sp.nios_ref or "",
         "has_photo": bool(getattr(sp, "photo_b64", None)),
@@ -2558,12 +2560,12 @@ def student_subject_modes(db: Session = Depends(get_db), current_user=Depends(ge
     subs = sp.subjects or []
     if not subs:
         return {"live": [], "recorded": []}
-    rows = db.query(AvailableSubject).filter(
-        AvailableSubject.name.in_(subs), AvailableSubject.is_active == True).all()
-    mode_by_name = {r.name: (r.mode or "live") for r in rows}
+    cat = _catalog28(db)
+    level, courses, _issues = cat.enrolled(subs,sp.class_level,sp.class_name)
+    modes = {s["code"]:s["mode"] for s in _options28(db,level)}
     live, rec = [], []
-    for s in subs:
-        (rec if mode_by_name.get(s, "live") == "recorded" else live).append(s)
+    for item in courses:
+        (rec if modes.get(item["code"]) == "recorded" else live).append(cat.display(item))
     return {"live": live, "recorded": rec}
 
 

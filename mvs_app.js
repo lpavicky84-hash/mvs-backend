@@ -68,6 +68,10 @@ const mvsTeam = (()=>{
   const allowed=()=>ROLE==='student'||(ROLE==='admin'&&adminAllowed('teamchat'));
   const el=id=>document.getElementById(id);
   const icon=k=>_S+({
+    reply:'<path d="m10 5-7 6 7 6v-4c6 0 9 1 11 6 0-9-5-11-11-11Z"/>',
+    smile:'<circle cx="12" cy="12" r="9"/><path d="M8 14c1.5 3 6.5 3 8 0M9 9h.01M15 9h.01"/>',
+    gallery:'<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m6 20 9-9 6 6"/>',
+    copy:'<rect x="8" y="8" width="13" height="13" rx="2"/><path d="M4 15H3V3h12v1"/>',
     compose:'<path d="m15 5 4 4M13 6H5a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h11a2 2 0 0 0 2-2v-7M9 15l1-4L18 3a2.12 2.12 0 0 1 3 3l-8 8z"/>',
     person:'<circle cx="9" cy="8" r="4"/><path d="M2 20v-1a6 6 0 0 1 6-5h2a6 6 0 0 1 6 5v1M19 8v6m-3-3h6"/>',
     next:'<path d="m9 6 6 6-6 6"/>',
@@ -208,6 +212,7 @@ const mvsTeam = (()=>{
   #admin-app .mtc-admin .mtc-first .mtc-avatar{display:none}
 }
 `;
+      style.textContent+="\n/* Private support workspace */\n.mtc{isolation:isolate}\n#admin-app .mtc-admin .mtc-head{padding:13px 18px;background:radial-gradient(ellipse at 92% 0%,#7767eb6e,transparent 70%),linear-gradient(115deg,#262658,#443abc);gap:9px}\n#admin-app .mtc-admin button.mt29-person{display:flex;align-items:center;flex:1;gap:13px;text-align:left;border-radius:14px;min-width:0;padding:4px;color:white}\n#admin-app .mtc-admin .mt29-person .mtc-avatar{width:46px;height:46px;background:#ffffff20;border:1px solid #ffffff44;color:white;border-radius:16px;font-size:16px;box-shadow:0 3px 12px #131b5717}\n#admin-app .mtc-admin .mt29-person .mtc-flex small{color:#e4e5ff;font-size:12px;font-weight:500}\n#admin-app .mtc-admin .mt29-person .mtc-flex strong{font-size:17px;letter-spacing:-.3px}\n#admin-app .mtc-admin .mt29-profile-label{display:flex;flex-shrink:0;gap:6px;align-items:center;background:#ffffff15;border:1px solid #ffffff30;border-radius:11px;color:white;font-size:12px;padding:9px 10px}\n#admin-app .mtc-admin .mt29-person:hover{filter:none}\n#admin-app .mtc-admin .mt29-person:hover .mt29-profile-label{background:#ffffff30}\n#admin-app .mtc-admin .mt29-profile-label svg{height:15px;width:15px}\n#admin-app .mtc-admin .mtc-tabs{border-radius:13px;padding:4px}\n#admin-app .mtc-admin .mtc-contact{padding:13px 11px;border:1px solid transparent;border-radius:15px;gap:11px}\n#admin-app .mtc-admin .mtc-contact[aria-pressed=true]{border-color:color-mix(in srgb,var(--mt-accent) 22%,transparent);box-shadow:inset 3px 0 var(--mt-accent)}\n#admin-app .mtc-admin .mtc-contact .mtc-flex b{font-size:14px;line-height:1.55;letter-spacing:-.1px}\n#admin-app .mtc-admin .mtc-contact .mtc-flex>span{font-size:12.5px}\n#admin-app .mtc-admin .mtc-contact time{font-size:11px;font-weight:600}\n#admin-app .mtc-admin .mtc-contact .mtc-avatar{width:42px;height:42px;border-radius:15px}\n#admin-app .mtc-admin .mtc-room .mtc-own .mtc-content{background:linear-gradient(115deg,#574ad5,#4339b8);box-shadow:0 3px 9px #34308813}\n#admin-app .mtc-admin .mtc-room .mtc-footer{padding:14px 18px}\n#admin-app .mtc-admin .mtc-room .mtc-compose{padding:6px;gap:7px;box-shadow:none;border-radius:17px}\n#admin-app .mtc-admin .mtc-room .mtc-compose:focus-within{outline:0;border-color:var(--mt-accent);box-shadow:0 0 0 3px var(--mt-tint)}\n.mtc .mtc-compose button.mtc-attach{background:var(--mt-panel);border:1px solid var(--mt-line)}\n.mtc .mtc-compose button.mtc-attach[aria-expanded=true]{background:var(--mt-tint)}\n.mtc .mtc-compose textarea{width:0;min-width:0}\n.mtc .mtc-log{padding-block:20px}\n.mtc .mtc-stream .mtc-bubble{margin-bottom:15px}\n.mtc .mt29-line{display:flex;gap:6px;align-items:center}\n.mtc .mtc-own .mt29-line{flex-direction:row-reverse}\n.mtc .mt29-line .mtc-content{margin:0;min-width:0;max-width:min(79%,580px);overflow-wrap:anywhere}\n.mtc .mt29-line .mtc-text{line-height:1.56}\n.mtc .mt29-line .mtc-meta{flex-wrap:wrap;row-gap:2px;font-variant-numeric:tabular-nums}\n.mtc .mt29-line .mtc-meta em{font-style:normal;font-weight:600}\n.mtc .mt29-line button.mt29-act{flex:0 0 34px;width:34px;height:34px;color:var(--mt-sub);border-radius:50%;opacity:.62;align-self:flex-end}\n.mtc .mt29-line button.mt29-act svg{width:18px;height:18px}\n.mtc .mt29-line button.mt29-act:is(:hover,:focus-visible,[aria-expanded=true]){background:var(--mt-panel);color:var(--mt-accent);opacity:1;box-shadow:0 2px 8px #11173811}\n.mtc .mt29-tray{display:flex;gap:4px;flex-wrap:wrap;margin:-3px 9px 0;position:relative}\n.mtc .mtc-own .mt29-tray{justify-content:end}\n.mtc .mt29-tray button{font-size:12px;color:var(--mt-sub);display:flex;gap:3px;align-items:center;border-radius:24px;padding:4px 10px;background:var(--mt-panel);border:1px solid var(--mt-line);box-shadow:0 1px 3px #1117380a}\n.mtc .mt29-tray button[aria-pressed=true]{color:var(--mt-accent);background:var(--mt-tint);border-color:var(--mt-accent)}\n.mtc .mt29-pop,.mtc dialog.mt29-edit{z-index:20;margin:0;box-sizing:border-box;max-width:calc(100% - 14px);overflow:auto;overscroll-behavior:contain;max-height:calc(100% - 12px);background:var(--mt-panel);color:var(--mt-ink);border:1px solid var(--mt-line);border-radius:18px;box-shadow:0 12px 46px #16193429,0 2px 7px #1519340d}\n.mtc .mt29-pop{position:absolute;width:max-content;padding:7px}\n.mtc .mt29-emojis{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;width:min(246px,75vw)}\n.mtc .mt29-emojis button{font-family:system-ui,sans-serif;font-weight:400;font-size:21px;height:39px;border-radius:12px}\n.mtc .mt29-pop button:is([aria-pressed=true],:hover,:focus-visible){background:var(--mt-tint);color:var(--mt-accent)}\n.mtc .mt29-emojis button[aria-pressed=true]{box-shadow:inset 0 0 0 1px var(--mt-accent)}\n.mtc .mt29-emojis+.mt29-options:not(:empty){margin-top:6px;padding-top:5px;border-top:1px solid var(--mt-line)}\n.mtc .mt29-options button{display:flex;width:100%;padding:11px 14px;justify-content:flex-start;gap:12px;font-size:13px;border-radius:11px}\n.mtc .mt29-options svg{color:var(--mt-accent);width:18px;height:18px}\n.mtc .mt29-options small{font-size:11px;color:var(--mt-sub);display:block;padding:7px 14px}\n.mtc dialog.mt29-edit{position:fixed;width:min(464px,94vw);max-height:90dvh;margin:auto;padding:22px;box-sizing:border-box}\n.mtc dialog.mt29-edit::backdrop{background:#0b153882;backdrop-filter:blur(3px)}\n.mtc .mt29-edit h2{font-size:18px;margin:0 0 15px;color:var(--mt-ink)}\n.mtc .mt29-edit textarea{font-size:16px;line-height:1.55;background:var(--mt-bg);color:var(--mt-ink);width:100%;border:1px solid var(--mt-line);border-radius:14px;padding:12px;max-height:44dvh;resize:vertical;box-sizing:border-box}\n.mtc .mt29-edit footer{display:flex;justify-content:end;gap:10px;margin-top:15px}\n.mtc .mt29-edit footer button{background:var(--mt-bg);font-size:14px;padding:11px 16px;border-radius:12px}\n.mtc .mt29-edit footer button:last-child{background:var(--mt-own);color:white}\n.mtc .mt29-note{color:var(--mt-red);font-size:13px}\n#modal .mt29-profile{overflow-wrap:anywhere}\n#modal .mt29-profile .sp-cred{margin:0 0 15px}\n#modal .mt29-profile .sp-head{align-items:center;flex-wrap:wrap}\n#modal .mt29-profile .sp-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}\n#modal .mt29-profile .sp-cell{min-width:0}\n#modal .mt29-profile .sp-k{margin-bottom:4px}\n#modal .mt29-profile h3{margin:19px 0 9px;font-size:14px}\n#modal .mt29-subjects{display:flex;gap:6px;flex-wrap:wrap}\n#modal .mt29-batch{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:9px 0;font-size:14px;border-bottom:1px solid var(--border)}\n#modal .mt29-batch b,#modal .mt29-state{display:inline-flex;border-radius:18px;padding:5px 10px;font-weight:750;color:#057158;background:#daf7ed;font-size:12px}\n#modal .mt29-state[data-off=true]{color:#af2143;background:#ffebef}\n@media(max-width:650px){\n #admin-app .mtc-admin .mtc-head{padding:9px;gap:6px}\n #admin-app .mtc-admin button.mt29-person{gap:9px}\n #admin-app .mtc-admin .mt29-person .mtc-avatar{width:37px;height:37px;border-radius:13px;font-size:14px}\n #admin-app .mtc-admin .mt29-profile-label span{display:none}\n #admin-app .mtc-admin .mt29-profile-label{padding:7px}\n #admin-app .mtc-admin .mt29-person .mtc-flex small{font-size:10.5px}\n #admin-app .mtc-admin .mt29-person .mtc-flex strong{font-size:15px}\n #admin-app .mtc-admin .mtc-room .mtc-footer{padding:9px}\n #admin-app .mtc-admin .mtc-room .mtc-compose{padding:4px;gap:4px}\n .mtc .mt29-line{gap:3px}\n .mtc .mt29-line .mtc-content{max-width:calc(100% - 39px)}\n .mtc .mtc-log{padding:11px}\n .mtc .mt29-tray button{padding:6px 10px}\n}\n@media(max-width:395px){#modal .mt29-profile .sp-grid{grid-template-columns:minmax(0,1fr)}}\n\n\n.mtc .mtc-log{overflow-x:hidden}\n.mtc .mtc-content{position:relative;touch-action:pan-y pinch-zoom;transition:transform .15s ease,outline-color .22s}\n.mtc .mtc-content.mt29-swiping{transform:translateX(var(--slide,0));transition:none;user-select:none;-webkit-user-select:none}\n.mtc .mt29-slide-icon{display:grid;place-items:center;position:absolute;top:50%;left:-44px;transform:translateY(-50%) scale(.85);color:var(--mt-sub);background:var(--mt-panel);border:1px solid var(--mt-line);width:34px;height:34px;border-radius:50%;pointer-events:none}\n.mtc .mt29-slide-icon.mt29-right{left:auto;right:-44px}\n.mtc .mt29-slide-icon.mt29-ready{transform:translateY(-50%);color:var(--mt-accent);background:var(--mt-tint);border-color:var(--mt-accent)}\n.mtc .mtc-content.mt29-flash{outline:3px solid var(--mt-accent);outline-offset:3px}\n.mtc button.mt29-quote{flex:1;min-width:0;width:100%;max-width:100%;overflow:hidden;display:flex;flex-flow:column;align-items:stretch;text-align:start;gap:2px;background:var(--mt-tint);border-radius:8px;border-inline-start:3px solid var(--mt-accent);color:var(--mt-accent);padding:7px 11px;font-size:12px;line-height:1.45}\n.mtc .mt29-quote :is(strong,span){display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}\n.mtc .mt29-quote span{font-size:13px;font-weight:500;color:var(--mt-ink)}\n.mtc .mtc-content .mt29-quote{width:100%;box-sizing:border-box;margin-bottom:6px}\n.mtc .mtc-own .mtc-content .mt29-quote{background:#0a0a3640;color:#fff;border-color:#ffffffb5}\n.mtc .mtc-own .mtc-content .mt29-quote span{color:#fff}\n.mtc button.mt29-quote:is(:focus-visible,:hover){box-shadow:inset 0 0 0 1px currentColor}\n.mtc .mt29-replybar{display:flex;align-items:center;gap:6px;margin-bottom:9px}\n.mtc .mt29-replybar strong::before{content:'Replying to ';font-weight:500}\n.mtc button.mt29-cancel{width:38px;height:38px;flex-shrink:0;color:var(--mt-sub);border-radius:50%}\n.mtc button.mt29-cancel:hover{color:var(--mt-accent);background:var(--mt-tint)}\n.mtc .mt29-original [role=status]{white-space:pre-wrap;overflow-wrap:anywhere;max-height:45dvh;overflow:auto}\n@media(max-height:550px){.mtc .mt29-replybar{margin-bottom:4px}.mtc .mt29-replybar .mt29-quote{padding-block:3px;gap:0}.mtc .mtc-files{max-height:60px;overflow:auto}}\n@media(prefers-reduced-motion:reduce){.mtc .mtc-content{transition:none}}\n\n.mtc .mtc-compose button.mt29-emoji{background:var(--mt-panel);border:1px solid var(--mt-line);color:var(--mt-accent)}\n.mtc .mtc-compose button.mt29-emoji:is(:hover,[aria-expanded=true]){background:var(--mt-tint);border-color:var(--mt-accent)}\n.mtc .mt29-picker{box-sizing:border-box;min-width:0;width:min(294px,78vw);max-width:100%;padding:3px;color:var(--mt-ink)}\n.mtc .mt29-pick-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:2px;padding-bottom:9px;border-bottom:1px solid var(--mt-line)}\n.mtc .mt29-pick-tabs button{border-radius:10px;color:var(--mt-sub);font-size:12px;font-weight:700;height:36px;min-width:0}\n.mtc .mt29-pick-tabs button[aria-pressed=true]{background:var(--mt-tint);color:var(--mt-accent);box-shadow:0 0 0 1px var(--mt-line) inset}\n.mtc .mt29-pick-grid{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:1px;padding-top:7px}\n.mtc .mt29-pick-grid button,.mtc .mt29-line .mtc-text.mt29-emoji-only{font-family:\"Apple Color Emoji\",\"Segoe UI Emoji\",\"Noto Color Emoji\",system-ui,sans-serif;font-weight:400}\n.mtc .mt29-picker button{touch-action:manipulation;min-width:0;padding:0}\n.mtc .mt29-picker button:focus-visible{outline:2px solid var(--mt-accent);outline-offset:-2px}\n.mtc .mt29-pick-grid button{font-size:23px;line-height:1;height:43px;border-radius:12px}\n.mtc .mt29-line .mtc-text.mt29-emoji-only{font-size:32px;line-height:1.32;letter-spacing:1px;padding-block:2px}\n@media(max-width:520px){.mtc .mtc-compose button.mt29-emoji{width:39px}.mtc .mt29-pick-grid button{font-size:21px}}\n@media(max-width:360px){.mtc .mtc-compose :is(button.mt29-emoji,button.mtc-attach,button.mtc-send){width:36px}.mtc .mt29-pick-tabs button{font-size:11.5px}}\n";
       document.head.append(style);
     }
     if(!el(prefix+'-team-link')){
@@ -248,6 +253,7 @@ const mvsTeam = (()=>{
   }
   async function badge(){
     if(document.hidden||!TOKEN||!allowed())return;
+    if(view?.admin&&valid(view)&&!view.q&&Date.now()-(view.lastList||0)<9000)return;
     const ticket=++badgeTicket;
     try{
       const r=await request('/api/'+ROLE+'/team-chat-unread');
@@ -267,7 +273,7 @@ const mvsTeam = (()=>{
       if(session!==_sessionEpoch)throw Error('Session changed.');
       if(!r.ok||!data){
         if(r.status===401)_authFail();
-        if(r.status===403){
+        if(r.status===403&&!path.endsWith('/profile')&&!path.includes('/messages/')){
           // Clear the private view immediately if access was withdrawn while open.
           const page=view?.page;
           reset();
@@ -288,12 +294,13 @@ const mvsTeam = (()=>{
   async function chatRead(path,foreground=true,query=null,ctrl){
     const shot=foreground&&ROLE==='admin'?a10Admin.start({adminPages:new Set(['teamchat'])},'GET'):null;
     let ok=false;
-    try{const result=query?await request(path,'POST',JSON.stringify(query),false,ctrl):await request(path);ok=true;return result;}
+    try{const result=query?await request(path,'POST',JSON.stringify(query),false,ctrl):await request(path,'GET',null,false,ctrl);ok=true;return result;}
     finally{if(shot&&ctrl?.signal.reason!=='superseded')a10Admin.record(shot,ok);}
   }
   function leave(){
     const v=view;if(!v)return;
     view=null;
+    v.listJob?.abort('superseded');v.focusJob?.abort('superseded');
     v.picker?.finish();
     clearTimeout(v.poll);clearTimeout(v.query);clearTimeout(v.drag);
     v.cleanup.forEach(stop=>stop());
@@ -312,8 +319,9 @@ const mvsTeam = (()=>{
     const id=next.id;
     if(v.thread?.id===id)return;
     v.focusToken=next;
+    v.focusJob?.abort('superseded');v.focusJob=new AbortController();
     try{
-      const row=v.index.get(id)||(await chatRead(v.path+'?student_id='+id)).threads.find(p=>p.student_id===id);
+      const row=v.index.get(id)||(await chatRead(v.path+'?student_id='+id,true,null,v.focusJob)).threads.find(p=>p.student_id===id);
       if(!valid(v)||v.focusToken!==next)return;
       if(!row)throw Error();
       choose(v,row);
@@ -327,6 +335,11 @@ const mvsTeam = (()=>{
     bottom();
   }
   function dispose(t){
+    t.historyJob?.abort('superseded');t.profileJob?.abort('superseded');
+    t.originalJob?.abort();t.original?.close();t.original?.remove();
+    t.pop?.dismiss();t.editDialog?.close();t.editDialog?.remove();
+    clearTimeout(t.maskTimer);
+    if(t.profile?.isConnected&&t.profile.closest('#modal.open'))closeModal();
     t.watch?.disconnect();
     t.previewJobs?.forEach(ctrl=>ctrl.abort());
     if(t.waiting)t.waiting.length=0;
@@ -504,7 +517,7 @@ const mvsTeam = (()=>{
       const tabs=[...page.querySelectorAll('.mtc-tabs button')];
       page.querySelector('.mtc-start-btn').onclick=()=>newChat(v,v.search.value.trim());
       const filter=v.refresh=(wait=0)=>{
-        ++v.serial;v.wantMore=false;v.listBusy=false;v.q=v.search.value.trim();
+        v.listJob?.abort('superseded');v.hasMore=false;v.refreshAfter=false;++v.serial;v.wantMore=false;v.listBusy=false;v.q=v.search.value.trim();
         v.index.clear();v.list.replaceChildren();v.msg.textContent='Finding chats…';v.signature='';
         clearTimeout(v.query);v.query=setTimeout(()=>{if(valid(v))inbox(v);},wait);
       };
@@ -526,7 +539,12 @@ const mvsTeam = (()=>{
     };
     const listen=(target,type,fn)=>{if(target){target.addEventListener(type,fn);v.cleanup.push(()=>target.removeEventListener(type,fn));}};
     listen(window,'resize',resize);listen(window.visualViewport,'resize',resize);
-    listen(document,'visibilitychange',()=>{if(!document.hidden)tick(v);});
+    listen(document,'visibilitychange',()=>{
+      if(!document.hidden){tick(v);return;}
+      const details=v.thread?.profile?.querySelector('details[open]');
+      if(details){details.open=false;_r10Mask(details);}
+      v.thread?.pop?.dismiss();
+    });
     listen(window,'online',()=>tick(v));
     listen(window,'focus',()=>{if(v.thread)markRead(v.thread);});
     resize();requestAnimationFrame(resize);
@@ -558,13 +576,13 @@ const mvsTeam = (()=>{
       return;
     }
     v.listBusy=true;
-    const serial=++v.serial;
+    const serial=++v.serial;v.listJob=new AbortController();
     const offset=more?v.index.size:0;
     const current=()=>valid(v)&&serial===v.serial;
     try{
-      const r=await chatRead(v.path+'?offset='+offset+'&unread_only='+v.filter+'&q='+encodeURIComponent(v.q),foreground);
+      const r=await chatRead(v.path+'?offset='+offset+'&unread_only='+v.filter+'&q='+encodeURIComponent(v.q),foreground,null,v.listJob);
       if(!current())return;
-      badgeSet(r.unread);
+      v.lastList=Date.now();badgeSet(r.unread);
       v.shell.querySelector('.mtc-total').textContent=r.unread?cap(r.unread):'';
       // Preserve rows already paged in and the current conversation while polling.
       const merged=new Map(r.threads.map(row=>[row.student_id,row]));
@@ -584,7 +602,8 @@ const mvsTeam = (()=>{
     }finally{
       if(current()){
         v.listBusy=false;
-        if(v.wantMore){v.wantMore=false;if(v.hasMore)inbox(v,true);}
+        if(v.refreshAfter){v.refreshAfter=false;inbox(v,false,false);}
+        else if(v.wantMore){v.wantMore=false;if(v.hasMore)inbox(v,true);}
       }
     }
   }
@@ -639,7 +658,7 @@ const mvsTeam = (()=>{
       '<div class="mtc-network" role="status"></div>'+
       '<div class="mtc-footer"><div class="mtc-files"></div><div class="mtc-error" role="alert"></div>'+
       '<div class="mtc-compose"><button aria-label="Attach files" title="Attach files" class="mtc-attach">'+icon('clip')+'</button>'+
-      '<button aria-label="Take a photo" title="Take a photo" class="mtc-camera">'+icon('camera')+'</button>'+
+
       '<textarea rows="1" maxlength="4000" placeholder="Write a message…" aria-label="Write a message"></textarea>'+
       '<button aria-label="Send message" class="mtc-send">'+icon('send')+'</button></div>'+
       '<small class="mtc-hint">Up to 4 files · 15 MB total<span> · Drop or paste files here</span></small>'+
@@ -648,7 +667,7 @@ const mvsTeam = (()=>{
     const one=s=>v.room.querySelector(s);
     t.log=one('.mtc-log');t.stream=one('.mtc-stream');t.intro=one('.mtc-intro');t.net=one('.mtc-network');
     t.before=one('.mtc-more');t.latest=one('.mtc-latest');
-    if(v.admin){one('.mtc-return').onclick=()=>choose(v,null);drawList(v);}
+    if(v.admin){profileButton(t);one('.mtc-return').onclick=()=>choose(v,null);drawList(v);}
     else one('.mtc-academic').onclick=()=>sPage('doubts');
     t.before.onclick=()=>historyLoad(t,true);
     t.latest.onclick=()=>{t.log.scrollTop=t.log.scrollHeight;markRead(t);};
@@ -671,7 +690,7 @@ const mvsTeam = (()=>{
           if(v.filter)v.index.delete(t.id);else person.unread=0;
           drawList(v);
         }
-        inbox(v);badge();
+        refreshThreads(v);
       }else badgeSet(r.unread);
     }).catch(()=>{}).finally(()=>{t.marking=false;});
   }
@@ -837,6 +856,448 @@ const mvsTeam = (()=>{
     else queueMicrotask(()=>node.startPreview?.());
   }
 
+  // Student inbox and private support chat. Menus belong to the current thread.
+  function profileButton(t){
+    const header=t.v.room.querySelector('.mtc-head');
+    if(!adminAllowed('students'))return;
+    const btn=document.createElement('button');
+    btn.type='button';btn.className='mt29-person';btn.setAttribute('aria-haspopup','dialog');
+    btn.title='View student profile';btn.setAttribute('aria-label','Open profile for '+t.person.name);
+    btn.append(header.querySelector('.mtc-avatar'),header.querySelector('.mtc-flex'));
+    btn.insertAdjacentHTML('beforeend','<span class="mt29-profile-label"><span>View profile</span>'+icon('next')+'</span>');
+    btn.onclick=()=>inboxProfile(t);header.append(btn);
+  }
+  async function inboxProfile(t){
+    if(!active(t)||!t.v.admin||!adminAllowed('students'))return;
+    _spCss();
+    showModal('Student profile','<div class="mt29-profile" role="status">Opening profile…</div>',
+      '<button class="btn btn-secondary" onclick="closeModal()">Back to chat</button>');
+    const box=t.profile=document.querySelector('#modal.open .mt29-profile'),sid=t.id;
+    if(!box)return;
+    const ctrl=t.profileJob=new AbortController();
+    box.dispose=()=>{
+      ctrl.abort();
+      if(t.profile===box){
+        clearTimeout(t.maskTimer);
+        t.profile=t.profileJob=null;
+      }
+      box.replaceChildren();box.remove();
+    };
+    const here=()=>t.profile===box&&active(t)&&_stuDialogOpen(box)&&adminAllowed('students');
+    try{
+      const s=await request(base(t)+'/profile','GET',null,false,ctrl);
+      if(!here())return;
+      if(Number(s.profile_id)!==sid)throw Error('Could not confirm this profile.');
+      const label=(v)=>v?date(v)+' · '+time(v):'';
+      const info=[['Phone',s.phone],['Email',s.email],['Medium',s.medium],['Exam session',s.exam_session_label||s.exam_session],
+        ['NIOS reference',s.nios_ref],['Stream',s.exam_stream],['Goal',s.goal],['Study target',s.study_target],
+        ['Exam date',s.exam_date],['Joined',date(s.created_at)],['Last seen',s.last_seen],['Welcome sent',label(s.welcome_sent_at)],
+        ['Source',s.source==='mvs_app'?'MVS App':s.source],['Verification',s.is_verified?'Verified':'Pending']];
+      const inactive=s.blocked||s.active===false;
+      box.removeAttribute('role');
+      box.innerHTML=`<div class="sp-head"><div class="sp-photo" id="spp-${sid}">${esc(initials(s.name||'S'))}</div>
+        <div style="min-width:0;flex:1"><h2 class="sp-name">${esc(s.name)}</h2><div class="sp-sub">${esc([s.user_id,s.class_level?'Class '+s.class_level:s.class_name].filter(Boolean).join(' · '))}</div></div>
+        <span class="mt29-state" data-off="${inactive}">${inactive?'Inactive':'Active'}</span></div>
+        ${s.blocked?' <div class="sp-cell">'+esc([s.block_reason,s.blocked_at].filter(Boolean).join(' · '))+'</div>':''}
+        <details class="sp-cred"><summary class="sp-cred-h">${ic('shield')} Login credentials ${ic('chev-down')}</summary>
+        <div class="sp-cred-row"><span class="sp-cred-k">Student ID</span><span class="sp-cred-v">${esc(s.user_id||'—')}</span><button class="sp-icobtn" aria-label="Copy student ID">${ic('copy')}</button></div>
+        <div class="sp-cred-row"><span class="sp-cred-k">Password</span><span class="sp-cred-v" id="sp-pw-${sid}"><span class="sp-dots">••••••••</span></span><button class="sp-icobtn" aria-label="Show or hide password">${ic('eye')}</button></div>
+        <div id="sp-cred-note" class="sp-sub"></div></details>
+        <div class="sp-grid">${info.map(([k,v])=>'<div class="sp-cell"><div class="sp-k">'+k+'</div><div class="sp-v">'+esc(String(v||'—'))+'</div></div>').join('')}</div>
+        <h3>Batches</h3>${(s.batches||[]).map(b=>'<div class="mt29-batch">'+esc([b.name,b.session].filter(Boolean).join(' · '))+(b.active?'<b>Current</b>':b.primary?'<b>Primary</b>':'')+'</div>').join('')||esc(s.batch_label||'None')}
+        <h3>Subjects</h3><div class="mt29-subjects">${(s.subjects||[]).map(x=>'<span class="sp-chip">'+esc(x)+'</span>').join('')||'None'}</div>
+        ${s.issues?.length?'<h3>Needs review</h3>'+esc(s.issues.join(' · ')):''}`;
+      const details=box.querySelector('details'),[copy,reveal]=details.querySelectorAll('button');
+      copy.onclick=()=>_spCopy(s.user_id,copy);
+      details.ontoggle=()=>{if(!details.open)_r10Mask(details);};
+      reveal.onclick=async()=>{
+        if(!here()||!details.open)return;
+        reveal.disabled=true;await _spReveal(sid);reveal.disabled=false;
+        clearTimeout(t.maskTimer);
+        if(!here()||document.hidden||!details.open)_r10Mask(details);
+        else t.maskTimer=setTimeout(()=>_r10Mask(details),20000);
+      };
+      if(s.has_photo)_loadPhotoInto('spp-'+sid,'/api/admin/student/'+sid+'/photo');
+    }catch(e){
+      if(!here())return;
+      box.textContent=e.message+' ';
+      if(e.status!==403){const b=document.createElement('button');b.className='btn btn-secondary';b.textContent='Retry';b.onclick=()=>inboxProfile(t);box.append(b);}
+    }
+  }
+  function popover(t,anchor,title,html,action){
+    if(!active(t)||!anchor.isConnected)return;
+    const same=t.pop?.anchor===anchor;
+    t.pop?.dismiss();
+    if(same)return;
+    const shell=t.v.shell,panel=document.createElement('div');
+    panel.className='mt29-pop';panel.setAttribute('role','group');panel.setAttribute('aria-label',title);
+    panel.innerHTML=html;shell.append(panel);
+    const bounds=shell.getBoundingClientRect(),a=anchor.getBoundingClientRect();
+    const room=t.v.room.getBoundingClientRect(),composer=anchor.closest('.mtc-compose');
+    panel.style.maxWidth=Math.max(100,room.width-16)+'px';
+    const left=room.left-bounds.left+7;
+    const x=Math.min(room.right-bounds.left-panel.offsetWidth-9,Math.max(left,a.left-bounds.left+a.width/2-panel.offsetWidth/2));
+    const bar=composer?.closest('.mtc-footer')?.querySelector('.mt29-replybar:not([hidden])');
+    const top=bar?.getBoundingClientRect().top||a.top;
+    const y=top-bounds.top-8-panel.offsetHeight;
+    panel.style.left=Math.max(3,x)+'px';
+    panel.style.top=Math.max(4,Math.min(y>4?y:a.bottom-bounds.top+8,bounds.height-panel.offsetHeight-9))+'px';
+    anchor.setAttribute('aria-expanded','true');
+    const listeners=new AbortController(),opts={signal:listeners.signal,capture:true};
+    function dismiss(refocus=false){
+      listeners.abort();panel.remove();anchor.setAttribute('aria-expanded','false');
+      if(t.pop?.anchor===anchor)t.pop=null;
+      if(refocus&&anchor.isConnected)anchor.focus({preventScroll:true});
+    }
+    t.pop={anchor,dismiss};
+    function outside(e){if(!panel.contains(e.target)&&!anchor.contains(e.target))dismiss();}
+    document.addEventListener('pointerdown',outside,opts);
+    document.addEventListener('focusin',outside,opts);
+    document.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){e.stopPropagation();e.preventDefault();dismiss(true);}
+    },opts);
+    t.log.addEventListener('scroll',()=>dismiss(),opts);
+    window.addEventListener('resize',()=>dismiss(),opts);
+    panel.onclick=e=>{
+      const b=e.target.closest('button');if(!b||!active(t))return;
+      dismiss(true);action(b.dataset.do);
+    };
+    panel.querySelector('button')?.focus({preventScroll:true});
+  }
+  function attachMenu(t,btn,picker,camera,photos){
+    popover(t,btn,'Add an attachment',`<div class="mt29-options">
+      <button data-do="camera">${icon('camera')}Take a photo</button>
+      <button data-do="photos">${icon('gallery')}Photo library</button>
+      <button data-do="files">${icon('file')}Choose files</button>
+      <small>Up to 4 files · 15 MB total</small></div>`,
+      key=>({files:picker,photos,camera})[key]?.click());
+  }
+  const reactions29=['👍','❤️','😂','😮','😢','🙏','🎉','👏','🔥','✅','👎','😊'];
+  function actions(t,row,anchor){
+    const m=row._message,mine=m.reactions?.find(r=>r.mine)?.emoji;
+    const editable=t.canSend&&m.can_edit&&m.sender===ROLE;
+    const options=(t.canSend?'<div class="mt29-emojis">'+reactions29.map(r=>'<button data-do="'+r+'" aria-label="'+(mine===r?'Remove ':'React ')+r+'" aria-pressed="'+(mine===r)+'">'+r+'</button>').join('')+'</div>':'')+
+      '<div class="mt29-options">'+(t.canSend?'<button data-do="reply">'+icon('reply')+'Reply</button>':'')+(editable?'<button data-do="edit">'+icon('compose')+(m.text?'Edit message':'Add caption')+'</button>':'')+
+      (m.text?'<button data-do="copy">'+icon('copy')+'Copy text</button>':'')+'</div>';
+    if(!m.text&&!t.canSend)return;
+    popover(t,anchor,'Message actions',options,async key=>{
+      if(key==='reply')return t.answer(m);
+      if(key==='edit')return editMessage(t,m);
+      if(key==='copy'){
+        try{await navigator.clipboard.writeText(m.text);toast('Message copied');}
+        catch{toast('Could not copy. Select the text to copy it.',true);}
+      }else react(t,m,key===mine?'':key);
+    });
+  }
+  function updateMessage(t,m){
+    const prev=t.rows.get(m.id);
+    if(active(t)&&(!prev||Number(m.revision||0)>Number(prev._message.revision||0))){
+      if(t.draft.reply?.id===m.id)t.draft.reply.text=replyText(m);
+      for(const q of t.v.room.querySelectorAll('.mt29-quote[data-ref="'+Number(m.id)+'"]'))fillCitation(t,q,m);
+    }
+    if(!prev||!active(t)||Number(m.revision||0)<=Number(prev._message.revision||0))return;
+    const focus=prev.contains(document.activeElement);
+    if(prev.contains(t.pop?.anchor||null))t.pop.dismiss();
+    keepChatPosition(t,prev,()=>{
+      if(t.watch)prev.querySelectorAll('a').forEach(a=>t.watch.unobserve(a));
+      const next=bubble(t,m);
+      next.firstChild.hidden=prev.firstChild.hidden;prev.replaceWith(next);t.rows.set(m.id,next);
+      if(focus)next.querySelector('.mt29-act')?.focus({preventScroll:true});
+    });
+  }
+  async function react(t,m,emoji){
+    t.reacting??=new Set();
+    if(t.reacting.has(m.id)||!active(t)||!t.canSend)return;
+    t.reacting.add(m.id);
+    try{
+      const next=await request(base(t)+'/messages/'+m.id+'/reaction','POST',JSON.stringify({emoji}));
+      updateMessage(t,next);
+    }catch(e){if(active(t))toast(e.message,true);}
+    finally{t.reacting.delete(m.id);}
+  }
+  function editMessage(t,m){
+    if(!active(t)||!m.can_edit||m.sender!==ROLE||t.editDialog)return;
+    const d=t.editDialog=document.createElement('dialog');
+    d.className='mt29-edit';d.setAttribute('aria-labelledby','mt29-title');
+    d.innerHTML=`<h2 id="mt29-title">${m.text?'Edit message':'Add caption'}</h2>
+      <textarea rows="5" maxlength="4000" aria-label="Edit message text" dir="auto"></textarea>
+      <div class="mt29-note" role="alert"></div><footer><button>Cancel</button><button>Save changes</button></footer>`;
+    const [cancel,save]=d.querySelectorAll('button'),field=d.querySelector('textarea'),err=d.querySelector('[role=alert]');
+    const ready=()=>{save.disabled=!field.value.trim()||field.value.trim()===(m.text||'').trim();};
+    field.value=m.text||'';field.oninput=ready;ready();
+    cancel.onclick=()=>d.close();d.oncancel=e=>{if(field.disabled)e.preventDefault();};
+    d.onclose=()=>{d.remove();if(t.editDialog===d)t.editDialog=null;if(active(t))markRead(t);};
+    save.onclick=async()=>{
+      if(!active(t)||save.disabled||!t.canSend)return;
+      field.disabled=cancel.disabled=save.disabled=true;err.textContent='';
+      try{
+        const next=await request(base(t)+'/messages/'+m.id+'/edit','POST',JSON.stringify({text:field.value.trim(),edit_version:m.edit_version}));
+        if(!active(t))return;
+        updateMessage(t,next);d.close();
+        if(t.v.admin){
+          const item=t.v.index.get(t.id);
+          if(item&&item.last_id===m.id){item.preview=next.text.slice(0,110);drawList(t.v);}
+          refreshThreads(t.v);
+        }
+      }catch(e){
+        if(!active(t))return;
+        cancel.disabled=false;
+        if(e.status===409){
+          err.textContent='This message changed elsewhere. Copy your draft, then reopen the latest message.';
+          field.disabled=false;field.readOnly=true;cancel.textContent='Close';save.hidden=true;
+          if(t.pending)t.deferred=true;else historyLoad(t);
+        }else{field.disabled=false;err.textContent=e.message;ready();}
+      }
+    };
+    t.v.shell.append(d);d.showModal();field.focus();field.setSelectionRange(field.value.length,field.value.length);
+  }
+  function decorateMessage(t,m,row){
+    row._message=m;
+    const body=row.querySelector('.mtc-content'),meta=row.querySelector('.mtc-meta');
+    if(m.edited_at){
+      const tag=document.createElement('em');tag.textContent='Edited';tag.title=date(m.edited_at)+' · '+time(m.edited_at);meta.prepend(tag);
+    }
+    const line=document.createElement('div'),btn=document.createElement('button');
+    line.className='mt29-line';btn.className='mt29-act';btn.type='button';btn.innerHTML=icon('smile');
+    btn.setAttribute('aria-label','Message actions');btn.title='React or view actions';
+    btn.onclick=()=>actions(t,row,btn);
+    body.before(line);line.append(body,btn);
+    styleEmoji(t,m,row);
+    if(m.reply_to)body.prepend(cite(t,m.reply_to));
+    trackReply(t,row,body,btn);
+    if(!m.reactions?.length)return;
+    const tray=document.createElement('div');tray.className='mt29-tray';
+    for(const r of m.reactions){
+      const pill=document.createElement('button');
+      pill.textContent=r.emoji+' '+r.count;pill.setAttribute('aria-pressed',String(r.mine));
+      pill.setAttribute('aria-label',(r.mine?'Remove reaction ':'React ')+r.emoji+' · '+r.count);
+      pill.disabled=!t.canSend;pill.onclick=()=>react(t,m,r.mine?'':r.emoji);tray.append(pill);
+    }
+    row.append(tray);
+  }
+  function refreshThreads(v){
+    if(!valid(v)||!v.admin)return;
+    if(v.listBusy){v.refreshAfter=true;return;}
+    inbox(v,false,false);
+  }
+  function replyText(m){
+    const value=(m.text||m.files?.[0]?.name||'Attachment').replace(/\s+/g,' ').trim();
+    return Array.from(value).slice(0,160).join('');
+  }
+  function replyName(t,sender){
+    if(sender===ROLE)return t.v.admin?'MVS Team':'You';
+    return sender==='admin'?'MVS Team':t.person.name||'Student';
+  }
+  function cite(t,m){
+    const btn=document.createElement('button');
+    btn.type='button';btn.className='mt29-quote';btn.dataset.ref=m.id;
+    btn.title='Show original message';
+    btn.innerHTML='<strong></strong><span dir="auto"></span>';
+    fillCitation(t,btn,t.rows.get(m.id)?._message||m);
+    btn.onclick=()=>showOriginal(t,m.id,btn);
+    return btn;
+  }
+  function fillCitation(t,node,m){
+    node.firstChild.textContent=replyName(t,m.sender);
+    node.lastChild.textContent=replyText(m);
+  }
+  async function showOriginal(t,id,btn){
+    if(!active(t))return;
+    const src=t.rows.get(id);
+    if(src){
+      const item=src.querySelector('.mtc-content');
+      const y=item.getBoundingClientRect().top-t.log.getBoundingClientRect().top;
+      t.log.scrollTop+=y-Math.max(8,(t.log.clientHeight-item.offsetHeight)/2);
+      item.classList.add('mt29-flash');
+      clearTimeout(item._flash);item._flash=setTimeout(()=>item.classList.remove('mt29-flash'),1650);
+      return;
+    }
+    // Fetch one bounded history page rather than inserting a gap into the current log.
+    if(t.original||!Number.isSafeInteger(id))return;
+    const dlg=t.original=document.createElement('dialog');
+    dlg.className='mt29-edit mt29-original';dlg.setAttribute('aria-label','Original message');
+    dlg.innerHTML='<h2>Original message</h2><div role="status" dir="auto">Loading…</div><footer><button type="button">Close</button></footer>';
+    const ctrl=t.originalJob=new AbortController(),slot=dlg.querySelector('[role=status]');
+    dlg.querySelector('button').onclick=()=>dlg.close();
+    dlg.onclose=()=>{ctrl.abort();dlg.remove();if(t.original===dlg)t.original=t.originalJob=null;};
+    t.v.shell.append(dlg);dlg.showModal();
+    try{
+      const page=await chatRead(base(t)+'?before='+(id+1),false,null,ctrl);
+      if(!active(t)||!dlg.open)return;
+      const source=page.messages.find(msg=>msg.id===id);
+      if(!source)throw Error('This message is no longer available.');
+      dlg.querySelector('h2').textContent=replyName(t,source.sender)+' · '+date(source.created_at)+' · '+time(source.created_at);
+      slot.textContent=[source.text,...(source.files||[]).map(f=>f.name)].filter(Boolean).join('\n');
+      if(btn.isConnected)fillCitation(t,btn,source);
+    }catch(e){if(active(t)&&dlg.open)slot.textContent=e.message;}
+  }
+  function initReply(t,field){
+    const d=t.draft,bar=document.createElement('div');
+    bar.className='mt29-replybar';bar.hidden=true;bar.setAttribute('aria-live','polite');
+    t.v.room.querySelector('.mtc-footer').prepend(bar);
+    const clear=document.createElement('button');
+    clear.className='mt29-cancel';clear.type='button';clear.setAttribute('aria-label','Cancel reply');
+    clear.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg>';
+    clear.onclick=()=>t.answer(null);
+    t.paintReply=()=>{
+      clear.disabled=d.sending;
+      if(bar._value===d.reply)return;
+      const bottom=bottomGap(t.log)<38;
+      bar._value=d.reply;bar.hidden=!d.reply;bar.replaceChildren();
+      if(d.reply)bar.append(cite(t,d.reply),clear);
+      if(bottom)t.log.scrollTop=t.log.scrollHeight;
+    };
+    t.answer=m=>{
+      if(!active(t)||d.sending||(!t.canSend&&m))return;
+      t.pop?.dismiss();
+      if((d.reply?.id||null)!==(m?.id||null)){
+        d.reply=m?{id:m.id,sender:m.sender,text:replyText(m)}:null;
+        d.error='';d.nonce=null;
+      }
+      t.paint();
+      if(t.canSend)field.focus({preventScroll:true});
+    };
+    field.addEventListener('keydown',e=>{
+      if(e.key==='Escape'&&d.reply&&!e.isComposing&&!d.sending){
+        e.preventDefault();e.stopPropagation();t.answer(null);
+      }
+    });
+  }
+  function trackReply(t,row,body,btn){
+    let gesture=null,hold;
+    const cancel=()=>{
+      clearTimeout(hold);
+      if(!gesture)return;
+      const g=gesture;gesture=null;
+      body.classList.remove('mt29-swiping');body.style.removeProperty('--slide');
+      g.hint?.remove();
+      if(body.hasPointerCapture(g.id))body.releasePointerCapture(g.id);
+    };
+    body.addEventListener('click',e=>{
+      if(body._suppressFile&&e.detail&&e.target.closest('.mtc-file')){
+        e.stopPropagation();e.preventDefault();body._suppressFile=false;
+      }
+    },true);
+    body.onpointerdown=e=>{
+      if(!e.isPrimary||e.button!==0||e.target.closest('a,button:not(.mtc-file)')||!active(t))return;
+      cancel();
+      gesture={x:e.clientX,y:e.clientY,id:e.pointerId,file:e.target.closest('.mtc-file')};
+      if(gesture.file)body._suppressFile=false;
+      if(!gesture.file&&e.pointerType==='touch')hold=setTimeout(()=>{
+        cancel();if(row.isConnected&&active(t))actions(t,row,btn);
+      },500);
+      if(!gesture.file&&t.canSend&&!t.draft.sending){
+        try{body.setPointerCapture(e.pointerId);}catch{}
+      }
+    };
+    body.onpointermove=e=>{
+      const g=gesture;
+      if(!g||g.id!==e.pointerId)return;
+      const dx=e.clientX-g.x,dy=Math.abs(e.clientY-g.y),distance=Math.abs(dx);
+      if(distance<7&&dy<7&&!g.hint)return;
+      clearTimeout(hold);
+      if(!t.canSend||t.draft.sending||dy>Math.max(9,distance*.85))return cancel();
+      if(!g.hint){
+        if(distance<10||distance<dy*1.45)return;
+        if(e.pointerType==='mouse'&&e.shiftKey)return cancel();
+        if(g.file){
+          body._suppressFile=true;
+          try{body.setPointerCapture(e.pointerId);}catch{}
+        }
+        const selection=document.getSelection();
+        if(selection?.anchorNode&&body.contains(selection.anchorNode))selection.removeAllRanges();
+        g.hint=document.createElement('span');g.hint.className='mt29-slide-icon';
+        g.hint.setAttribute('aria-hidden','true');g.hint.innerHTML=icon('reply');
+        body.append(g.hint);body.classList.add('mt29-swiping');
+      }
+      g.ready=distance>=52;
+      g.hint.classList.toggle('mt29-ready',g.ready);
+      g.hint.classList.toggle('mt29-right',dx<0);
+      body.style.setProperty('--slide',(Math.sign(dx)*Math.min(70,distance*.87))+'px');
+      e.preventDefault();
+    };
+    body.onpointerup=e=>{
+      if(!gesture||e.pointerId!==gesture.id)return;
+      const reply=gesture.ready&&Math.abs(e.clientX-gesture.x)>=48;
+      cancel();if(reply&&row.isConnected)t.answer(row._message);
+    };
+    body.onpointercancel=cancel;
+    body.onlostpointercapture=e=>{if(e.target===body)cancel();};
+    body.onpointerleave=e=>{if(!body.hasPointerCapture(e.pointerId))cancel();};
+  }
+  // Composer emoji never go through the reaction API. Selection belongs to the thread.
+  const mtEmojiSets=[
+    ['Faces','😊 😀 😄 😁 😉 🥳 😅 😂 😇 🤔 🧐 😎 😮 😔 🥺 😢 🙁 😴'],
+    ['Hands','👍 👎 👏 🙌 🙏 🤝 👋 ✋ 👌 ✌️ 🤞 💪 👊 👇 👉 👆 ✍️ 🫶'],
+    ['Study','📚 📖 📝 ✏️ 🎓 🏫 📌 📎 🗂️ 📊 📐 🧮 💡 🔬 🧪 💻 🗓️ ⏰'],
+    ['Cheer','❤️ 💚 💜 💙 💛 🤍 🌟 🏆 🥇 🎉 🎯 💯 🚀 🔥 ✨ ✅ 🌻 💐']
+  ];
+  function installEmoji(t){
+    const compose=t.v.room.querySelector('.mtc-compose'),field=compose.querySelector('textarea');
+    const trigger=document.createElement('button');
+    trigger.className='mt29-emoji';trigger.type='button';trigger.innerHTML=icon('smile');
+    trigger.title='Insert emoji';trigger.setAttribute('aria-label',trigger.title);
+    trigger.setAttribute('aria-expanded','false');
+    compose.querySelector('.mtc-attach').after(trigger);
+    const locked=()=>!active(t)||!t.canSend||t.draft.sending||field.disabled||field.readOnly;
+    trigger.onclick=()=>{
+      if(locked())return;
+      const start=field.selectionStart,end=field.selectionEnd,draft=field.value;
+      const items=i=>mtEmojiSets[i][1].split(' ').map(e=>'<button type="button" data-do="'+e+'" aria-label="Insert '+e+'">'+e+'</button>').join('');
+      const tabs=mtEmojiSets.map(([title],i)=>'<button type="button" data-set="'+i+'" aria-pressed="'+(i===0)+'">'+title+'</button>').join('');
+      const html='<div class="mt29-picker"><div class="mt29-pick-tabs" role="group" aria-label="Emoji category">'+tabs+
+        '</div><div class="mt29-pick-grid" role="group" aria-label="Faces">'+items(0)+'</div></div>';
+      popover(t,trigger,'Insert emoji',html,emoji=>{
+        if(!emoji||locked()||!field.isConnected)return;
+        // A pending sync or a draft change must never replace newer text.
+        if(field.value!==draft)return;
+        field.focus({preventScroll:true});
+        if(field.maxLength>=0&&draft.length-(end-start)+emoji.length>field.maxLength){
+          toast('Shorten your message to fit this emoji.',true);return;
+        }
+        field.setRangeText(emoji,start,end,'end');
+        field.dispatchEvent(new Event('input',{bubbles:true}));
+      });
+      if(t.pop?.anchor!==trigger)return;
+      const picker=t.v.shell.querySelector('.mt29-picker');
+      const menu=picker.querySelector('.mt29-pick-tabs'),grid=picker.querySelector('.mt29-pick-grid');
+      menu.onclick=e=>{
+        e.stopPropagation();
+        const b=e.target.closest('button');if(!b)return;
+        const i=Number(b.dataset.set);
+        for(const tab of menu.children)tab.setAttribute('aria-pressed',String(tab===b));
+        grid.innerHTML=items(i);grid.setAttribute('aria-label',mtEmojiSets[i][0]);
+      };
+      picker.onkeydown=e=>{
+        const b=e.target.closest('button');if(!b||e.ctrlKey||e.metaKey||e.altKey)return;
+        const tabs=b.parentNode===menu,list=tabs?menu.children:grid.children;
+        const i=Array.prototype.indexOf.call(list,b),last=list.length-1;
+        let dest;
+        switch(e.key){
+          case 'Home':dest=list[0];break;
+          case 'End':dest=list[last];break;
+          case 'ArrowLeft':dest=list[i?i-1:last];break;
+          case 'ArrowRight':dest=list[i===last?0:i+1];break;
+          case 'ArrowUp':dest=tabs?b:(i<6?menu.querySelector('[aria-pressed=true]'):list[i-6]);break;
+          case 'ArrowDown':dest=tabs?grid.firstElementChild:(list[i+6]||b);break;
+          default:return;
+        }
+        e.preventDefault();e.stopPropagation();dest.focus({preventScroll:true});
+        if(tabs&&menu.contains(dest))dest.click();
+        const panel=picker.parentNode;
+        if(panel.scrollHeight>panel.clientHeight)dest.scrollIntoView({block:'nearest'});
+      };
+    };
+    return trigger;
+  }
+  function styleEmoji(t,m,row){
+    // Match one to three complete emoji, including flags, skin tones and joined sequences.
+    const s=(m.text||'').trim();
+    if(!s||s.length>80||m.files?.length)return;
+    if(/^(?:(?:\p{Regional_Indicator}{2}|[#*0-9]\uFE0F?\u20E3|\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?(?:\u200D\p{Extended_Pictographic}\uFE0F?\p{Emoji_Modifier}?)*)[ \t]*){1,3}$/u.test(s))
+      row.querySelector('.mtc-text')?.classList.add('mt29-emoji-only');
+  }
+
   function bubble(t,m){
     const own=m.sender===ROLE;
     const row=document.createElement('article');
@@ -856,6 +1317,7 @@ const mvsTeam = (()=>{
       button.onclick=()=>openFile(t,f,button);
       meta.before(button);
     }
+    decorateMessage(t,m,row);
     return row;
   }
   async function openFile(t,f,b){
@@ -886,7 +1348,7 @@ const mvsTeam = (()=>{
     const beforeHeight=t.log.scrollHeight,oldTop=t.log.scrollTop;
     let changed=false;
     for(const m of messages){
-      if(t.rows.has(m.id))continue;
+      if(t.rows.has(m.id)){updateMessage(t,m);continue;}
       const row=bubble(t,m);
       t.rows.set(m.id,row);
       if(m.id>t.last){t.stream.append(row);t.last=m.id;}
@@ -914,13 +1376,15 @@ const mvsTeam = (()=>{
     const after=t.cursor||0;
     let more=false;
     try{
-      const r=await chatRead(base(t)+(older?'?before='+t.first:after?'?after='+after:''),older||!t.loaded);
+      const since=!older&&after&&t.changesCursor!=null?'&since='+t.changesCursor:'';
+      t.historyJob=new AbortController();
+      const r=await chatRead(base(t)+(older?'?before='+t.first:after?'?after='+after+since:''),older||!t.loaded,null,t.historyJob);
       if(!active(t))return;
       t.net.replaceChildren();
       if(t.v.admin)t.canSend=r.can_send!==false;
       if(older||!t.loaded){t.more=!!r.has_more;t.before.hidden=!t.more;}
       if(!older&&r.messages.length)t.cursor=r.messages[r.messages.length-1].id;
-      more=!!(after&&!older&&r.has_more&&r.messages.length);
+      more=!!(after&&!older&&((r.has_more&&r.messages.length)||r.changes_more));
       if(r.seen_through>t.seen){
         t.seen=r.seen_through;
         for(const [id,node] of t.rows)if(id<=t.seen)receipt(node.querySelector('.mtc-meta span'),true);
@@ -936,7 +1400,12 @@ const mvsTeam = (()=>{
         });
       }
       if(!t.loaded&&!t.v.admin&&!r.messages.some(m=>m.sender==='admin'&&!m.seen))badge();
-      showMessages(t,r.messages,older);t.loaded=true;
+      showMessages(t,r.messages,older);
+      if(!older){
+        for(const m of r.changes||[])updateMessage(t,m);
+        if(Number.isSafeInteger(r.cursor))t.changesCursor=r.cursor;
+      }
+      t.loaded=true;
       t.paint();markRead(t);
     }catch(e){
       if(!active(t))return;
@@ -953,12 +1422,14 @@ const mvsTeam = (()=>{
     const v=t.v,box=v.room,d=t.draft;
     const field=one('textarea'),picker=one('input[multiple]'),camera=one('input[capture]'),send=one('.mtc-send');
     const list=one('.mtc-files'),error=one('.mtc-error');
+    const emojiButton=installEmoji(t);initReply(t,field);
     const resize=()=>{field.style.height='auto';field.style.height=Math.min(100,Math.max(40,field.scrollHeight))+'px';};
     t.paint=()=>{
       const locked=d.sending||!t.canSend;
       const ready=t.loaded&&!locked;
-      field.readOnly=locked;
-      one('.mtc-attach').disabled=one('.mtc-camera').disabled=locked;
+      field.readOnly=emojiButton.disabled=locked;t.paintReply();
+      one('.mtc-attach').disabled=locked;
+      one('.mtc-hint').hidden=!d.files.length;
       for(const b of list.querySelectorAll('button'))b.disabled=locked;
       if(v.admin){
         error.toggleAttribute('data-sending',d.sending);
@@ -1004,8 +1475,11 @@ const mvsTeam = (()=>{
     }
     picker.onchange=()=>{add(picker.files);picker.value='';};
     camera.onchange=()=>{add(camera.files);camera.value='';};
-    one('.mtc-attach').onclick=()=>picker.click();
-    one('.mtc-camera').onclick=()=>camera.click();
+    const photos=picker.cloneNode();photos.accept='image/*';picker.after(photos);
+    photos.onchange=()=>{add(photos.files);photos.value='';};
+    const attach=one('.mtc-attach');
+    attach.setAttribute('aria-expanded','false');
+    attach.onclick=()=>attachMenu(t,attach,picker,camera,photos);
     field.value=d.text;
     field.oninput=()=>{if(active(t)&&!d.sending&&t.canSend){d.text=field.value;edit();resize();}};
     field.onpaste=e=>{if(e.clipboardData?.files.length){e.preventDefault();add(e.clipboardData.files);}};
@@ -1030,10 +1504,11 @@ const mvsTeam = (()=>{
       try{
         if(!d.nonce)d.nonce=clientId();
         data.append('client_id',d.nonce);data.append('text',d.text.trim());
+        if(d.reply)data.append('reply_to_id',String(d.reply.id));
         d.files.forEach(f=>data.append('files',f,f.name));
         const sent=await request(base(t),'POST',data);
         if(!sent.id)throw Error('Delivery not confirmed. Please retry.');
-        d.text='';d.files=[];d.nonce=null;
+        d.text='';d.files=[];d.nonce=null;d.reply=null;
         const target=view?.thread;
         if(target&&target.draft===d&&active(target)){
           showMessages(target,[sent],false,true);
@@ -1042,8 +1517,7 @@ const mvsTeam = (()=>{
         // Supersede an older inbox poll so a first sent message appears even
         // when an in-flight list response still contains the previous threads.
         if(valid(v)&&v.admin){
-          ++v.serial;v.listBusy=false;v.wantMore=false;
-          inbox(v,false,false);
+          refreshThreads(v);
         }
       }catch(e){
         d.error=e.message;
@@ -2304,7 +2778,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/api\/admin\/whatsapp\/(?:welcome-run|pending|status|config)\b|\/api\/admin\/doubts\?index_only=1\b|[?&]report=png\b|\/api\/student\/notifications\/head\b|\/api\/teacher\/notify-(?:status|targets)\b|\/api\/(?:teacher|admin)\/timetable-entry\/\d+\/targets\b|\/api\/teacher\/attempt\/\d+\/grading-sheet\b|\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/api\/admin\/(?:credentials|quick-search)\b|\/api\/admin\/whatsapp\/(?:welcome-run|pending|status|config)\b|\/api\/admin\/doubts\?index_only=1\b|[?&]report=png\b|\/api\/student\/notifications\/head\b|\/api\/teacher\/notify-(?:status|targets)\b|\/api\/(?:teacher|admin)\/timetable-entry\/\d+\/targets\b|\/api\/teacher\/attempt\/\d+\/grading-sheet\b|\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -2438,7 +2912,10 @@ function _perfRec(path, method, ms){
   try{
     var p=String(path).split('?')[0];
     _perfLog.push({p:p, m:method||'GET', ms:ms|0, t:Date.now()});
-    if(_perfLog.length>600) _perfLog.shift();
+    if(_perfLog.length>600){
+      const removed=_perfLog.shift(),key=removed.m+' '+removed.p;
+      if((_perfDupWin[key]||[]).every(t=>t<=removed.t))delete _perfDupWin[key];
+    }
     var k=(method||'GET')+' '+p, now=Date.now();
     _perfDupWin[k]=(_perfDupWin[k]||[]).filter(function(x){return now-x<1200;}); _perfDupWin[k].push(now);
     if(_perfOn) _perfRender();
@@ -2616,7 +3093,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   if (window._payoutToken) opts.headers['X-Payout-Token'] = window._payoutToken;
   if (window._earnToken) opts.headers['X-Earnings-Token'] = window._earnToken;
   if (body) opts.body = JSON.stringify(body);
-  if(path==='/api/student/academic-calendar') opts.cache='no-store';
+  if(path==='/api/student/academic-calendar'||/^\/api\/admin\/(?:credentials|quick-search)\b/.test(path)) opts.cache='no-store';
   const _ck=method+' '+path;
   // Use one budget for the entire GET, including redirects, retries, fallback
   // hosts and the response body. Writes are never replayed automatically.
@@ -2643,6 +3120,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   requests: for(let i=0;i<bases.length;i++){
     const base=bases[i], attempts=(!_isWrite && i===0)?2:1;
     for(let n=0;n<attempts;n++){
+      if(ticket?.search?.signal.aborted)throw new DOMException('Search changed','AbortError');
       const left=deadline-Date.now();
       if(left<=0 || epoch!==_sessionEpoch) break requests;
       const ctl=typeof AbortController==='function'?new AbortController():null;
@@ -2650,6 +3128,8 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
       const cap=(!_isWrite && bases.length>1 && i===0 && n===0)?Math.min(left,18000):left;
       const timer=ctl?setTimeout(()=>ctl.abort(),cap):null;
       if(ctl) opts.signal=ctl.signal;
+      const cancelSearch=ticket?.search?()=>ctl?.abort():null;
+      if(cancelSearch)ticket.search.signal.addEventListener('abort',cancelSearch,{once:true});
       try{
         res=await fetch(base+path,opts);
         if(res.status!==204 && res.status!==205){
@@ -2665,7 +3145,10 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
         if(typeof navigator!=='undefined' && navigator.onLine===false){ _wasOffline=true; break requests; }
         if(_isWrite) break requests;
         if(ctl&&ctl.signal.aborted) break;
-      }finally{ clearTimeout(timer); }
+      }finally{
+        clearTimeout(timer);
+        if(cancelSearch)ticket.search.signal.removeEventListener('abort',cancelSearch);
+      }
       if(n+1<attempts) await new Promise(resolve=>setTimeout(resolve,Math.max(0,Math.min(500,deadline-Date.now()))));
     }
   }
@@ -2973,6 +3456,7 @@ function _authReset(){
   clearInterval(_cdTimer); _cdTimer=null;
   clearTimeout(window._sClassBoundary); window._sClassBoundary=null;
   etFaculty.reset();
+  roster28.clear('admin');roster28.clear('teacher');
   ++_etEpoch; ++_etOtp; window._ssoToken=''; window._ssoProfile=null;
   ++_sessionEpoch; _salesStudents26?.reset();
   et24Notify.reset();
@@ -7679,6 +8163,7 @@ function _a9ModalRequest(){
 
 var _etModalReturn=null;
 function showModal(title,bodyHtml,footerHtml){
+  document.querySelector("#modal-body .mt29-profile")?.dispose?.();
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
   window._gm22Stop?.();
@@ -7722,6 +8207,7 @@ function _thwStop(){
   }
 }
 function closeModal(){
+  document.querySelector("#modal-body .mt29-profile")?.dispose?.();
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
   etDelivery.clearServiceDialog();
@@ -8560,6 +9046,10 @@ function enterTeacherApp(profile,menu,policy){
  document.getElementById('teacher-app').classList.add('active');
  window._tProfile=profile;
  window._tCanSeeStudents=!!profile.can_see_students;
+ if(!window._tCanSeeStudents){
+   if(document.querySelector('dialog.rr28-dir[open]'))etFaculty.reset();
+   roster28.clear('teacher');
+ }
  window._tPolicy=policy?.policy||{};
  window._tAttOff=!!window._tPolicy.disabled;
  document.getElementById('t-name').textContent=(NAME||profile.name)+_tSuffix;
@@ -10577,38 +11067,49 @@ function loadACategories(){
 function _renderACategories(){
   const el=document.getElementById('a-categories-content'); if(!el)return;
   const cats=window._catData?.categories||[], filters=el._catFilter||{query:'',status:''};
-  el.innerHTML=`<div class="cat-top"><div><h2>Workspaces</h2><p>Manage subjects, materials and features for each teacher category.</p></div>
-    <button class="cat-add btn btn-primary" onclick="catOpenEdit(0)">+ Add Category</button></div>
-    <div class="cat11-tools"><label>${ic('search')}<input type="search" placeholder="Search by name or ID" aria-label="Search categories"></label>
-    <select class="form-control" aria-label="Category status"><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
-    <span role="status"></span><button class="btn btn-ghost btn-sm" hidden>Clear filters</button></div><div class="cat-grid"></div>`;
-  const tools=el.querySelector('.cat11-tools'),q=tools.querySelector('input'),state=tools.querySelector('select'),clear=tools.querySelector('button'),grid=el.querySelector('.cat-grid');
+  el.innerHTML=`<div class="m29">
+    <div class="mx-line">
+      <div class="mx-eyebrow"><h2>Workspaces</h2><span role="status"></span><button class="mx-btn" hidden>Clear filters</button></div>
+      <div class="mx-query" style="justify-content:flex-end">
+        <label class="mx-search">${ic('search')}<input type="search" placeholder="Search by name or ID" aria-label="Search categories"></label>
+        <select class="mx-select" aria-label="Category status"><option value="">All statuses</option><option value="active">Active</option><option value="inactive">Inactive</option></select>
+        <button class="mx-btn mx-main mx-cat-add" onclick="catOpenEdit(0)">+ Add category</button>
+      </div>
+    </div><div class="mx-cat"></div></div>`;
+  const q=el.querySelector('input'),state=el.querySelector('select'),clear=el.querySelector('.mx-eyebrow button'),grid=el.querySelector('.mx-cat');
   q.value=filters.query;state.value=filters.status;
-  const stat=(n,label)=>`<div class="cat-stat"><b>${esc(n??0)}</b><span>${label}${Number(n)===1?'':'s'}</span></div>`;
+  const stat=(n,label)=>`<div><b>${esc(n??0)}</b>${label}${Number(n)===1?'':'s'}</div>`;
   function card(c){
     const active=c.status==='active',id=Number(c.id);
-    const desc=c.description||(c.short_name!==c.display_name?c.short_name:'');
-    return `<article class="cat-card" aria-label="${esc(c.display_name)}">
-      <div class="cat-hd"><span class="cat11-icon">${ic('grid')}</span><div><h3 class="cat-nm">${esc(c.display_name)}</h3><div class="cat-key">${esc(c.internal_key)}</div></div>
-      <span class="cat-pill ${active?'on':'off'}">${active?'Active':'Inactive'}</span></div>
-      ${desc?`<div class="cat-desc">${esc(desc)}</div>`:''}
-      <div class="cat-stats">${stat(c.teacher_count,'Teacher')}${stat(c.subject_count,'Subject')}${stat(c.feature_count,'Feature')}</div>
-      <div class="cat-acts">
-        <button class="cat-btn" onclick="catOpenEdit(${id})">Edit</button>
-        <button class="cat-btn" onclick="catOpenSubjects(${id})">Subjects</button>
-        <button class="cat-btn" onclick="catOpenMaterials(${id})">Materials</button>
-        <button class="cat-btn" onclick="catOpenPayRates(${id})">Pay Rates</button>
-        <button class="cat-btn" onclick="catOpenFeatures(${id})">Features</button>
-        <button class="cat-btn ${active?'danger':'enable'}" onclick="catToggle(${id},${active?0:1})">${active?'Deactivate':'Activate'}</button>
+    const hue=c.internal_key==='du_sol'?'green':c.internal_key==='bosse'?'blue':'purple';
+    const icon=['book','grid','chart','calendar','bell','clock','users','folder','clipboard'].includes(c.icon)?c.icon:
+        c.internal_key==='nios'?'book':c.internal_key==='bosse'?'bell':'grid';
+    return `<article class="mx-part mx-card" data-hue="${hue}" aria-label="${esc(c.display_name)}">
+      <div class="mx-title"><span class="mx-mark">${ic(icon)}</span><div><h3>${esc(c.display_name)}</h3><code>${esc(c.internal_key)}</code></div>
+      <span class="mx-dot" data-k="${active?'ready':'removed'}">${active?'Active':'Inactive'}</span></div>
+      ${c.description?`<p class="mx-desc">${esc(c.description)}</p>`:''}
+      <div class="mx-cat-stats">${stat(c.teacher_count,'Teacher')}${stat(c.subject_count,'Subject')}${stat(c.feature_count,'Feature')}</div>
+      <div class="mx-actions">
+        <button class="mx-btn mx-quiet" onclick="catOpenSubjects(${id})">${ic('book')}Subjects</button>
+        <button class="mx-btn mx-quiet" onclick="catOpenMaterials(${id})">${ic('folder')}Materials</button>
+        <button class="mx-btn mx-quiet" onclick="catOpenPayRates(${id})">${ic('wallet')}Pay rates</button>
+        <button class="mx-btn mx-quiet" onclick="catOpenFeatures(${id})">${ic('grid')}Features</button>
+      </div><div class="mx-ops">
+        <button class="mx-btn" onclick="catOpenEdit(${id})">${ic('edit')}Edit</button>
+        <button class="mx-btn ${active?'mx-critical':'mx-good'}" onclick="catToggle(${id},${active?0:1},this)">${active?'Deactivate':'Activate'}</button>
       </div></article>`;
   }
   function render(){
     filters.query=q.value; filters.status=state.value;
-    const key=q.value.trim().toLowerCase();
-    const list=cats.filter(c=>(!state.value||c.status===state.value)&&[c.display_name,c.internal_key,c.short_name].join(' ').toLowerCase().includes(key));
+    const key=q.value.trim().toLowerCase(), tokens=key.split(/[\s_-]+/).filter(Boolean);
+    const list=cats.filter(c=>{
+      if(state.value&&c.status!==state.value)return false;
+      const label=[c.display_name,c.internal_key,c.short_name,c.id,c.description].join(' ').toLowerCase();
+      return tokens.every(t=>label.includes(t));
+    });
     clear.hidden=!(key||state.value);
-    tools.querySelector('[role=status]').textContent=list.length+' of '+cats.length;
-    grid.innerHTML=list.map(card).join('')||`<div class="empty-state">${cats.length?'No matching workspaces.':'No categories yet. Use Add Category to create one.'}</div>`;
+    el.querySelector('[role=status]').textContent=list.length+' of '+cats.length;
+    grid.innerHTML=list.map(card).join('')||`<div class="mx-zero mx-card">${cats.length?'No matching workspaces.':'No categories yet. Use Add category to create one.'}</div>`;
   }
   clear.onclick=()=>{q.value=state.value='';render();q.focus();};
   q.oninput=state.onchange=render;render();
@@ -11674,8 +12175,9 @@ const etFaculty=(()=>{
       if(!retry.isConnected) el.append(retry);
     }
   }
-  const canViewRoster=()=>ROLE==='teacher' && window._tCanSeeStudents===true &&
-    (typeof _tFeatureOn!=='function'||_tFeatureOn('students'));
+  const canViewRoster=()=>ROLE==='teacher'?roster28.can('teacher'):
+    ROLE==='admin'&&roster28.can('admin')&&adminAllowed('students');
+
   const classLabel=v=>v?(/^class\s/i.test(String(v))?String(v):'Class '+v):'';
   const denied=e=>[401,403,404].includes(+e?.status);
   function fitHub(){
@@ -11696,7 +12198,7 @@ const etFaculty=(()=>{
     };
   }
   const navSearch=(placeholder,q='')=>`<label class="etf-search">${ic('search')}<input type="search" maxlength="80" autocomplete="off" autocapitalize="off" enterkeyhint="search" aria-label="${esc(placeholder)}" placeholder="${esc(placeholder)}" value="${esc(q)}"></label>`;
-  // Teacher directory only. Admin keeps its own endpoint, controls and actions.
+  // Teacher and admin views use separate, permission-checked endpoints.
   // Fetch one page, then only the portraits that can actually be seen.
   const pictures=new Map(),waiting=new Map(),portraitQueue=[];
   let loading=0;
@@ -11731,7 +12233,7 @@ const etFaculty=(()=>{
           if(!live())continue;
           const ctrl=item.abort=typeof AbortController==='function'?new AbortController():null;
           if(ctrl)timeout=setTimeout(()=>ctrl.abort(),14000);
-          const r=await fetch(API+'/api/teacher/student/'+id+'/photo',{headers:{Authorization:'Bearer '+TOKEN},signal:ctrl?.signal});
+          const r=await fetch(API+'/api/'+ROLE+'/student/'+id+'/photo',{headers:{Authorization:'Bearer '+TOKEN},signal:ctrl?.signal});
           if(!r.ok||!live())continue;
           const blob=await r.blob();
           if(!blob.size||!live())continue;
@@ -11748,25 +12250,66 @@ const etFaculty=(()=>{
     }finally{loading--;}
   }
   function rosterError(){
-    screen('My students','<div class="etf-scroll"><p>My Students access is required to view this directory.</p></div>');
+    screen('Students','<div class="etf-scroll"><p>Student directory access is required to view these records.</p></div>');
   }
-  function teacherStudent(s,back){
+  function issueLabel(s){
+    if(ROLE!=='admin'||!Array.isArray(s.issues)||!s.issues.length)return '';
+    return '<small class="rr-issue">Needs review · '+esc(s.issues.join(' · '))+'</small>';
+  }
+  function rosterStudent(s,back){
     if(!canViewRoster())return rosterError();
     const fields=[['Phone',s.phone],['User ID',s.user_id],['Email',s.email],['Medium',s.medium],['Batch',s.batch_label||s.batch],['Section',s.class_name],['NIOS Ref',s.nios_ref],['Exam session',s.exam_session_label||s.exam_session],['Stream',s.exam_stream],['Goal',s.goal],['Verified',s.is_verified?'Yes':''],['Last active',s.last_seen]];
+    const admin=ROLE==='admin';
+    if(admin&&s.setup_done!=null)fields.push(['Profile setup',s.setup_done?'Done':'Pending']);
     const subjects=(s.all_subjects||s.subjects||[]).map(v=>`<span>${esc(v)}</span>`).join('');
     const nm=s.name||'Student';
-    screen('Student details',`<div class="etf-scroll etf-details">
+    const valid=screen('Student details',`<div class="etf-scroll etf-details">
       <div class="etf-identity"><span class="etf-photo" aria-hidden="true">${esc(initials(nm))}</span>
       <div><strong>${esc(nm)}</strong><span>${esc([classLabel(s.class),s.batch_label||s.batch].filter(Boolean).join(' · '))}</span></div></div>
+      ${subjects?`<div class="etf-topics" aria-label="Subjects">${subjects}</div>`:''}
+      ${admin?`<div style="margin-top:10px;display:grid">${issueLabel(s)}</div>
+        <div class="rr-actions">
+          <button type="button" data-edit>${ic('edit')} Edit student</button>
+          <button type="button" data-copy>${ic('copy')} Copy password</button>
+          <button type="button" data-reset>Reset password</button>
+          <span role="status"></span>
+        </div>`:''}
       <dl>${fields.filter(f=>f[1]!==null&&f[1]!==undefined&&f[1]!=='').map(([k,v])=>`<div><dt>${k}</dt><dd>${esc(String(v))}</dd></div>`).join('')}</dl>
-      ${subjects?`<b>Subjects</b><div class="etf-topics">${subjects}</div>`:''}
-    </div>`,back,'etf-hub');
+    </div>`,back,'etf-hub rr28-dir');
     if(s.has_photo)portrait(modal.querySelector('.etf-photo'),s.id);
+    if(!admin)return;
+    const allowed=()=>valid()&&ROLE==='admin'&&canViewRoster();
+    const copy=modal.querySelector('[data-copy]'),note=modal.querySelector('[role=status]');
+    modal.querySelector('[data-edit]').onclick=()=>{
+      if(!allowed())return;
+      const data=_stuProfileData({...s,class_level:s.class_level||s.class,subjects:s.edit_subjects||s.subjects});
+      dismiss();openEditStudent(s.id,data);
+    };
+    modal.querySelector('[data-reset]').onclick=()=>{
+      if(!allowed())return;
+      dismiss();_adminResetPw(s.id,nm);
+    };
+    copy.onclick=async()=>{
+      if(!allowed()||copy.disabled)return;
+      copy.disabled=true;note.textContent='Checking…';
+      const path='/api/admin/credentials?role=student&profile_id='+encodeURIComponent(s.id),epoch=_sessionEpoch;
+      try{
+        const res=await request(path);
+        if(!allowed())return;
+        if(!res.password){note.textContent='No stored password.';return;}
+        await navigator.clipboard.writeText(res.password);
+        if(allowed())note.textContent='Password copied.';
+      }catch(e){if(allowed())note.textContent='Could not copy. Check your access or clipboard permission.';}
+      finally{if(allowed())copy.disabled=false;if(epoch===_sessionEpoch)_apiForget(path);}
+    };
   }
+
   async function students(subject='',cls='',code='',state={}){
-    if(ROLE!=='teacher')return;
+    if(!['teacher','admin'].includes(ROLE))return;
+    roster28.skin();
     if(!canViewRoster())return rosterError();
-    const label=[subject&&subject+(code?' ('+code+')':''),cls&&cls!=='?'?classLabel(cls):'','Students'].filter(Boolean).join(' · ');
+    const admin=ROLE==='admin';
+    const label=[admin&&state.review?'Needs review':'',subject&&subject+(code?' ('+code+')':''),cls&&cls!=='?'?classLabel(cls):'','Students'].filter(Boolean).join(' · ');
     const valid=screen(label,`<div class="etf-hubtop">
         ${navSearch('Name, phone, ID or batch',state.q||'')}
         <div class="etf-filters">
@@ -11775,10 +12318,11 @@ const etFaculty=(()=>{
         </div>
         <p role="status"></p></div>
       <div class="etf-scroll"><div class="etf-list"></div></div>
-      <div class="etf-page" hidden><button type="button">‹ Previous</button><span></span><button type="button">Next ›</button></div>`,null,'etf-hub etf-directory');
+      <div class="etf-page" hidden><button type="button">‹ Previous</button><span></span><button type="button">Next ›</button></div>`,null,'etf-hub etf-directory rr28-dir');
     const search=modal.querySelector('input'), [session,medium]=modal.querySelectorAll('select');
     const list=modal.querySelector('.etf-list'),scroll=modal.querySelector('.etf-scroll'),hint=modal.querySelector('[role=status]');
     const pager=modal.querySelector('.etf-page'),[prev,next]=pager.querySelectorAll('button');
+    if(state.session)session.add(new Option(state.session,state.session,true,true));
     medium.value=state.medium||'';
     let generation=0, timer=0, observer=null;
     const size=24;
@@ -11806,7 +12350,9 @@ const etFaculty=(()=>{
       session.value=state.session||'';
       const frag=document.createDocumentFragment();
       list.removeAttribute('aria-busy');
-      hint.textContent=total?total+' student'+(total===1?'':'s')+' · Select a student for details.':'No students match these filters.';
+      const first=(state.page-1)*(+data.size||size)+1;
+      const fmt=v=>v.toLocaleString('en-IN');
+      hint.textContent=total?fmt(first)+'–'+fmt(first+data.students.length-1)+' of '+fmt(total)+' student'+(total===1?'':'s'):'No students match these filters.';
       pager.hidden=pages<=1;
       pager.querySelector('span').textContent=state.page+' / '+pages;
       prev.disabled=state.page<=1;next.disabled=state.page>=pages;
@@ -11814,14 +12360,14 @@ const etFaculty=(()=>{
       for(const s of data.students){
         const row=document.createElement('button'),nm=s.name||'Student';
         row.type='button';row.className='etf-thread';
-        const info=[classLabel(s.class),s.batch||'',s.phone].filter(Boolean).join(' · ');
+        const info=[classLabel(s.class),s.batch_label||s.batch||'',s.phone].filter(Boolean).join(' · ');
         row.innerHTML=`<span class="etf-photo" aria-hidden="true">${esc(initials(nm).toUpperCase())}</span><span>
-          <b>${esc(nm)}</b><span class="etf-class">${esc(info)}</span><small>${esc((s.subjects||[]).join(' · '))}</small></span>${go}`;
+          <b>${esc(nm)}</b><span class="etf-class">${esc(info)}</span><small>${esc((s.subjects||[]).join(' · '))}</small>${issueLabel(s)}</span>${go}`;
         if(s.has_photo)row.firstElementChild.dataset.portrait=s.id;
         row.onclick=()=>{
           if(!valid())return;
           state.top=scroll.scrollTop;
-          teacherStudent(s,()=>students(subject,cls,code,state));
+          rosterStudent(s,()=>students(subject,cls,code,state));
         };
         frag.append(row);
       }
@@ -11846,19 +12392,24 @@ const etFaculty=(()=>{
       const params=new URLSearchParams({page:state.page||1,size});
       if(subject)params.set('subject',subject);
       if(cls)params.set('cls',cls);
+      if(code)params.set('code',code);
+      if(admin&&state.review)params.set('review','1');
       if(state.session)params.set('session',state.session);
       if(state.medium)params.set('medium',state.medium);
       if(state.q?.trim())params.set('q',state.q.trim());
       try{
-        const data=await request('/api/teacher/my-students-list?'+params);
+        const data=await request((admin?'/api/admin/students-list?':'/api/teacher/my-students-list?')+params);
         if(!valid()||run!==generation)return;
         if(Array.isArray(data)||!canViewRoster())return rosterError();
         if(!Array.isArray(data.students))throw new Error();
         // Older servers accept the URL but return the full directory.
         if(!data.page){
+          if(admin&&state.review)throw new Error();
           state.legacy=data.students;
           return draw(local(state.legacy));
         }
+        const last=Math.max(1,Math.ceil(+data.total/(+data.size||size)));
+        if(+data.page>last&&state.page>last)return schedule(last);
         draw(data);
       }catch(e){
         if(!valid()||run!==generation)return;
@@ -11927,42 +12478,140 @@ const etFaculty=(()=>{
 })();
 async function loadSTeachers(){return etFaculty.directoryView();}
 // ===== STUDENTS LIST MODAL (teacher + admin) =====
-let _slistRole='teacher', _slistSubject='';
-let _slistCls='', _slistCode='';
-let _slistSess='', _slistMed='';
-async function openStudentsListModal(role,subject,cls,code){
-  if(role==='teacher')return etFaculty.students(subject,cls,code);
-  _slistRole=role; _slistSubject=subject||''; _slistCls=cls||''; _slistCode=code||'';
-  _slistSess=''; _slistMed='';
-  const ttl=(subject?subject+(_slistCode?' ('+_slistCode+')':'')+' — ':'')+(_slistCls&&_slistCls!=='?'?'Class '+_slistCls+' ':'')+'Students';
-  showModal(ttl,
-    `<div class="slist-search"><input class="form-control" id="slist-q" placeholder="Search by name or phone..." oninput="renderSlist()"></div>
-     <div style="display:flex;gap:8px;margin-bottom:8px;flex-wrap:wrap">
-       <select class="form-control" id="slist-sess" style="flex:1;min-width:140px" onchange="_slistSess=this.value;renderSlist()"><option value="">All Sessions</option></select>
-       <select class="form-control" id="slist-med" style="flex:0 0 130px" onchange="_slistMed=this.value;renderSlist()"><option value="">All Mediums</option><option>Hindi</option><option>English</option></select>
-     </div>
-     <div class="slist-hint">Tap any student to see complete details.</div><div id="slist-wrap"><div class="spinner"></div></div>`,
-    `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
-  await fetchSlist();
+// The syllabus catalogue provides the names and codes. Never create a subject
+// from a free-text enrolment in the browser.
+function openStudentsListModal(role,subject='',cls='',code='',review=false){
+  if(role!==ROLE||!TOKEN)return;
+  if(role==='admin'&&(!adminAllowed('counts')||!adminAllowed('students')))return;
+  return etFaculty.students(subject,cls,code,{review:role==='admin'&&review});
 }
-let _slistData=[];
-async function fetchSlist(){
-  const base=_slistRole==='teacher'?'/api/teacher/my-students-list':'/api/admin/students-list';
-  const prm=[];
-  if(_slistSubject) prm.push('subject='+encodeURIComponent(_slistSubject));
-  if(_slistCls) prm.push('cls='+encodeURIComponent(_slistCls));
-  const u=base+(prm.length?'?'+prm.join('&'):'');
-  try{
-    const r=await api(u); _slistData=r.students||[]; _slistData.forEach((x,i)=>x._i=i);
-    // Session dropdown data se banao (sirf jo sessions actually hain)
-    const ss=document.getElementById('slist-sess');
-    if(ss){ const sess=[...new Set(_slistData.map(x=>x.exam_session).filter(Boolean))];
-      const noneN=_slistData.filter(x=>!x.exam_session).length;
-      ss.innerHTML='<option value="">All Sessions</option>'+sess.map(x=>`<option value="${esc(x)}">${esc(_sylSessName(x))}</option>`).join('')+(noneN?`<option value="__none__">No session set (${noneN})</option>`:''); }
-    renderSlist();
+const roster28=(()=>{
+  const fmt=n=>Number(n||0).toLocaleString('en-IN');
+  const levels=['','10','12'];
+  const can=role=>!!TOKEN&&ROLE===role&&(role==='admin'?adminAllowed('counts'):
+    role==='teacher'&&window._tCanSeeStudents===true&&_tFeatureOn('students'));
+  const arrow='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="2" aria-hidden="true"><path d="M5 12h14m-6-6 6 6-6 6"/></svg>';
+  function clear(role){
+    const el=document.getElementById(role==='admin'?'a-counts-content':'t-students-content');
+    if(el){el._r28=el._rState=null;el.replaceChildren();}
   }
-  catch(e){ document.getElementById('slist-wrap').innerHTML=errHtml(e); }
-}
+  function skin(){
+    if(document.getElementById('roster28'))return;
+    const style=document.createElement('style');
+    style.id='roster28';
+    style.textContent=".rr28{--ri:#1f2640;--rm:#606a81;--rp:#fff;--rl:#dfe3ef;--rt:#efedff;--ra:#5146cc;--rw:#8c5003;--rwt:#fff3d9;--rgreen:#006f69;--rgt:#e2f6f1;--rblue:#295fa8;--rbt:#e7f1ff;--rhero:linear-gradient(116deg,#212651,#4339a4 65%,#584ecf);font:inherit;line-height:1.45;color:var(--ri);container:rr28/inline-size;isolation:isolate;overflow-wrap:anywhere;margin:0 0 20px}\nbody.dark .rr28{--ri:#eef2ff;--rm:#b0bcd4;--rp:#19243a;--rl:#32435e;--rt:#343460;--ra:#c1bcff;--rw:#ffd287;--rwt:#3c3024;--rgreen:#81e2cf;--rgt:#173e3f;--rblue:#a1caff;--rbt:#1d3952}\n.rr28.rr-teach,body.dark .rr28.rr-teach{--ra:var(--rgreen);--rt:var(--rgt);--rhero:linear-gradient(118deg,#0e2a42,#0a555e 65%,#007268)}\nbody .rr28 [hidden],body .etf.etf-hub [hidden]{display:none!important}\n.rr28 *{min-width:0;box-sizing:border-box}\n.rr28 svg,body .rr28 svg.nav-ic{vertical-align:middle;width:17px;height:17px;flex:none;margin:0}\n.rr28 button,.rr28 select,.rr28 input{font:inherit;cursor:pointer;appearance:auto;color:inherit;border:0;margin:0;padding:0;background:none;text-align:left;line-height:inherit;box-shadow:none}\n.rr28 :focus-visible,.rr28 .rr-find:focus-within{outline:2px solid var(--ra);outline-offset:2px}\n.rr28 button,.rr28 select,.rr28 label{touch-action:manipulation}\n.rr28 button{transition:box-shadow .15s,border-color .15s,background-color .15s}\n.rr28 .rr-summary{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);border-radius:19px;color:white;padding:9px;box-shadow:0 5px 12px #0f15220c;overflow:hidden;background:radial-gradient(circle at 100% 0,transparent 130px,#ffffff17 131px,transparent 133px,transparent 189px,#ffffff14 190px,transparent 192px),radial-gradient(circle,#ffffff10 1px,transparent 1px) 0 0/15px 15px,var(--rhero)}\n.rr28 .rr-summary>[data-grade]{display:grid;row-gap:5px;align-items:center;grid-template-columns:1fr auto;position:relative;padding:13px 22px;border-radius:12px;color:white}\n.rr28 .rr-summary>[data-grade]+[data-grade]:before{content:'';position:absolute;left:0;height:66%;border-left:1px solid #ffffff36}\n.rr28 .rr-summary span{font-weight:650;display:flex;align-items:center;gap:7px;font-size:14px;color:#fffffff0;grid-column:1/3}\n.rr28 .rr-summary strong{font-weight:800;font-size:clamp(25px,3cqw,36px);line-height:1.2;letter-spacing:-.04em}\n.rr28 .rr-summary button>svg{padding:6px;background:#ffffff18;border:1px solid #ffffff30;width:31px;height:31px;border-radius:50%}\n.rr28 .rr-summary button:is(:hover,:focus-visible){background:#ffffff14;outline-color:#fff}\n.rr28 .rr-review,.rr28 .rr-review>span,.rr28 .rr-review button{display:flex;align-items:center;gap:9px}\n.rr28 .rr-review{padding:9px 12px;margin-top:14px;border-radius:13px;background:var(--rwt);color:var(--rw);justify-content:space-between;font-size:13px}\n.rr28 .rr-review button{font-weight:750;border-radius:9px;border:1px solid;color:inherit;flex:none;padding:5px 10px;gap:4px}\n.rr28 .rr-review button:hover{background:var(--rp)}\n.rr28 .rr-head{display:flex;flex-wrap:wrap;align-items:center;gap:12px;margin:22px 0 14px}\n.rr28 .rr-head h3{margin:0 auto 0 0;font-size:20px;font-weight:800;color:var(--ri);letter-spacing:-.035em}\n.rr28 .rr-tabs,.rr28 .rr-head .rr-find,.rr28 .rr-head select{background:var(--rp);border-radius:13px;border:1px solid var(--rl);font-size:13px;min-height:44px;width:auto;display:flex;align-items:center;padding:3px;margin:0}\n.rr28 .rr-head .rr-find{flex:0 1 210px;padding:0 11px;gap:7px;color:var(--rm)}\n.rr28 .rr-head .rr-find input{width:100%;height:40px;font-size:14px;background:none!important;padding:0!important;border:0!important;box-shadow:none!important;outline:none;color:var(--ri)!important;cursor:text}\n.rr28 .rr-find input::placeholder{color:var(--rm)}\n.rr28 .rr-head select{padding:6px 9px;font-weight:650}\n.rr28 .rr-tabs button{padding:7px 12px;min-height:36px;font-size:13px;display:flex;align-items:center;gap:6px;border-radius:10px;justify-content:center;color:var(--rm);font-weight:700}\n.rr28 .rr-tabs button[aria-pressed=true]{background:var(--rt);color:var(--ra)}\n.rr28 .rr-tabs button:hover{color:var(--ra)}\n.rr28 .rr-tabs small{font-size:.84em;font-variant-numeric:tabular-nums;opacity:.91}\n.rr28 .rr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(204px,100%),1fr));gap:14px}\n.rr28 .rr-grid .rr-card{display:flex;flex-flow:column;align-items:stretch;border:1px solid var(--rl);border-radius:17px;background:var(--rp);box-shadow:0 2px 5px #121e3512;padding:16px 18px;gap:11px}\n.rr28 .rr-grid button:hover{border-color:var(--ra);box-shadow:0 5px 14px #26226419}\n.rr28 .rr-grid .rr-card span{display:flex;align-items:center;justify-content:space-between;gap:5px;font-size:12px;font-weight:700;color:var(--rm)}\n.rr28 .rr-grid .rr-card span b{color:var(--ra);background:var(--rt);border-radius:7px;padding:3px 8px;line-height:18px;font-size:13px;font-weight:800;letter-spacing:.02em}\n.rr28 .rr-grid .rr-card[data-level=\"10\"] span b{color:var(--rgreen);background:var(--rgt)}\n.rr28.rr-teach .rr-grid .rr-card[data-level=\"10\"] span b{color:var(--rblue);background:var(--rbt)}\n.rr28 .rr-grid strong{font-size:16px;line-height:1.35;color:var(--ri);font-weight:750;letter-spacing:-.025em;flex:1}\n.rr28 .rr-grid small{display:flex;flex-wrap:wrap;align-items:baseline;gap:5px;color:var(--rm);font-size:12px}\n.rr28 .rr-grid small b{color:var(--ra);font-size:23px;line-height:1.25;letter-spacing:-.035em;font-weight:800}\n.rr28 .rr-grid small svg{margin-left:auto;align-self:center}\n.rr28 .rr-grid button:hover svg{color:var(--ra)}\n.rr28 .rr-empty{grid-column:1/-1;text-align:center;font-size:14px;background:var(--rp);padding:30px 14px;color:var(--rm);border:1px solid var(--rl);border-radius:15px}\n.rr28 .rr-empty button{color:var(--ra);font-weight:750;padding:6px}\n@container rr28 (max-width:950px){\n .rr28 .rr-head h3{width:100%}\n .rr28 .rr-head .rr-find{flex:1}\n .rr28 .rr-summary>[data-grade]{padding:12px}\n}\n@container rr28 (max-width:665px){\n .rr28 .rr-head{gap:9px;margin:19px 0 12px}\n .rr28 .rr-head :is(.rr-tabs,.rr-sort,.rr-find){border-radius:11px;font-size:12px}\n .rr28 .rr-head .rr-find input{font-size:16px}\n .rr28 .rr-tabs{width:100%}\n .rr28 .rr-tabs button{flex:auto;gap:5px;padding:7px 3px;font-size:13px}\n .rr28 .rr-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}\n .rr28 .rr-grid .rr-card{padding:13px;gap:9px}\n .rr28 .rr-summary{padding:5px;border-radius:16px}\n .rr28 .rr-summary>[data-grade]{padding:10px 8px}\n .rr28 .rr-summary span{font-size:12px}\n .rr28 .rr-summary span svg{display:none!important}\n .rr28 .rr-summary strong{font-size:23px}\n .rr28 .rr-summary button>svg{width:18px;height:18px;padding:1px;background:none;border:0}\n .rr28 .rr-review{padding:10px;font-size:12px}\n .rr28 .rr-review button{min-height:36px}\n .rr28 .rr-review button svg{display:none}\n}\n@container rr28 (max-width:395px){\n .rr28 .rr-grid small{font-size:11px}\n .rr28 .rr-grid small b{font-size:20px}\n .rr28 .rr-grid .rr-card{padding:11px;border-radius:13px}\n .rr28 .rr-grid strong{font-size:14px}\n .rr28 .rr-grid .rr-card span{font-size:11px}\n .rr28 .rr-summary>[data-grade]{padding:8px 5px}\n .rr28 .rr-summary span{font-size:11px}\n .rr28 .rr-summary strong{font-size:20px}\n .rr28 .rr-head select{max-width:41%;padding-inline:4px}\n}\n@container rr28 (max-width:330px){\n .rr28 .rr-summary button>svg,.rr28 .rr-tabs small,.rr28 .rr-grid small svg{display:none}\n .rr28 .rr-head .rr-find input::placeholder{font-size:12px}\n .rr28 .rr-head select{font-size:13px!important}\n}\n@container rr28 (max-width:255px){.rr28 .rr-grid{grid-template-columns:1fr}}\nbody.et-admin9 dialog.rr28-dir .etf-top{background:linear-gradient(118deg,#20234d,#5045ca);color:white}\nbody.et-admin9 dialog.rr28-dir .etf-photo{background:var(--ft-fill);color:var(--ft-accent)}\nbody .etf.rr28-dir .etf-page{font-size:13px}\nbody .etf.rr28-dir .etf-page button{padding:6px 12px;min-width:0;font-size:13px}\nbody .etf.rr28-dir .etf-thread small.rr-issue,body .etf.rr28-dir .rr-issue{color:#874307;background:#fff3da;padding:7px 10px;border-radius:9px;white-space:normal;font-weight:650;font-size:.82rem;overflow-wrap:anywhere}\nbody.dark .etf.rr28-dir .etf-thread small.rr-issue,body.dark .etf.rr28-dir .rr-issue{color:#ffd797;background:#433329}\nbody .etf.rr28-dir .etf-thread small:empty{display:none}\nbody .etf.rr28-dir .etf-class,body .etf.rr28-dir .etf-thread b,body .etf.rr28-dir .etf-details :is(dd,strong,span),body .etf.rr28-dir #etf-title{min-width:0;overflow-wrap:anywhere;white-space:normal;word-break:normal}\nbody .etf.rr28-dir .rr-actions{display:flex;gap:8px;flex-wrap:wrap;padding:12px 0}\nbody .etf.rr28-dir .rr-actions button{padding:8px 12px;min-height:42px;border-radius:12px;background:var(--ft-fill);color:var(--ft-accent);font-size:.84rem}\nbody .etf.rr28-dir .rr-actions [data-edit]{background:#5145c8;color:white}\nbody .etf.rr28-dir .rr-actions [role=status]{flex:1 0 100%;font-size:.79rem;color:var(--ft-muted)}\nbody .etf.rr28-dir .rr-actions [role=status]:empty{display:none}\n@media(min-width:700px){body .etf.rr28-dir{width:min(680px,100% - 32px)}}\n@media(max-width:420px){body .etf.rr28-dir .etf-page{padding-inline:9px}body .etf.rr28-dir .etf-page button{padding-inline:8px}body .etf.rr28-dir .etf-hubtop p{font-size:12px}}\n@media(prefers-reduced-motion:reduce){.rr28 button{transition:none}}\n\n";
+    document.head.appendChild(style);
+  }
+  function draw(root,state,d,role,current){
+    const access=role==='teacher'||adminAllowed('students');
+    const tag=access?'button':'div';
+    const canOpen=()=>current()&&(role==='teacher'||adminAllowed('students'));
+    const total=d.total_students??d.total;
+    const seen=new Set();
+    const subjects=d.subjects.filter(s=>{
+      const id=String(s.class)+'/'+String(s.code);
+      if(!s.code||!s.subject||!['10','12'].includes(String(s.class))||seen.has(id))return false;
+      seen.add(id);return true;
+    });
+    const sizes=levels.map(cls=>subjects.filter(s=>!cls||String(s.class)===cls).length);
+    const bands=levels.filter(cls=>!cls||d.classes?.[cls]!=null);
+    const unassigned=Number(total)-Number(d.classes?.['10'])-Number(d.classes?.['12']);
+    root.innerHTML=`<div class="rr-summary">
+      ${bands.map(cls=>`<${tag} ${access?'type="button"':''} data-grade="${cls}">
+        <span>${ic(cls?'book':'users')}${cls?'Class '+cls:'All students'}</span>
+        <strong>${fmt(cls?d.classes[cls]:total)}</strong>${access?arrow:''}</${tag}>`).join('')}
+      </div>
+      <div class="rr-review" hidden></div>
+      <div class="rr-head">
+        <h3>Students by subject</h3>
+        <div class="rr-tabs" role="group" aria-label="Filter subjects by class">${levels.map((c,i)=>`<button type="button" data-cls="${c}">${c?'Class '+c:'All'} <small>${sizes[i]}</small></button>`).join('')}</div>
+        <label class="rr-find">${ic('search')}<input type="search" placeholder="Subject or code" aria-label="Search subject or code" maxlength="100" autocomplete="off"></label>
+        <select class="rr-sort" aria-label="Sort subjects"><option value="count">Count ↓</option><option value="name">Name A–Z</option><option value="code">Code ↑</option></select>
+      </div>
+      <div class="rr-grid"></div>`;
+    root.querySelectorAll('button[data-grade]').forEach(b=>b.onclick=()=>{
+      if(canOpen())openStudentsListModal(role,'',b.dataset.grade);
+    });
+    const tabs=root.querySelectorAll('[data-cls]'),search=root.querySelector('input'),sort=root.querySelector('select');
+    const grid=root.querySelector('.rr-grid'),review=root.querySelector('.rr-review');
+    search.value=state.q;
+    sort.value=state.sort;
+    function render(){
+      if(!current())return;
+      tabs.forEach(b=>b.setAttribute('aria-pressed',String(state.cls===b.dataset.cls)));
+      const n=role==='admin'?(state.cls?d.review_classes?.[state.cls]:d.review_count):0;
+      const missing=role==='admin'&&!state.cls&&unassigned>0;
+      review.hidden=!n&&!missing;
+      if(!review.hidden){
+        review.innerHTML=`<span>${ic('alert')}<span>${n?`<b>${fmt(n)} student${n===1?'':'s'}</b> ${n===1?'has':'have'} subjects to review${state.cls?' in Class '+state.cls:''}`:''}${missing?`${n?' · ':''}${fmt(unassigned)} without a confirmed class`:''}</span></span>${n&&access?`<button type="button" aria-label="Needs review">Review ${arrow}</button>`:''}`;
+        if(n&&access)review.lastElementChild.onclick=()=>{if(canOpen())openStudentsListModal(role,'',state.cls,'',true);};
+      }
+      const words=state.q.trim().toLowerCase().split(/\s+/);
+      const list=subjects.filter(s=>{
+        if(state.cls&&state.cls!==String(s.class))return false;
+        const terms=(s.subject+' '+s.code+' class '+s.class).toLowerCase();
+        return words.every(word=>terms.includes(word));
+      });
+      const byName=(a,b)=>a.subject.localeCompare(b.subject)||String(a.code).localeCompare(String(b.code));
+      list.sort(state.sort==='name'?byName:state.sort==='code'?
+        (a,b)=>String(a.code).localeCompare(String(b.code),'en',{numeric:true})||byName(a,b):
+        (a,b)=>b.count-a.count||byName(a,b));
+      if(!list.length){
+        grid.innerHTML=`<div class="rr-empty" role="status">${subjects.length?'No matching subjects.':'No registered subjects to show.'} ${subjects.length?'<button type="button">Clear filters</button>':''}</div>`;
+        if(subjects.length)grid.querySelector('button').onclick=()=>{search.value=state.q=state.cls='';render();};
+        return;
+      }
+      grid.innerHTML=list.map(s=>`<${tag} class="rr-card" data-level="${s.class}" ${access?'type="button"':''}>
+        <span><b>${esc(s.code)}</b> Class ${s.class}</span><strong>${esc(s.subject)}</strong>
+        <small><b>${fmt(s.count)}</b> ${s.count===1?'student':'students'}${access?arrow:''}</small>
+        </${tag}>`).join('');
+      grid.querySelectorAll('button').forEach((b,i)=>b.onclick=()=>{
+        if(!canOpen())return;
+        const s=list[i];
+        openStudentsListModal(role,s.subject,String(s.class),String(s.code));
+      });
+    }
+    tabs.forEach(b=>b.onclick=()=>{state.cls=b.dataset.cls;render();});
+    search.oninput=()=>{state.q=search.value;render();};
+    sort.onchange=()=>{state.sort=sort.value;render();};
+    render();
+  }
+  async function load(role){
+    const teacher=role==='teacher',el=document.getElementById(teacher?'t-students-content':'a-counts-content');
+    if(!el)return;
+    if(!can(role)){
+      clear(role);
+      el.innerHTML='<div class="alert alert-info">This section is not enabled for your account.</div>';return;
+    }
+    skin();
+    const epoch=_sessionEpoch,seq=el._r28=Symbol(),cat=teacher&&window._tActiveCat?.id;
+    const current=()=>el._r28===seq&&el.isConnected&&epoch===_sessionEpoch&&can(role)&&(!teacher||cat===window._tActiveCat?.id);
+    if(el._rState?.epoch!==epoch || el._rState.cat!==cat || !el.querySelector('.rr28')){
+      el._rState={epoch,cat,cls:'',q:'',sort:'count'};
+      el.innerHTML=`<section class="rr28 ${teacher?'rr-teach':''}" ${teacher?'id="t-student-count-grid"':''}></section>${teacher?'<div id="t-engagement"></div>':''}`;
+    }
+    const root=el.querySelector('.rr28');
+    if(!root.firstChild)root.innerHTML='<div class="rr-empty" role="status">Loading student counts…</div>';
+    root.setAttribute('aria-busy','true');
+    try{
+      const data=await api('/api/'+role+'/student-counts','GET',null,true);
+      if(!current())return;
+      if(!Array.isArray(data?.subjects))throw Error('No student counts returned');
+      draw(root,el._rState,data,role,current);
+    }catch(e){
+      if(!current())return;
+      root.innerHTML='<div class="rr-empty" role="alert">Could not load student counts. <button type="button">Retry</button></div>';
+      root.querySelector('button').onclick=()=>load(role);
+      return;
+    }finally{if(current())root.removeAttribute('aria-busy');}
+    if(teacher&&current())return loadTEngagement();
+  }
+  return {load,clear,can,skin};
+})();
+function loadTStudents(){return roster28.load('teacher');}
+function loadACounts(){return roster28.load('admin');}
+
+
 function _copyPw(btn, pw){
   try{ navigator.clipboard.writeText(pw); }catch(e){ try{ var t=document.createElement('textarea'); t.value=pw; document.body.appendChild(t); t.select(); document.execCommand('copy'); t.remove(); }catch(_e){} }
   if(btn){ var o=btn.innerHTML; btn.innerHTML=(typeof ic==='function'?ic('check'):'')+' Copied'; setTimeout(function(){ btn.innerHTML=o; },1400); }
@@ -12001,90 +12650,6 @@ async function _adminResetPw(sid, name){
       '<button class="btn btn-primary" onclick="closeModal()">Done</button>');
   }catch(e){ toast((e&&e.message)||'Could not reset',true); }
 }
-function _slistDetail(i){
-  const s=_slistData[i]; if(!s) return;
-  const subs=(s.all_subjects||s.subjects||[]).map(x=>`<span class="chip">${esc(x)}</span>`).join('');
-  const row=(l,v)=>(v!==undefined&&v!==null&&v!=='')?`<div class="sdet-row"><span>${l}</span><b>${esc(String(v))}</b></div>`:'';
-  const av=s.has_photo?`<div class="sdet-av" id="sdet-av"></div>`:`<div class="sdet-av">${esc(initials(s.name||'S'))}</div>`;
-  showModal('Student Details',
-    `<div class="sdet-head">${av}<div><div class="sdet-name">${esc(s.name||'Student')}</div><div class="sdet-meta">${s.class?'Class '+esc(s.class):''}${(s.batch_label||s.batch)?' · '+esc(s.batch_label||s.batch):''}</div></div></div>
-     <div class="sdet-grid">${row('Phone',s.phone)}${row('User ID',s.user_id)}${row('Email',s.email)}${row('Medium',s.medium)}${row('Batch',s.batch_label||s.batch)}${row('Section',s.class_name)}${row('NIOS Ref',s.nios_ref)}${row('Exam Session',s.exam_session_label||s.exam_session)}${row('Stream',s.exam_stream)}${row('Goal',s.goal)}${row('Verified',s.is_verified?'Yes':'')}${row('Last Active',s.last_seen)}${(_slistRole==='admin')?`<div class="sdet-row"><span>Profile Setup</span><b style="color:${s.setup_done?'#059669':'#d97706'}">${s.setup_done?'Done':'Pending'}</b></div>`:''}${(_slistRole==='admin'&&s.password)?`<div class="sdet-row"><span>Password</span><span style="display:flex;align-items:center;gap:8px"><b style="letter-spacing:3px;font-family:monospace">\u2022\u2022\u2022\u2022\u2022\u2022</b><button class="btn btn-ghost btn-sm" onclick="_copyPw(this,'${esc(String(s.password)).replace(/'/g,"\\'").replace(/"/g,'&quot;')}')">${ic('copy')} Copy</button><button class="btn btn-ghost btn-sm" style="color:#d97706" onclick="_adminResetPw(${s.id},'${esc((s.name||'').replace(/'/g,''))}')">${typeof ic==='function'?ic('shield'):''} Reset</button></span></div>`:''}</div>
-     <div class="sdet-subs"><div class="sdet-subs-lbl">SUBJECTS</div><div class="slist-chips">${subs||'<span style="color:var(--text-muted);font-size:.8rem">—</span>'}</div></div>`,
-    `<button class="btn btn-ghost" onclick="openStudentsListModal(_slistRole,_slistSubject,_slistCls,_slistCode)">&larr; Back to List</button><button class="btn btn-primary btn-sm" onclick="closeModal()">Done</button>`);
-  if(s.has_photo){ const pb=_slistRole==='teacher'?'/api/teacher/student/':'/api/admin/student/';
-    fetch(API+pb+s.id+'/photo',{headers:{Authorization:'Bearer '+TOKEN}}).then(r=>r.ok?r.blob():null).then(bl=>{ if(!bl) return; const d=document.getElementById('sdet-av'); if(d){ d.style.backgroundImage=`url(${URL.createObjectURL(bl)})`; d.textContent=''; } }).catch(()=>{});
-  }
-}
-function renderSlist(){
-  const q=(val('slist-q')||'').toLowerCase();
-  const wrap=document.getElementById('slist-wrap'); if(!wrap) return;
-  let rows=_slistData.filter(s=>!q || (s.name||'').toLowerCase().includes(q) || (s.phone||'').includes(q));
-  if(_slistSess==='__none__') rows=rows.filter(s=>!s.exam_session);
-  else if(_slistSess) rows=rows.filter(s=>(s.exam_session||'')===_slistSess);
-  if(_slistMed) rows=rows.filter(s=>(s.medium||'')===_slistMed);
-  const hint=document.querySelector('.slist-hint');
-  if(hint) hint.textContent=`${rows.length} student${rows.length===1?'':'s'}${(_slistSess||_slistMed)?' (filtered)':''} — tap for complete details.`;
-  if(rows.length===0){ wrap.innerHTML=`<div class="empty-state"><p>No students found.</p></div>`; return; }
-  wrap.innerHTML=rows.map(s=>{
-    const chips=(s.subjects||[]).map(x=>`<span class="chip">${esc(x)}</span>`).join('');
-    const avId=`sav-${s.id}`;
-    const av=s.has_photo?`<div class="slist-av" id="${avId}"></div>`:`<div class="slist-av">${esc(initials(s.name||'S'))}</div>`;
-    return `<div class="slist-row clickable" onclick="_slistDetail(${s._i})" title="View complete details">${av}<div class="slist-info"><div class="slist-name">${esc(s.name||'Student')}</div><div class="slist-meta">${esc(s.phone||'—')}${s.class?' · Class '+esc(s.class):''}</div><div class="slist-chips">${chips}</div></div><span class="slist-go">&rsaquo;</span></div>`;
-  }).join('');
-  // load photos
-  const photoBase=_slistRole==='teacher'?'/api/teacher/student/':'/api/admin/student/';
-  rows.filter(s=>s.has_photo).forEach(async s=>{
-    try{ const r=await fetch(API+photoBase+s.id+'/photo',{headers:{Authorization:'Bearer '+TOKEN}});
-      if(r.ok){ const u=URL.createObjectURL(await r.blob()); const d=document.getElementById('sav-'+s.id); if(d){ d.style.backgroundImage=`url(${u})`; d.textContent=''; } } }catch(e){}
-  });
-}
-
-async function loadTStudents(){
-  if(window._tCanSeeStudents===false){ const el=document.getElementById('t-students-content'); if(el) el.innerHTML='<div class="alert alert-info">This section is not enabled for your account. Please contact the admin.</div>'; return; }
-  const el=document.getElementById('t-students-content');
-  const owner=_sessionEpoch, seq=el._studentsRequest=Symbol();
-  const current=()=>owner===_sessionEpoch && el.isConnected && el._studentsRequest===seq;
-  if(!el.querySelector('#t-student-count-grid')){
-    el.innerHTML=`<div class="card etr-card"><div class="card-header"><h3>${ic('users')} Students by subject</h3>
-      <button class="btn btn-primary btn-sm" onclick="openStudentsListModal('teacher','')">${ic('users')} View All + Search</button>
-      </div><div class="card-body" id="t-student-count-grid"><div class="spinner"></div></div></div>
-      <div id="t-engagement"><div class="spinner"></div></div>`;
-  }
-  const grid=el.querySelector('#t-student-count-grid');
-  const counts=api('/api/teacher/student-counts');
-  const activity=loadTEngagement();
-  try{
-    const d=await counts;
-    if(!current()) return;
-    const subjects = Array.isArray(d.subjects) ? d.subjects : [];
-    const count = n=>Number(n||0).toLocaleString('en-IN');
-    const level = cls=>cls && cls!=='?' ? 'Class '+String(cls).replace(/^class +/i,'') : '';
-    const group = (s,i)=>{
-      const cls=level(s.class);
-      const label=i===0?'Total students':s.subject;
-      return `<button type="button" class="count-card clickable${i===0?' etr-total':''}">
-        <span class="etr-meta">${i===0?ic('users'):(cls?`<span class="count-cls">${esc(cls)}</span>`:ic('book'))}
-        <span class="etr-open" aria-hidden="true">${ic('chev-down')}</span></span>
-        <span class="count-num">${count(s.count)}</span>
-        <span class="count-sub">${esc(label)}${s.code?` <span class="count-code">(${esc(s.code)})</span>`:''}</span>
-      </button>`;
-    };
-    if(!subjects.length){
-      grid.innerHTML='<div class="empty-state"><p>No subjects set yet.</p></div>';
-    }else{
-      const entries=[{count:d.total},...subjects];
-      grid.innerHTML='<div class="count-grid">'+entries.map(group).join('')+'</div>';
-      grid.querySelectorAll('.count-card').forEach((button,i)=>{
-        const {subject='',class:cls='',code=''}=entries[i];
-        button.onclick=()=>openStudentsListModal('teacher',subject,cls,code);
-      });
-    }
-  }catch(e){
-    if(current()) grid.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadTStudents()">Retry</button>';
-  }
-  await activity;
-}
-
 
 let _ttTab='today';
 function ttSwitchTab(t){ _ttTab=t; loadTTimetable(); }
@@ -12933,25 +13498,32 @@ function matAnalyticsCardHTML(types){
   if(!a.length) return '<div class="empty-state"><p>No uploads yet. Analytics will appear here once students view or download.</p></div>';
   return a.map(m=>`<div class="qb-card"><div class="qb-info"><div class="qb-title">${esc(m.title)} <span class="tchip">${esc((m.type||'').toUpperCase())}</span></div><div class="qb-meta"><span>${esc(m.subject)}</span><span>· ${esc(m.upload_date||'')}</span>${approvalTag(m.approval_status)}</div></div><div class="qb-act" style="gap:16px;font-size:.82rem;align-items:center">${ic('users')} <span title="Students viewed" style="font-weight:600">${m.students_viewed}</span>${ic('download')} <span title="Downloads" style="font-weight:600">${m.downloads}</span></div></div>`).join('');
 }
-async function loadTEngagement(){
-  const wrap=document.getElementById('t-engagement'); if(!wrap) return;
-  const seq=wrap._engReq=Symbol(), owner=_sessionEpoch;
-  const current=()=>owner===_sessionEpoch && wrap._engReq===seq && wrap.isConnected;
+async function loadTEngagement(page){
+  const wrap=document.getElementById('t-engagement'); if(!wrap||!roster28.can('teacher')) return;
+  page=page||wrap._engPage||1;
+  const seq=wrap._engReq=Symbol(), owner=_sessionEpoch,cat=window._tActiveCat?.id;
+  const current=()=>owner===_sessionEpoch && wrap._engReq===seq && wrap.isConnected && roster28.can('teacher') && cat===window._tActiveCat?.id;
+  wrap.setAttribute('aria-busy','true');
+  if(!wrap.firstChild)wrap.innerHTML='<div class="card etr-empty" role="status">Loading student activity…</div>';
+  wrap.querySelectorAll('.etr-pager button').forEach(b=>b.disabled=true);
   try{
-    const eng=await api('/api/teacher/student-engagement');
-    if(!current()) return;
+    const eng=await api('/api/teacher/student-engagement?page='+page+'&size=30','GET',null,true);
+    if(!current())return;
+    if(!Array.isArray(eng)&&(!Array.isArray(eng?.students)||!Number.isInteger(+eng.page)||+eng.page<1||+eng.page>Math.max(1,Math.ceil(eng.total/30))))throw new Error();
     wrap._engData=eng;
-    _tPaintEngagement(wrap._engPage||1);
+    _tPaintEngagement(+eng.page||page);
   }catch(e){
-    if(current()) wrap.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadTEngagement()">Retry</button>';
-  }
+    if(current())wrap.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadTEngagement('+page+')">Retry</button>';
+  }finally{if(current())wrap.removeAttribute('aria-busy');}
 }
 function _tPaintEngagement(page){
-    const wrap=document.getElementById('t-engagement'); if(!wrap) return;
-    const all=wrap._engData||[];
-    const pages=Math.ceil(all.length/30);
+    const wrap=document.getElementById('t-engagement'); if(!wrap||!roster28.can('teacher'))return;
+    const all=wrap._engData||[],legacy=Array.isArray(all);
+    const total=legacy?all.length:+all.total||0;
+    const pages=Math.ceil(total/30);
     page=wrap._engPage=Math.max(1,Math.min(pages,page));
-    const eng=all.slice((page-1)*30,page*30);
+    if(!legacy&&page!==+all.page)return loadTEngagement(page);
+    const eng=legacy?all.slice((page-1)*30,page*30):all.students;
     if(!eng.length){
       wrap.innerHTML='<div class="card etr-empty"><h3>Student Engagement</h3><p>No activity to show yet.</p></div>';
       return;
@@ -12977,7 +13549,7 @@ function _tPaintEngagement(page){
       </tr>`;
     }).join('');
     wrap.innerHTML=`<div class="card etr-card"><div class="card-header"><h3>${ic('chart')} Student Engagement</h3>
-      <span class="etr-range" role="status">${start+1}–${start+eng.length} of ${all.length.toLocaleString('en-IN')}</span></div>
+      <span class="etr-range" role="status">${start+1}–${start+eng.length} of ${total.toLocaleString('en-IN')}</span></div>
       <div class="tbl-scroll etr-window" tabindex="0" role="region" aria-label="Student engagement list">
         <table class="etr-grid" aria-label="Student engagement"><thead><tr><th scope="col">Student</th><th scope="col">DPP done</th><th scope="col">Tests done</th><th scope="col">Downloads</th><th scope="col">Last active</th></tr></thead><tbody>${rows}</tbody></table>
       </div>
@@ -24555,7 +25127,7 @@ async function openTStudentProfile(sid,encName){
     if(sub) sub.textContent=(s.user_id||'')+((s.batch_label||s.batch)?(' · '+(s.batch_label||s.batch)):'');
     const subs=(s.subjects||[]).map(x=>`<span class="sp-chip">${esc(x)}</span>`).join('')||'<span style="color:var(--text-muted)">None</span>';
     const info=[['Phone',s.phone||'—'],['Email',s.email||'—'],['Batch',s.batch_label||s.batch||'—'],
-      ['Class',s.class_name||(s.class?('Class '+s.class):'—')],['Medium',s.medium||'—'],
+      ['Class',s.class?('Class '+s.class):(s.class_name||'—')],['Medium',s.medium||'—'],
       ['Exam Session',s.exam_session_label||s.exam_session||'—'],['Goal',s.goal||'—'],['Last Seen',s.last_seen||'Never logged in']];
     const body=document.getElementById('tsp-body-'+sid);
     if(body) body.innerHTML=`<div class="sp-grid">${info.map(function(kv){return '<div class="sp-cell"><div class="sp-k">'+kv[0]+'</div><div class="sp-v">'+esc(kv[1])+'</div></div>';}).join('')}</div>`
@@ -25327,6 +25899,10 @@ function adminAllowed(page){
   return !!me&&(me.full_access===true||(Array.isArray(me.sections)&&me.sections.includes(page)));
 }
 function applyAdminAccess(){
+  if(!adminAllowed('counts')||!adminAllowed('students')){
+    if(document.querySelector('dialog.rr28-dir[open]'))etFaculty.reset();
+    if(!adminAllowed('counts'))roster28.clear('admin');
+  }
   if(!adminAllowed('students')){
     _salesStudents26?.reset();
     if(document.getElementById('si26')?.closest('#modal.open'))closeModal();
@@ -25580,6 +26156,8 @@ function _aEnsurePage(page){
 let _adminNavSeq=0;
 function aPage(page,el){
   if(!adminAllowed(page)){ toast('You do not have access to this section.',true); return; }
+  // Send Notice is a dialog, not a page. Keep the existing view and history underneath.
+  if(page==='notify')return openAdminNotify();
   if(el?.classList?.contains('active') && _curLoader &&
      document.getElementById('a-page-'+page)?.classList.contains('active') &&
      history.state?.app==='admin-app' && history.state.pg===page &&
@@ -34914,26 +35492,6 @@ function a12CountsNav(){
   a.after(row);
   _etActivate(row);
 }
-async function loadACounts(){
-  const el=document.getElementById('a-counts-content'),epoch=_sessionEpoch,ticket={};
-  if(!el||!adminAllowed('counts'))return;
-  el._counts=ticket;
-  const current=()=>epoch===_sessionEpoch&&el._counts===ticket&&ROLE==='admin'&&adminAllowed('counts');
-  const detail=adminAllowed('students');
-  softSpin(el);
-  try{
-    const d=await api('/api/admin/student-counts');
-    if(!current())return;
-    const rows=[{subject:'All students',count:d.total_students},...(d.subjects||[])];
-    el.innerHTML='<div class="card"><div class="card-header"><h3>Students by subject</h3></div><div class="card-body">'+
-      '<div class="ad12-counts">'+rows.map(r=>{const tag=detail?'button':'div';return '<'+tag+'><span>'+esc(r.subject)+(r.code?' · '+esc(r.code):'')+'</span>'+
-      '<strong>'+Number(r.count||0).toLocaleString('en-IN')+'</strong><small>'+(r.class&&r.class!=='?'?'Class '+esc(r.class):'All classes')+'</small></'+tag+'>';}).join('')+'</div></div></div>';
-    el.querySelectorAll('.ad12-counts button').forEach((b,i)=>b.onclick=()=>{
-      if(current()&&adminAllowed('students'))openStudentsListModal('admin',i?rows[i].subject:'',rows[i].class,rows[i].code);
-    });
-  }catch(e){if(current())el.innerHTML=errHtml(e);}
-}
-
 window._photoUrls={};
 const _imgBlobCache={};   // photo URL -> blobURL (ek baar fetch, phir cache se — flood khatam)
 // Admin lists use one authenticated download per visible teacher across sections.
@@ -35480,7 +36038,8 @@ async function openEditStudent(sid,data){
     api('/api/admin/student-filter-counts?source=&session=&medium=&cls=&blocked=0').catch(()=>null)]);
   if(!lookups)return;
   window._esData=data;
-  const cls=String(data.class_level||'');
+  // An inferred class is for display only. Preserve the database value on unrelated saves.
+  const cls=String(data.stored_class_level==null?data.class_level||'':data.stored_class_level?(data.class_level||data.stored_class_level):'');
   const sessions=new Set(['oct2026','apr2027','oct2027','apr2028','stream2','ondemand',...(lookups[2]?.sessions||[]),...(_aStuFC.sessions||[]),data.exam_session].filter(Boolean));
   showModal('Edit Student',
     `<div class="form-group"><label>Name</label><input class="form-control" id="es-name" value="${esc(data.name||'')}"></div>
@@ -35489,7 +36048,7 @@ async function openEditStudent(sid,data){
      <div class="form-group"><label>Class</label><select class="form-control" id="es-class" onchange="esClassChange()">${cls&&!['10','12'].includes(cls)?`<option selected value="${esc(cls)}">${esc(cls)}</option>`:''}<option value="">\u2014 Select class \u2014</option><option value="10"${cls==='10'?' selected':''}>Class 10</option><option value="12"${cls==='12'?' selected':''}>Class 12</option></select></div>
      <div class="form-group"><label>Batch</label><select class="form-control" id="es-batch" onchange="esBatchSessionHint()">${batchOptions(data.batch_name||'',cls)}</select><div id="es-batch-hint" style="font-size:.74rem;margin-top:5px"></div></div>
      <div class="form-group"><label>Medium</label><select class="form-control" id="es-medium"><option value="">\u2014 Select medium \u2014</option><option ${data.medium==='Hindi'?'selected':''}>Hindi</option><option ${data.medium==='English'?'selected':''}>English</option><option ${data.medium==='Both'?'selected':''}>Both</option></select></div>
-     <div class="form-group"><label>Subjects</label><div id="es-subj-wrap">${cls?subjectDropdown('es-subj-wrap',cls,data.subjects):'<span style="color:var(--text-muted);font-size:.82rem">Select a class first.</span>'}</div></div>
+     <div class="form-group"><label>Subjects</label>${data.issues?.length?`<div role="status" style="font-size:.82rem;padding:9px 12px;border-left:3px solid #d97706;background:rgba(217,119,6,.09);margin:0 0 10px;overflow-wrap:anywhere"><b>Needs review</b> · ${esc(data.issues.join(' · '))}<br>Uncheck incorrect entries and choose the registered subject for this class.</div>`:''}<div id="es-subj-wrap">${cls?subjectDropdown('es-subj-wrap',cls,data.subjects):'<span style="color:var(--text-muted);font-size:.82rem">Select a class first.</span>'}</div></div>
      <div class="form-group"><label>Exam Session</label><select class="form-control" id="es-session" onchange="esBatchSessionHint()">
        <option value="">— Not set —</option>
        ${[...sessions].map(v=>`<option value="${esc(v)}"${data.exam_session===v?' selected':''}>${esc(_sylSessName(v))}</option>`).join('')}
@@ -35503,6 +36062,8 @@ async function openEditStudent(sid,data){
      </div>
      <div id="es-status"></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="es-btn" onclick="saveEditStudent(${sid})">Save</button>`);
+  const submit=document.getElementById('es-btn');
+  if(submit)submit._enrolment={cls:val('es-class'),batch:val('es-batch'),subjects:JSON.stringify(pickedSubjects('es-subj-wrap').sort())};
   try{ esBatchSessionHint(); }catch(e){}
 }
 function esClassChange(){
@@ -35528,10 +36089,14 @@ function esBatchSessionHint(){
   }
 }
 async function saveEditStudent(sid){
-  const subjects=document.querySelector('#es-subj-wrap input[type=checkbox]')?pickedSubjects('es-subj-wrap'):undefined;
-  const btn=document.getElementById('es-btn'); if(!btn||btn.disabled)return; btn.disabled=true; btn.textContent='Saving...';
+  const btn=document.getElementById('es-btn'); if(!btn||btn.disabled)return;
+  const original=btn._enrolment||{}, level=val('es-class'), changed=original.cls!==level;
+  const selected=pickedSubjects('es-subj-wrap');
+  const subjects=level&&(changed||original.subjects!==JSON.stringify([...selected].sort()))?selected:undefined;
+  if(changed&&!level)return toast('Select a class before saving.',true);
+  btn.disabled=true; btn.textContent='Saving...';
   try{
-    await api('/api/admin/student/'+sid,'PATCH',{name:val('es-name'),phone:val('es-phone'),email:val('es-email'),batch_name:val('es-batch'),class_level:val('es-class'),medium:val('es-medium'),subjects,exam_session:val('es-session'),nios_ref:val('es-niosref')});
+    await api('/api/admin/student/'+sid,'PATCH',{name:val('es-name'),phone:val('es-phone'),email:val('es-email'),batch_name:val('es-batch')!==original.batch?val('es-batch'):undefined,class_level:changed?level:undefined,medium:val('es-medium'),subjects,exam_session:val('es-session'),nios_ref:val('es-niosref')});
     toast('Student updated.'); if(_stuDialogOpen(btn))closeModal(); _stuPostChange();
   }catch(e){ if(!_stuDialogOpen(btn))return; document.getElementById('es-status').innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; btn.disabled=false; btn.textContent='Save'; }
 }
@@ -36464,7 +37029,7 @@ function subjectDropdown(wrapId,cls,selected){
   const subs=[...((window._allSubjects||{})[cls]||[])];
   if(wrapId==='es-subj-wrap'){
     for(const current of (selected||[])){
-      if(!subs.some(x=>String(x.name||x).trim().toLowerCase()===current.trim().toLowerCase()))subs.push({name:current});
+      if(!subs.some(x=>String(x.name||x).trim().toLowerCase()===current.trim().toLowerCase()))subs.push({name:current,legacy:true});
     }
   }
   if(!subs.length) return '<span style="color:var(--text-muted);font-size:.82rem">No subjects found for this class. Add them in Settings \u2192 Subjects.</span>';
@@ -36477,7 +37042,7 @@ function subjectDropdown(wrapId,cls,selected){
     <div class="msd-panel">${subs.map(s2=>{
       const nm=s2.name||s2;
       const on=sel.includes((nm||'').toLowerCase());
-      return `<label class="msd-opt${on?' on':''}"><input type="checkbox" value="${esc(nm)}" ${on?'checked':''} onchange="this.closest('.msd-opt').classList.toggle('on',this.checked);_msdRefresh('${wrapId}')"><span>${esc(nm)}</span>${s2.code?`<b>${esc(s2.code)}</b>`:''}</label>`;
+      return `<label class="msd-opt${on?' on':''}"><input type="checkbox" value="${esc(nm)}" ${on?'checked':''} onchange="this.closest('.msd-opt').classList.toggle('on',this.checked);_msdRefresh('${wrapId}')"><span>${esc(nm)}${s2.legacy?' · '+(window._esData?.issues?.includes(nm)?'Needs review':'Saved on profile'):''}</span>${s2.code?`<b>${esc(s2.code)}</b>`:''}</label>`;
     }).join('')}</div></div>`;
 }
 function _msdRefresh(wrapId){
@@ -36707,7 +37272,7 @@ function _stuMarkBusy(){
 }
 function _stuProfileData(s){
   const {name,phone,email,batch_name=s.batch,class_level,medium,subjects,exam_session,nios_ref}=s;
-  return {name,phone,email,batch_name,class_level:String(class_level||''),medium,subjects:subjects||[],exam_session,nios_ref};
+  return {name,phone,email,batch_name,class_level:String(class_level||''),medium,subjects:s.edit_subjects||subjects||[],issues:s.issues||[],stored_class_level:s.stored_class_level,exam_session,nios_ref};
 }
 function _stuRowAction(id,action){
   const s=_aStuPageRows.find(x=>Number(x.profile_id)===id);if(!s)return;
@@ -36802,6 +37367,7 @@ function aStuFind(query,stay=false){
 }
 function _stuPostChange(){
   if(ROLE!=='admin')return;
+  if(document.querySelector('#a-page-counts.active')&&adminAllowed('counts'))return loadACounts();
   if(document.querySelector('#a-page-students.active'))return _stuLoadPage(true);
   if(document.querySelector('#a-page-dashboard.active'))return loadADashboard();
 }
@@ -36979,7 +37545,7 @@ async function _spLoadCreds(sid,copyBtn){
     const d=await api(path);
     if(!_stuDialogOpen(el)||epoch!==_sessionEpoch)return;
     note.textContent='';
-    if(!el.closest('details[open]'))return;
+    if(!el.closest('details[open]')||document.hidden)return;
     if(!d.password){note.textContent='No stored password for this account.';return}
     if(copyBtn)_spCopy(d.password,copyBtn);
     else {
@@ -49315,13 +49881,17 @@ function openCmdPalette(){
   ov.addEventListener('mousedown', function(e){ if(e.target===ov) closeCmdPalette(); });
   document.body.appendChild(ov);
   var inp=document.getElementById('cmd-pal-in');
-  inp.addEventListener('input', function(){ window._cmdPeople=[]; _cmdRender(); _cmdFetchPeople(); });
+  inp.addEventListener('input', function(){ _cmdSel=0;window._cmdPeople=[]; _cmdRender(); _cmdFetchPeople(); });
   inp.addEventListener('keydown', _cmdKey);
   if(_cmdIsAdmin())inp.focus();
   _cmdRender();
   setTimeout(function(){ try{ inp.focus(); }catch(e){} }, 30);
 }
-function closeCmdPalette(){ clearTimeout(window._cmdPeopleT); window._cmdPeople=[]; var ov=document.getElementById('cmd-pal-ov'); if(ov) ov.remove(); }
+let _adminQuery29=null;
+function _endPeopleSearch(){
+  clearTimeout(window._cmdPeopleT);_adminQuery29?.abort();_adminQuery29=null;
+}
+function closeCmdPalette(){ _endPeopleSearch(); window._cmdPeople=[]; var ov=document.getElementById('cmd-pal-ov'); if(ov) ov.remove(); }
 function _cmdFilteredPages(){
   var el=document.getElementById('cmd-pal-in'); var q=((el&&el.value)||'').toLowerCase().trim();
   if(!q) return _cmdItems.slice();
@@ -49339,14 +49909,17 @@ function _cmdFiltered(){
 }
 function _cmdIsAdmin(){ var a=_cmdVisibleApp(); return a && a.id==='admin-app'; }
 function _cmdFetchPeople(){
+  _endPeopleSearch();
   if(!_cmdIsAdmin()||!window._adminMe?.full_access){ window._cmdPeople=[]; return; }
   var el=document.getElementById('cmd-pal-in'); var q=((el&&el.value)||'').trim();
-  if(q.length<2){ window._cmdPeople=[]; _cmdRender(); return; }
-  clearTimeout(window._cmdPeopleT);
+  if(q.length<2)return;
+  const ticket=_adminQuery29=new AbortController(),epoch=_sessionEpoch;
   window._cmdPeopleT=setTimeout(function(){
+    if(epoch!==_sessionEpoch||ticket.signal.aborted||!window._adminMe?.full_access||!_cmdIsAdmin())return;
     var qNow=((document.getElementById('cmd-pal-in')||{}).value||'').trim();
     if(qNow.length<2){ window._cmdPeople=[]; _cmdRender(); return; }
-    api('/api/admin/quick-search?q='+encodeURIComponent(qNow)).then(function(d){
+    _apiCore('/api/admin/quick-search?q='+encodeURIComponent(qNow),'GET',null,{search:ticket,background:true}).then(function(d){
+      if(ticket.signal.aborted||epoch!==_sessionEpoch)return;
       // ignore stale responses
       var cur=((document.getElementById('cmd-pal-in')||{}).value||'').trim();
       if(cur!==qNow||el!==document.getElementById('cmd-pal-in')||!_cmdIsAdmin()||!window._adminMe?.full_access) return;
@@ -49387,6 +49960,7 @@ function _cmdKey(e){
   else if(e.key==='Escape'){ e.preventDefault(); closeCmdPalette(); }
 }
 function _cmdMountFab(){
+  if(document.hidden)return;
   if(ROLE==='teacher')return;
   if(ROLE==='student') return; // Dedicated student search in the header.
   var ex=document.getElementById('cmd-fab'); if(ex) ex.remove();   // purana corner button hata do
@@ -69004,11 +69578,13 @@ function catOpenEdit(id){
     +'<div class="form-group" style="width:120px"><label class="form-label">Order</label>'
     +'<input id="cat-order" type="number" class="form-control" value="'+(c?c.display_order:0)+'"></div></div>';
   var footer='<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'
-    +'<button class="btn btn-primary" onclick="catSave('+(id||0)+')">'+(isNew?'Create Category':'Save Changes')+'</button>';
+    +'<button class="btn btn-primary" onclick="catSave('+(id||0)+',this)">'+(isNew?'Create Category':'Save Changes')+'</button>';
   _cat11Show(isNew?'Add Category':'Edit Category', body, footer);
 }
 
-async function catSave(id){
+async function catSave(id,btn){
+  if(btn?.disabled)return;
+  const session=_sessionEpoch;
   const current=_a9ModalRequest();
   var name=(document.getElementById('cat-nm').value||'').trim();
   if(!name){ toast('Display name is required',true); return; }
@@ -69017,17 +69593,28 @@ async function catSave(id){
     description:(document.getElementById('cat-desc').value||'').trim(),
     icon:(document.getElementById('cat-icon').value||'').trim(),
     display_order:parseInt(document.getElementById('cat-order').value||'0',10)||0};
+  if(btn)btn.disabled=true;
   try{
     if(id) await api('/api/admin/categories/'+id,'PATCH',payload);
     else   await api('/api/admin/categories','POST',payload);
-    if(current())closeModal(); toast(id?'Category updated':'Category created'); loadACategories();
-  }catch(e){ toast((e&&e.message)||'Could not save',true); }
+    if(session!==_sessionEpoch||ROLE!=='admin')return;
+    if(current())closeModal();
+    toast(id?'Category updated':'Category created'); loadACategories();
+  }catch(e){ if(current())toast(e.message||'Could not save',true); }
+  finally{if(btn)btn.disabled=false;}
 }
 
-async function catToggle(id,to){
-  try{ await api('/api/admin/categories/'+id+'/status','POST',{status:to==1||to==='1'?'active':'inactive'});
+async function catToggle(id,to,btn){
+  const session=_sessionEpoch, active=Number(to)===1;
+  if(btn?.disabled)return;
+  if(!active&&!confirm('Deactivate '+(_catById(id)?.display_name||'this workspace')+'? Teachers will lose access until you reactivate it.'))return;
+  if(btn)btn.disabled=true;
+  try{
+    await api('/api/admin/categories/'+id+'/status','POST',{status:active?'active':'inactive'});
+    if(session!==_sessionEpoch||ROLE!=='admin')return;
     toast('Status updated'); loadACategories();
-  }catch(e){ toast((e&&e.message)||'Could not update',true); }
+  }catch(e){ if(session===_sessionEpoch)toast(e.message||'Could not update',true); }
+  finally{if(btn)btn.disabled=false;}
 }
 
 async function catOpenFeatures(id){
@@ -70038,73 +70625,99 @@ function _amc11Rows(subs){
           <span class="mc-ttl">${title}${_amcIsNew(m)?fresh:''}</span>
           <span class="mc-meta">${esc([m.subject,_matTypeLabel(m.material_type),'v'+(m.current_version||1)].filter(Boolean).join(' · '))}</span>
         </span>
-        <span class="amc11-details">${m.priority==='high'?'<span class="amc11-high">High priority</span>':''}${_dueBadge(m.deadline)}${_amc11Status(m.status)}</span>
+        <span class="amc11-details">${m.priority==='high'?'<span class="amc11-high">High priority</span>':''}${_amcIsPending(m.status)?_dueBadge(m.deadline):''}${_amc11Status(m.status)}</span>
       </button>
       <button type="button" class="mc-del" title="Delete this submission" aria-label="Delete ${title}" data-title="${title}" onclick="amcDeleteSubmission(${Number(m.id)},this.dataset.title)">${ic('trash')}</button>
     </div>`;
   }).join('');
 }
+
+function _m29Css(){
+  if(document.getElementById('m29-style'))return;
+  const s=document.createElement('style');s.id='m29-style';s.textContent="\nbody.et-admin9 :is(#a-matcheck-content,#modal:has(#mc-chat-host)){\n --m29-good:#05775d;--m29-bad:#b02247;--m29-wait:#975200;--m29-pad:clamp(12px,1.4vw,22px);font-variant-numeric:tabular-nums;\n}\nbody.et-admin9.dark :is(#a-matcheck-content,#modal:has(#mc-chat-host)){--m29-good:#60e9c5;--m29-bad:#ff99b2;--m29-wait:#ffcc79}\nbody.et-admin9 #a-matcheck-content{container-type:inline-size;container-name:m29}\n.m29-stats{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-bottom:18px}\nbody.et-admin9 #a-matcheck-content .m29-stat{\n display:flex;align-items:center;text-align:left;gap:14px;min-width:0;cursor:pointer;font:inherit;font-weight:700;font-size:.79rem;\n padding:var(--m29-pad);border-radius:16px;background:var(--a9-paper);color:var(--a9-muted);border:1px solid var(--a9-line);\n}\n.m29-stat strong{display:block;margin-top:5px;letter-spacing:-.035em;font-size:1.55rem;line-height:1.15;color:var(--a9-ink)}\n.m29-av,.m29-stat-n b{--t:var(--a9-accent);display:inline-grid;place-items:center;border-radius:12px;background:color-mix(in srgb,var(--t) 10%,transparent);color:var(--t);flex:none;font-weight:800;font-size:.86rem;width:40px;height:40px}\n.m29-stat .m29-av svg,.m29-file .m29-av svg{width:21px;height:21px}\n.m29-av.c1,.m29-stat[data-kind=approved] .m29-av,.m29-stat-n.ok b{--t:var(--m29-good)}\n.m29-av.c2,.m29-stat[data-kind=pending] .m29-av,.m29-stat-n.wait b{--t:var(--m29-wait)}\n.m29-av.c3,.m29-stat[data-kind=rejected] .m29-av,.m29-stat-n.bad b{--t:var(--m29-bad)}\nbody.et-admin9 #a-matcheck-content .m29-stat:hover{border-color:var(--a9-accent)}\nbody.et-admin9 #a-matcheck-content .m29-stat[aria-pressed=true]{background:linear-gradient(118deg,#2b2865,#5245c4);border-color:transparent;color:#ecebff;box-shadow:0 6px 16px #302e8018}\n.m29-stat[aria-pressed=true] .m29-av{background:#ffffff20;color:#fff}\n.m29-stat[aria-pressed=true] strong{color:white}\n.m29-tools,.m29-caption,.m29-who,.m29-meta,.m29-fileinfo,.m29-fields,.m29-actions{display:flex;align-items:center;gap:10px}\n.m29-tools{display:block;background:var(--a9-paper);padding:var(--m29-pad);border:1px solid var(--a9-line);border-radius:17px 17px 0 0}\n.m29-caption{margin-bottom:12px;flex-wrap:wrap}\n.m29-caption h3{margin:0;font-size:1.05rem;letter-spacing:-.025em}\n.m29-total{font-weight:700;font-size:.76rem;color:var(--a9-accent);background:var(--a9-soft);padding:4px 10px;border-radius:18px}\n.m29-caption button{margin-left:auto}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tools{display:grid;grid-template-columns:2fr 1fr 1fr;gap:12px;margin:0}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tgrid{display:flex;flex-direction:column;gap:0;background:var(--a9-paper);border:1px solid var(--a9-line);border-top:0;border-radius:0 0 17px 17px;overflow:hidden;padding:0}\nbody.et-admin9 #admin-app #a-matcheck-content .amc-tcard{margin:0;box-shadow:none;border-radius:0;border:none;border-top:1px solid var(--a9-line)}\nbody.et-admin9 #admin-app #a-matcheck-content :is(.m29-cols,.amc-tc-head){display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1.65fr) repeat(3,minmax(90px,.72fr)) 28px;gap:10px;align-items:center;text-align:left;cursor:pointer;padding:13px var(--m29-pad)}\nbody.et-admin9 #admin-app #a-matcheck-content .m29-cols{font-size:.7rem;font-weight:800;letter-spacing:.06em;text-transform:uppercase;background:var(--a9-hover);color:var(--a9-muted);cursor:auto}\n.m29-cols span:nth-child(n+3),.m29-stat-n{text-align:center}\n.m29-who{min-width:0;gap:12px;overflow-wrap:anywhere}\n.m29-who b{font-size:.92rem}\n.m29-who small,.m29-file small{display:block;font-size:.76rem;font-weight:550;color:var(--a9-muted);margin-top:3px}\n.m29-stat-n span{display:none}\n.m29-stat-n b{width:auto;min-width:32px;height:27px;font-size:.8rem;padding:0 8px;border-radius:9px}\n.m29-stat-n.zero b{color:var(--a9-muted);background:transparent}\n.m29-subj{font-size:.82rem;font-weight:600;overflow-wrap:anywhere;color:var(--a9-muted)}\n@container m29 (max-width:840px){\n body.et-admin9 #admin-app #a-matcheck-content :is(.m29-cols,.amc-tc-head){grid-template-columns:minmax(0,1fr) repeat(3,88px) 28px}\n .m29-cols span:nth-child(2),.m29-subj{display:none}\n body.et-admin9 #a-matcheck-content .m29-stat{padding:13px;gap:8px}\n .m29-stat .m29-av{width:32px;height:32px}\n}\n@container m29 (max-width:680px){\n .m29-stats{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:12px}\n body.et-admin9 #admin-app #a-matcheck-content .amc-tools{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}\n #a-matcheck-content .amc-tools label:first-child{grid-column:1/-1}\n body.et-admin9 #admin-app #a-matcheck-content .m29-cols{display:none}\n body.et-admin9 #admin-app #a-matcheck-content .amc-tc-head{display:flex;flex-wrap:wrap;gap:6px 10px;padding:14px}\n .m29-who{flex:1 1 calc(100% - 50px)}\n .m29-who small{display:inline-block;margin-right:8px}\n .m29-who b{display:block}\n .m29-stat-n{font-size:.73rem;font-weight:600;color:var(--a9-muted);order:2;margin-left:52px}\n .m29-stat-n:not(.zero)~.m29-stat-n{margin-left:0}\n .m29-stat-n.zero{display:none}\n .m29-stat-n span{display:inline}\n .m29-stat-n b{min-width:20px;padding:0 6px;height:22px;font-size:.73rem}\n .amc-tc-caret{margin-left:auto}\n .m29-caption button{font-size:.73rem}\n}\n@container m29 (max-width:400px){\n .m29-stat strong{font-size:1.3rem}\n .m29-total{display:none}\n .m29-stat-n{margin-left:0}\n body.et-admin9 #a-matcheck-content .m29-stat{gap:6px;font-size:.73rem;padding:10px}\n}\n.m29-detail{border-radius:15px;color:#eaeaff;background:radial-gradient(circle at 100% 120%,#675fec,transparent 60%),linear-gradient(125deg,#252451,#4137a0);padding:20px;font-size:.84rem;line-height:1.5;overflow-wrap:anywhere}\nbody.et-admin9 #modal .m29-detail h3{color:#fff!important;margin:14px 0 3px;font-size:1.2rem;line-height:1.32;letter-spacing:-.025em}\n.m29-meta{justify-content:space-between;flex-wrap:wrap;font-size:.74rem;font-weight:800}\n.m29-meta>span:first-child{letter-spacing:.08em;text-transform:uppercase}\n#modal .m29-detail a{color:white;text-decoration:underline}\n.m29-detail p,.m29-file p{margin:10px 0 0;white-space:pre-wrap}\n.m29-file,.m29-options{border:1px solid var(--a9-line);border-radius:14px;padding:15px;margin:0 0 12px;overflow-wrap:anywhere;background:var(--a9-paper);font-size:.86rem;line-height:1.5}\n#modal .amc12-info h4{margin:18px 0 9px;font-size:.92rem}\n.m29-actions{margin-top:14px}\n.m29-actions button{flex:1 1 auto}\n.m29-options summary{font-weight:750;cursor:pointer}\n.m29-options label,.m29-options .m29-file{display:block;min-width:0;margin:12px 0 0;font-size:.81rem;font-weight:700}\n.m29-fields{flex-wrap:wrap}\n.m29-fields label{flex:1 1 110px}\n.m29-fields label:first-child{flex:2 1 205px}\n.m29-fields .form-control{max-width:100%;min-width:0}\nbody.et-admin9 #modal #modal-body #mc-chat-host #mc-chat-msgs{background-color:var(--a9-hover)!important;background-image:radial-gradient(#8987c721 1px,transparent 1px)!important;background-size:18px 18px!important;gap:10px}\nbody.et-admin9 #modal #mc-chat-host #mc-chat-msgs .mc-b{max-width:90%;flex:none;padding:10px 13px;border-radius:15px 15px 15px 4px;line-height:1.55}\nbody.et-admin9 #modal #mc-chat-host #mc-chat-msgs .mc-b.me{background:#5043c4!important;border-color:transparent!important;border-radius:15px 15px 4px 15px;color:white!important}\nbody.et-admin9 #modal #mc-chat-host #mc-chat-msgs .mc-b.me :is(.at,.tick,a,.mc-file,.mc-txt){color:white!important}\nbody.et-admin9 #modal #mc-chat-host #mc-chat-msgs :is(.who,.mc-b.me .tick){display:none!important}\nbody.et-admin9 #modal #mc-chat-host .m29-day{align-self:center;font-size:.7rem!important;font-weight:700;background:var(--a9-paper);color:var(--a9-muted);padding:4px 10px;border-radius:16px}\n#modal #mc-chat-host .m29-send{display:flex;align-items:center;gap:5px;background:var(--a9-hover);border:1px solid var(--a9-line);border-radius:15px;padding:6px}\n#modal #mc-chat-host .m29-send:focus-within{border-color:var(--a9-accent);box-shadow:0 0 0 3px var(--a9-soft)}\nbody.et-admin9 #modal #mc-chat-host #mc-comp .m29-send #mc-input{flex:1;min-width:0;min-height:42px!important;max-height:100px;height:44px;padding:10px 4px!important;resize:vertical;line-height:1.5;margin:0!important;border:0!important;box-shadow:none!important;outline:0!important;background:transparent!important}\nbody.et-admin9 #modal #mc-chat-host #mc-comp .m29-send button{display:grid;place-items:center;flex:none;background:transparent;color:var(--a9-accent);width:40px;height:40px;padding:0;cursor:pointer;border:0;border-radius:11px}\nbody.et-admin9 #modal #mc-chat-host #mc-comp .m29-send #mc-send{background:#5043c4;color:white}\nbody.et-admin9 #modal #mc-chat-host #mc-comp .m29-send svg{width:20px;height:20px;color:inherit}\n#mc-pend .mc-chip .x{background:none;border:0;color:inherit;font:inherit;cursor:pointer}\n\nbody.et-admin9 #a-matcheck-content .amc-new{margin-inline-start:6px}\nbody.et-admin9 #modal #mc-chat-host #mc-comp .m29-send #mc-input{resize:none!important}\n@container m29 (max-width:400px){\n body.et-admin9 #admin-app #a-matcheck-content .amc-tools select.amc-sel{padding-inline:10px 24px!important}\n}\n@container m29 (max-width:320px){\n .m29-stat .m29-av{display:none}\n body.et-admin9 #admin-app #a-matcheck-content .amc-tools{grid-template-columns:minmax(0,1fr)}\n}\n";document.head.appendChild(s);
+}
+function _m29Date(at,timeOnly=false){
+  if(!at)return '';
+  const text=String(at).replace(' ','T'),d=new Date(text+(/(?:Z|[+-]\d\d:\d\d)$/i.test(text)?'':'Z'));
+  if(!Number.isFinite(d.valueOf()))return String(at);
+  const opts={timeZone:'Asia/Kolkata',hour:'numeric',minute:'2-digit',hour12:true};
+  if(!timeOnly)Object.assign(opts,{day:'numeric',month:'short',year:'numeric'});
+  return d.toLocaleString('en-IN',opts).replace(/am|pm/gi,s=>s.toUpperCase());
+}
 function _amc11List(subs,grid){
   const groups=new Map(),q=String(_amcFilter.search||'').trim().toLowerCase();
+  const eligible=[],status=_amcFilter.status||'';
   for(const m of subs){
-    const name=String(m.teacher||'').trim()||'Unknown';
+    const name=String(m.teacher||'').trim()||'Unknown teacher';
+    if(q&&![name,m.title,m.subject].join(' ').toLowerCase().includes(q) && !q.split(/\s+/).every(w=>[name,m.title,m.subject].join(' ').toLowerCase().includes(w)))continue;
+    eligible.push(m);
+    if(status==='pending'?!_amcIsPending(m.status):status&&m.status!==status)continue;
     const key=String(m.teacher_id||'name:'+name);
-    if(!groups.has(key))groups.set(key,{key,name,all:[],list:[]});
-    const group=groups.get(key);
-    group.all.push(m);
-    if(_amcFilter.status==='pending'?!_amcIsPending(m.status):_amcFilter.status&&m.status!==_amcFilter.status)continue;
-    if(q&&![name,m.title,m.subject].join(' ').toLowerCase().includes(q))continue;
-    group.list.push(m);
+    if(!groups.has(key))groups.set(key,{key,name,list:[]});
+    groups.get(key).list.push(m);
   }
-  const teachers=[...groups.values()].filter(g=>g.list.length).map(({key,name,list,all})=>{
-    const count=st=>all.filter(m=>m.status===st).length;
-    return {key,name,list,unread:list.some(_amcIsNew),pending:all.filter(m=>_amcIsPending(m.status)).length,approved:count('approved'),rejected:count('rejected')};
+  grid.parentNode.querySelectorAll('.m29-stat').forEach(b=>{
+    const k=b.dataset.kind;
+    b.setAttribute('aria-pressed',String(status===k));
+    b.querySelector('strong').textContent=(!k?eligible.length:eligible.filter(x=>k==='pending'?_amcIsPending(x.status):x.status===k).length).toLocaleString('en-IN');
+  });
+  const teachers=[...groups.values()].map(({key,name,list})=>{
+    const count=st=>list.filter(m=>m.status===st).length;
+    return {key,name,list,unread:list.some(_amcIsNew),pending:list.filter(m=>_amcIsPending(m.status)).length,approved:count('approved'),rejected:count('rejected')};
   }).sort((a,b)=>b.pending-a.pending||b.unread-a.unread||a.name.localeCompare(b.name));
-  if(!teachers.length){
-    grid.innerHTML='<div class="amc11-empty" role="status">'+(q||_amcFilter.status||_amcFilter.category_id?'No submissions match these filters.':'No submissions yet.')+'</div>';
+  const n=teachers.length;
+  grid.parentNode.querySelector('.m29-total').textContent=`${n} teacher${n===1?'':'s'}`;
+  if(!n){
+    const filtered=q||status||_amcFilter.category_id;
+    grid.innerHTML=`<div class="amc11-empty" role="status">${filtered?'No submissions match these filters. <button class="btn btn-ghost" type="button" onclick="window._amcFilter={category_id:0,status:\'\'};loadAMatCheck()">Clear filters</button>':'No submissions yet.'}</div>`;
     return;
   }
-  grid.innerHTML=teachers.map(({name,list,unread,pending,approved,rejected},i)=>{
+  grid.innerHTML=`<div class="m29-cols" aria-hidden="true"><span>Teacher</span><span>Subjects</span><span>Pending</span><span>Approved</span><span>Rejected</span></div>`+teachers.map(({name,list,unread,pending,approved,rejected},i)=>{
     const initials=name.split(/\s+/).slice(0,2).map(word=>Array.from(word)[0]).join('').toUpperCase();
-    const stat=(n,label,cls)=>n?`<span class="amc-stat ${cls}"><b>${n}</b> ${label}</span>`:'';
-    return `<article class="amc-tcard${pending?' amc12-pending':''}">
+    const subjects=[...new Set(list.map(m=>m.subject).filter(Boolean))];
+    const stat=(n,label,cls)=>`<span class="m29-stat-n ${n?cls:'zero'}" aria-label="${n} ${label}"><b>${n||'–'}</b><span> ${label}</span></span>`;
+    return `<article class="amc-tcard">
       <button type="button" class="amc-tc-head" aria-expanded="false" aria-controls="amc11-${i}">
-        <span class="amc-tc-av" aria-hidden="true">${esc(initials)}</span>
-        <span class="amc11-who">
-          <span class="amc-tc-name">${esc(name)}${pending?`<span class="amc12-pill">${pending} pending</span>`:''}${unread?'<span class="amc-new">New</span>':''}</span>
-          <span class="amc11-count">${list.length} ${q||_amcFilter.status?'matching ':''}submission${list.length===1?'':'s'}</span>
-        </span>
-        <span class="amc-tc-stats">${stat(approved,'approved','appr')}${stat(rejected,'rejected','rej')}</span>
+        <span class="m29-who"><span class="m29-av c${Number(list[0].teacher_id)%4}" aria-hidden="true">${esc(initials)}</span>
+        <span><b>${esc(name)}${unread?'<span class="amc-new">New</span>':''}</b>
+        <small>${list.length} submission${list.length===1?'':'s'}</small></span></span>
+        <span class="m29-subj" title="${esc(subjects.join(', '))}">${esc(subjects[0]||'—')}${subjects.length>1?' +'+(subjects.length-1):''}</span>
+        ${stat(pending,'pending','wait')}${stat(approved,'approved','ok')}${stat(rejected,'rejected','bad')}
         <span class="amc-tc-caret" aria-hidden="true">${ic('chev-down')}</span>
       </button>
       <div class="amc-tc-rows" id="amc11-${i}" hidden></div>
     </article>`;
   }).join('');
   grid.querySelectorAll('.amc-tcard').forEach((card,i)=>{
-    const {key,list}=teachers[i];
-    const btn=card.querySelector('button'), panel=btn.nextElementSibling;
+    const {key,list}=teachers[i], btn=card.querySelector('button'),panel=btn.nextElementSibling;
     function setOpen(open){
-      btn.setAttribute('aria-expanded',String(open));
-      panel.hidden=!open;
-      card.classList.toggle('open',open);
-      if(open&&!panel.firstChild){
-        list.sort((a,b)=>Number(_amcIsPending(b.status))-Number(_amcIsPending(a.status))||Number(_amcIsNew(b))-Number(_amcIsNew(a))||b.id-a.id);
-        panel.innerHTML=_amc11Rows(list);
+      btn.setAttribute('aria-expanded',String(open));panel.hidden=!open;card.classList.toggle('open',open);
+      if(!open||panel.firstChild)return;
+      list.sort((a,b)=>Number(_amcIsPending(b.status))-Number(_amcIsPending(a.status))||Number(_amcIsNew(b))-Number(_amcIsNew(a))||b.id-a.id);
+      const more=document.createElement('button');
+      more.type='button';more.className='btn btn-ghost btn-sm';
+      let offset=0;
+      function next(){
+        more.remove();
+        panel.insertAdjacentHTML('beforeend',_amc11Rows(list.slice(offset,offset+16)));
+        offset+=16;
+        if(list.length>offset){
+          more.textContent='Show more · '+(list.length-offset)+' remaining';
+          more.onclick=next;panel.appendChild(more);
+        }
       }
+      next();
     }
-    btn.onclick=()=>{
-      const open=panel.hidden;
-      window._amcExpanded['teacher:'+key]=open;
-      setOpen(open);
-    };
+    btn.onclick=()=>setOpen(window._amcExpanded['teacher:'+key]=panel.hidden);
     if(window._amcExpanded['teacher:'+key])setOpen(true);
   });
 }
+
 async function loadAMatCheck(){
   _admin12CommunicationsCss();
   const el=document.getElementById('a-matcheck-content');
-  if(!el||ROLE!=='admin')return;
-  _mcCss();
+  if(!el||ROLE!=='admin'||!adminAllowed('matcheck'))return;
+  _mcCss();_m29Css();
   softSpin(el);
   const seq=el._matRead=(el._matRead||0)+1,session=_sessionEpoch;
   const current=()=>el._matRead===seq&&session===_sessionEpoch&&ROLE==='admin';
@@ -70117,11 +70730,13 @@ async function loadAMatCheck(){
     const cats=[...(result.categories||[])];
     if(cat&&!cats.some(c=>Number(c.id)===cat))cats.push({id:cat,display_name:'Selected category'});
     const statuses=['submitted','under_review','changes_required','resubmitted','approved','rejected'];
-    el.innerHTML=`<div class="amc-topbar">
-        <div class="amc-title"><h3>Submissions</h3><button type="button" class="amc-badge" aria-pressed="false" title="Show all pending submissions" onclick="amcSetStatus(this.getAttribute('aria-pressed')==='true'?'':'pending')">${pending} pending</button></div>
-        <button type="button" class="btn btn-ghost btn-sm amc-storage-btn" onclick="checkR2Health()" title="Test file storage">${ic('shield')}<span>Check storage</span></button>
-      </div>
-      <div class="amc-tools">
+    el.innerHTML=`<section class="m29-stats" aria-label="Filter by review status">
+        ${[['','Submissions','folder'],['pending','Pending','clock'],['approved','Approved','check'],['rejected','Rejected','close']].map(([k,label,icon])=>`<button class="m29-stat" type="button" data-kind="${k}" onclick="amcSetStatus(this.getAttribute('aria-pressed')==='true'?'':this.dataset.kind)"><span class="m29-av">${ic(icon)||'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M6 18 18 6"/></svg>'}</span><span>${label}<strong></strong></span></button>`).join('')}
+       </section>
+       <div class="m29-tools">
+       <div class="m29-caption"><h3>Review queue</h3><span class="m29-total"></span>
+       <button type="button" class="btn btn-ghost btn-sm" onclick="checkR2Health()">${ic('shield')} Check storage</button></div>
+       <div class="amc-tools">
         <label>Search<input type="search" class="form-control amc-sel" placeholder="Teacher, title or subject" value="${esc(_amcFilter.search||'')}"></label>
         <label>Category<select class="form-control amc-sel" onchange="amcSetCat(this.value)">
           <option value="0">All categories</option>
@@ -70131,12 +70746,12 @@ async function loadAMatCheck(){
           <option value="">All statuses</option><option value="pending">All pending</option>
           ${statuses.map(s=>`<option value="${s}" ${_amcFilter.status===s?'selected':''}>${esc(MS_STATUS[s][0])}</option>`).join('')}
         </select></label>
-      </div>${result.history_limited?'<p class="amc12-limit">Showing all pending submissions and the latest 300 records.</p>':''}<div class="amc-tgrid"></div>`;
+      </div>${result.history_limited?'<p class="amc12-limit">Showing all pending submissions and the latest 300 records.</p>':''}</div><div class="amc-tgrid"></div>`;
     const grid=el.querySelector('.amc-tgrid');
     el.querySelector('input[type=search]').oninput=e=>{_amcFilter.search=e.target.value;grid.refreshStatus()};
     grid.refreshStatus=()=>{
       if(!current())return;
-      el.querySelector('.amc-badge').setAttribute('aria-pressed',String(_amcFilter.status==='pending'));
+
       el.querySelector('#amc12-status').value=_amcFilter.status||'';
       _amc11List(subs,grid);
     };
@@ -70186,28 +70801,39 @@ function amcOpenDetail(sid){
     if(!current())return;
     var m=r.submission; window._amcCur=m;
     try{ _amcMarkSeen(m.id, m.current_version); document.querySelector('#a-matcheck-content .amc-tgrid')?.refreshStatus?.(); }catch(e){}   // admin ne khol liya -> NEW hat jaaye
-    var vers=(m.versions||[]).map(function(v){
-      return '<div class="mc-v"><div class="mc-v-ic">'+(typeof ic==='function'?ic('clipboard'):'')+'</div><div style="flex:1;min-width:0"><b>Version '+v.version_no+'</b> <span class="mc-ver">'+esc(v.filename)+' · '+_fmtSize(v.file_size)+'</span>'
-        +(v.remarks?'<div style="font-size:.78rem;color:var(--a9-muted);margin-top:3px">'+esc(v.remarks)+'</div>':'')
-        +'<div style="font-size:.7rem;color:var(--a9-muted);margin-top:2px">'+esc(v.created_at)+'</div></div>'
-        +'<div class="mc-v-acts"><button class="btn btn-ghost btn-sm" onclick="catViewVersion(\'admin\','+v.id+')">'+(typeof ic==='function'?ic('eye'):'')+' View</button>'
-        +'<button class="btn btn-primary btn-sm" data-name="'+esc(v.filename||'file')+'" onclick="catDownloadVersion(\'admin\','+v.id+',this.dataset.name)">'+(typeof ic==='function'?ic('download'):'')+' Download</button></div></div>';
-    }).join('');
-    var dl=String(m.deadline||'').replace(' ','T').slice(0,16);
+
+    _m29Css();
+    const versions=[...(m.versions||[])].sort((a,b)=>b.version_no-a.version_no);
+    const version=v=>`<article class="m29-file"><div class="m29-fileinfo">
+      <span class="m29-av">${ic('clipboard')}</span>
+      <div><b>${esc(v.filename||'File')}</b><small>Version ${Number(v.version_no)} · ${esc(_fmtSize(v.file_size))} · ${esc(_m29Date(v.created_at))}</small></div>
+      </div>${v.remarks?`<p>${esc(v.remarks)}</p>`:''}
+      <div class="m29-actions">
+        <button class="btn btn-ghost btn-sm" onclick="catViewVersion('admin',${Number(v.id)})">${ic('eye')} View</button>
+        <button class="btn btn-primary btn-sm" data-name="${esc(v.filename||'file')}" onclick="catDownloadVersion('admin',${Number(v.id)},this.dataset.name)">${ic('download')} Download</button>
+      </div></article>`;
+    let dl=String(m.deadline||'').replace(' ','T').slice(0,16);
     if(/^\d{4}-\d{2}-\d{2}$/.test(dl))dl+='T00:00';
-    dl=esc(dl);
-    var body='<div class="mc-rev-head amc11-review"><div class="mc-ic" style="width:48px;height:48px">'+(typeof ic==='function'?ic('folder'):'')+'</div>'
-      +'<div style="flex:1;min-width:0"><div style="font-weight:800;font-size:1.15rem">'+esc(m.title)+'</div>'
-      +'<div class="mc-meta" style="margin-top:4px">'+(m.teacher?'<span class="mc-chip">'+esc(m.teacher)+'</span>':'')+(m.subject?'<span class="mc-chip">'+esc(m.subject)+'</span>':'')+'<span class="mc-chip">'+esc(_matTypeLabel(m.material_type))+'</span></div></div>'
-      +'<span id="amc-status-pill">'+_amc11Status(m.status)+'</span></div>'
-      +(m.description?'<div style="font-size:.85rem;margin:6px 0 10px">'+esc(m.description)+'</div>':'')
-      +(m.reference?'<div style="font-size:.8rem;margin-bottom:10px">Reference: <a href="'+esc(m.reference)+'" target="_blank" rel="noopener" style="color:var(--a9-accent)">'+esc(m.reference)+'</a></div>':'')
-      +'<div style="font-weight:700;font-size:.86rem;margin:12px 0 8px">Submitted file</div>'+vers
-      +'<div class="mc-opts-wrap"><button type="button" class="mc-opts-tog" aria-expanded="false" aria-controls="amc11-options" onclick="_mcToggleOpts(this);this.setAttribute(\'aria-expanded\',this.nextElementSibling.style.display!==\'none\')">'+(typeof ic==='function'?ic('clock'):'')+' Remarks, deadline &amp; priority<span class="mc-opts-caret">\u25be</span></button>'
-      +'<div class="mc-opts" id="amc11-options" style="display:none">'
-      +'<textarea aria-label="Review remarks" id="amc-remarks" class="form-control" rows="2" placeholder="Quick remarks (optional — or send details in the chat below)"></textarea>'
-      +'<div style="display:flex;gap:10px;margin-top:8px;flex-wrap:wrap"><div style="flex:1;min-width:150px"><label class="form-label" for="amc-deadline">Deadline</label><input id="amc-deadline" type="datetime-local" class="form-control" value="'+dl+'"></div>'
-      +'<div style="flex:1;min-width:120px"><label class="form-label" for="amc-priority">Priority</label><select id="amc-priority" class="form-control"><option value="low"'+(m.priority==='low'?' selected':'')+'>Low</option><option value="normal"'+(m.priority==='normal'?' selected':'')+'>Normal</option><option value="high"'+(m.priority==='high'?' selected':'')+'>High</option></select></div></div></div></div>';
+    const ref=String(m.reference||'').trim();
+    const body=`<div class="m29-detail"><div class="m29-meta">
+      <span>${esc(_matTypeLabel(m.material_type))}</span><span id="amc-status-pill">${_amc11Status(m.status)}</span></div>
+      <h3>${esc(m.title||'Untitled submission')}</h3>
+      <div>${esc([m.teacher,m.subject].filter(Boolean).join(' · '))}</div>
+      ${m.description?`<p>${esc(m.description)}</p>`:''}
+      ${ref?`<p>${/^https?:\/\//i.test(ref)?`<a href="${esc(ref)}" target="_blank" rel="noopener noreferrer">Open reference ↗</a>`:esc(ref)}</p>`:''}
+      </div>
+      <h4>Submitted file</h4>
+      ${versions.length?version(versions[0]):'<p>No file attached.</p>'}
+      ${versions.length>1?`<details class="m29-options"><summary>Earlier versions (${versions.length-1})</summary>${versions.slice(1).map(version).join('')}</details>`:''}
+      <details class="m29-options">
+        <summary>Remarks, deadline &amp; priority${m.priority==='high'?' · High':''}</summary>
+        <label>Remarks<textarea id="amc-remarks" class="form-control" rows="2" placeholder="Add feedback to this review"></textarea></label>
+        <div class="m29-fields">
+          <label>Deadline<input id="amc-deadline" type="datetime-local" class="form-control" value="${esc(dl)}"></label>
+          <label>Priority<select id="amc-priority" class="form-control">${['low','normal','high'].map(k=>`<option value="${k}" ${k===(m.priority||'normal')?'selected':''}>${k[0].toUpperCase()+k.slice(1)}</option>`).join('')}</select></label>
+        </div>
+      </details>`;
+
     var footer='<div class="mc-foot amc11-actions"><button class="btn btn-ghost" onclick="closeModal()">Close</button>'
       +'<button class="btn btn-ghost" data-amc-changes onclick="amcReview('+sid+',\'changes_required\')">Request changes</button>'
       +'<button class="btn btn-danger" onclick="amcReview('+sid+',\'rejected\')">Reject</button>'
@@ -70223,7 +70849,7 @@ async function amcReview(sid, decision){
   if(!actions||actions.dataset.busy||Number(window._amcCur?.id)!==Number(sid))return;
   actions.dataset.busy='1';
   actions.querySelectorAll('button').forEach(btn=>btn.disabled=true);
-  var payload={decision:decision,expected_version:window._amcCur.current_version,
+  var payload={decision:decision,expected_version:window._amcCur.current_version,expected_status:window._amcCur.status,
     remarks:(document.getElementById('amc-remarks')||{}).value||'',
     deadline:(document.getElementById('amc-deadline')||{}).value||'',
     priority:(document.getElementById('amc-priority')||{}).value||'normal'};
@@ -70232,7 +70858,9 @@ async function amcReview(sid, decision){
       if(ROLE==='admin'&&adminAllowed('matcheck'))loadAMatCheck();
       return;
     }
-    if(decision==='changes_required'||decision==='rejected'){
+    window._amcCur.status=decision;
+    if(document.getElementById('amc-remarks')?.value===payload.remarks)document.getElementById('amc-remarks').value='';
+    if(decision==='changes_required' ||decision==='rejected'){
       // status set ho gaya — modal khula rakho, status pill update karo, aur conversation
       // pe le jao taaki admin reason likh ke bhej de
       try{ var pill=document.getElementById('amc-status-pill'); if(pill&&typeof _amc11Status==='function') pill.innerHTML=_amc11Status(decision); }catch(e){}
@@ -70332,12 +70960,11 @@ function _mcChatHostHtml(role, sid){
         <button type="button" data-text="Please verify the answers and upload a revised version.">Answers</button>
       </div>
       <div id="mc-pend" class="mc-pend"></div>
-      <textarea id="mc-input" class="form-control" rows="2" placeholder="Write feedback or paste an image" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
-      <div class="amc12-send">
+      <div class="m29-send">
         <input id="mc-file" type="file" multiple accept="image/*,application/pdf" hidden onchange="_mcPickFiles(this.files);this.value=''">
-        <button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('mc-file').click()">${ic('upload')} Attach</button>
-        <small>Image or PDF</small>
-        <button type="button" class="btn btn-primary btn-sm" id="mc-send" onclick="mcChatSend('admin',${Number(sid)})">${ic('send')} Send</button>
+        <button type="button" aria-label="Attach image or PDF" title="Attach image or PDF" onclick="document.getElementById('mc-file').click()"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m21 11-9 9a6 6 0 0 1-8.5-8.5L13 2a4 4 0 0 1 5.7 5.6l-9.5 9.5a2 2 0 0 1-2.8-2.8l8.8-8.8"/></svg></button>
+        <textarea id="mc-input" class="form-control" rows="2" placeholder="Write feedback…" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+        <button type="button" id="mc-send" aria-label="Send feedback" title="Send feedback" onclick="mcChatSend('admin',${Number(sid)})"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="m22 2-7 20-4-9-9-4 20-7zm0 0L11 13"/></svg></button>
       </div>
     </div>`;
   var otherLabel=(role==='admin')?'Teacher':'MVS Foundation';
@@ -70364,9 +70991,11 @@ function _mcLoadChat(role, sid){
   if(window._mcPollTimer){ clearInterval(window._mcPollTimer); window._mcPollTimer=null; }
   var comp=document.getElementById('mc-comp'), input=document.getElementById('mc-input');
   if(input&&role==='admin'){
+    const fit=()=>{input.style.height='auto';input.style.height=Math.min(104,Math.max(44,input.scrollHeight+2))+'px'};
+    input.rows=1;input.addEventListener('input',fit);
     host.querySelectorAll('.amc12-phrases button').forEach(b=>b.onclick=()=>{
       input.value+=(input.value.trim()?'\n':'')+b.dataset.text;
-      input.focus();
+      fit();input.focus();
     });
     input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&(e.ctrlKey||e.metaKey)){e.preventDefault();mcChatSend(role,sid)}};
   }
@@ -70383,9 +71012,9 @@ function _mcLoadChat(role, sid){
     comp.addEventListener('drop', function(e){ e.preventDefault(); comp.classList.remove('drag'); var fs=((e.dataTransfer||{}).files)||[]; for(var i=0;i<fs.length;i++) _mcAddPend(fs[i]); });
   }
   _mcPollTick();
-  window._mcPollTimer=setInterval(_mcPollTick, 3000);
+  window._mcPollTimer=setInterval(()=>_mcPollTick(true),3000);
 }
-function _mcPollTick(){
+function _mcPollTick(auto=false){
   const ctx=window._mcChatCtx;
   if(!ctx)return;
   const alive=()=>ctx===window._mcChatCtx&&ctx.session===_sessionEpoch&&ctx.host?.isConnected;
@@ -70395,16 +71024,20 @@ function _mcPollTick(){
     _mcReleaseImages(ctx);window._mcChatPend=[];window._mcChatCtx=null;return;
   }
   if(document.hidden||ctx.busy||ctx.role==='admin'&&!adminAllowed('matcheck'))return;
+  if(auto&&ctx.host.isConnected&&ctx.nextRead>Date.now())return;
   ctx.busy=true;
   return api('/api/'+ctx.role+'/material-submissions/'+ctx.sid+'/messages').then(function(r){
     if(!alive())return;
     var msgs=(r&&r.messages)||[];
     // signature: sirf tab re-render jab kuch badla (flicker/scroll-jump se bachao)
     var sig=msgs.map(function(m){ return m.id+':'+(m.read_by_teacher?1:0)+(m.read_by_admin?1:0)+':'+((m.attachments||[]).length); }).join(',');
+    ctx.quiet=sig===window._mcLastSig&&!r.status?.other_online&&!r.status?.other_typing?(ctx.quiet||0)+1:0;
+    ctx.nextRead=Date.now()+(ctx.quiet>6?8500:0);
     if(sig!==window._mcLastSig){ window._mcLastSig=sig; _mcRenderMsgs(ctx.role, msgs); }
     _mcUpdateStatus(ctx.role, (r&&r.status)||{});
   }).catch(function(e){
     if(!alive())return;
+    ctx.nextRead=Date.now()+8500;
     const el=document.getElementById('mc-chat-msgs');
     if(el?.querySelector('.spinner'))el.innerHTML='<div role="alert">Could not load messages. <button type="button" class="btn btn-ghost" onclick="_mcPollTick()">Retry</button></div>';
   }).finally(()=>{ctx.busy=false;if(alive()&&ctx.reload){ctx.reload=false;_mcPollTick()}});
@@ -70466,14 +71099,31 @@ function _mcRenderMsgs(role, msgs){
     var tick=mine?('<span class="tick'+(seen?' seen':'')+'">\u2713\u2713</span>'):'';
     // last apne message ke neeche saaf status: "Seen by …" ya "Sent"
     var statusLine=(mine&&idx===lastMineIdx)?('<div class="mc-seen'+(seen?' on':'')+'">'+(seen?('\u2713\u2713 Seen by '+other):'\u2713 Sent')+'</div>'):'';
-    return '<div class="mc-b '+(mine?'me':'them')+'"><div class="who">'+esc(m.sender_role==='admin'?'Admin':'Teacher')+'</div>'
+    const day=String(m.at||'').slice(0,10);
+    const dated=_m29Date(m.at);
+    const marker=role==='admin'&&day&&(!idx||_m29Date(msgs[idx-1].at).split(',')[0]!==dated.split(',')[0])?'<div class="m29-day">'+esc(dated.split(',')[0])+'</div>':'';
+    return marker+'<div class="mc-b '+(mine?'me':'them')+'"><div class="who">'+esc(m.sender_role==='admin'?'Admin':'Teacher')+'</div>'
       +(m.message?'<div class="mc-txt">'+_msgHtml(m.message)+'</div>':'')+atts
-      +'<div class="at">'+esc(m.at)+(mine?' '+tick:'')+'</div></div>'+statusLine;
+      +'<div class="at">'+esc(role==='admin'?_m29Date(m.at,true):m.at)+(mine?' '+tick:'')+'</div></div>'+statusLine;
   }).join('');
   if(_nb) el.scrollTop=el.scrollHeight;
-  imgJobs.forEach(function(j){ _mcLoadImg(j[0], '/api/'+j[1]+'/material-attachments/'+j[2]+'/view'); });
+  const ctx=window._mcChatCtx;
+  ctx?.observer?.disconnect();
+  if(ctx&&imgJobs.length&&window.IntersectionObserver){
+    ctx.observer=new IntersectionObserver(entries=>{
+      for(const e of entries)if(e.isIntersecting&&ctx===window._mcChatCtx&&e.target.isConnected){
+        ctx.observer.unobserve(e.target);_mcLoadImg(e.target.id,e.target.dataset.src);
+      }
+    },{root:el,rootMargin:'250px'});
+  }
+  for(const [id,r,aid] of imgJobs){
+    const img=document.getElementById(id),url='/api/'+r+'/material-attachments/'+aid+'/view';
+    if(img&&ctx?.observer){img.dataset.src=url;ctx.observer.observe(img)}
+    else _mcLoadImg(id,url);
+  }
 }
 function _mcReleaseImages(ctx){
+  ctx?.observer?.disconnect();
   ctx?.images?.forEach(promise=>promise.then(url=>{if(url)URL.revokeObjectURL(url)}).catch(()=>{}));
   ctx?.images?.clear();
 }
@@ -70501,7 +71151,7 @@ function _mcAddPend(file){
 function _mcRenderPend(){
   var el=document.getElementById('mc-pend'); if(!el) return;
   el.innerHTML=(window._mcChatPend||[]).map(function(p,i){
-    return '<span class="mc-chip">'+(p.url?'<img loading="lazy" src="'+p.url+'">':ic('clipboard'))+esc(p.file.name||'file')+' <span class="x" onclick="_mcRemovePend('+i+')">\u00d7</span></span>';
+    return '<span class="mc-chip">'+(p.url?'<img loading="lazy" src="'+p.url+'">':ic('clipboard'))+esc(p.file.name||'file')+' <button type="button" aria-label="Remove attachment" class="x" onclick="_mcRemovePend('+i+')">\u00d7</button></span>';
   }).join('');
 }
 function _mcRemovePend(i){ const [p]=(window._mcChatPend||[]).splice(i,1); if(p?.url)URL.revokeObjectURL(p.url);_mcRenderPend(); }
@@ -70992,14 +71642,14 @@ async function mcChatSend(role, sid){
   if(!raw.trim()&&!pend.length){toast('Type a message or attach a file',true);return}
   const btn=ctx.host.querySelector('#mc-send'),label=btn.innerHTML;
   ctx.sending=true;
-  btn.disabled=true;btn.textContent='Sending…';
+  btn.disabled=true;btn.textContent=role==='admin'?'…':'Sending…';
   try{
     const fd=new FormData();fd.append('message',raw.trim());
     pend.forEach(p=>fd.append('files',p.file,p.file.name||'file'));
     const r=await fetch(API+'/api/'+role+'/material-submissions/'+sid+'/messages',{method:'POST',headers:{Authorization:'Bearer '+TOKEN},body:fd});
     if(!r.ok){const d=await r.json().catch(()=>null);throw new Error(d?.detail||'Send failed')}
     if(!valid())return;
-    if(input.value===raw)input.value='';
+    if(input.value===raw){input.value='';if(role==='admin')input.style.height='44px'}
     pend.forEach(p=>{if(p.url)URL.revokeObjectURL(p.url)});
     window._mcChatPend=window._mcChatPend.filter(p=>!pend.includes(p));
     _mcRenderPend();

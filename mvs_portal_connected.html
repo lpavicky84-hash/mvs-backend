@@ -7128,6 +7128,173 @@ async function ocrFillQuestion_v1(inp,i){
   }catch(e){ toast(e.message,true); }
 }
 </script>
+<style id="mvs29-settings">
+/* Admin catalogue and teacher workspace tools */
+#a-categories-content,#a-syl-content {container-type:inline-size;container-name:mvs29;min-width:0}
+.m29{--ink29:#1b2139;--mid29:#5e677f;--line29:#dfe4f1;--paper29:white;--base29:#f5f7fc;--accent29:#5045c9;--tint29:#eeedff;--green29:#04735c;--mint29:#ddf7ee;--red29:#b5244c;--rose29:#ffebf0;--amber29:#914a00;--sand29:#fff2d4;--blue29:#2461a8;--sky29:#e8f3ff;--shade29:0 2px 5px #20255507,0 7px 17px #20255504;display:grid;grid-template-columns:minmax(0,1fr);gap:16px;color:var(--ink29);font-variant-numeric:tabular-nums}
+body.dark .m29{--ink29:#f2f4ff;--mid29:#b7c2d7;--line29:#36415c;--paper29:#192237;--base29:#141e32;--accent29:#bfb8ff;--tint29:#33335f;--green29:#80e8cc;--mint29:#133f3d;--red29:#ffa6bd;--rose29:#51263d;--amber29:#ffce84;--sand29:#493220;--blue29:#9bcaff;--sky29:#203c60}
+.m29 *{box-sizing:border-box}
+.m29 button,.m29 select,.m29 input{font:inherit;color:inherit;min-width:0}
+.m29 button,.m29 select,.m29 label{cursor:pointer;touch-action:manipulation}
+.m29 button{appearance:none;background:none;border:0;padding:0;letter-spacing:normal;line-height:1.4}
+.m29 [hidden]{display:none!important}
+.m29 button:disabled{opacity:.62;cursor:wait}
+.m29 :is(button,select,summary):focus-visible,.m29 .mx-search:focus-within{outline:2px solid var(--accent29);outline-offset:2px}
+.m29 svg{width:17px;height:17px;flex-shrink:0;vertical-align:middle;pointer-events:none}
+.m29 .mx-line,.m29 .mx-tools,.m29 .mx-group,.m29 .mx-tab,.m29 .mx-query,.m29 .mx-btn,.m29 .mx-search,.m29 .mx-dot,.m29 .mx-id,.m29 .mx-stat,.m29 .mx-title{display:flex;align-items:center;gap:9px;min-width:0}
+.m29 .mx-line,.m29 .mx-tools{flex-wrap:wrap;justify-content:space-between;gap:12px}
+.m29 .mx-card,.m29 .mx-tab,.m29 .mx-stat{border:1px solid var(--line29);box-shadow:var(--shade29);background:var(--paper29);border-radius:17px}
+.m29 .mx-btn,.m29 .mx-search,.m29 .mx-select{background:var(--paper29);border:1px solid var(--line29);border-radius:11px;box-shadow:0 1px 2px #262d4605;font-size:13px;font-weight:700;justify-content:center;min-height:41px;padding:8px 14px;white-space:nowrap}
+.m29 button.mx-btn:hover,.m29 button.mx-stat:hover,.m29 .mx-tab button:hover{color:var(--accent29);background:var(--tint29);border-color:var(--accent29)}
+.m29 .mx-btn.mx-main{color:white;background:#5346c9;border-color:#5346c9;box-shadow:0 3px 7px #5346c922}
+.m29 button.mx-main:hover{color:white;background:#4338ad;border-color:#4338ad}
+.m29 .mx-btn.mx-quiet{color:var(--accent29);background:var(--tint29);border-color:transparent}
+.m29 .mx-btn.mx-critical{color:var(--red29);border-color:transparent}
+.m29 .mx-btn.mx-critical:hover{background:var(--rose29);border-color:var(--red29)}
+.m29 .mx-btn.mx-good {color:var(--green29);background:var(--mint29);border-color:transparent}
+.m29 .mx-tab{padding:4px;border-radius:13px;gap:3px}
+.m29 .mx-tab button{border-radius:9px;flex:auto;color:var(--mid29);font-size:13px;font-weight:700;min-height:34px;padding:6px 16px;white-space:nowrap}
+.m29 .mx-tab button[aria-pressed=true]{background:var(--tint29);color:var(--accent29)}
+.m29 .mx-query{flex:auto}
+.m29 .mx-search{padding:0 11px;cursor:text;color:var(--mid29);flex:1 1 300px;max-width:460px}
+.m29 .mx-search input{height:40px;background:none!important;border:0!important;box-shadow:none!important;outline:none!important;flex:auto;color:var(--ink29)!important;font-size:14px;font-weight:500;padding:0!important;margin:0}
+.m29 .mx-search input::placeholder{color:var(--mid29);opacity:1}
+.m29 .mx-select{padding-inline:12px;min-height:42px}
+.m29 .mx-group{flex-wrap:wrap}
+.m29 .mx-note,.m29 .mx-check{display:flex;align-items:center;gap:8px;color:var(--mid29);font-size:13px;font-weight:600}
+.m29 .mx-check input{width:16px;height:16px;accent-color:#5346c9;margin:0}
+.m29 .mx-muted{color:var(--mid29);font-size:13px}
+.m29 .mx-zero{padding:clamp(20px,7vw,60px) 14px;display:flex;flex-direction:column;align-items:center;color:var(--mid29);gap:12px;text-align:center;font-size:14px;grid-column:1/-1}
+.m29 .mx-filter-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.m29 .mx-stat{position:relative;text-align:left;padding:17px 18px;gap:14px;font-size:13px;--fg:var(--accent29);--bg:var(--tint29)}
+.m29 .mx-stat strong{display:block;font-size:25px;line-height:1.24;font-weight:800;color:var(--ink29);letter-spacing:-.03em}
+.m29 .mx-stat span{display:block;font-size:13px;font-weight:650;color:var(--mid29)}
+.m29 .mx-emblem,.m29 .mx-mark{display:grid;place-items:center;flex:none;height:43px;width:43px;border-radius:13px;color:var(--fg);background:var(--bg)}
+.m29 .mx-emblem svg{width:21px;height:21px}
+.m29 .mx-stat[aria-pressed=true]{background:var(--bg);box-shadow:inset 0 0 0 .5px var(--fg);border-color:var(--fg)}
+.m29 .mx-stat[aria-pressed=true] .mx-emblem{background:var(--paper29)}
+.m29 .mx-stat[aria-pressed=true] :is(span,strong){color:var(--fg)}
+.m29 .mx-stat[aria-pressed=true][data-k="all"]{background:radial-gradient(#ffffff16 1px, transparent 1px) top left / 14px 14px,linear-gradient(115deg,#25265c,#5646cd);border-color:transparent;box-shadow:var(--shade29)}
+.m29 .mx-stat[aria-pressed=true][data-k="all"] :is(span,strong,.mx-emblem){color:#fff}
+.m29 .mx-stat[aria-pressed=true][data-k="all"] .mx-emblem{background:#ffffff20}
+.m29 .mx-dot{display:inline-flex;justify-content:flex-start;gap:6px;font-size:12px;font-weight:750;color:var(--fg);background:var(--bg);padding:5px 10px;border-radius:18px;white-space:nowrap}
+.m29 .mx-dot::before{content:"";background:currentColor;width:6px;height:6px;border-radius:50%;flex:none}
+.m29 .mx-stat[data-k=ready],.m29 .mx-dot[data-k=ready]{--fg:var(--green29);--bg:var(--mint29)}
+.m29 .mx-stat[data-k=needs_review],.m29 .mx-dot[data-k=needs_review]{--fg:var(--red29);--bg:var(--rose29)}
+.m29 .mx-stat[data-k=pending],.m29 .mx-dot[data-k=pending]{--fg:var(--amber29);--bg:var(--sand29)}
+.m29 .mx-dot[data-k=removed]{--fg:var(--mid29);--bg:var(--base29)}
+.m29 .mx-section{overflow:hidden}
+.m29 .mx-tools{padding:15px 18px;border-bottom:1px solid var(--line29)}
+.m29 .mx-list{overflow:auto;max-height:max(380px,calc(100dvh - 368px));overscroll-behavior:contain;scrollbar-width:thin}
+.m29 .mx-table{border-collapse:separate;border-spacing:0;table-layout:fixed;width:100%;background:var(--paper29);font-size:14px}
+.m29 .mx-table :is(td,th){text-align:center;padding:14px 8px;color:var(--ink29);border:0;border-bottom:1px solid var(--line29);vertical-align:middle;font-weight:650}
+.m29 .mx-table tbody tr:last-child td{border:0}
+.m29 .mx-table th{position:sticky;top:0;z-index:1;background:var(--base29);font-size:12px;color:var(--mid29);font-weight:700;padding-block:11px;letter-spacing:normal;text-transform:none}
+.m29 .mx-table tbody tr:hover td{background:var(--base29)}
+.m29 .mx-table :is(td,th):first-child{text-align:left;padding-left:18px}
+.m29 .mx-table :is(td,th):last-child{padding-right:18px}
+.m29 .mx-table th:nth-child(2),.m29 .mx-table th:nth-child(3){width:11%}
+.m29 .mx-table th:nth-child(n+4):nth-child(-n+6){width:8%}
+.m29 .mx-table th:nth-child(7){width:142px}
+.m29 .mx-table th:last-child{width:146px}
+.m29 .mx-id{gap:12px}
+.m29 .mx-id b{overflow-wrap:anywhere;font-size:14px;font-weight:750}
+.m29 .mx-code{padding:6px 8px;border-radius:8px;flex:none;background:var(--tint29);color:var(--accent29);font-weight:750;font-size:12px}
+.m29 .mx-chapters{display:grid;justify-content:center;gap:5px}
+.m29 .mx-cell{font-size:14px;font-weight:750}
+.m29 .mx-cell small{color:var(--mid29);font-size:12px;font-weight:600}
+.m29 .mx-meter{height:4px;width:60px;max-width:100%;border-radius:8px;background:var(--line29);overflow:hidden}
+.m29 .mx-meter i{display:block;height:100%;background:var(--green29)}
+.m29 .mx-cell.miss{color:var(--red29)}
+.m29 .mx-cell.miss+.mx-meter i{background:var(--red29)}
+.m29 .mx-modify{display:flex;gap:6px;justify-content:center}
+.m29 .mx-modify .mx-btn{min-height:36px;padding:7px 10px;gap:6px}
+.m29 .mx-modify .mx-btn.mx-critical,.m29 .mx-modify .mx-btn.mx-good{padding-inline:8px}
+.m29 .mx-issue{font-size:12px;line-height:1.55;background:var(--rose29);color:var(--red29);text-align:left;padding:8px 16px;border-radius:9px;overflow-wrap:anywhere}
+.m29 .mx-issue ul{margin:.35rem 0 .15rem 1rem;padding:0}
+.m29 .mx-issue summary{cursor:pointer;font-weight:750}
+.m29 .mx-tail{padding:13px 18px;font-size:12px;font-weight:650;color:var(--mid29);border-top:1px solid var(--line29)}
+#a-syl-content #sylf_code[readonly]{background:rgba(128,128,145,.09);cursor:default}
+#a-syl-content #syl-editor:empty{display:none}
+#a-syl-content #syl-editor{overflow-wrap:anywhere;scroll-margin-top:94px}
+#a-syl-content #syl-editor input{min-width:0}
+#a-syl-content #syl-editor .syl-g>*{min-width:0}
+.m29 .mx-cat{display:grid;gap:16px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.m29 .mx-part{padding:19px;display:flex;flex-direction:column;gap:18px;min-width:0}
+.m29 .mx-title{align-items:flex-start;gap:12px}
+.m29 .mx-title>div{min-width:0;flex:1;overflow-wrap:anywhere}
+.m29 .mx-title h3{margin:0;color:var(--ink29);font-size:18px;line-height:1.3;font-weight:800;letter-spacing:-.035em}
+.m29 .mx-title code{background:transparent!important;font-size:12px;color:var(--mid29);display:block;margin-top:4px;line-height:1.5;overflow-wrap:anywhere}
+.m29 .mx-title .mx-dot{white-space:nowrap;flex:none}
+.m29 .mx-title .mx-mark{width:45px;height:45px;background:var(--tint29);color:var(--accent29);border:1px solid #6552e91a}
+.m29 .mx-part[data-hue=green] .mx-mark{background:var(--mint29);color:var(--green29)}
+.m29 .mx-part[data-hue=blue] .mx-mark{background:var(--sky29);color:var(--blue29)}
+.m29 .mx-mark svg{width:24px;height:24px}
+.m29 .mx-cat-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));background:var(--base29);margin-top:auto;padding:14px 0;border-radius:12px}
+.m29 .mx-cat-stats div{text-align:center;font-size:12px;font-weight:600;color:var(--mid29)}
+.m29 .mx-cat-stats div+div{border-left:1px solid var(--line29)}
+.m29 .mx-cat-stats b{display:block;font-size:21px;line-height:1.2;font-weight:800;color:var(--ink29);margin-bottom:4px}
+.m29 .mx-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.m29 .mx-ops{display:flex;gap:9px;justify-content:space-between;padding-top:13px;border-top:1px solid var(--line29)}
+.m29 .mx-ops .mx-btn{background:transparent;border-color:transparent;box-shadow:none;min-height:34px;padding:6px 7px}
+.m29 .mx-desc{color:var(--mid29);font-size:13px;overflow-wrap:anywhere;line-height:1.55;margin:-6px 0 0}
+.m29 .mx-eyebrow{display:flex;align-items:baseline;gap:11px;flex-wrap:wrap}
+.m29 .mx-eyebrow h2{font-size:20px;font-weight:800;letter-spacing:-.03em;color:var(--ink29);margin:0}
+.m29 .mx-eyebrow span{font-size:13px;color:var(--mid29);font-weight:650}
+@container mvs29 (min-width:1480px){.m29 .mx-cat{grid-template-columns:repeat(4,minmax(0,1fr))}}
+@container mvs29 (max-width:1060px){.m29 .mx-cat{grid-template-columns:repeat(2,minmax(0,1fr))}.m29 .mx-stat{padding:14px;gap:10px}.m29 .mx-stat strong{font-size:22px}.m29 .mx-table th:nth-child(7){width:128px}.m29 .mx-table th:last-child{width:134px}.m29 .mx-table th{font-size:11.5px}}
+@container mvs29 (max-width:910px){
+ .m29 .mx-table,.m29 .mx-table tbody{display:block}
+ .m29 .mx-table thead{display:none}
+ .m29 .mx-table tr{display:grid;grid-template-columns:repeat(2,1.25fr) repeat(3,1fr);padding:15px;gap:14px 8px;border-bottom:1px solid var(--line29);align-items:center}
+ .m29 .mx-table tr td{padding:0!important;border:0!important}
+ .m29 .mx-table td:first-child{grid-column:1/4}
+ .m29 .mx-table td:nth-child(7){grid-column:4/6;grid-row:1;justify-self:end}
+ .m29 .mx-table td:last-child{grid-column:1/-1}
+ .m29 .mx-modify{justify-content:flex-end}
+ .m29 .mx-table td[data-col]::before{content:attr(data-col);display:block;color:var(--mid29);font-size:11px;margin-bottom:4px}
+ .m29 .mx-table tr:has(.mx-issue){display:block;padding:9px 14px}
+ .m29 .mx-list{max-height:none;overflow:visible}
+ .m29 .mx-meter{width:43px}
+ .m29 .mx-check{font-size:12px}
+ .m29 .mx-emblem{width:34px;height:34px}
+ .m29 .mx-stat{padding:11px}
+ .m29 .mx-group .mx-btn{padding-inline:10px}
+}
+@container mvs29 (max-width:700px){
+ .m29 .mx-cat{grid-template-columns:minmax(0,1fr)}
+ .m29 .mx-filter-grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
+ .m29 .mx-group{display:grid;grid-template-columns:1fr 1fr;width:100%}
+ .m29 .mx-tab{width:100%}
+ .m29 .mx-group .mx-main{grid-column:1/-1}
+ .m29 .mx-query{flex-wrap:wrap}
+ .m29 .mx-query .mx-search,.m29 .mx-tools .mx-search{max-width:none;flex-basis:100%}
+ .m29 .mx-query select{flex:1}
+ .m29 .mx-tools{padding:12px}
+ .m29 .mx-part{padding:16px}
+ .m29 .mx-group .mx-btn{font-size:12px;white-space:normal;gap:5px;padding:7px}
+ .m29 .mx-line .mx-eyebrow{width:100%;align-items:center}
+ .m29 .mx-stat span{font-size:12px;line-height:1.25}
+ .m29 .mx-cat .mx-btn{min-height:42px}
+ .m29 .mx-modify .mx-btn{flex:1;min-height:40px}
+ .m29 .mx-modify .mx-action-label{display:inline}
+ .m29 .mx-query .mx-cat-add{flex:1}
+ .m29 .mx-search input{font-size:16px}
+ .m29 .mx-dot{font-size:11px;padding:5px 7px;gap:5px}
+ .m29 .mx-id{gap:7px;flex-wrap:wrap}
+ .m29 .mx-id b{flex:1}
+ .m29 .mx-table .mx-id b{font-size:13px}
+ .m29 .mx-table tr{padding:14px 12px;gap:12px 3px}
+ .m29 .mx-table td[data-col]::before{font-size:10px}
+ .m29 .mx-cell,.m29 .mx-table td{font-size:13px}
+ .m29 .mx-stat{gap:8px}
+ .m29 .mx-code{padding:5px}
+ .m29 .mx-cell small{font-size:11px}
+}
+@container mvs29 (max-width:355px){.m29 .mx-stat{padding:10px 8px}.m29 .mx-emblem{width:28px;height:28px;border-radius:8px}.m29 .mx-emblem svg{width:17px;height:17px}.m29 .mx-btn{padding-inline:8px;font-size:12px}.m29 .mx-part{padding:13px;gap:15px}.m29 .mx-title{gap:8px}.m29 .mx-mark{height:34px!important;width:34px!important}.m29 .mx-title h3{font-size:16px}}
+@container mvs29 (min-width:701px){.m29 .mx-modify .mx-action-label{display:none}}
+
+</style>
 <style id="syl-css">
 .syl-wrap{max-width:1180px}
 .syl-top{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(150px,100%),1fr));gap:12px;margin-bottom:18px}
@@ -8895,6 +9062,7 @@ function sylHome(force=false){
 
   h += sylExamCards(ex)+'</details>';
   h+='<div class="et-syl-row"><h3>My subjects</h3><button type="button" onclick="sPage(\'resultcard\',null)">'+sylSymbol('award')+'Report card</button></div>';
+  if(ov.subjects.length&&ov.unmapped_subjects?.length) h+='<div role="status" style="padding:10px 14px;margin:0 0 12px;background:rgba(217,119,6,.09);border-radius:10px;font-size:.84rem">Some enrolment details need review. Contact your class coordinator if a subject is missing.</div>';
   if(!ov.subjects.length) h+='<div class="syl-empty">No subjects linked yet. Ask your class coordinator to check your enrolment.</div>';
   h+='<div class="et-syl-grid">';
   ov.subjects.forEach(function(s,index){
@@ -10961,58 +11129,50 @@ async function sylPlanTick(code,no){
 /* ================= ADMIN ================= */
 
 async function loadASyllabus(){
-  var el=_sylEl('a-syl-content'); softSpin(el);
+  var el=_sylEl('a-syl-content');
+  if(!el)return;
+  var req={}, cls=_SYL.cls, epoch=_sessionEpoch;
+  el._sylReq=req;
+  const current=()=>el._sylReq===req&&cls===_SYL.cls&&epoch===_sessionEpoch&&ROLE==='admin';
+  _SYL.edit=null;
+  softSpin(el);
   try{
-    var d=await api('/api/syllabus/admin/subjects?class_level='+_SYL.cls);
+    var d=await api('/api/syllabus/admin/subjects?class_level='+cls);
+    if(!current())return;
     _SYL.rows=d.items||[];
     sylAdminRender();
-  }catch(e){ el.innerHTML='<div class="syl-empty">'+esc(e.message)+'</div>'; }
+  }catch(e){
+    if(current())el.innerHTML='<div class="syl-empty" role="alert">'+esc(e.message)+' <button class="syl-ib" type="button" onclick="loadASyllabus()">Retry</button></div>';
+  }
 }
-
+function sylRegisteredRows(){
+  return _SYL.showHidden?_SYL.rows:_SYL.rows.filter(function(r){return !r.hidden});
+}
 function sylAdminRender(){
-  var all=_SYL.rows;
-  var nReady=all.filter(function(r){return r.status==='ready'}).length;
-  var nRev=all.filter(function(r){return r.status==='needs_review'}).length;
-  var nPend=all.filter(function(r){return r.status==='pending'}).length;
-  var nHid=all.filter(function(r){return r.hidden}).length;
-
-  var q=(_SYL.q||'').toLowerCase();
-  var rows=all.filter(function(r){
-    if(!_SYL.showHidden && r.hidden) return false;
-    if(_SYL.filter!=='all' && r.status!==_SYL.filter) return false;
-    if(q && (r.name+' '+r.code).toLowerCase().indexOf(q)<0) return false;
-    return true;
-  });
-
-  var seg=function(k,l,n){ return '<button data-k="'+k+'" class="'+(_SYL.filter===k?'on':'')
-    +'" onclick="sylFilter(\''+k+'\')">'+l+(n!==undefined?' ('+n+')':'')+'</button>'; };
-
-  var h='<div class="syl-wrap">';
-  h+='<div class="syl-top">'
-   +sylKpi(all.length,'Subjects','#6366f1')+sylKpi(nReady,'Verified','#059669')
-   +sylKpi(nRev,'Needs review','#dc2626')+sylKpi(nPend,'Pending','#d97706')+'</div>';
-
-  h+='<div class="syl-panel"><div class="syl-phead">'
-   +'<div><h4>Syllabus manager</h4><p>A subject reaches students only after its chapters match the counts printed on the syllabus PDF</p></div>'
-   +'<div class="syl-seg"><button class="'+(_SYL.cls==='10'?'on':'')+'" onclick="sylClass(\'10\')">Class 10</button>'
-   +'<button class="'+(_SYL.cls==='12'?'on':'')+'" onclick="sylClass(\'12\')">Class 12</button></div></div>';
-
-  h+='<div class="syl-tools">'
-   +'<input class="form-control syl-search" id="syl-q" placeholder="Search subject or code" value="'+esc(_SYL.q)+'" oninput="sylSearch(this.value)">'
-   +'<div class="syl-seg" id="syl-seg-filter">'+seg('all','All',all.length)+seg('ready','Verified',nReady)
-   +seg('needs_review','Review',nRev)+seg('pending','Pending',nPend)+'</div>'
-   +'<label style="display:flex;align-items:center;gap:6px;font-size:.78rem;cursor:pointer;user-select:none">'
-   +'<input type="checkbox" '+(_SYL.showHidden?'checked':'')+' onchange="sylToggleHidden(this.checked)"> Show removed'
-   +(nHid?' ('+nHid+')':'')+'</label>'
-   +'<button class="syl-ib" style="margin-left:auto" onclick="sylPredictedReport(\'\')">Predicted results</button>'
-   +'<button class="syl-ib" onclick="sylReport()">Students report</button>'
-   +'<button class="syl-ib" onclick="sylEdit(\'\')">Add subject</button></div>';
-
-  h+='<div id="syl-rows"></div></div><div id="syl-editor"></div></div>';
-  _sylEl('a-syl-content').innerHTML=h;
+  const stats=[['all','All subjects','book'],['ready','Verified','check'],['needs_review','Needs review','alert'],['pending','Pending','clock']];
+  _sylEl('a-syl-content').innerHTML=`<div class="m29">
+    <div class="mx-line">
+      <div class="mx-tab" role="group" aria-label="Class">${['10','12'].map(c=>`<button aria-pressed="${_SYL.cls===c}" onclick="sylClass('${c}')">Class ${c}</button>`).join('')}</div>
+      <div class="mx-group">
+        <button class="mx-btn" onclick="sylPredictedReport('')">${ic('chart')}Predicted results</button>
+        <button class="mx-btn" onclick="sylReport()">${ic('users')}Student report</button>
+        <button class="mx-btn mx-main" onclick="sylEdit('')">+ Add subject</button>
+      </div>
+    </div>
+    <div class="mx-filter-grid" id="syl-seg-filter" role="group" aria-label="Filter by verification status">
+      ${stats.map(([k,label,icon])=>`<button class="mx-stat" data-k="${k}" onclick="sylFilter('${k}')">
+        <i class="mx-emblem" aria-hidden="true">${ic(icon)}</i><span><strong></strong>${label}</span></button>`).join('')}
+    </div>
+    <div class="mx-section mx-card">
+      <div class="mx-tools">
+        <label class="mx-search">${ic('search')}<input id="syl-q" type="search" aria-label="Search subject or code" value="${esc(_SYL.q||'')}" oninput="sylSearch(this.value)" placeholder="Search subject or code"></label>
+        <label class="mx-check"><input id="syl-hidden" type="checkbox" onchange="sylToggleHidden(this.checked)">Show removed<span id="syl-removed-count"></span></label>
+      </div>
+      <div id="syl-rows"></div>
+    </div>
+  </div><div class="syl-wrap"><div id="syl-editor"></div></div>`;
   sylRows();
 }
-
 function _sylSessName(id){
   // Backend _session_friendly ke saath match: koi bhi monthYYYY id (oct2027 -> October 2027)
   var s=(id==null?'':String(id)).trim();
@@ -11056,9 +11216,13 @@ function _sylPredRows(rows){
 
 async function sylPredictedReport(target){
   var box=_sylEl('a-syl-content'); if(!box) return;
+  const req={},epoch=_sessionEpoch;
+  box._sylReq=req;
+  const current=()=>box._sylReq===req&&epoch===_sessionEpoch&&ROLE==='admin';
   softSpin(box);
   try{
     var d=await api('/api/syllabus/admin/predicted'+(target?('?target='+target):''));
+    if(!current())return;
     _SYL.prTarget=target||'';
     var segB=function(t,l){ return '<button class="'+(_SYL.prTarget===t?'on':'')+'" onclick="sylPredictedReport(\''+t+'\')">'+l+'</button>'; };
     box.innerHTML='<div class="syl-wrap"><div class="syl-act2">'
@@ -11066,22 +11230,26 @@ async function sylPredictedReport(target){
      +'<div class="syl-panel"><div class="syl-phead"><div><h4>Predicted results &mdash; rank list</h4>'
      +'<p>Auto-generated when a student completes a target in every subject. Highest percentage first &mdash; '
      +'your likely topper is at the top.</p></div>'
-     +'<div class="syl-seg">'+segB('','All')+segB('pass','Passing')+segB('high','75%')+segB('top','90%')+'</div></div>'
+     +'<div class="syl-seg">'+segB('','All')+segB('pass','Passing')+segB('high','75%')+segB('top','90%')+segB('full','Full')+'</div></div>'
      +'<div style="padding:10px 18px 16px">'+_sylPredRows(d.results||[])+'</div></div></div>';
-  }catch(e){ box.innerHTML='<div class="syl-empty">'+esc(e.message)+'</div>'; }
+   }catch(e){ if(current())box.innerHTML='<button class="syl-ib" onclick="loadASyllabus()">Back to subjects</button><div class="syl-empty" role="alert">' +esc(e.message)+'</div>'; }
 }
 
 async function sylReport(){
   var box=document.getElementById('a-syl-content'); if(!box) return;
+  const req={},epoch=_sessionEpoch;
+  box._sylReq=req;
+  const current=()=>box._sylReq===req&&epoch===_sessionEpoch&&ROLE==='admin';
   softSpin(box);
   try{
     var d=await api('/api/syllabus/admin/progress');
+    if(!current())return;
     var items=d.items||[];
     var pass=items.filter(function(x){ return (x.subjects||[]).some(function(su){return su.pass;}); }).length;
     var chapDone=items.reduce(function(a,x){ return a+(x.subjects||[]).reduce(function(b2,su){return b2+(su.done||0);},0); },0);
     var h='<div class="syl-wrap">'
      +'<div class="syl-panel"><div class="syl-phead">'
-     +'<div><h4>Students report</h4><p>Live usage of the Syllabus Tracker \u2014 how much each student has covered. The latest data loads on every visit and Refresh.</p></div>'
+     +'<div><h4>Students report</h4><p>Most recent activity across classes · up to 300 students</p></div>'
      +'<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="syl-ib" onclick="sylReport()">Refresh</button>'
      +'<button class="syl-ib" onclick="loadASyllabus()">Back to subjects</button></div></div>'
      +'<div class="syl-g syl-g3" style="margin:6px 0 16px">'
@@ -11097,7 +11265,7 @@ async function sylReport(){
        +'<td><a href="#" onclick="sylReportStudent('+x.student_id+');return false" style="font-weight:800">'+esc(x.name||'\u2014')+'</a><br><small style="opacity:.6">'+esc(x.phone||'')+'</small></td>'
        +'<td>'+esc(x.class_level||'')+'</td>'
        +'<td>'+esc(_sylSessName(x.exam_session))+(x.exam_session==='ondemand'&&x.exam_date?'<br><small style="opacity:.6">'+esc(x.exam_date)+'</small>':'')+'</td>'
-       +'<td>'+(x.target==='high'?'75%+':'Passing')+'</td>'
+       +'<td>'+(x.target?esc(_sylTierLabel(x.target)):'–')+'</td>'
        +'<td>'+(x.days_left===null||x.days_left===undefined?'\u2014':x.days_left)+'</td>'
        +'<td>'+(x.subjects||[]).length+'</td>'
        +'<td><b>'+done+'</b></td>'
@@ -11107,7 +11275,7 @@ async function sylReport(){
     });
     h+='</tbody></table></div></div></div>';
     box.innerHTML=h;
-  }catch(e){ box.innerHTML='<div class="syl-empty">'+esc(e.message||e)+'</div>'; }
+   }catch(e){ if(current())box.innerHTML='<button class="syl-ib" onclick="loadASyllabus()">Back to subjects</button><div class="syl-empty" role="alert">' +esc(e.message||e)+'</div>'; }
 }
 async function sylReportStudent(id){
   try{
@@ -11117,7 +11285,7 @@ async function sylReportStudent(id){
      +'<div style="font-size:.82rem;opacity:.7;margin-bottom:8px">'+esc(st.phone||'')+' \u00b7 '+esc(st.class_name||('Class '+(st.class_level||'')))+'</div>'
      +'<div class="syl-g syl-g2" style="margin:10px 0 14px">'
      +'<div class="syl-mini"><span>Exam session</span><b>'+esc(st.exam_session?_sylSessName(st.exam_session):'Not set')+'</b>'+(st.exam_date?'<div style="font-size:.76rem;opacity:.7;margin-top:3px">'+esc(st.exam_date)+(st.days_left!==null&&st.days_left!==undefined?' \u00b7 '+st.days_left+' days left':'')+'</div>':'')+'</div>'
-     +'<div class="syl-mini"><span>Target</span><b>'+(st.target==='high'?(st.high_target||75)+'% marks':'Passing marks')+'</b></div>'
+     +'<div class="syl-mini"><span>Target</span><b>'+(st.target==='high'?esc(st.high_target||75)+'%':st.target?esc(_sylTierLabel(st.target)):'Not set')+'</b></div>'
      +'</div>';
     if(!subs.length) h+='<p style="opacity:.6;font-size:.86rem">No subject plan created in the tracker yet.</p>';
     subs.forEach(function(x){
@@ -11144,74 +11312,78 @@ async function sylReportStudent(id){
 /* rows render on their own so typing in the search box never rebuilds the
    input, which is what used to throw the cursor to the end on every keystroke */
 function sylRows(){
-  var box=_sylEl('syl-rows'); if(!box) return;
-  var all=_SYL.rows, q=(_SYL.q||'').toLowerCase();
-  var rows=all.filter(function(r){
-    if(!_SYL.showHidden && r.hidden) return false;
-    if(_SYL.filter!=='all' && r.status!==_SYL.filter) return false;
-    if(q && (r.name+' '+r.code).toLowerCase().indexOf(q)<0) return false;
-    return true;
-  });
-  var h='';
-  if(!rows.length){
-    h='<div class="syl-empty">No subject matches this filter.</div>';
-  }else{
-    h='<div class="syl-scroll"><table class="syl-tbl"><thead><tr>'
-     +'<th>Subject</th><th>Exam</th><th>TMA</th><th>Theory</th><th>Practical</th><th>TMA max</th><th>Status</th><th></th>'
-     +'</tr></thead><tbody>';
-    rows.forEach(function(r){
-      var pill=r.status==='ready'?'<span class="syl-pill syl-ok">Verified</span>'
-              :(r.status==='needs_review'?'<span class="syl-pill syl-err">Needs review</span>'
-              :'<span class="syl-pill syl-warn">Pending</span>');
-      var ex=r.expected||{};
-      var bad=function(got,want){ return (want&&got!==want)?' bad':''; };
-      h+='<tr'+(r.hidden?' class="dim"':'')+'>'
-       +'<td><div class="syl-sub">'+esc(r.name)+'<small>Code '+esc(r.code)+(r.hidden?' &middot; removed':'')+'</small></div></td>'
-       +'<td class="syl-cnt'+bad(r.pe,ex.pe)+'">'+r.pe+(ex.pe?'<s> / '+ex.pe+'</s>':'')+'</td>'
-       +'<td class="syl-cnt'+bad(r.tma,ex.tma)+'">'+r.tma+(ex.tma?'<s> / '+ex.tma+'</s>':'')+'</td>'
-       +'<td class="syl-cnt">'+r.marks.theory_max+'</td>'
-       +'<td class="syl-cnt">'+(r.marks.practical_max||'&ndash;')+'</td>'
-       +'<td class="syl-cnt">'+r.marks.tma_max+'</td><td>'+pill+'</td>'
-       +'<td><div class="syl-act"><button class="syl-ib" onclick="sylEdit(\''+esc(r.code)+'\')">Edit</button>'
-       +'<button class="syl-ib'+(r.hidden?'':' dz')+'" onclick="sylHide(\''+esc(r.code)+'\','+(!r.hidden)+')">'
-       +(r.hidden?'Restore':'Remove')+'</button></div></td></tr>';
-      if(r.issues&&r.issues.length){
-        h+='<tr'+(r.hidden?' class="dim"':'')+'><td colspan="8" style="padding-top:0;border-bottom:1px solid rgba(127,127,127,.13)">'
-         +'<div class="syl-issue"><b>Held back from students</b><ul>'
-         +r.issues.map(function(x){return '<li>'+esc(x)+'</li>'}).join('')+'</ul></div></td></tr>';
-      }
-    });
-    h+='</tbody></table></div>';
-    h+='<div style="padding:10px 18px;font-size:.74rem;opacity:.55;border-top:1px solid var(--border,#e6e9f0)">'
-     +'Showing '+rows.length+' of '+all.length+' subjects</div>';
+  const box=_sylEl('syl-rows'); if(!box)return;
+  const all=sylRegisteredRows();
+  _sylEl('syl-hidden').checked=!!_SYL.showHidden;
+  const hidden=_SYL.rows.filter(r=>r.hidden).length;
+  _sylEl('syl-removed-count').textContent=hidden?'('+hidden+')':'';
+  for(const btn of _sylEl('syl-seg-filter').children){
+    const k=btn.dataset.k;
+    btn.setAttribute('aria-pressed',String(_SYL.filter===k));
+    btn.querySelector('strong').textContent=k==='all'?all.length:all.filter(r=>r.status===k).length;
   }
-  box.innerHTML=h;
+  const words=String(_SYL.q||'').toLowerCase().split(/[\s,·()–-]+/).filter(Boolean);
+  const rows=all.filter(r=>(_SYL.filter==='all'||r.status===_SYL.filter)&&words.every(w=>(r.name+' '+r.code).toLowerCase().includes(w)));
+  const chap=(n,expected)=>{
+    const want=Number(expected)||0, got=Number(n)||0;
+    return `<div class="mx-chapters"><span class="mx-cell${want&&got!==want?' miss':''}">${got}${want?'<small> / '+want+'</small>':''}</span>
+      ${want?`<div class="mx-meter" aria-hidden="true"><i style="width:${Math.max(0,Math.min(100,100*got/want))}%"></i></div>`:''}</div>`;
+  };
+  const row=r=>{
+    const marks=r.marks||{}, ex=r.expected||{}, code=esc(r.code), name=esc(r.name), status=r.hidden?'removed':r.status;
+    const action=r.hidden?'Restore':'Remove';
+    return `<tr>
+      <td><div class="syl-sub mx-id"><span class="mx-code">${code}</span><b>${name}</b></div></td>
+      <td data-col="Exam">${chap(r.pe,ex.pe)}</td><td data-col="TMA">${chap(r.tma,ex.tma)}</td>
+      <td data-col="Theory">${esc(marks.theory_max??'–')}</td><td data-col="Practical">${esc(marks.practical_max||'–')}</td><td data-col="TMA max">${esc(marks.tma_max??'–')}</td>
+      <td><span class="mx-dot" data-k="${esc(status)}">${status==='ready'?'Verified':status==='needs_review'?'Needs review':status==='removed'?'Removed':'Pending'}</span></td>
+      <td><div class="mx-modify">
+        <button class="mx-btn mx-quiet" aria-label="Edit ${name}" data-code="${code}" onclick="sylEdit(this.dataset.code)">${ic('edit')}Edit</button>
+        <button class="mx-btn ${r.hidden?'mx-good':'mx-critical'}" data-code="${code}" onclick="sylHide(this.dataset.code,${!r.hidden},this)" title="${action} ${name}" aria-label="${action} ${name}">${ic(r.hidden?'history':'trash')}<span class="mx-action-label">${action}</span></button>
+      </div></td></tr>${r.issues?.length?`<tr><td colspan="8"><details class="mx-issue"><summary>Held back from students · ${r.issues.length} ${r.issues.length===1?'issue':'issues'}</summary><ul>${r.issues.map(x=>'<li>'+esc(x)+'</li>').join('')}</ul></details></td></tr>`:''}`;
+  };
+  const body=rows.length?`<div class="mx-list"><table class="mx-table" aria-label="Class ${_SYL.cls} syllabus">
+    <thead><tr><th>Subject</th><th>Exam ch.</th><th>TMA ch.</th><th>Theory</th><th>Practical</th><th>TMA max</th><th>Status</th><th>Actions</th></tr></thead>
+    <tbody>${rows.map(row).join('')}</tbody></table></div>`:
+    `<div class="mx-zero">No subjects found. ${words.length||_SYL.filter!=='all'?`<button class="mx-btn" onclick="document.getElementById('syl-q').value=_SYL.q='';sylFilter('all')">Clear filters</button>`:''}</div>`;
+  box.innerHTML=body+`<div class="mx-tail" role="status">Showing ${rows.length} of ${all.length} subjects</div>`;
 }
-
 function sylClass(c){ _SYL.cls=c; _SYL.q=''; _SYL.filter='all'; loadASyllabus(); }
-function sylFilter(f){
-  _SYL.filter=f;
-  var seg=_sylEl('syl-seg-filter');
-  if(seg) Array.prototype.forEach.call(seg.children,function(b){
-    b.className = (b.getAttribute('data-k')===f) ? 'on' : ''; });
-  sylRows();
-}
+function sylFilter(f){ _SYL.filter=f; sylRows(); }
 function sylToggleHidden(v){ _SYL.showHidden=v; sylRows(); }
 function sylSearch(v){ _SYL.q=v; sylRows(); }
 
-async function sylHide(code,hidden){
-  try{ await api('/api/syllabus/admin/subject-visibility','POST',{class_level:_SYL.cls,code:code,hidden:hidden});
-    loadASyllabus(); }catch(e){ toast(e.message,true); }
-}
-
-async function sylEdit(code){
-  var box=_sylEl('syl-editor'); softSpin(box);
+async function sylHide(code,hidden,btn){
+  const cls=_SYL.cls, epoch=_sessionEpoch, box=_sylEl('syl-rows');
+  if(btn?.disabled||!box||box._busy)return;
+  if(hidden&&!confirm('Remove subject '+code+' from Class '+cls+'? You can restore it from Show removed.'))return;
+  box._busy=true;
+  if(btn)btn.disabled=true;
   try{
-    var ref=await api('/api/syllabus/admin/subject?class_level='+_SYL.cls+'&code='+(code||(_SYL.cls==='12'?'312':'211')));
+    await api('/api/syllabus/admin/subject-visibility','POST',{class_level:cls,code,hidden});
+    if(epoch!==_sessionEpoch||ROLE!=='admin')return;
+    window._allSubjects=null;
+    if(cls===_SYL.cls&&box.isConnected){
+      const r=_SYL.rows.find(r=>String(r.code)===String(code));
+      if(r)r.hidden=hidden;
+      sylRows();
+    }
+  }catch(e){ if(epoch===_sessionEpoch)toast(e.message,true); }
+  finally{ box._busy=false; if(btn)btn.disabled=false; }
+}
+async function sylEdit(code){
+  var box=_sylEl('syl-editor'), cls=_SYL.cls, req={}, epoch=_sessionEpoch;
+  if(!box)return;
+  box._sylEdit=req; _SYL.edit=null;
+  const current=()=>box.isConnected&&box._sylEdit===req&&_SYL.cls===cls&&epoch===_sessionEpoch;
+  softSpin(box);
+  try{
+    var ref=await api('/api/syllabus/admin/subject?class_level='+_SYL.cls+'&code='+encodeURIComponent(code||(_SYL.cls==='12'?'312':'211')));
+    if(!current())return;
     var tpl=ref.template_values;
     var s = code ? ref.subject : {code:'',name:'',template:(_SYL.cls==='12'?'SR_THEORY':'SEC_THEORY'),
       marks:JSON.parse(JSON.stringify(tpl[_SYL.cls==='12'?'SR_THEORY':'SEC_THEORY'])),expected:{},modules:[]};
-    _SYL.edit={tpl:tpl, code:code};
+    _SYL.edit={tpl:tpl, code:code, cls:cls};
     var txt=(s.modules||[]).map(function(m){
       return '# '+m.module+' | '+m.weightage+'\n'+m.lessons.map(function(l){
         return l.no+' | '+l.title+' | '+l.kind; }).join('\n'); }).join('\n\n');
@@ -11226,7 +11398,7 @@ async function sylEdit(code){
      +'<button class="syl-ib" onclick="document.getElementById(\'syl-editor\').innerHTML=\'\'">Close</button></div>'
      +'<div class="syl-edb">'
      +'<div class="syl-g syl-g2"><div><label class="form-label">Subject code</label>'
-     +'<input class="form-control" id="sylf_code" value="'+esc(s.code)+'"></div>'
+     +'<input class="form-control" id="sylf_code" inputmode="numeric" maxlength="3" value="'+esc(s.code)+'"'+(code?' readonly aria-readonly="true"':'')+'></div>'
      +'<div><label class="form-label">Subject name</label><input class="form-control" id="sylf_name" value="'+esc(s.name)+'"></div></div>'
      +'<div class="syl-fs"><h5>Marks structure</h5>'
      +'<div><label class="form-label">Template</label><select class="form-control" id="sylf_tpl" onchange="sylApplyTpl()">'
@@ -11273,7 +11445,7 @@ async function sylEdit(code){
      +'</div>'
      +'<div id="syl-chapbox"></div></div>'
      +'<div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap;align-items:center">'
-     +'<button class="btn btn-primary" onclick="sylSaveSubject()">Save subject</button>'
+     +'<button class="btn btn-primary" id="syl-save28" onclick="sylSaveSubject()">Save subject</button>'
      +(code?'<button class="syl-ib dz" style="margin-left:auto" onclick="sylResetSubject(\''+esc(code)+'\')">Reset to built in data</button>':'')
      +'</div></div></div>';
     _SYL.mods = JSON.parse(JSON.stringify(s.modules||[]));
@@ -11305,7 +11477,7 @@ async function sylEdit(code){
       dz.addEventListener('drop',function(e){e.preventDefault();dz.classList.remove('over');
         if(e.dataTransfer&&e.dataTransfer.files&&e.dataTransfer.files.length) sylImportPdf(e.dataTransfer.files[0]);});
     }
-  }catch(e){ box.innerHTML=''; toast(e.message,true); }
+  }catch(e){ if(current()){ box.innerHTML=''; toast(e.message,true); } }
 }
 
 function sylApplyTpl(){
@@ -11766,6 +11938,8 @@ function sylUsePaper(p){
 }
 
 async function sylSaveSubject(){
+  const editor=_SYL.edit, submit=_sylEl('syl-save28'), epoch=_sessionEpoch;
+  if(!editor||editor.cls!==_SYL.cls||!submit||submit.disabled)return;
   var marks={};
   ['theory_max','practical_max','tma_max','paper_marks','theory_pass','practical_pass','combined_pass','aggregate_pass']
     .forEach(function(k){ marks[k]=parseFloat(_sylEl('sylf_'+k).value)||0; });
@@ -11775,16 +11949,22 @@ async function sylSaveSubject(){
     var v=parseInt(_sylEl('sylf_exp_'+k).value,10); if(v>0) expected[k]=v; });
   var code=_sylEl('sylf_code').value.trim(), name=_sylEl('sylf_name').value.trim();
   if(!code||!name) return toast('Subject code and name are required.',true);
+  if(!/^[0-9]{3}$/.test(code))return toast('Enter the three-digit subject code.',true);
+  submit.disabled=true;submit.textContent='Saving…';
   try{
-    var res=await api('/api/syllabus/admin/subject','POST',{class_level:_SYL.cls,code:code,
+    var res=await api('/api/syllabus/admin/subject','POST',{class_level:_SYL.cls,code:code,original_code:editor.code||'',
       payload:{code:code,name:name,template:_sylEl('sylf_tpl').value,marks:marks,expected:expected,
         display_mode:_SYL.displayMode||'modules',modules:_SYL.mods||[]}});
+    if(epoch!==_sessionEpoch)return;
+    window._allSubjects=null;
+    if(editor!==_SYL.edit||editor.cls!==_SYL.cls)return;
     _sylEl('syl-editor').innerHTML='';
     await loadASyllabus();
     if(res.status==='ready') toast('Subject saved and verified. Students can see it now.');
     else if(res.issues&&res.issues.length) toast('Saved, but held back from students: '+res.issues[0],true);
     else toast('Saved as pending. Add chapters to publish it.');
-  }catch(e){ toast(e.message,true); }
+  }catch(e){ if(epoch===_sessionEpoch&&editor===_SYL.edit)toast(e.message,true); }
+  finally{submit.disabled=false; submit.textContent='Save subject';}
 }
 
 async function sylResetSubject(code){

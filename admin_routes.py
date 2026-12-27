@@ -7,7 +7,7 @@ try:
 except Exception:
     _SR = None
 from lecture_audience import clock_minutes, clock_label, clock_input, clock_display, clock_start, clock_sort, clock_excel
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, Request
+from fastapi import Response as _CredentialResponse29, APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import func
@@ -15,6 +15,8 @@ from datetime import datetime, date, timedelta
 from typing import List, Optional
 
 from database import get_db
+from subject_identity import (catalog as _catalog28, normalize_class as _level28,
+    validated_labels as _validate28, active_options as _options28)
 from security import get_admin, get_current_user, hash_password, decode_token as _dec_tok
 from models import (
     User, TeacherProfile, StudentProfile, ClassEntry, ClassStatus,
@@ -1422,22 +1424,24 @@ def admin_quick_search(q: str = "", db: Session = Depends(get_db), _=Depends(get
     like = "%" + q + "%"
     out = []
     try:
-        trows = (db.query(User, TeacherProfile)
+        # The global palette searches as the administrator types. Project only
+        # visible fields so inline profile pictures and credentials stay in SQL.
+        trows = (db.query(User.name, TeacherProfile.id).select_from(User)
                  .join(TeacherProfile, TeacherProfile.user_id == User.id)
                  .filter(User.role == UserRole.teacher, User.name.like(like))
                  .limit(8).all())
-        for u, tp in trows:
-            out.append({"type": "teacher", "id": tp.id, "name": u.name, "sub": "Teacher"})
+        for name, profile_id in trows:
+            out.append({"type": "teacher", "id": profile_id, "name": name, "sub": "Teacher"})
     except Exception:
         pass
     try:
-        srows = (db.query(User, StudentProfile)
+        srows = (db.query(User.name, StudentProfile.id, StudentProfile.phone).select_from(User)
                  .join(StudentProfile, StudentProfile.user_id == User.id)
                  .filter(User.role == UserRole.student,
                          _or(User.name.like(like), StudentProfile.phone.like(like)))
                  .limit(8).all())
-        for u, sp in srows:
-            out.append({"type": "student", "id": sp.id, "name": u.name, "sub": (sp.phone or "Student")})
+        for name, profile_id, phone in srows:
+            out.append({"type": "student", "id": profile_id, "name": name, "sub": (phone or "Student")})
     except Exception:
         pass
     return {"results": out[:15]}
@@ -2540,7 +2544,7 @@ def get_all_students(q: str = "", page: int = 0, limit: int = 0,
             "batch_name": sp.batch_name,
             "class_level": sp.class_level,
             "has_photo": sp.id in photo_ids,
-            "subjects": (_SR.canon_list(sp.subjects, sp.class_level) if _SR else sp.subjects),
+            "subjects": _catalog28(db).labels(sp.subjects,sp.class_level,sp.class_name,preserve=True),
             "class_name": sp.class_name,
             "is_verified": sp.is_verified,
             "source": getattr(sp, "source", None) or "mvs_app",
@@ -2849,12 +2853,8 @@ def broadcast_notification(
 @router.get("/subjects")
 def get_subjects(db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import AvailableSubject
-    subs = db.query(AvailableSubject).filter(AvailableSubject.is_active == True).all()
-    result = {"10": [], "12": [], "UG-PG": []}
-    for s in subs:
-        result.setdefault(s.class_level, []).append({
-            "id": s.id, "name": s.name, "code": s.code,
-            "mode": (s.mode or "live")})
+    result = {cls:_options28(db,cls) for cls in ("10","12")}
+    result["UG-PG"] = []
     # UG-PG (college) subjects — Category Access ka authoritative source
     # (non-NIOS categories ke saare CategorySubject). Isse admin Project ka
     # class="UG-PG" chunne par sirf college subjects dikhein (NIOS ke nahi).
@@ -2879,6 +2879,16 @@ def get_subjects(db: Session = Depends(get_db), _=Depends(get_admin)):
     return result
 
 
+def _offering_group28(db,s):
+    from models import AvailableSubject as A
+    cat = _catalog28(db)
+    def key(r):
+        return cat.resolve({"name":r.name,"code":r.code},r.class_level)
+    target = key(s)
+    if not target: return [s]
+    return [r for r in db.query(A).filter(A.class_level==s.class_level,A.is_active.is_(True)) if key(r)==target]
+
+
 @router.post("/subjects/{subject_id}/mode")
 def set_subject_mode(subject_id: int, payload: dict, db: Session = Depends(get_db),
                      _=Depends(get_admin)):
@@ -2892,7 +2902,8 @@ def set_subject_mode(subject_id: int, payload: dict, db: Session = Depends(get_d
     s = db.query(AvailableSubject).filter(AvailableSubject.id == subject_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Subject not found")
-    s.mode = mode
+    for item in _offering_group28(db,s):
+        item.mode = mode
     db.commit()
     return {"message": "%s is now %s" % (s.name, mode), "mode": mode}
 
@@ -2902,7 +2913,8 @@ def delete_subject(subject_id: int, db: Session = Depends(get_db), _=Depends(get
     s = db.query(AvailableSubject).filter(AvailableSubject.id == subject_id).first()
     if not s:
         raise HTTPException(status_code=404, detail="Subject not found")
-    s.is_active = False   # soft delete
+    for item in _offering_group28(db,s):
+        item.is_active = False
     db.commit()
     return {"message": f"{s.name} deleted"}
 
@@ -2911,11 +2923,25 @@ def add_subject(class_level: str, name: str, code: str = "", mode: str = "live",
     from models import AvailableSubject
     if class_level not in ("10", "12"):
         raise HTTPException(status_code=400, detail="class_level must be 10 or 12")
-    s = AvailableSubject(class_level=class_level, name=name, code=code,
-                         mode=(mode if mode in ("live", "recorded") else "live"), is_active=True)
+    cat = _catalog28(db)
+    pick = cat.resolve(name,class_level)
+    if not pick or (code.strip() and pick["code"] != code.strip()):
+        raise HTTPException(422,"Choose the registered name and code for this class. Register new subjects in Syllabus Manager first.")
+    # Serialize concurrent adds on existing course rows. Reuse a deactivated
+    # course instead of creating a second ID on restore.
+    rows=db.query(AvailableSubject).filter(AvailableSubject.class_level==class_level).order_by(AvailableSubject.id).with_for_update().all()
+    old = None
+    for course in rows:
+        if (course.code or "").strip()==pick["code"] or cat.resolve(course.name,class_level)==pick:
+            if course.is_active:
+                raise HTTPException(409, f'{pick["name"]} ({pick["code"]}) is already listed for Class {class_level}.')
+            old = old or course
+    s = old or AvailableSubject(class_level=class_level)
+    s.name, s.code = pick["name"], pick["code"]
+    s.mode, s.is_active = mode if mode in ("live","recorded") else "live", True
     db.add(s)
     db.commit()
-    return {"message": f"{name} added"}
+    return {"message": f'{pick["name"]} added'}
 
 # ===== TIMETABLE (all teachers) =====
 @router.get("/timetable-all")
@@ -4545,47 +4571,24 @@ def admin_declare_exam_ranking(exam_id: int, payload: dict = Body(default={}),
 
 @router.get("/student-counts")
 def admin_student_counts(db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Subject counts SPLIT BY CLASS LEVEL — same-name subjects (English 202 vs
-    English 302, Hindi, Data Entry Operations) alag alag cards me dikhte hain."""
-    from models import StudentProfile, AvailableSubject
-    import re as _re
-    def _sk(name):
-        t = str(name or "")
-        t = _re.sub(r"\((?:class\s*)?\d+(?:th)?\)", " ", t, flags=_re.I)
-        t = _re.sub(r"[^a-z0-9]+", " ", t.lower())
-        return " ".join(t.split()).strip()
-    # Read just the two scalar fields without building ORM profiles for every student.
-    students = db.query(StudentProfile.class_level, StudentProfile.subjects).all()
-    code_map, class_map = {}, {}
-    for a in db.query(AvailableSubject).all():
-        code_map[(_sk(a.name), str(a.class_level or "").strip())] = a.code
-        class_map.setdefault(_sk(a.name), str(a.class_level or "").strip())
-    counts = {}
-    for sp in students:
-        cls = str(sp.class_level or "").strip() or "?"
-        seen = set()   # ek student ka same canonical subject 2 baar na gine
-        for s in (sp.subjects or []):
-            if _SR is not None:
-                key = (_SR.canon_key(s, cls), cls)
-                if key in seen:
-                    continue
-                seen.add(key)
-                disp = _SR.canon_display(s, cls)
-                can = _SR.canon_subject(s, cls)
-                code = (can or {}).get("code") or code_map.get((_sk(disp), cls))
-            else:
-                key = (s, cls)
-                if key in seen:
-                    continue
-                seen.add(key)
-                disp = s
-                code = code_map.get((_sk(s), cls))
-            k = (disp, cls, code)
-            counts[k] = counts.get(k, 0) + 1
-    out = [{"subject": k[0], "class": k[1], "code": k[2], "count": v}
-           for k, v in counts.items()]
-    out.sort(key=lambda x: (-x["count"], (x["subject"] or ""), x["class"]))
-    return {"total_students": len(students), "subjects": out}
+    from collections import Counter
+    subjects = _catalog28(db)
+    counts, classes, needs = Counter(), Counter(), Counter()
+    query = db.query(StudentProfile.subjects,StudentProfile.class_level,StudentProfile.class_name)
+    for raw,level,section in query.yield_per(1000):
+        cls, found, issues = subjects.enrolled(raw,level,section)
+        classes[cls] += 1
+        if issues: needs[cls] += 1
+        for item in found: counts[item["code"]] += 1
+    out = [{"subject":x["name"], "class":x["class"], "code":x["code"], "count":counts[x["code"]]}
+           for x in subjects.entries if counts[x["code"]]]
+    out.sort(key=lambda x:(-x["count"],x["subject"].casefold(),x["code"]))
+    return {"total_students":sum(classes.values()),"subjects":out,
+            "classes":{k:classes[k] for k in ("10","12")},
+            "review_classes":{k:needs[k] for k in ("10","12")},
+            "review_count":sum(needs.values()),"unclassified":classes[""]}
+
+
 
 # ===== ADMIN: DELETE A TIMETABLE CLASS (admin-only) =====
 def _admin_tt_label(e, bmap):
@@ -5592,89 +5595,62 @@ def admin_student_photo(sid: int, db: Session = Depends(get_db), _=Depends(get_a
 
 @router.get("/students-list")
 def admin_students_list(q: str = "", subject: str = "", cls: str = "", session: str = "",
-                        medium: str = "", db: Session = Depends(get_db), _=Depends(get_admin)):
-    from models import StudentProfile
-    import re as _re
-    def _sk(name):
-        if _SR is not None:
-            return _SR.canon_norm(name)
-        t = str(name or "")
-        t = _re.sub(r"\((?:class\s*)?\d+(?:th)?\)", " ", t, flags=_re.I)
-        t = _re.sub(r"[^a-z0-9]+", " ", t.lower())
-        return " ".join(t.split()).strip()
-    rows = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).all()
-    _photo_ids = {r[0] for r in db.query(StudentProfile.id).filter(StudentProfile.photo_b64.isnot(None)).all()}
-    # user_id (MVSS...) ek hi query me — warna har student par alag query (N+1) chalti thi (slow + RAM)
-    from models import User as _User
-    _uid_map = {}
-    _name_map = {}
-    try:
-        # user_id code AUR name dono ek hi query me -> `sp.user.name` wali N+1 (har student par
-        # alag User load) khatam. 3000+ students par yahi Students page ko slow kar rahi thi.
-        for _pid, _ucode, _uname in db.query(StudentProfile.id, _User.user_id, _User.name).join(_User, StudentProfile.user_id == _User.id):
-            _uid_map[_pid] = _ucode
-            _name_map[_pid] = _uname or ""
-    except Exception:
-        _uid_map = {}
-        _name_map = {}
-    # onboarding flags alag table se (raw SQL, bulk)
-    _flag_map = {}
-    try:
-        from sqlalchemy import text as _t
-        for _fid, _sd, _fp in db.execute(_t("SELECT student_id, setup_done, forgot_pw FROM student_flags")):
-            _flag_map[_fid] = (bool(_sd), bool(_fp))
-    except Exception:
-        _flag_map = {}
-    ql = q.strip().lower()
-    want = _sk(subject) if subject else ""
-    want_cls = (cls or "").strip()
-    want_sess = (session or "").strip()
-    want_med = (medium or "").strip().lower()
-    # batch session map (batch name + session har jagah)
-    _lbmap = {}
-    try:
-        from models import Batch as _B
-        _lbmap = {b.id: b for b in db.query(_B).all()}
-    except Exception:
-        _lbmap = {}
-    out = []
-    for sp in rows:
-        nm = _name_map.get(sp.id, "")
-        if ql and ql not in nm.lower() and ql not in (sp.phone or ""):
-            continue
-        ssubs = sp.subjects or []
-        if want and want not in {_sk(x) for x in ssubs}:
-            continue
-        if want_cls and str(sp.class_level or "").strip() != want_cls:
-            continue
-        if want_sess and (sp.exam_session or "") != want_sess:
-            continue
-        if want_med and (sp.medium or "").strip().lower() != want_med:
-            continue
-        disp_subs = _SR.canon_list(ssubs, sp.class_level) if _SR else ssubs
-        _bnm, _bses, _blbl = _student_batch_fields(db, sp, _lbmap)
-        # SESSION hamesha exam_session (source of truth) se -> filter aur display consistent.
-        _tses = _norm_session_label(db, sp.exam_session or "")
-        if _tses:
-            _bses = _tses
-            _blbl = (_bnm + " — " + _tses) if _bnm else _blbl
-        out.append({"id": sp.id, "name": nm, "phone": sp.phone, "class": sp.class_level,
-                    "subjects": disp_subs, "all_subjects": disp_subs, "has_photo": (sp.id in _photo_ids),
-                    "batch": sp.batch_name, "batch_session": _bses, "batch_label": _blbl,
-                    "medium": sp.medium, "email": sp.email,
-                    "class_name": sp.class_name, "nios_ref": sp.nios_ref,
-                    "exam_session": sp.exam_session,
-                    "exam_session_label": _session_friendly(sp.exam_session),
-                    "exam_stream": sp.exam_stream,
-                    "goal": (sp.goal_custom if sp.goal == "other" else sp.goal),
-                    "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
-                    "is_verified": bool(sp.is_verified),
-                    "password": (sp.plain_password or ""),
-                    "setup_done": _flag_map.get(sp.id, (False, False))[0],
-                    "forgot_pw": _flag_map.get(sp.id, (False, False))[1],
-                    "user_id": _uid_map.get(sp.id)})
-    out.sort(key=lambda x: x["name"].lower())
-    return {"total": len(out), "students": out}
+                        medium: str = "", db: Session = Depends(get_db), _=Depends(get_admin),
+                        page: int = 1, size: int = 24, code: str = "", review: bool = False):
+    """One lightweight membership scan. Fetch details only for visible profiles."""
+    from sqlalchemy import or_
+    from models import Batch
+    cat = _catalog28(db)
+    level = _level28(cls)
+    if cls and cls!="?" and not level:
+        raise HTTPException(422,"Check the class.")
+    target = cat.resolve({"name":subject,"code":code},level) if subject or code else None
+    if (subject or code) and not target:
+        raise HTTPException(422,"This subject is unavailable in the selected class. Refresh Student Count.")
+    size = min(100,max(1,size))
+    start = (max(1,page)-1)*size
+    scan = db.query(StudentProfile.id,StudentProfile.class_level,StudentProfile.class_name,
+                    StudentProfile.subjects,StudentProfile.exam_session,StudentProfile.medium)
+    query = q.strip()
+    if query:
+        scan = scan.outerjoin(User,StudentProfile.user_id==User.id).outerjoin(Batch,StudentProfile.batch_id==Batch.id)
+        for word in query.split()[:10]:
+            pattern = "%" + word.replace("!","!!").replace("%","!%").replace("_","!_") + "%"
+            scan=scan.filter(or_(*(f.ilike(pattern,escape="!") for f in
+                (User.name,StudentProfile.phone,User.user_id,StudentProfile.batch_name,Batch.name))))
+    page_ids, sessions = [],set()
+    total = empty = 0
+    med = medium.strip().casefold()
+    for sid,stored,section,values,exam,language in scan.order_by(StudentProfile.id.desc()).yield_per(1000):
+        if level or target or review:
+            effective, items, problems = cat.enrolled(values,stored,section)
+            if level and level != effective: continue
+            if review and not problems: continue
+            if target and target not in items: continue
+        if med and med!=(language or "").strip().casefold(): continue
+        exam = (exam or "").strip()
+        if exam: sessions.add(exam)
+        else: empty+=1
+        if session and (exam or "__none__")!=session: continue
+        if start<=total<start+size: page_ids.append(sid)
+        total+=1
+    rows=[]
+    if page_ids:
+        query = db.query(StudentProfile.id).outerjoin(User, StudentProfile.user_id == User.id)
+        rows = query.filter(StudentProfile.id.in_(page_ids)).outerjoin(Batch,StudentProfile.batch_id==Batch.id).with_entities(
+            StudentProfile.id, StudentProfile.phone, StudentProfile.class_level,
+            StudentProfile.subjects, StudentProfile.batch_name, StudentProfile.batch_id,
+            StudentProfile.medium, StudentProfile.email, StudentProfile.class_name,
+            StudentProfile.nios_ref, StudentProfile.exam_session, StudentProfile.exam_stream,
+            StudentProfile.source, StudentProfile.goal, StudentProfile.goal_custom,
+            StudentProfile.last_seen, StudentProfile.is_verified, StudentProfile.blocked,
+            StudentProfile.block_reason, StudentProfile.blocked_at,
+            func.length(StudentProfile.photo_b64).label("has_photo"),
+            User.name.label("student_name"), User.user_id.label("student_login"),
+            Batch.name.label("name"), Batch.session.label("session")).order_by(StudentProfile.id.desc()).all()
+    return dict(total=total,students=_directory_students28(db,rows,cat),page=max(page,1),
+                size=size,sessions=sorted(sessions),no_session=empty)
+
 
 
 @router.get("/forgot-password-requests")
@@ -5753,17 +5729,46 @@ def admin_student_reset_password(sid: int, db: Session = Depends(get_db), _=Depe
 
 
 _SPAGED_SUBJ_CACHE = {}   # canonical-subject match ke liye matched-id list ka short cache (paging fast)
-def _admin_subject_lookup():
-    # Scope memoisation to this request. Registry changes take effect without a restart.
-    from functools import lru_cache
-    @lru_cache(maxsize=512)
-    def known(subjects, level):
-        return _SR.canon_list(list(subjects), level)
-    def canonical(subjects, level):
-        if isinstance(subjects, list) and all(isinstance(x, str) for x in subjects):
-            return known(tuple(subjects), level)
-        return _SR.canon_list(subjects, level)
-    return canonical
+def _directory_students28(db,rows,cat):
+    _bmap = {sp.batch_id: sp for sp in rows if sp.batch_id}
+    _labels, _session_lookup = {}, {}
+    students = []
+    for sp in rows:
+        effective, found, issues = cat.enrolled(sp.subjects,sp.class_level,sp.class_name)
+        disp = [cat.display(item) for item in found]
+        _bnm, _bses, _blbl = _student_batch_fields(db, sp, _bmap)
+        # SESSION hamesha exam_session (single source of truth) se dikhao — list ka session
+        # filter bhi exam_session par chalta hai, isliye display aur filter HAMESHA match karein.
+        # (Pehle batch ka stale session dikhta tha: e.g. exam_session Oct 2027 par batch abhi
+        # Oct 2026 -> "Oct 2027 filter me Oct 2026 student" wala confusion. Ab mismatch nahi.)
+        if sp.exam_session not in _labels:
+            _labels[sp.exam_session] = _norm_session_label(db, sp.exam_session or "", _session_lookup)
+        _tses = _labels[sp.exam_session]
+        if _tses:
+            _bses = _tses
+            _blbl = (_bnm + " — " + _tses) if _bnm else _blbl
+        students.append({"id": sp.id, "profile_id": sp.id,
+                         "name": sp.student_name or "", "phone": sp.phone,
+                         "class": effective, "class_level": effective, "batch_id": sp.batch_id,
+                         "issues": issues, "edit_subjects": disp + issues,
+                         "stored_class_level": sp.class_level or "",
+                         "subject_codes": [item["code"] for item in found],
+                         "subjects": disp, "all_subjects": disp, "has_photo": bool(sp.has_photo),
+                         "batch": sp.batch_name, "batch_name": sp.batch_name,
+                         "batch_session": _bses, "batch_label": _blbl, "medium": sp.medium,
+                         "email": sp.email, "class_name": sp.class_name, "nios_ref": sp.nios_ref,
+                         "exam_session": sp.exam_session,
+                         "exam_session_label": _session_friendly(sp.exam_session),
+                         "exam_stream": sp.exam_stream,
+                         "source": sp.source or "mvs_app",
+                         "goal": (sp.goal_custom if sp.goal == "other" else sp.goal),
+                         "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
+                         "is_verified": bool(sp.is_verified),
+                         "blocked": bool(getattr(sp, "blocked", False)),
+                         "block_reason": (getattr(sp, "block_reason", "") or ""),
+                         "blocked_at": (sp.blocked_at.strftime("%d %b %Y, %I:%M %p") if getattr(sp, "blocked_at", None) else None),
+                         "user_id": sp.student_login})
+    return students
 
 
 @router.get("/students-paged")
@@ -5781,7 +5786,7 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
     from models import Batch
     # Keep scans and counts narrow. Resolve the user and batch in the page
     # query only, without loading passwords, session data, photos or banners.
-    canonical = _admin_subject_lookup()
+    cat = _catalog28(db)
     qy = db.query(StudentProfile.id)
     def page_rows(query):
         if not q:
@@ -5794,7 +5799,7 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
             StudentProfile.source, StudentProfile.goal, StudentProfile.goal_custom,
             StudentProfile.last_seen, StudentProfile.is_verified, StudentProfile.blocked,
             StudentProfile.block_reason, StudentProfile.blocked_at,
-            StudentProfile.photo_b64.isnot(None).label("has_photo"),
+            func.length(StudentProfile.photo_b64).label("has_photo"),
             User.name.label("student_name"), User.user_id.label("student_login"),
             Batch.name.label("name"), Batch.session.label("session"))
     if (blocked or "").strip() in ("1", "true", "yes", "only"):
@@ -5832,28 +5837,20 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
                 User.user_id.ilike(ql), StudentProfile.email.ilike(ql),
                 StudentProfile.nios_ref.ilike(ql)))
     sub = subject.split("|")[0].strip() if subject else ""
-    if sub and _SR:
-        # CANONICAL subject match — dropdown counts (_SR.canon_list) variants ko bhi ginte hain
-        # (e.g. "English (302)", "ENGLISH" sab "English"). Pehle yaha raw json_contains("English")
-        # hota tha jo variants chhod deta tha -> dropdown count aur result count MISMATCH (2884 vs
-        # 2555). Ab same canon logic: light scan (id+subjects+class) se matching ids nikaalo, phir
-        # us page ke full rows laao -> dono counts bilkul barabar, saare subjects ke liye.
+    if sub:
         import time as _t2
         revision = _student_revision(db)
-        _ckey = (source, cls, session, medium, batch, q, sub, blocked)
+        _ckey = (source, cls, session, medium, batch, q, sub, blocked, cat.signature)
         _hit = _SPAGED_SUBJ_CACHE.get(_ckey)
         if _hit and _hit[2] == revision and (_t2.time() - _hit[0] < 20):
             matched = _hit[1]
         else:
             light = qy.with_entities(StudentProfile.id, StudentProfile.subjects,
-                                     StudentProfile.class_level).order_by(StudentProfile.id.desc()).yield_per(1000)
+                                     StudentProfile.class_level,StudentProfile.class_name).order_by(StudentProfile.id.desc()).yield_per(1000)
             matched = []
-            for _rid, _ssubs, _clv in light:
-                try:
-                    if sub in canonical(_ssubs or [], _clv):
-                        matched.append(_rid)
-                except Exception:
-                    pass
+            for _rid, _ssubs, _clv, section in light:
+                if sub in cat.labels(_ssubs,_clv,section):
+                    matched.append(_rid)
             if len(_SPAGED_SUBJ_CACHE) > 200:
                 _SPAGED_SUBJ_CACHE.clear()
             _SPAGED_SUBJ_CACHE[_ckey] = (_t2.time(), matched, revision)
@@ -5865,51 +5862,9 @@ def admin_students_paged(q: str = "", subject: str = "", cls: str = "", session:
             _rmap = {sp.id: sp for sp in page_rows(qy.filter(StudentProfile.id.in_(page_ids))).all()}
             rows = [_rmap[i] for i in page_ids if i in _rmap]
     else:
-        if sub:
-            try:
-                qy = qy.filter(func.json_contains(StudentProfile.subjects, _json.dumps(sub)))
-            except Exception:
-                pass
         total = qy.with_entities(func.count(StudentProfile.id)).scalar() or 0
         rows = page_rows(qy).order_by(StudentProfile.id.desc()).offset((page - 1) * page_size).limit(page_size).all()
-    _bmap = {sp.batch_id: sp for sp in rows if sp.batch_id}
-    _labels, _session_lookup = {}, {}
-    students = []
-    for sp in rows:
-        try:
-            ssubs = sp.subjects or []
-            disp = canonical(ssubs, sp.class_level) if _SR else ssubs
-            _bnm, _bses, _blbl = _student_batch_fields(db, sp, _bmap)
-            # SESSION hamesha exam_session (single source of truth) se dikhao — list ka session
-            # filter bhi exam_session par chalta hai, isliye display aur filter HAMESHA match karein.
-            # (Pehle batch ka stale session dikhta tha: e.g. exam_session Oct 2027 par batch abhi
-            # Oct 2026 -> "Oct 2027 filter me Oct 2026 student" wala confusion. Ab mismatch nahi.)
-            if sp.exam_session not in _labels:
-                _labels[sp.exam_session] = _norm_session_label(db, sp.exam_session or "", _session_lookup)
-            _tses = _labels[sp.exam_session]
-            if _tses:
-                _bses = _tses
-                _blbl = (_bnm + " — " + _tses) if _bnm else _blbl
-            students.append({"id": sp.id, "profile_id": sp.id,
-                             "name": sp.student_name or "", "phone": sp.phone,
-                             "class": sp.class_level, "class_level": sp.class_level,
-                             "subjects": disp, "all_subjects": disp, "has_photo": bool(sp.has_photo),
-                             "batch": sp.batch_name, "batch_name": sp.batch_name,
-                             "batch_session": _bses, "batch_label": _blbl, "medium": sp.medium,
-                             "email": sp.email, "class_name": sp.class_name, "nios_ref": sp.nios_ref,
-                             "exam_session": sp.exam_session,
-                             "exam_session_label": _session_friendly(sp.exam_session),
-                             "exam_stream": sp.exam_stream,
-                             "source": sp.source or "mvs_app",
-                             "goal": (sp.goal_custom if sp.goal == "other" else sp.goal),
-                             "last_seen": sp.last_seen.strftime("%d %b %Y, %I:%M %p") if sp.last_seen else None,
-                             "is_verified": bool(sp.is_verified),
-                             "blocked": bool(getattr(sp, "blocked", False)),
-                             "block_reason": (getattr(sp, "block_reason", "") or ""),
-                             "blocked_at": (sp.blocked_at.strftime("%d %b %Y, %I:%M %p") if getattr(sp, "blocked_at", None) else None),
-                             "user_id": sp.student_login})
-        except Exception:
-            continue
+    students = _directory_students28(db,rows,cat)
     return {"students": students, "total": total, "page": page, "page_size": page_size}
 
 
@@ -5921,7 +5876,8 @@ def student_filter_counts(source: str = "", session: str = "", medium: str = "",
     hisaab se. 30s cache taaki baar-baar heavy scan na ho."""
     import time as _time
     revision = _student_revision(db)
-    ckey = (source, session, medium, cls, blocked)
+    cat = _catalog28(db) if cls else None
+    ckey = (source, session, medium, cls, blocked, cat.signature if cat else None)
     hit = _SFC_CACHE.get(ckey)
     if hit and hit[2] == revision and (_time.time() - hit[0] < 30):
         return hit[1]
@@ -5995,11 +5951,10 @@ def student_filter_counts(source: str = "", session: str = "", medium: str = "",
     # bhaari loop skip -> default Students view bahut fast khulta hai.
     subjects = []
     if cls:
-        canonical = _admin_subject_lookup()
         subj = {}
         for ssubs, clv in base.with_entities(StudentProfile.subjects, StudentProfile.class_level).yield_per(1000):
             clv = str(clv or "")
-            disp = canonical(ssubs or [], clv) if _SR else (ssubs or [])
+            disp = cat.labels(ssubs,clv)
             seen = set()
             for x in disp:
                 k = str(x) + "|" + clv
@@ -6467,17 +6422,8 @@ def _sheet_enrich(db, profile, st, sessions):
     medium = pick_medium(st)
     if medium and len(medium) <= 12:
         profile.medium = medium
-    raw = st.get("subjects") or []
-    if isinstance(raw, str):
-        raw = re.split("[,;]", raw)
-    subjects = []
-    for item in raw:
-        value = item.get("name") if isinstance(item, dict) else item
-        subject = str(value or "").split("(")[0].strip()
-        if subject:
-            subjects.append(subject)
-    if subjects:
-        profile.subjects = _SR.canon_list(subjects, profile.class_level) if _SR else subjects
+    if st.get("subjects"):
+        profile.subjects = _catalog28(db).labels(st["subjects"],profile.class_level,preserve=True)
     _apply_portal_exam_info(profile, st, db, session_lookup=sessions)
 
 
@@ -6939,11 +6885,19 @@ def edit_student(sid: int, payload: dict, db: Session = Depends(get_db), _=Depen
         # medium ke student ko sahi language ka study material nahi milta.
         if m in ("Hindi", "English", "Both"):
             sp.medium = m
-    if "class_level" in payload:
-        sp.class_level = (payload.get("class_level") or "").strip() or None
-    if "subjects" in payload and isinstance(payload["subjects"], list):
-        _raw = [s.strip() for s in payload["subjects"] if s.strip()]
-        sp.subjects = _SR.canon_list(_raw, sp.class_level) if _SR else _raw
+    if "class_level" in payload or "subjects" in payload:
+        cat = _catalog28(db)
+        original = cat.class_for(sp.subjects,sp.class_level,sp.class_name)
+        if "class_level" in payload:
+            requested = str(payload["class_level"] or "").strip()
+            sp.class_level = _level28(requested) or requested or None
+            target = _level28(sp.class_level)
+        else:
+            target = original
+        if "subjects" in payload or (target and original != target and sp.subjects):
+            previous = sp.subjects if original == target else ()
+            values = payload.get("subjects",sp.subjects)
+            sp.subjects = _validate28(db,target,values,previous)
     if payload.get("exam_session"):
         sid = (payload.get("exam_session") or "").strip()[:30]
         mapped = _map_session_text(db, sid)
@@ -7535,7 +7489,7 @@ def admin_doubt_student(did: int, db: Session = Depends(get_db), _=Depends(get_a
         "exam_session": getattr(sp, "exam_session", None),
         "exam_stream": getattr(sp, "exam_stream", None),
         "nios_ref": getattr(sp, "nios_ref", None),
-        "subjects": (_SR.canon_list(sp.subjects, sp.class_level) if _SR else sp.subjects) or [],
+        "subjects": _catalog28(db).labels(sp.subjects,sp.class_level,sp.class_name,preserve=True) or [],
         "is_active": (u.is_active if u else True),
         "is_verified": sp.is_verified,
         "dpp_submitted": int(dpp_n),
@@ -8188,18 +8142,19 @@ def admin_doubts_overview(db: Session = Depends(get_db), _=Depends(get_admin)):
 import secrets as _secrets, string as _string
 
 @router.get("/credentials")
-def admin_view_credentials(role: str, profile_id: int, db: Session = Depends(get_db),
+def admin_view_credentials(role: str, profile_id: int, response: _CredentialResponse29, db: Session = Depends(get_db),
                            _=Depends(get_admin)):
     """Admin ko kisi teacher/student ke CURRENT login credentials dikhao —
     bina reset kiye. plain_password sirf tab available jab account portal se
     bana ho ya kabhi admin ne reset kiya ho (hash se purana recover nahi hota)."""
+    response.headers["Cache-Control"] = "private, no-store"
     if role == "teacher":
-        prof = db.query(TeacherProfile).filter(TeacherProfile.id == profile_id).first()
+        prof = db.query(TeacherProfile.user_id, TeacherProfile.plain_password).filter(TeacherProfile.id == profile_id).first()
     elif role == "student":
-        prof = db.query(StudentProfile).filter(StudentProfile.id == profile_id).first()
+        prof = db.query(StudentProfile.user_id, StudentProfile.plain_password).filter(StudentProfile.id == profile_id).first()
     elif role == "admin":
         # admin ka koi profile nahi — User hi hai; plain password AppSetting me
-        user = db.query(User).filter(User.id == profile_id, User.role == UserRole.admin).first()
+        user = db.query(User.id, User.name, User.user_id).filter(User.id == profile_id, User.role == UserRole.admin).first()
         if not user:
             raise HTTPException(status_code=404, detail="Admin not found")
         from models import AppSetting
@@ -8210,7 +8165,7 @@ def admin_view_credentials(role: str, profile_id: int, db: Session = Depends(get
         raise HTTPException(status_code=400, detail="Role must be teacher, student or admin")
     if not prof:
         raise HTTPException(status_code=404, detail="Profile not found")
-    user = db.query(User).filter(User.id == prof.user_id).first()
+    user = db.query(User.id, User.name, User.user_id).filter(User.id == prof.user_id).first()
     if not user:
         raise HTTPException(status_code=404, detail="User account not found")
     return {"name": user.name, "user_id": user.user_id,
@@ -8637,7 +8592,7 @@ def _sync_one_from_portal(sp, db):
     if st.get("subjects"):
         # class manager ke raw naam (PHYSICS / SCIENCE / DATA ENTRY) official
         # NIOS naam pe canonical karo — duplicate subjects kabhi nahi banenge
-        sp.subjects = _SR.canon_list(st["subjects"], sp.class_level) if _SR else st["subjects"]
+        sp.subjects = _catalog28(db).labels(st["subjects"],sp.class_level,preserve=True)
     if st.get("medium"):
         sp.medium = st["medium"]
     if st.get("name") and sp.user and (not sp.user.name or sp.user.name.startswith("Student ")):
@@ -8660,15 +8615,6 @@ def sync_students_with_portal(payload: dict = None, db: Session = Depends(get_db
     limit = int(payload.get("limit") or 300)
     pmap = _portal_phone_map()   # bulk, cached — poore sync me portal sirf 1 baar hit
 
-    def _clean_subs(st):
-        out = []
-        for x in (st.get("subjects") or []):
-            nm = (x.get("name") if isinstance(x, dict) else str(x)) or ""
-            nm = nm.split("(")[0].strip()
-            if nm:
-                out.append(nm)
-        return out
-
     base = db.query(_SP).filter(
         (_SP.source == "mvs_app") | (_SP.source.is_(None)), _SP.phone.isnot(None))
     total = base.count() if after_id == 0 else None
@@ -8687,9 +8633,9 @@ def sync_students_with_portal(payload: dict = None, db: Session = Depends(get_db
         _pmed = pick_medium(st)
         if _pmed:
             sp.medium = _pmed
-        _es = _clean_subs(st)
+        _es = st.get("subjects")
         if _es:
-            sp.subjects = _SR.canon_list(_es, sp.class_level) if _SR else _es
+            sp.subjects = _catalog28(db).labels(_es,sp.class_level,preserve=True)
         if st.get("name") and sp.user and (not sp.user.name or sp.user.name.startswith("Student ")):
             sp.user.name = st["name"]
         try:
@@ -8948,9 +8894,7 @@ def admin_student_request_review(rid: int, payload: dict = Body(...), db: Sessio
     if action == "approve":
         if rec.get("type") == "subject":
             subs = [str(s).strip() for s in (rec.get("requested") or []) if str(s).strip()]
-            canon = (_SR.canon_list(subs, sp.class_level) if _SR else subs)
-            # canon kabhi-kabhi unknown subject gira deta -> agar khaali ho jaye to raw rakho
-            sp.subjects = canon if canon else subs
+            sp.subjects = _validate28(db,sp.class_level,subs,sp.subjects,active_only=True)
             applied = "Subjects updated to: " + (", ".join(sp.subjects) or "\u2014")
         elif rec.get("type") == "batch":
             bn = (rec.get("requested") or "").strip()

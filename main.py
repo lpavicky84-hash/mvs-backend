@@ -1797,6 +1797,16 @@ def _portal_html_versioned(start="/"):
     c["pages"][s] = html
     return html, ver
 
+
+@_lru_cache(maxsize=len(_PORTAL_PATHS))
+def _compressed_portal_html(html):
+    # Only the public static shell reaches this cache. Key on its final content,
+    # including the portal-specific head and script digest. Compress once in
+    # the sync route's worker instead of on the event loop on every response.
+    import gzip
+    return gzip.compress(html.encode("utf-8"), compresslevel=6, mtime=0)
+
+
 def _cached_portal(request):
     """Serve the portal HTML with a cache-busted app-JS URL + portal-specific manifest. ETag
     combines the portal file, JS version AND the path, so each portal gets its own cached head
@@ -1818,7 +1828,12 @@ def _cached_portal(request):
     if request.headers.get("if-none-match") == et:
         return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"})
     from fastapi.responses import HTMLResponse as _HTMLResp
-    return _HTMLResp(content=html, headers={"ETag": et, "Cache-Control": cc})
+    headers = {"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"}
+    encodings = {item.strip().lower() for item in request.headers.get("accept-encoding", "").split(",")}
+    if "gzip" in encodings:
+        headers["Content-Encoding"] = "gzip"
+        return _HTMLResp(content=_compressed_portal_html(html), headers=headers)
+    return _HTMLResp(content=html, headers=headers)
 
 
 # ===== Notification image serve (admin-attached image) — koi bhi logged-in user (jise

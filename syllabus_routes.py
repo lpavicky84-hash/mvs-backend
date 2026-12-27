@@ -166,86 +166,158 @@ def _set_setting(db, key, value):
         db.add(AppSetting(key=key, value=str(value)))
 
 
+def _transaction_values(db):
+    # Never retain catalogue, session or validation results across requests,
+    # commits or rollbacks, even if a SQLAlchemy Session is reused.
+    tx = db.get_transaction()
+    if tx is None:
+        tx = db.begin()
+    cached = db.info.get("_syl_snapshot28")
+    if cached is None or cached[0] is not tx:
+        cached = db.info["_syl_snapshot28"] = (tx, {})
+    return cached[1]
+
+
 def _cfg(db):
-    return {
-        "high_target": float(_setting(db, "syl_high_target", "75") or 75),
-        "top_target": float(_setting(db, "syl_top_target", "90") or 90),
-        "buffer_pct": float(_setting(db, "syl_safety_buffer", "0") or 0),
-        "bonus_chapters": int(float(_setting(db, "syl_bonus_chapters", "2") or 2)),
-        "bonus_min_marks": float(_setting(db, "syl_bonus_min_marks", "6") or 6),
-    }
+    cache = _transaction_values(db)
+    if "settings" not in cache:
+        values = {key: value for key, value in db.query(AppSetting.key, AppSetting.value)
+                  .filter(AppSetting.key.in_([k for k in DEFAULTS if k != "syl_sessions"]))
+                  if value not in ("", None)}
+        cache["settings"] = {
+            "high_target": float(values.get("syl_high_target", 75)),
+            "top_target": float(values.get("syl_top_target", 90)),
+            "buffer_pct": float(values.get("syl_safety_buffer", 0)),
+            "bonus_chapters": int(float(values.get("syl_bonus_chapters", 2))),
+            "bonus_min_marks": float(values.get("syl_bonus_min_marks", 6)),
+        }
+    return cache["settings"]
 
 
-# ---------------------------------------------------------------------------
-# Syllabus access (seed data + admin overrides + validation gate)
-# ---------------------------------------------------------------------------
+def _catalogue_query(db, sql, cls):
+    # The enrolment lookup is also used while another endpoint is writing.
+    # No DDL, commit or rollback here. A fresh install may not have visited
+    # the syllabus screen yet and therefore has only the bundled subjects.
+    from sqlalchemy.exc import DBAPIError
+    try:
+        return db.execute(_text(sql), {"c": cls}).fetchall()
+    except DBAPIError as err:
+        if (getattr(err.orig, "args", ())[:1] == (1146,) or
+                "no such table: syllabus_" in str(err.orig).lower()):
+            return []
+        raise
+
 
 def _overrides(db, class_level):
-    _ensure_syllabus(db)
-    rows = db.execute(_text(
-        "SELECT code, payload FROM syllabus_overrides WHERE class_level=:c"),
-        {"c": str(class_level)}).fetchall()
+    # Editor requests use the locking read, which may be newer than the
+    # session snapshot taken while authenticating on MySQL.
+    locked = _transaction_values(db).get("locked")
+    if locked is None:
+        rows = _catalogue_query(db,
+            "SELECT code, payload FROM syllabus_overrides WHERE class_level=:c ORDER BY id", class_level)
+    else:
+        rows = [(c, payload) for level, c, payload in locked if level == class_level]
     out = {}
-    for r in rows:
+    for code, raw in rows:
+        key = str(code or "").strip()
+        if not key:
+            continue
         try:
-            out[r[0]] = json.loads(r[1])
-        except Exception:
-            pass
+            row = json.loads(raw)
+            if not isinstance(row, dict):
+                continue
+            # The DB key owns plans, visibility and links. A stale payload code
+            # must never turn this into a different enrolment.
+            row["code"] = key
+            out[key] = row
+        except (ValueError, TypeError):
+            continue
     return out
 
 
 def _hidden(db, class_level):
-    _ensure_syllabus(db)
-    rows = db.execute(_text(
-        "SELECT code FROM syllabus_hidden WHERE class_level=:c"),
-        {"c": str(class_level)}).fetchall()
-    return {r[0] for r in rows}
+    return {str(r[0]).strip() for r in _catalogue_query(db,
+        "SELECT code FROM syllabus_hidden WHERE class_level=:c", class_level)}
+
+
+def _identity_conflict(db, cl, code, name):
+    """An old override must not move an official name or alias to another code."""
+    from subject_identity import SubjectCatalog
+    if not re.fullmatch(r"[0-9]{3}", code):
+        return True
+    if (cl == "10" and code.startswith("3")) or (cl == "12" and code.startswith("2")):
+        return True
+    cache = _transaction_values(db)
+    if "seed" not in cache:
+        cache["seed"] = SubjectCatalog((level, item) for level, items in SD.SUBJECTS.items()
+                                        for item in items)
+    seed = cache["seed"]
+    known = seed.resolve(name, cl) or seed.resolve(name, "")
+    return bool(known and known["code"] != code and
+                not (cl == "12" and code == "632" and known["code"] == "336"))
 
 
 def subject_list(db, class_level, include_hidden=False):
-    cl = str(class_level)
-    base = {s["code"]: json.loads(json.dumps(s)) for s in SD.SUBJECTS.get(cl, [])}
-    base.update(_overrides(db, cl))
-    hid = _hidden(db, cl)
-    out = []
-    for code in sorted(base.keys()):
-        s = dict(base[code])
-        if not include_hidden and code in hid:
-            continue
-        s["hidden"] = code in hid
-        status, issues = SD.validate_subject(s)
-        s["status"] = status
-        s["issues"] = issues
-        out.append(s)
-    return out
+    """A read-only snapshot of registered courses. Never create one from a profile."""
+    from subject_identity import normalize_class, name_key
+    cl = normalize_class(class_level)
+    if cl not in ("10", "12"):
+        return []
+    cache = _transaction_values(db)
+    if cl not in cache:
+        base = {s["code"]: dict(s) for s in SD.SUBJECTS.get(cl, [])}
+        changes = _overrides(db, cl)
+        base.update(changes)
+        hid = _hidden(db, cl)
+        items = {}
+        titles = {}
+        for code in sorted(base):
+            s = base[code]
+            s.pop("identity_issue", None)
+            s["hidden"] = code in hid
+            try:
+                if not str(s.get("name") or "").strip() or not isinstance(s.get("marks"), dict):
+                    raise ValueError("Missing subject data")
+                status, issues = SD.validate_subject(s)
+            except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+                # Keep a broken manual override from disabling every other
+                # subject in the class. Staff can still reset or correct it.
+                fallback = SD.find_subject(cl, code) or {}
+                s = dict(s, name=s.get("name") or fallback.get("name") or code,
+                         modules=[], marks=fallback.get("marks", {}))
+                status, issues = "needs_review", ["Check the subject details and lesson structure."]
+            s["status"], s["issues"] = status, issues
+            items[code] = s
+            if code in changes and _identity_conflict(db, cl, code, s["name"]):
+                s["identity_issue"] = True
+            elif not s["hidden"]:
+                titles.setdefault(name_key(s["name"]), set()).add(code)
+        for codes in titles.values():
+            if len(codes) > 1 and not (cl == "12" and codes == {"336", "632"}):
+                for code in codes:
+                    items[code]["identity_issue"] = True
+        for s in items.values():
+            if s.get("identity_issue"):
+                s["status"] = "needs_review"
+                s["issues"] = ["Check the subject name, class and code before publishing."] + s["issues"]
+        cache[cl] = items
+    return [s for s in cache[cl].values() if include_hidden or not (s["hidden"] or s.get("identity_issue"))]
 
 
 def get_subject(db, class_level, code):
-    for s in subject_list(db, class_level, include_hidden=True):
-        if s["code"] == str(code):
-            return s
-    return None
+    from subject_identity import normalize_class
+    cl = normalize_class(class_level)
+    cache = _transaction_values(db)
+    if cl not in cache:
+        subject_list(db, cl, include_hidden=True)
+    return cache.get(cl, {}).get(str(code).strip())
 
 
 def subject_code_for_name(db, class_level, name):
-    """Timetable stores subject NAMES. Map to a syllabus code."""
-    n = (name or "").strip().lower()
-    if not n:
-        return None
-    av = db.query(AvailableSubject).filter(
-        AvailableSubject.class_level == str(class_level)).all()
-    for a in av:
-        if (a.name or "").strip().lower() == n and a.code:
-            return str(a.code).strip()
-    # Match against the FULL master list = static SUBJECTS + admin overrides
-    # (subjects added/edited/verified via the Syllabus Manager are stored as
-    # overrides). Pehle sirf SD.SUBJECTS check hota tha, isliye manager se
-    # add/edit kiye gaye subjects (Physics/Chemistry/Biology) student ke naam
-    # se match nahi hote the -> "not linked to the syllabus master".
-    for s in subject_list(db, str(class_level), include_hidden=True):
-        if (s.get("name") or "").strip().lower() == n:
-            return s["code"]
-    return None
+    """Resolve timetable subjects with the same class and code rules as enrolment."""
+    from subject_identity import catalog
+    rec = catalog(db).resolve(name, class_level)
+    return rec["code"] if rec else None
 
 
 def class_level_from_name(class_name):
@@ -630,92 +702,34 @@ def _stream_for(db, sp):
 
 
 def _student_profile(db, user):
-    sp = db.query(StudentProfile).filter(StudentProfile.user_id == user.id).first()
+    from sqlalchemy.orm import defer
+    sp = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(
+        StudentProfile.user_id == user.id).first()
     if not sp:
         raise HTTPException(status_code=404, detail="Student profile not found.")
     return sp
 
 
-def _name_code_map(db, class_level):
-    """subject NAME (lowercased) -> code for a class.
-    Master list (static SUBJECTS + admin overrides) pehle, phir AvailableSubject
-    (admin ka explicit name->code) upar overlay — taaki AvailableSubject jeete."""
-    m = {}
-    for s in subject_list(db, str(class_level), include_hidden=True):
-        nm = (s.get("name") or "").strip().lower()
-        if nm and nm not in m:
-            m[nm] = s["code"]
-    try:
-        for a in db.query(AvailableSubject).filter(
-                AvailableSubject.class_level == str(class_level)).all():
-            nm = (a.name or "").strip().lower()
-            if nm and a.code:
-                m[nm] = str(a.code).strip()
-    except Exception:
-        pass
-    return m
-
-
 def _student_codes(db, sp):
-    """
-    Subject codes for this student, mapped from their subject names.
-    Returns (class_level, codes, unmapped_names).
-
-    Class level is chosen by which class actually CONTAINS the student's
-    subjects — not by blindly trusting the stored class_level field. Ek NEET/
-    science student jiske paas Physics/Chemistry/Biology (sirf class 12) hain
-    par jiska class_level galti se "10" set hai, uske ye subjects class 10 me
-    exist hi nahi karte the -> "not linked" dikhta tha. Ab jis class me sabse
-    zyada subjects match hote hain wahi class chuni jaati hai (tie pe stored
-    class_level ko preference), jisse genuine class-10 students bhi safe rehte.
-
-    unmapped_names are subjects the student is enrolled in that have no entry
-    in the syllabus master. They are reported, never silently dropped, so a
-    missing subject shows up instead of quietly disappearing.
-    """
-    names = sp.subjects if isinstance(sp.subjects, list) else []
-    stored = str(sp.class_level or class_level_from_name(sp.class_name) or "").strip()
-    # candidate class levels: stored first (tie-break preference), then 12, then 10
-    cands = []
-    for c in [stored, "12", "10"]:
-        if c and c not in cands:
-            cands.append(c)
-    if not cands:
-        cands = ["12", "10"]
-    maps = {c: _name_code_map(db, c) for c in cands}
-    norm = [str(n or "").strip().lower() for n in names]
-
-    def _hits(c):
-        mm = maps[c]
-        return sum(1 for n in norm if n and n in mm)
-
-    cl = cands[0]
-    best = _hits(cl)
-    for c in cands[1:]:
-        h = _hits(c)
-        if h > best:   # strict '>' keeps the stored/earlier class on a tie
-            best, cl = h, c
-
-    nmap = maps[cl]
-    subs = subject_list(db, cl, include_hidden=True)
-    known = {s["code"] for s in subs}
-    hidden = {s["code"] for s in subs if s.get("hidden")}
-    codes, unmapped = [], []
-    for n in names:
-        c = nmap.get(str(n or "").strip().lower())
-        if c and c in known:
-            # a subject hidden by the admin is removed from the tracker
-            # entirely - not listed, not accessible, not reported as missing
-            if c in hidden:
-                continue
-            if c not in codes:
-                codes.append(c)
-        else:
-            unmapped.append(str(n))
-    return cl, codes, unmapped
+    """Class is authoritative when known. A misspelling is not a new subject."""
+    from subject_identity import catalog
+    registry = catalog(db)
+    cl, items, unknown = registry.enrolled(sp.subjects, sp.class_level, getattr(sp, "class_name", ""))
+    # An intentionally hidden subject is neither a valid enrolment nor a typo.
+    if unknown and cl and any(s["hidden"] for s in subject_list(db, cl, include_hidden=True)):
+        full = catalog(db, include_hidden=True)
+        unknown = [n for n in unknown if not full.resolve(n, cl)]
+    return cl, [item["code"] for item in items], unknown
 
 
 def _sessions(db):
+    cache = _transaction_values(db)
+    if "exam_sessions" not in cache:
+        cache["exam_sessions"] = _load_sessions(db)
+    return cache["exam_sessions"]
+
+
+def _load_sessions(db):
     """Dropdown ki session list. (1) Rolling base — har saal apne-aap aage shift (oct2027,
     apr2028…). (2) Admin ne koi session customize kiya ho (saved syl_sessions) to uske edits
     jeetenge. (3) Jis-jis session ka STUDENT hai wo session hamesha list me ho (window ke bahar
@@ -874,10 +888,10 @@ def _auto_session(db, sp):
 def syl_me(db: Session = Depends(get_db), user=Depends(get_student)):
     _ensure_syllabus(db)
     sp = _student_profile(db, user)
-    cl, codes, unmapped = _student_codes(db, sp)
-    cfg = _cfg(db)
     had_session = bool(getattr(sp, "exam_session", "") or "")
     session_id = _auto_session(db, sp)
+    cl, codes, unmapped = _student_codes(db, sp)
+    cfg = _cfg(db)
     info, sess = _exam_dates(db, session_id, getattr(sp, "exam_date", "") or "")
     return {
         "name": user.name, "class_level": cl, "subject_codes": codes,
@@ -993,9 +1007,6 @@ def syl_overview(db: Session = Depends(get_db), user=Depends(get_student)):
                     "status": subj.get("status", "pending"),
                     "selected": len(sel) if ready else 0,
                     "done": len(done) if ready else 0, "calc": calc})
-    for n in unmapped:
-        out.append({"code": "", "name": n, "status": "pending",
-                    "selected": 0, "done": 0, "calc": None})
     info, sess = _exam_dates(db, getattr(sp, "exam_session", "") or "",
                              getattr(sp, "exam_date", "") or "")
     ms = _milestone_map(db, sp.id)
@@ -1469,11 +1480,12 @@ def _progress_rows(db, sp):
     cl, codes, _un = _student_codes(db, sp)
     cfg = _cfg(db)
     out = []
+    plans = _plan_rows_all(db, sp.id)
     for code in codes:
         subj = get_subject(db, cl, code)
         if not subj or subj.get("status") != "ready":
             continue
-        sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
+        sel, done, tma, pr, choice = plans.get(code, ([], [], -1.0, -1.0, {}))
         calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
                        cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
         out.append({"code": subj["code"], "name": subj["name"],
@@ -1635,33 +1647,32 @@ def syl_teacher_predicted(target: str = "", db: Session = Depends(get_db),
     """Same rank list as the admin sees, scoped to the teacher's own students
     (subject overlap, exactly like the teacher student search)."""
     _ensure_syllabus(db)
-    from models import TeacherProfile
-    tp = db.query(TeacherProfile.subjects).filter(TeacherProfile.user_id == user.id).first()
-    tsubs = {str(x).strip().lower() for x in (tp.subjects or []) if str(x).strip()} if tp else set()
-    if not tsubs:
-        # Without an assigned subject there is no teacher-student overlap.
-        return {"results": [], "total": 0} if limit > 0 else {"results": []}
+    from types import SimpleNamespace
+    from teacher_routes import _teacher_directory_scope, _teacher_directory_matcher
+    match = _teacher_directory_matcher(_teacher_directory_scope(user, db), db)
     q = ("SELECT pr.student_id, pr.target, pr.subjects, pr.total, pr.max_marks, pr.percentage, "
          "pr.updated_at, sp.class_level, sp.batch_name, sp.subjects, u.name, u.user_id, "
-         "sp.goal, sp.goal_custom, sp.nios_ref "
+         "sp.goal, sp.goal_custom, sp.nios_ref, sp.class_name "
          "FROM predicted_results pr "
          "JOIN student_profiles sp ON sp.id = pr.student_id "
-         "JOIN users u ON u.id = sp.user_id")
+         "JOIN users u ON u.id = sp.user_id "
+         "WHERE u.role='student' AND u.is_active=1 AND (sp.blocked=0 OR sp.blocked IS NULL)")
     args = {}
     if target in ("pass", "high", "top", "full"):
-        q += " WHERE pr.target=:t"
+        q += " AND pr.target=:t"
         args["t"] = target
     out = []
     for r in db.execute(_text(q), args):
         try:
-            ssubs = {str(x).strip().lower() for x in json.loads(r[9] or "[]")}
-        except Exception:
-            ssubs = set()
-        if not (tsubs & ssubs):
+            values = json.loads(r[9] or "[]") if isinstance(r[9], (str, bytes)) else r[9]
+        except (TypeError, ValueError):
+            continue
+        level, subjects = match(SimpleNamespace(subjects=values, class_level=r[7], class_name=r[15]))
+        if not subjects:
             continue
         out.append({"student_id": r[0], "target": r[1], "subjects": r[2],
                     "total": r[3], "max_marks": r[4], "percentage": r[5], "updated_at": str(r[6] or ""),
-                    "class_level": r[7], "batch": r[8],
+                    "class_level": level, "batch": r[8],
                     "name": r[10], "user_id": r[11],
                     "goal": r[12] or "", "goal_custom": r[13] or "", "nios_ref": r[14] or ""})
     out.sort(key=lambda x: (-(x["percentage"] or 0), (x["name"] or "").lower()))
@@ -1683,30 +1694,55 @@ def syl_teacher_predicted(target: str = "", db: Session = Depends(get_db),
 # Student ranks - who has covered how much of the syllabus
 # ---------------------------------------------------------------------------
 
-def _rank_rows(db):
+def _rank_rows(db, match=None):
     """
     Every student ranked by average syllabus coverage across their ready
     subjects (descending), milestone stamps as the tie-breaker. This one list
     feeds the student's own rank card, the teacher view and the admin report.
     """
     from models import StudentProfile, User
-    cfg = _cfg(db)
     rows = []
-    from sqlalchemy.orm import defer as _defer
-    profiles = db.query(StudentProfile).options(_defer(StudentProfile.photo_b64)).all()
-    users = {u.id: u for u in db.query(User).all()}
+    plans, milestones = {}, {}
+    for sid, code, selected, option in db.execute(_text(
+            "SELECT student_id, subject_code, selected, option_choice FROM chapter_plans ORDER BY id")):
+        try:
+            picked, choice = json.loads(selected or "[]"), json.loads(option or "{}")
+        except (ValueError, TypeError):
+            continue
+        if isinstance(picked, list) and isinstance(choice, dict):
+            plans[(sid, code)] = ([x for x in picked if isinstance(x, (int, str))], choice)
+    for sid, code, target, stamp in db.execute(_text(
+            "SELECT student_id, subject_code, target, reached_at FROM milestone_dates ORDER BY reached_at")):
+        milestones.setdefault(sid, []).append((code, target, stamp))
+    empty = {}
+    t = StudentProfile
+    profiles = db.query(t.id, t.class_level, t.class_name, t.subjects, t.batch_name, t.exam_session,
+                        t.goal, t.goal_custom, t.nios_ref, User.name, User.user_id).outerjoin(
+                            User, User.id == t.user_id)
+    if match is not None:
+        profiles = profiles.filter(User.role == "student", User.is_active.is_(True),
+                                   (t.blocked.is_(False) | t.blocked.is_(None)))
     for sp in profiles:
+        if match is not None and not match(sp)[1]:
+            continue
         cl, codes, _un = _student_codes(db, sp)
         tot, n, covered_sum, paper_sum = 0.0, 0, 0.0, 0.0
         for code in codes:
             subj = get_subject(db, cl, code)
             if not subj or subj.get("status") != "ready":
                 continue
-            sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
-            c = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"],
-                        cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), choice=choice)
-            paper = float(c.get("paper_marks") or 0)
-            covered = float(c.get("covered_paper") or 0)
+            sel, choice = plans.get((sp.id, code), ([], {}))
+            # Coverage is independent of the assumed TMA/practical marks.
+            # Most enrolled learners have no plan yet.
+            key = (cl, code, _stream_for(db, sp))
+            if not sel and not choice and key in empty:
+                covered, paper = empty[key]
+            else:
+                c = compute(subj, sel, stream=key[2], choice=choice)
+                paper = float(c.get("paper_marks") or 0)
+                covered = float(c.get("covered_paper") or 0)
+                if not sel and not choice:
+                    empty[key] = (covered, paper)
             if paper > 0:
                 tot += min(100.0, covered / paper * 100.0)
                 n += 1
@@ -1714,13 +1750,10 @@ def _rank_rows(db):
                 paper_sum += paper
         if not n:
             continue
-        ms = db.execute(_text(
-            "SELECT target, reached_at FROM milestone_dates WHERE student_id=:s ORDER BY reached_at"),
-            {"s": sp.id}).fetchall()
-        u = users.get(sp.user_id)
+        ms = [(target, reached) for sub, target, reached in milestones.get(sp.id, []) if sub in codes]
         rows.append({
-            "student_id": sp.id, "name": (u.name if u else "") or "",
-            "user_id": (u.user_id if u else "") or "",
+            "student_id": sp.id, "name": sp.name or "",
+            "user_id": sp.user_id or "",
             "batch": getattr(sp, "batch_name", None) or "",
             "class_level": cl,
             "coverage": round(tot / n, 1),
@@ -1758,20 +1791,9 @@ def syl_my_rank(db: Session = Depends(get_db), user=Depends(get_student)):
 def syl_teacher_ranks(db: Session = Depends(get_db), user=Depends(get_teacher)):
     """The full rank list, scoped to the teacher's own students."""
     _ensure_syllabus(db)
-    from models import TeacherProfile, StudentProfile
-    tp = db.query(TeacherProfile).filter(TeacherProfile.user_id == user.id).first()
-    tsubs = {str(x).strip().lower() for x in (tp.subjects or []) if str(x).strip()} if tp else set()
-    mine_ids = set()
-    if tsubs:
-        from sqlalchemy.orm import load_only as _lo
-        for s in db.query(StudentProfile).options(
-                _lo(StudentProfile.id, StudentProfile.subjects)).all():
-            ss = {str(x).strip().lower() for x in (s.subjects or []) if str(x).strip()}
-            if tsubs & ss:
-                mine_ids.add(s.id)
-    rows = [r for r in _rank_rows(db) if not mine_ids or r["student_id"] in mine_ids]
-    for i, r in enumerate(rows, 1):
-        r["rank"] = i
+    from teacher_routes import _teacher_directory_scope, _teacher_directory_matcher
+    match = _teacher_directory_matcher(_teacher_directory_scope(user, db), db)
+    rows = _rank_rows(db, match=match)
     return {"results": rows}
 
 
@@ -1812,11 +1834,12 @@ def syl_strategy(db: Session = Depends(get_db), user=Depends(get_student)):
     months = max(math.ceil(theory_days / 30), 1)
 
     queue, per_subject = [], []
+    plans = _plan_rows_all(db, sp.id)
     for code in codes:
         subj = get_subject(db, cl, code)
         if not subj or subj.get("status") != "ready":
             continue
-        sel, done, tma, pr, choice = _plan_row(db, sp.id, code)
+        sel, done, tma, pr, choice = plans.get(code, ([], [], -1.0, -1.0, {}))
         calc = compute(subj, sel, tma, pr, cfg["high_target"], cfg["buffer_pct"], cfg["bonus_chapters"], cfg["bonus_min_marks"], _stream_for(db, sp), cfg["top_target"], choice=choice)
         if target == "full":
             need = calc["full_paper_needed"]
@@ -1972,20 +1995,79 @@ def syl_admin_subject(class_level: str, code: str,
 @router.post("/admin/subject")
 def syl_admin_save(payload: dict = Body(...), db: Session = Depends(get_db), _=Depends(get_admin)):
     _ensure_syllabus(db)
-    cl = str(payload.get("class_level") or "")
-    code = str(payload.get("code") or "")
-    p = payload.get("payload") or {}
-    if not cl or not code or not p.get("name"):
-        raise HTTPException(status_code=400, detail="Class, subject code and name are required.")
-    p.setdefault("code", code)
+    from subject_identity import catalog, name_key, normalize_class
+    cl = normalize_class(payload.get("class_level"))
+    code = str(payload.get("code") or "").strip()
+    p = payload.get("payload")
+    if cl not in ("10", "12") or not re.fullmatch(r"[0-9]{3}", code) or not isinstance(p, dict):
+        raise HTTPException(400, "Choose Class 10 or 12 and enter the three-digit subject code.")
+    name = str(p.get("name") or "").strip()
+    if not name or len(name) > 160 or not name_key(name):
+        raise HTTPException(400, "Enter a subject name of up to 160 characters.")
+    if str(p.get("code") or code).strip() != code:
+        raise HTTPException(409, "The subject code changed. Reopen this subject and try again.")
+    if _identity_conflict(db, cl, code, name):
+        raise HTTPException(409, "This name or code belongs to another subject. Check the class and code.")
+    original = str(payload.get("original_code") or "").strip()
+    if original and original != code:
+        raise HTTPException(409, "Existing codes are linked to study plans. Edit the original subject.")
+    # Serialise concurrent editor writes. The locking read must precede
+    # snapshots used for validation, including the hidden subjects.
+    locked = None
+    if db.get_bind().dialect.name in ("mysql", "mariadb"):
+        locked = db.execute(_text("SELECT class_level, code, payload FROM syllabus_overrides "
+                                  "ORDER BY id FOR UPDATE")).fetchall()
+    elif db.get_bind().dialect.name == "sqlite":
+        db.execute(_text("UPDATE syllabus_overrides SET code=code WHERE 0"))
+    cache = _transaction_values(db)
+    for level in ("10", "12"):
+        cache.pop(level, None)
+    cache["locked"] = locked
+    db.info.pop(("mvs-subject-catalog", True), None)
+    existing = get_subject(db, cl, code)
+    if "original_code" in payload:
+        if not original and existing:
+            raise HTTPException(409, "This code already exists. Open the registered subject to edit it.")
+        if original and not existing:
+            raise HTTPException(409, "This subject changed. Refresh Syllabus Manager.")
+    other = "12" if cl == "10" else "10"
+    registered = get_subject(db, other, code)
+    if registered and not registered.get("identity_issue"):
+        raise HTTPException(409, "This code is registered in Class " + other + ".")
+    registry = catalog(db, include_hidden=True)
+    assigned = registry.resolve(name, cl)
+    # These official alternate data-entry codes are distinct registrations.
+    alt = cl == "12" and code in ("336", "632")
+    for item in subject_list(db, cl, include_hidden=True):
+        if item["code"] == code or (alt and item["code"] in ("336", "632")):
+            continue
+        if item.get("identity_issue") and SD.find_subject(cl, code):
+            continue
+        if (name_key(item["name"]) == name_key(name) or
+                (assigned and assigned["code"] == item["code"])):
+            raise HTTPException(409, "Already registered as " + item["name"] + " (" +
+                                item["code"] + "). Edit or restore that subject instead.")
+    if not assigned and registry.resolve(name, other):
+        raise HTTPException(409, "This name is linked to Class " + other + ". Check the class and code.")
+    p = dict(p, name=name, code=code)
+    for ephemeral in ("identity_issue", "issues", "hidden"):
+        p.pop(ephemeral, None)
     p.setdefault("modules", [])
     p.setdefault("expected", {})
-    if "marks" not in p:
-        raise HTTPException(status_code=400, detail="Marks structure is required.")
-    status, issues = SD.validate_subject(p)
+    if not isinstance(p.get("marks"), dict) or not isinstance(p["modules"], list):
+        raise HTTPException(400, "Check the marks and lesson structure.")
+    try:
+        status, issues = SD.validate_subject(p)
+        if status == "ready":
+            compute(p, [])
+    except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
+        raise HTTPException(422, "Check the lesson numbers, counts and marks before saving.")
     p["status"] = status
-    exists = db.execute(_text("SELECT id FROM syllabus_overrides WHERE class_level=:c AND code=:k"),
-                        {"c": cl, "k": code}).fetchone()
+    if locked is not None:
+        exists = any(level == cl and c == code for level, c, _ in locked)
+    else:
+        exists = db.execute(_text("SELECT id FROM syllabus_overrides WHERE class_level=:c AND code=:k"),
+                            {"c": cl, "k": code}).fetchone()
     args = {"c": cl, "k": code, "p": json.dumps(p), "u": datetime.utcnow()}
     if exists:
         db.execute(_text("UPDATE syllabus_overrides SET payload=:p, updated_at=:u "
@@ -2093,22 +2175,53 @@ def syl_admin_progress(class_level: str = "", db: Session = Depends(get_db), _=D
     """Who is using the tracker and where they stand."""
     _ensure_syllabus(db)
     cfg = _cfg(db)
-    rows = db.execute(_text(
-        "SELECT student_id, subject_code, selected, done, tma_assumed, practical_assumed, updated_at, "
-        "option_choice FROM chapter_plans ORDER BY updated_at DESC")).fetchall()
+    from models import User
+    from sqlalchemy.orm import joinedload, load_only
+    from sqlalchemy import bindparam
+    from subject_identity import normalize_class
+    # Keep the latest 300 like the existing report, but scope first and only
+    # read the plans of matching learners. No per-student user/profile loads.
+    latest = db.execute(_text(
+        "SELECT student_id, MAX(updated_at) AS changed FROM chapter_plans "
+        "GROUP BY student_id ORDER BY changed DESC, student_id")).fetchall()
+    profiles = {}
+    t = StudentProfile
+    level = normalize_class(class_level)
+    for start in range(0, len(latest), 300):
+        ids = [row[0] for row in latest[start:start+300]]
+        group = db.query(t).options(
+            load_only(t.id, t.class_level, t.class_name, t.subjects, t.exam_session,
+                      t.exam_date, t.study_target, t.phone),
+            joinedload(t.user).load_only(User.name)
+        ).filter(t.id.in_(ids))
+        lookup = {sp.id: sp for sp in group}
+        for sid in ids:
+            sp = lookup.get(sid)
+            if sp is None:
+                continue
+            cl, codes, _ = _student_codes(db, sp)
+            if not class_level or cl == level:
+                profiles[sid] = (sp, cl, codes)
+                if len(profiles) == 300:
+                    break
+        if len(profiles) == 300:
+            break
+    if not profiles:
+        return {"items": []}
+    q = _text("SELECT student_id, subject_code, selected, done, tma_assumed, practical_assumed, "
+              "updated_at, option_choice FROM chapter_plans WHERE student_id IN :ids "
+              "ORDER BY updated_at DESC, id DESC").bindparams(bindparam("ids", expanding=True))
     by_student = {}
-    for r in rows:
-        by_student.setdefault(r[0], []).append(r)
+    for r in db.execute(q, {"ids": list(profiles)}):
+        by_student.setdefault(r[0], {}).setdefault(r[1], r)
     out = []
-    for sid, plans in list(by_student.items())[:300]:
-        sp = db.query(StudentProfile).filter(StudentProfile.id == sid).first()
-        if not sp:
-            continue
-        cl = str(sp.class_level or "12")
-        if class_level and cl != str(class_level):
-            continue
+    for sid, data in by_student.items():
+        sp, cl, codes = profiles[sid]
+        plans = list(data.values())
         subs = []
         for p in plans:
+            if str(p[1]) not in codes:
+                continue
             subj = get_subject(db, cl, p[1])
             if not subj or subj.get("status") != "ready":
                 continue
@@ -2149,11 +2262,13 @@ def syl_admin_progress(class_level: str = "", db: Session = Depends(get_db), _=D
 def syl_admin_progress_detail(student_id: int, db: Session = Depends(get_db), _=Depends(get_admin)):
     """One student's full tracker report - profile, per-subject plan and coverage."""
     _ensure_syllabus(db)
-    sp = db.query(StudentProfile).filter(StudentProfile.id == student_id).first()
+    from sqlalchemy.orm import defer
+    sp = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(
+        StudentProfile.id == student_id).first()
     if not sp:
         raise HTTPException(status_code=404, detail="Student not found")
     cfg = _cfg(db)
-    cl = str(sp.class_level or class_level_from_name(sp.class_name) or "12")
+    cl, codes, _ = _student_codes(db, sp)
     plans = db.execute(_text(
         "SELECT subject_code, selected, done, tma_assumed, practical_assumed, updated_at, option_choice "
         "FROM chapter_plans WHERE student_id=:i"), {"i": student_id}).fetchall()
@@ -2161,6 +2276,8 @@ def syl_admin_progress_detail(student_id: int, db: Session = Depends(get_db), _=
                               getattr(sp, "exam_date", "") or "")
     subs = []
     for p in plans:
+        if str(p[0]) not in codes:
+            continue
         subj = get_subject(db, cl, p[0])
         if not subj:
             continue
@@ -2198,7 +2315,7 @@ def syl_admin_progress_detail(student_id: int, db: Session = Depends(get_db), _=
     return {"student": {"id": sp.id, "name": sp.user.name if sp.user else "",
                         "phone": sp.phone, "class_level": cl,
                         "class_name": sp.class_name or "",
-                        "subjects_enrolled": sp.subjects if isinstance(sp.subjects, list) else [],
+                        "subjects_enrolled": [get_subject(db, cl, c)["name"] for c in codes],
                         "exam_session": getattr(sp, "exam_session", "") or "",
                         "exam_date": getattr(sp, "exam_date", "") or "",
                         "days_left": info["theory_days"],
