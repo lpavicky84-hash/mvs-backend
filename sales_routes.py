@@ -691,7 +691,8 @@ def sales_batches(start: str = Query(""), end: str = Query(""), currency: str = 
                      "delta_paid": _rupees(b["minor"] - prev_minor),
                      "growth_pct": (round((b["minor"] - prev_minor) * 100.0 / prev_minor, 1) if prev_minor > 0 else None),
                      "trend": ("up" if b["minor"] > prev_minor else ("down" if b["minor"] < prev_minor else "flat")) if pm else "insufficient"})
-    return {"batches": rows, "total_paid": cur["total_paid"], "range": {"start": start, "end": end}, "currency": currency}
+    return {"batches": rows, "total_paid": cur["total_paid"], "range": {"start": start, "end": end}, "currency": currency,
+            "prev_range": {"start": ps, "end": pe} if ps and pe else None}
 
 
 @router.get("/years")

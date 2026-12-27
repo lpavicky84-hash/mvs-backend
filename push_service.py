@@ -14,6 +14,7 @@ import json
 import time
 import hashlib
 import threading
+import logging
 import re as _re_px
 
 # Push notification title/body ko bhi emoji-free rakho (★ ₹ Hindi preserve).
@@ -46,6 +47,13 @@ _SUBJ = (os.getenv("VAPID_SUBJECT") or "mailto:support@mvsfoundation.in").strip(
 _Q = _queue.Queue(maxsize=200000) if _queue else None
 _worker_lock = threading.Lock()
 _worker_started = False
+
+# Teacher broadcasts are already coalesced at commit. Keep them independent of
+# the normal queue's debounce and pending task, chat and reminder jobs.
+_NOTICE_Q = _queue.Queue(maxsize=64) if _queue else None
+_notice_lock = threading.Lock()
+_notice_thread = None
+_logger = logging.getLogger(__name__)
 
 # ===== DEDUP: ek hi notification (same user + same title/body/url) ko baar-baar push na karo.
 # Bug tha: task-sync/retry ki wajah se purana notification phone par repeat ho raha tha.
@@ -206,6 +214,80 @@ def _worker_loop():
             time.sleep(1)
 
 
+def enqueue_student_notice(recipients, title, message, batch):
+    """One non-blocking job per committed inbox batch. Web Push is best effort."""
+    global _notice_thread
+    if not enabled() or not recipients or _NOTICE_Q is None:
+        return False
+    payload = json.dumps({
+        "title": (_px_clean(title) or "MVS Foundation")[:160],
+        "body": (_px_clean(message) or "")[:480],
+        "url": deeplink_url("student", "teacher_message"),
+        "portal": "student", "tag": "notice-" + batch,
+    }, ensure_ascii=False, separators=(",", ":"))
+    try:
+        with _notice_lock:
+            if _notice_thread is None or not _notice_thread.is_alive():
+                _notice_thread = threading.Thread(target=_notice_loop, name="student-notices", daemon=True)
+                _notice_thread.start()
+        _NOTICE_Q.put_nowait((tuple(recipients), payload))
+        return True
+    except Exception:
+        _logger.warning("Student push unavailable or queue full")
+        return False
+
+
+def _notice_loop():
+    while True:
+        ids, payload = _NOTICE_Q.get()
+        try:
+            _dispatch_notice(ids, payload)
+        except Exception:
+            _logger.warning("Student push dispatch failed for a saved notice")
+        finally:
+            _NOTICE_Q.task_done()
+            del ids, payload
+
+
+def _dispatch_notice(ids, payload):
+    """Recheck active student roles. Release DB before the network work begins."""
+    from database import SessionLocal
+    from models import User
+    from push_models import PushSubscription as P
+    from sqlalchemy.exc import OperationalError
+
+    for attempt in range(2):
+        by_endpoint = {}
+        try:
+            with SessionLocal() as db:
+                for i in range(0, len(ids), 800):
+                    rows = db.query(P.id, P.endpoint, P.p256dh, P.auth).join(
+                        User, P.user_id == User.id).filter(
+                            P.user_id.in_(ids[i:i + 800]), User.is_active == True, User.role == "student")
+                    for sub in rows:
+                        prev = by_endpoint.get(sub.endpoint)
+                        if sub.endpoint and (prev is None or sub.id > prev[0]):
+                            by_endpoint[sub.endpoint] = tuple(sub)
+            break
+        except OperationalError:
+            if attempt:
+                raise
+            time.sleep(0.25)
+    if not by_endpoint:
+        return
+    dead = _send_group(list(by_endpoint.values()), payload, urgent=True)
+    if dead:
+        from sqlalchemy import tuple_
+        expired = set(dead)
+        # A device may have subscribed again while a request was in flight.
+        stale = [(sid, url) for sid, url, _, _ in by_endpoint.values() if sid in expired]
+        with SessionLocal() as db:
+            for i in range(0, len(stale), 400):
+                db.query(P).filter(tuple_(P.id, P.endpoint).in_(stale[i:i+400])).delete(
+                    synchronize_session=False)
+            db.commit()
+
+
 def _role_portal(role):
     """UserRole -> jis app (portal) pe notification khulna chahiye."""
     r = (getattr(role, "value", None) or str(role or "")).strip().lower()
@@ -317,41 +399,65 @@ def _process(batch):
             pass
 
 
-def _send_group(rows, payload_json):
+def _send_group(rows, payload_json, urgent=False):
     """rows = [(id, endpoint, p256dh, auth), ...] (plain tuples, thread-safe). Returns dead ids."""
     dead = []
+    from concurrent.futures import ThreadPoolExecutor
+    import requests
+    local = threading.local()
+    sessions = []
 
     def _run(r):
-        return (r[0], _send_one(r[1], r[2], r[3], payload_json))
+        try:
+            if not hasattr(local, "session"):
+                local.session = requests.Session()
+                sessions.append(local.session)
+            return r[0], _send_one(r[1], r[2], r[3], payload_json, local.session, urgent)
+        except Exception:
+            # A bad endpoint must not replay successful pushes to the rest of the class.
+            return r[0], False
 
     try:
-        from concurrent.futures import ThreadPoolExecutor
         with ThreadPoolExecutor(max_workers=24) as ex:
             for sid, res in ex.map(_run, rows):
                 if res == "dead":
                     dead.append(sid)
-    except Exception:
-        for r in rows:
-            if _send_one(r[1], r[2], r[3], payload_json) == "dead":
-                dead.append(r[0])
+    finally:
+        for session in sessions:
+            session.close()
     return dead
 
 
-def _send_one(endpoint, p256dh, auth, payload_json):
+def _send_one(endpoint, p256dh, auth, payload_json, session=None, urgent=False):
     from pywebpush import webpush, WebPushException
-    try:
-        webpush(
-            subscription_info={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
-            data=payload_json,
-            vapid_private_key=_PRIV,
-            vapid_claims={"sub": _SUBJ},
-            ttl=86400,
-        )
-        return True
-    except WebPushException as e:
-        code = getattr(getattr(e, "response", None), "status_code", None)
-        if code in (404, 410):
-            return "dead"
-        return False
-    except Exception:
-        return False
+    from requests.exceptions import ConnectTimeout
+    for attempt in range(2):
+        try:
+            if session is not None:
+                session.cookies.clear()
+            webpush(
+                subscription_info={"endpoint": endpoint, "keys": {"p256dh": p256dh, "auth": auth}},
+                data=payload_json,
+                vapid_private_key=_PRIV, vapid_claims={"sub": _SUBJ},
+                ttl=86400, timeout=(3.05, 6), requests_session=session,
+                headers={"Urgency": "high"} if urgent else {},
+            )
+            return True
+        except WebPushException as exc:
+            resp = getattr(exc, "response", None)
+            code = getattr(resp, "status_code", None)
+            if code in (404, 410):
+                return "dead"
+            if not urgent or attempt or code not in (429, 502, 503, 504):
+                return False
+            delay = (getattr(resp, "headers", {}) or {}).get("Retry-After", "1")
+            if not str(delay).isdigit() or int(delay) > 3:
+                return False
+            time.sleep(int(delay))
+        except ConnectTimeout:
+            if not urgent or attempt:
+                return False
+            time.sleep(0.25)
+        except Exception:
+            # A read timeout can occur after acceptance. Do not send twice.
+            return False

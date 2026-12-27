@@ -480,9 +480,8 @@ def portal_fetch_student(phone):
 def portal_unlocked_students():
     """Sabhi unlocked (class-access) portal students — pending list ke liye."""
     d = portal_get("/api/integration/unlocked-students", timeout=30)
-    if not d:
-        return None
-    return d.get("students", d if isinstance(d, list) else [])
+    rows = d.get("students") if isinstance(d, dict) else d
+    return rows if isinstance(rows, list) else None
 
 
 @router.get("/materials")

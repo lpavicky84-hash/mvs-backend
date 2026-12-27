@@ -33,11 +33,11 @@ PORTAL_LINK_DEFAULT = "https://app.mvsfoundation.in"
 
 # 5-variable welcome template ke default texts (image 2 wala) — portal se editable.
 DEFAULT_INTRO = ("To access your Notes, DPPs, Doubt Support, Tests, Teacher Interaction, "
-                 "and other study resources, please log in to the Exam Tutor Portal "
+                 "and other study resources, please log in to the Class Manager Portal "
                  "today by clicking the link below:")
-DEFAULT_LOGIN = "*Login Exam Tutor:\n{link}"
+DEFAULT_LOGIN = "*Login Class Manager:\n{link}"
 DEFAULT_NOTE = ("Note: Your Live & Recorded Classes will continue to be available on the "
-                "Manish Verma Classes App, just as before. Please log in to the Exam Tutor "
+                "Manish Verma Classes App, just as before. Please log in to the Class Manager "
                 "Portal today to enjoy all the additional learning features.")
 
 # ---- config resolution: app_settings (DB) > env var > default -------------
@@ -81,7 +81,25 @@ def _val(key, default=""):
     return (v.strip() if v else default)
 
 
-def cfg():
+def cfg(db=None):
+    """One settings snapshot per operation, never cached across admins or jobs."""
+    def rows(session):
+        from models import AppSetting
+        return dict(session.query(AppSetting.key, AppSetting.value)
+                    .filter(AppSetting.key.in_(list(_ENV))).all())
+    if db is None:
+        try:
+            from database import SessionLocal
+            with SessionLocal() as session:
+                settings = rows(session)
+        except Exception:
+            settings = {}
+    else:
+        settings = rows(db)
+
+    def _val(key, default=""):
+        stored = str(settings.get(key) or "").strip()
+        return stored or os.environ.get(_ENV[key], "").strip() or default
     return {
         "provider": "combirds",
         "api_url":  _val("wa_api_url"),
@@ -101,8 +119,8 @@ def cfg():
     }
 
 
-def missing():
-    c = cfg()
+def missing(config=None):
+    c = config or cfg()
     need = []
     if not c["api_url"]:
         need.append("WA_API_URL (Combirds send endpoint)")
@@ -120,6 +138,44 @@ def is_configured():
 # ---- phone helpers --------------------------------------------------------
 def _digits(p):
     return "".join(ch for ch in str(p or "") if ch.isdigit())
+
+
+def welcome_number(phone):
+    """Canonical 10-digit Indian destination for the welcome flow only."""
+    import re
+    raw = re.sub(r"[\s().-]", "", str(phone or ""))
+    m = re.fullmatch(r"(?:(?:\+|00)?91|0)?([0-9]{10})", raw)
+    return m.group(1) if m and m.group(1) != '0000000000' else ""
+
+
+def _welcome_rejected(body):
+    # Some gateways return HTTP 200 with a negative receipt. Only inspect
+    # structured status fields, never match free text in the message itself.
+    try:
+        value = json.loads(body)
+    except (ValueError, TypeError):
+        return False
+    def rejected(v, depth=0):
+        if depth > 4:
+            return False
+        if isinstance(v, list):
+            return any(rejected(item, depth+1) for item in v)
+        if not isinstance(v, dict):
+            return v is False
+        obj = {str(k).lower(): x for k, x in v.items()}
+        if any(obj.get(k) for k in ("error", "errors")
+               if str(obj.get(k)).lower().strip() not in ("false","none","0","null")):
+            return True
+        if any(str(obj.get(k)).strip().lower() in ("false", "0", "no") for k in ("success","ok")):
+            return True
+        for key in ("status", "state", "message_status"):
+            status = str(obj.get(key, "")).strip().lower()
+            if status in ("error","failed","failure","fail","rejected","denied","invalid","false","undeliverable"):
+                return True
+            if status.isascii() and status.isdigit() and len(status)==3 and 400 <= int(status) <= 599:
+                return True
+        return any(rejected(obj[key], depth+1) for key in ("data","result","response","messages") if key in obj)
+    return rejected(value)
 
 
 def _phone_intl(p, plus=False):
@@ -155,18 +211,18 @@ def _welcome_body(name, batch, link):
     if from_cfg:
         return _resolve(from_cfg, name, batch, link)
     # default agar admin ne message set nahi kiya
-    return _resolve("welcome to {batch} batch. Your Exam Tutor is now active — "
+    return _resolve("welcome to {batch} batch. Your Class Manager is now active — "
                     "login with your registered mobile at {link}", name, batch or "your", link)
 
 
-def build_params(name, batch, phone, message=None):
+def build_params(name, batch, phone, message=None, *, config=None):
     """5-variable welcome template:
       {{1}} = student ka naam
       {{2}} = intro (welcome message — admin editable; announce me custom message)
-      {{3}} = *Login Exam Tutor: + link
+      {{3}} = *Login Class Manager: + link
       {{4}} = student ka registered mobile
       {{5}} = note (extra info)"""
-    c = cfg()
+    c = config or cfg()
     link = c["link"] or ""
     intro = _resolve(message if message is not None else c["intro"], name, batch, link)
     login = _resolve(c["login"], name, batch, link)
@@ -175,9 +231,9 @@ def build_params(name, batch, phone, message=None):
     return [str(name or "Student"), intro, login, ph, note]
 
 
-def build_message(name, batch, phone, template=None, message=None):
+def build_message(name, batch, phone, template=None, message=None, *, config=None):
     """Preview text — jaisa template render hoga (5 variables)."""
-    p = build_params(name, batch, phone, message=message)
+    p = build_params(name, batch, phone, message=message, config=config)
     return ("Hi " + p[0] + ",\n\n" + p[1] + "\n\n" + p[2]
             + "\n\nYour registered mobile number: " + p[3]
             + "\n\n" + p[4])
@@ -195,11 +251,11 @@ def _post(url, headers, payload, timeout=15):
         return r.status, body
 
 
-def _send_raw(phone, template, params, username=None, button_otp=None):
+def _send_raw(phone, template, params, username=None, button_otp=None, *, config=None, welcome=False):
     """Ek number pe template message bhejo. -> (ok, detail).
     button_otp diya ho (OTP/copy-code button wale auth template) to Combirds ke
     'buttons' array format me wo value bhi bhejte hain — warna Meta delivery fail kar deta hai."""
-    c = cfg()
+    c = config or cfg()
     if not (c["api_url"] and c["api_key"] and template):
         return False, "WhatsApp not configured (api_url / api_key / template missing)"
     fmt = c["format"]
@@ -254,6 +310,8 @@ def _send_raw(phone, template, params, username=None, button_otp=None):
         low = (body or "").lower()
         if ok and ('"success":false' in low.replace(" ", "") or '"status":"error"' in low.replace(" ", "")):
             ok = False
+        if welcome and ok and _welcome_rejected(body):
+            ok = False
         return ok, f"HTTP {status}: {body[:280]}"
     except urllib.error.HTTPError as e:
         try:
@@ -270,17 +328,22 @@ def otp_template():
     return _val("wa_otp") or "otp1"
 
 
-def send(phone, text=None, name="", batch="", template=None, params=None, button_otp=None):
+def send(phone, text=None, name="", batch="", template=None, params=None, button_otp=None, *, config=None):
     """admin_routes yahi call karta hai (welcome). template/params na ho to welcome.
     button_otp -> OTP/copy-code button wale auth template ke liye button value."""
-    c = cfg()
+    c = config or cfg()
+    welcome = template is None and params is None and button_otp is None
+    if welcome:
+        phone = welcome_number(phone)
+        if not phone:
+            return False, "Invalid phone"
     tmpl = template or c["campaign"]
-    prm = params if params is not None else build_params(name, batch, phone)
-    return _send_raw(phone, tmpl, prm, username=(name or ""), button_otp=button_otp)
+    prm = params if params is not None else build_params(name, batch, phone, config=c)
+    return _send_raw(phone, tmpl, prm, username=(name or ""), button_otp=button_otp, config=c, welcome=welcome)
 
 
-def send_announce(phone, name, message):
+def send_announce(phone, name, message, *, config=None):
     """Announcement (Template 2) — {{1}}=name, {{2}}=custom message."""
-    c = cfg()
+    c = config or cfg()
     tmpl = c["announce"] or c["campaign"]
-    return _send_raw(phone, tmpl, build_params(name, None, phone, message=message))
+    return _send_raw(phone, tmpl, build_params(name, None, phone, message=message, config=c), config=c)

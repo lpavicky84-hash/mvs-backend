@@ -6,6 +6,7 @@ try:
     import subjects_registry as _SR
 except Exception:
     _SR = None
+from lecture_audience import clock_minutes, clock_label, clock_input, clock_display, clock_start, clock_sort, clock_excel
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session, defer
@@ -609,11 +610,12 @@ def _resolve_batch_id(db, name):
     if b:
         return b.id
     base = _re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "batch"
-    code = base
+    code = base[:48]
     k = 1
     while db.query(Batch).filter(Batch.code == code).first():
         k += 1
-        code = base + "_" + str(k)
+        suffix = "_" + str(k)
+        code = base[:48-len(suffix)] + suffix
     mx = db.query(Batch).order_by(Batch.sort.desc()).first()
     nb = Batch(code=code, name=name, type="", status="live", active=True, sort=((mx.sort + 1) if mx else 0))
     db.add(nb)
@@ -1112,11 +1114,12 @@ def _resolve_session_batch_id(db, base_name, session_label, mode="live"):
     typ = ((getattr(sib, "type", "") or "") if sib else "")
     _sib_cl = (getattr(sib, "class_level", None) if sib else None)
     base = _re.sub(r"[^a-z0-9]+", "_", (base_name + " " + session_label).lower()).strip("_") or "batch"
-    code = base
+    code = base[:48]
     k = 1
     while db.query(Batch).filter(Batch.code == code).first():
         k += 1
-        code = base + "_" + str(k)
+        suffix = "_" + str(k)
+        code = base[:48-len(suffix)] + suffix
     mx = db.query(Batch).order_by(Batch.sort.desc()).first()
     nb = Batch(code=code, name=base_name, session=session_label, type=typ, mode=mode,
                class_level=(_sib_cl if _sib_cl in ("10", "12") else None),
@@ -1298,7 +1301,8 @@ def admin_dashboard(db: Session = Depends(get_db), _=Depends(get_admin)):
 @router.get("/reschedules/pending", response_model=List[RescheduleOut])
 def get_pending_reschedules(db: Session = Depends(get_db), _=Depends(get_admin)):
     return db.query(RescheduleRequest).filter(
-        RescheduleRequest.status == RescheduleStatus.pending
+        RescheduleRequest.status == RescheduleStatus.pending,
+        RescheduleRequest.class_entry_id.isnot(None)
     ).order_by(RescheduleRequest.created_at.desc()).all()
 
 @router.patch("/reschedules/{rs_id}/review")
@@ -1308,7 +1312,8 @@ def review_reschedule(
     db: Session = Depends(get_db),
     current_admin=Depends(get_admin)
 ):
-    rs = db.query(RescheduleRequest).filter(RescheduleRequest.id == rs_id).first()
+    rs = db.query(RescheduleRequest).filter(RescheduleRequest.id == rs_id,
+        RescheduleRequest.class_entry_id.isnot(None)).with_for_update().first()
     if not rs:
         raise HTTPException(status_code=404, detail="Request not found")
     if rs.status != RescheduleStatus.pending:
@@ -2948,7 +2953,7 @@ def timetable_all(archive_gen: int = 0, db: Session = Depends(get_db), _=Depends
             "batch": _bnames.get(getattr(e, "batch_id", None), ""),
             "chapter": e.chapter, "part": e.part,
             "date": str(e.entry_date) if e.entry_date else None,
-            "day": e.day, "time": getattr(e,"time_text",None),
+            "day": e.day, "time": clock_display(getattr(e,"time_text",None)),
             "type": getattr(e,"entry_type",None) or "chapter",
             "teacher_name": tname, "teacher_id": tpid, "teacher_has_photo": tphoto,
             "completed": bool(e.completed),
@@ -2958,8 +2963,8 @@ def timetable_all(archive_gen: int = 0, db: Session = Depends(get_db), _=Depends
             # the admin wrongly showed those sibling batches as "Pending".
             "has_lecture": ((e.id in lec_entry_ids)
                             or (getattr(e, "mirror_of_id", None) in lec_entry_ids)),
-            "topic_covered": e.topic_covered or "", "start_time": e.start_time or "",
-            "end_time": e.end_time or "", "homework": e.homework or "",
+            "topic_covered": e.topic_covered or "", "start_time": clock_display(e.start_time) or "",
+            "end_time": clock_display(e.end_time) or "", "homework": e.homework or "",
             "youtube_link": getattr(e, "youtube_link", None) or "",
             "remarks": e.remarks or "",
         })
@@ -3133,13 +3138,13 @@ def admin_batch_archive_restore(payload: dict, db: Session = Depends(get_db), _=
 def _studio_report_json(r):
     return {
         "id": r.id, "entry_id": r.entry_id,
-        "entry_date": r.entry_date or "", "day": r.day or "", "time": r.time_str or "",
+        "entry_date": r.entry_date or "", "day": r.day or "", "time": clock_display(r.time_str) or "",
         "subject": r.subject or "", "class_name": r.class_name or "",
         "chapter": r.chapter or "", "part": r.part or "",
         "status": r.status or "held", "notes": r.notes or "",
         "reporter": r.reporter or "",
-        "start_time": getattr(r, "start_time", "") or "",
-        "end_time": getattr(r, "end_time", "") or "",
+        "start_time": clock_display(getattr(r, "start_time", "")) or "",
+        "end_time": clock_display(getattr(r, "end_time", "")) or "",
         "has_notes_file": bool(getattr(r, "notes_file_b64", None)),
         "notes_file_name": getattr(r, "notes_file_name", "") or "",
         "updated_at": r.updated_at.strftime("%d %b %Y, %I:%M %p") if r.updated_at else "",
@@ -3193,7 +3198,7 @@ def studio_report_upsert(payload: dict = Body(...), db: Session = Depends(get_db
     # snapshot hamesha entry ki latest position ka rahe (reschedule ke baad bhi sahi)
     r.entry_date = str(e.entry_date) if e.entry_date else ""
     r.day = e.day or ""
-    r.time_str = getattr(e, "time_text", "") or ""
+    r.time_str = clock_display(getattr(e, "time_text", "")) or ""
     r.subject = e.subject or ""
     r.class_name = e.class_name or ""
     r.chapter = e.chapter or ""
@@ -3202,8 +3207,8 @@ def studio_report_upsert(payload: dict = Body(...), db: Session = Depends(get_db
     r.notes = notes
     r.reporter = reporter
     # v98: actual timing + class notes upload (PDF)
-    r.start_time = (payload.get("start_time") or "").strip()[:20]
-    r.end_time = (payload.get("end_time") or "").strip()[:20]
+    r.start_time = clock_input(payload.get("start_time"), True)
+    r.end_time = clock_input(payload.get("end_time"), True)
     fb64 = (payload.get("notes_file_b64") or "").strip()
     if fb64:
         r.notes_file_b64 = __import__("r2_storage").normalize(fb64, "notes", (payload.get("notes_file_mime") or "application/pdf"))
@@ -3285,8 +3290,8 @@ async def class_report_backfill(payload: dict = Body(...), db: Session = Depends
     e.completed = True
     e.completed_at = datetime.now()
     e.topic_covered = topic or e.chapter or None
-    e.start_time = (payload.get("start_time") or "").strip()[:20] or None
-    e.end_time = (payload.get("end_time") or "").strip()[:20] or None
+    e.start_time = clock_input(payload.get("start_time"), True) or None
+    e.end_time = clock_input(payload.get("end_time"), True) or None
     e.homework = homework or None
     e.remarks = (payload.get("remarks") or "").strip() or None
 
@@ -3493,7 +3498,7 @@ def _tt_text_line_parse(text, force_subject=None, is_event=None):
             "part": None,
             "date": d.isoformat(),
             "day": (day.title() or None),
-            "time": (tm.upper() or None),
+            "time": clock_display(tm.upper() or None),
             "type": ("event" if is_event(topic) else "chapter"),
         })
     return rows
@@ -3587,8 +3592,7 @@ def _fallback_parse_timetable_pdf(raw, force_subject=None, class_name="Class 12"
                         "part": _g("part") or None,
                         "date": d.isoformat(),
                         "day": (_g("day") or "").strip().title() or None,
-                        "time": ((_g("time") or "").upper()
-                                 .replace("A.M.", "AM").replace("P.M.", "PM")) or None,
+                        "time": clock_display(_g("time") or None),
                         "type": ("event" if _tt_is_event(ch) else "chapter"),
                     })
             if not force_subject and not subj_detected:
@@ -3725,7 +3729,7 @@ async def admin_upload_timetable_pdf(
         db.add(TimetableEntry(
             teacher_id=None, subject=r["subject"], class_name=class_name, batch_id=_u_bid,
             chapter=r["chapter"], part=r["part"], entry_date=edate,
-            day=r["day"] or None, time_text=r["time"] or None, entry_type=r["type"]
+            day=r["day"] or None, time_text=clock_input(r["time"], True, True) or None, entry_type=r["type"]
         ))
         added += 1
     db.commit()
@@ -3745,7 +3749,7 @@ def _tt_canon_key(subject, class_name):
 
 
 def _tt_norm_time(t):
-    return " ".join((t or "").strip().lower().split())
+    return " ".join((clock_display(t) or "").strip().lower().split())
 
 
 def _tt_logical_key(ck, date_str, time_str, chapter, part, etype):
@@ -3822,7 +3826,7 @@ def _safe_timetable_publish(db, batch_id, class_name, clean_rows, mode, from_dt=
         db.add(TimetableEntry(
             teacher_id=None, subject=r["subject"], class_name=class_name, batch_id=batch_id,
             chapter=r["chapter"], part=r["part"], entry_date=edate,
-            day=r["day"] or None, time_text=r["time"] or None, entry_type=r["type"]))
+            day=r["day"] or None, time_text=clock_input(r["time"], True, True) or None, entry_type=r["type"]))
         added += 1
     return {"mode": mode, "old_count": old_count, "removed": len(removed_ids),
             "added": added, "skipped_existing": skipped_existing,
@@ -3878,7 +3882,7 @@ def admin_timetable_copy(payload: dict, db: Session = Depends(get_db), _=Depends
         by_class.setdefault(cls, []).append({
             "subject": e.subject, "chapter": e.chapter or "", "part": e.part or "",
             "date": (e.entry_date.isoformat() if e.entry_date else ""),
-            "day": e.day or "", "time": e.time_text or "", "type": e.entry_type or "chapter",
+            "day": e.day or "", "time": clock_display(e.time_text) or "", "type": e.entry_type or "chapter",
         })
     results = []
     total_added = 0
@@ -3930,7 +3934,7 @@ def admin_timetable_pdf_commit(payload: dict, db: Session = Depends(get_db), _=D
             continue
         clean.append({"subject": sub, "chapter": ch, "part": (r.get("part") or "").strip() or None,
                       "date": r.get("date") or "", "day": (r.get("day") or "").strip(),
-                      "time": (r.get("time") or "").strip(), "type": r.get("type") or "chapter"})
+                      "time": clock_input(r.get("time"), True, True), "type": r.get("type") or "chapter"})
     if from_dt:
         # from_date se pahle ki rows commit hi mat karo — wo purani entries ke saath
         # pahle se safe hain (double-safety, preview pehle hi filter kar chuka hota hai)
@@ -4328,13 +4332,13 @@ def admin_pending_classes(db: Session = Depends(get_db), _=Depends(get_admin)):
     order = []
     for e in es:
         key = (e.teacher_id, (e.subject or ""), (e.chapter or ""),
-               str(e.entry_date or ""), (e.time_text or ""))
+               str(e.entry_date or ""), (clock_display(e.time_text) or ""))
         g = groups.get(key)
         if not g:
             g = {"id": e.id, "ids": [], "teacher": names.get(e.teacher_id) if e.teacher_id else None, "subject": e.subject,
                  "class_name": e.class_name, "topic": e.chapter,
                  "date": str(e.entry_date) if e.entry_date else None, "day": e.day,
-                 "time": e.time_text, "batches": []}
+                 "time": clock_display(e.time_text), "batches": []}
             groups[key] = g
             order.append(key)
         g["ids"].append(e.id)
@@ -4402,7 +4406,7 @@ def approve_class_group(payload: dict = Body(...), db: Session = Depends(get_db)
                 msg += f" {shifted_total} later classes were shifted automatically."
             db.add(Notification(user_id=tp.user_id, title="Extra Class Approved",
                                 message=msg, notif_type="class_approved"))
-    _notify_students_new_class(db, e0.subject, str(e0.entry_date or ""), e0.time_text)
+    _notify_students_new_class(db, e0.subject, str(e0.entry_date or ""), clock_display(e0.time_text))
     db.commit()
     return {"message": f"Approved for {n} batch{'es' if n > 1 else ''}!",
             "approved": n, "shifted": shifted_total}
@@ -4471,7 +4475,7 @@ def approve_class(eid: int, db: Session = Depends(get_db), _=Depends(get_admin))
     for sp in db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).all():
         if sp.subjects and _nk in {(_SR.canon_norm(x) if _SR else x) for x in sp.subjects} and sp.user:
             db.add(Notification(user_id=sp.user_id, title=f"New Class: {e.subject}",
-                                message=f"An extra class was added for {e.subject} ({e.entry_date} {e.time_text or ''}). See the time table.",
+                                message=f"An extra class was added for {e.subject} ({e.entry_date} {clock_display(e.time_text) or ''}). See the time table.",
                                 notif_type="new_class"))
     db.commit()
     return {"message": "Class approved!" + (f" {shifted} upcoming classes auto-shifted." if shifted else ""),
@@ -4621,7 +4625,7 @@ def admin_tt_entry_batches(eid: int, db: Session = Depends(get_db), _=Depends(ge
                         "is_this": (x.id == e.id)})
     return {"id": e.id, "part": e.part or "", "chapter": e.chapter or "",
             "subject": e.subject or "", "date": str(e.entry_date) if e.entry_date else "",
-            "time": getattr(e, "time_text", "") or "", "count": len(batches), "batches": batches}
+            "time": clock_display(getattr(e, "time_text", "")) or "", "count": len(batches), "batches": batches}
 
 
 @router.delete("/timetable-entry/{eid}")
@@ -4655,147 +4659,160 @@ def admin_delete_tt(eid: int, scope: str = "one", db: Session = Depends(get_db),
     return {"message": "Class deleted", "deleted": n, "batches": batch_labels}
 
 # ===== ADMIN: FULL EDIT OF ANY TIMETABLE ENTRY =====
+
+@router.get("/timetable-entry/{eid}/targets")
+def admin_test_targets(eid: int, action: str, db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Use the same server-verified active test slots as the teacher portal."""
+    from teacher_routes import _et24_test_scope
+    return _et24_test_scope(db, None, eid, action)[0]
+
+
+def _et24_admin_rows(db, eid, payload, action):
+    from models import TimetableEntry as T
+    from teacher_routes import _et14_select, _et24_test_scope, _tt_is_test_entry, _tt_running
+    if "batch_selection" in payload:
+        if payload.get("sync_entry_ids"):
+            raise HTTPException(400, "Review one set of batches at a time.")
+        return _et14_select(db, None, eid, action, payload)
+    # Preserve the existing admin chapter picker. Never apply an unreviewed
+    # list of arbitrary IDs to a test, even from a cached portal.
+    ids = payload.get("sync_entry_ids") or []
+    if (not isinstance(ids, list) or len(ids) > 499 or any(type(i) is not int or i <= 0 for i in ids)
+            or eid in ids or len(set(ids)) != len(ids)):
+        raise HTTPException(400, "Review the selected batches.")
+    source = db.query(T).options(defer(T.shift_plan)).filter(T.id == eid).first()
+    if not source:
+        raise HTTPException(404, "Entry not found")
+    if _tt_is_test_entry(source):
+        _, scope = _et24_test_scope(db, None, eid, action, lock=True)
+        if ids:
+            raise HTTPException(409, "Refresh the timetable and confirm the test batches again.")
+        return [scope[0]]
+    entries = db.query(T).options(defer(T.shift_plan)).filter(
+        T.id.in_([eid] + ids)).order_by(T.id).populate_existing().with_for_update().all()
+    e = next((row for row in entries if row.id == eid), None)
+    if (not e or _tt_is_test_entry(e) or len(entries) != len(ids) + 1
+            or e.archive_gen_id is not None):
+        raise HTTPException(409, "The timetable changed. Review the selected batches again.")
+    others = [row for row in entries if row.id != eid]
+    if others and (len(_tt_running(db, entries)) != len(entries) or
+            any(row.completed or row.linked_test_id or _tt_is_test_entry(row)
+                or row.batch_id == e.batch_id or row.entry_date != e.entry_date
+                or (row.subject or '').strip() != (e.subject or '').strip()
+                or clock_display(row.time_text) != clock_display(e.time_text)
+                for row in others)):
+        raise HTTPException(409, "Some entries no longer match this class. Review the batches again.")
+    return [e] + others
+
+
+def _et24_admin_check_times(db, rows, changes):
+    """Check the actual destination of every selected test before writing.
+    Omitting time when moving the date preserves each batch's own time.
+    """
+    from types import SimpleNamespace
+    from teacher_routes import _tt_is_test_entry, _et14_date_guard, _et14_schedule_conflicts
+    if not _tt_is_test_entry(rows[0]):
+        return
+    moves = {}
+    for row in rows:
+        day = changes.get("entry_date", row.entry_date)
+        label = clock_display(changes.get("time_text", row.time_text))
+        if day != row.entry_date or label != clock_display(row.time_text):
+            moves.setdefault((day, label), []).append(row)
+    for (day, label), group in moves.items():
+        if day:
+            _et14_date_guard(db, [r.batch_id for r in group], [day])
+            if label:
+                _et14_schedule_conflicts(db, SimpleNamespace(id=group[0].teacher_id), group, label, day)
+
+
 @router.patch("/timetable-entry/{eid}")
 def admin_edit_tt(eid: int, payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Admin kisi bhi teacher/subject ki entry ke saare fields edit kar sakta hai.
-    Day HAMESHA date se auto-calculate hota hai (galat day kabhi save nahi hoga)."""
-    from models import TimetableEntry
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).first()
-    if not e:
-        raise HTTPException(status_code=404, detail="Entry not found")
-    def _s(k):
-        return (payload.get(k) or "").strip()
-    if "subject" in payload and _s("subject"):
-        e.subject = _s("subject")
-    if "class_name" in payload and _s("class_name"):
-        e.class_name = _s("class_name")
-    if "chapter" in payload and _s("chapter"):
-        e.chapter = _s("chapter")
+    """Validate all targets and save the reviewed fields in one transaction."""
+    rows = _et24_admin_rows(db, eid, payload, "edit")
+    def _s(key):
+        return (payload.get(key) or "").strip()
+    patch = {key: _s(key) for key in ("subject", "class_name", "chapter") if _s(key)}
     if "part" in payload:
-        e.part = _s("part") or None
+        patch["part"] = _s("part") or None
     if "time" in payload:
-        e.time_text = _s("time") or None
-    if "type" in payload and _s("type") in ("chapter", "event"):
-        e.entry_type = _s("type")
+        patch["time_text"] = clock_input(payload.get("time"), True, True) or None
+    if _s("type") in ("chapter", "event"):
+        patch["entry_type"] = _s("type")
     if "entry_date" in payload:
-        d = _s("entry_date")
-        if d:
-            try:
-                e.entry_date = datetime.strptime(d, "%Y-%m-%d").date()
-                e.day = e.entry_date.strftime("%A")
-            except Exception:
-                raise HTTPException(status_code=400, detail="Date must be in YYYY-MM-DD format")
-        else:
-            e.entry_date = None
-            e.day = _s("day") or None
+        try:
+            day = datetime.strptime(_s("entry_date"), "%Y-%m-%d").date() if _s("entry_date") else None
+        except ValueError:
+            raise HTTPException(400, "Date must be in YYYY-MM-DD format")
+        patch.update(entry_date=day, day=day.strftime("%A") if day else (_s("day") or None))
+    _et24_admin_check_times(db, rows, patch)
+    changed = set()
+    for row in rows:
+        for key, value in patch.items():
+            old = getattr(row, key)
+            if (clock_display(old) if key == "time_text" else old) != value:
+                changed.add(row.id)
+            setattr(row, key, value)
     db.commit()
-    # MULTI-BATCH: same class doosre selected batches me bhi -> admin ek baar edit kare, chune gaye
-    # sister entries (same subject+date+time, alag batch) me bhi wahi change apply ho jaaye.
-    _synced = 0
-    _sync_ids = payload.get("sync_entry_ids") or []
-    if isinstance(_sync_ids, list) and _sync_ids:
-        for _sid in _sync_ids:
-            try:
-                se = db.query(TimetableEntry).filter(TimetableEntry.id == int(_sid)).first()
-            except Exception:
-                se = None
-            if not se or se.id == e.id:
-                continue
-            if "subject" in payload and _s("subject"):
-                se.subject = _s("subject")
-            if "class_name" in payload and _s("class_name"):
-                se.class_name = _s("class_name")
-            if "chapter" in payload and _s("chapter"):
-                se.chapter = _s("chapter")
-            if "part" in payload:
-                se.part = _s("part") or None
-            if "time" in payload:
-                se.time_text = _s("time") or None
-            if "type" in payload and _s("type") in ("chapter", "event"):
-                se.entry_type = _s("type")
-            if "entry_date" in payload:
-                se.entry_date = e.entry_date
-                se.day = e.day
-            _synced += 1
-        if _synced:
-            db.commit()
-    return {"message": "Entry updated", "id": e.id, "synced": _synced}
+    return {"message": ("Entry updated" if len(changed) == 1 else
+                        f"{len(changed)} timetable entries updated." if changed else
+                        "The selected entries already match."),
+            "id": eid, "synced": len(changed - {eid}), "changed": len(changed),
+            "unchanged": len(rows) - len(changed)}
 
-# ===== ADMIN: DIRECT RESCHEDULE (teacher ke count/salary pe koi asar NAHI) =====
+
 @router.post("/timetable-entry/{eid}/reschedule")
 def admin_reschedule_tt(eid: int, payload: dict = Body(...),
                         db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Teacher centre pe hai par class ka time/date badalna hai — admin directly move
-    kare. Ye ADMIN move hai: teacher ke reschedule count me NAHI jata, salary pe asar
-    NAHI. Teacher + students (photo ke saath) ko notification jaati hai."""
-    from models import TimetableEntry, TeacherProfile, Notification
+    """Admin moves do not count towards teacher reschedules or salary."""
+    from models import TeacherProfile, Notification
     from teacher_routes import _ensure_v86, _notify_class_moved
     _ensure_v86(db)
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).first()
-    if not e:
-        raise HTTPException(status_code=404, detail="Entry not found")
+    rows = _et24_admin_rows(db, eid, payload, "reschedule")
     try:
         nd = datetime.strptime((payload.get("new_date") or "").strip(), "%Y-%m-%d").date()
-    except Exception:
-        raise HTTPException(status_code=400, detail="Please choose a valid new date")
-    nt = (payload.get("new_time") or "").strip()
-    od, ot = e.entry_date, e.time_text
-    e.entry_date = nd
-    e.day = nd.strftime("%A")
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Please choose a valid new date")
+    nt = clock_input(payload.get("new_time"), True, True)
+    reason = (payload.get("reason") or "").strip()
+    patch = {"entry_date": nd}
     if nt:
-        e.time_text = nt
-    e.resched_by = "admin"
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == e.teacher_id).first() if e.teacher_id else None
-    if tp:
-        _notify_class_moved(db, tp, [(e, od, ot)], "Class Rescheduled — ",
+        patch["time_text"] = nt
+    _et24_admin_check_times(db, rows, patch)
+    moved = []
+    for row in rows:
+        od, ot = row.entry_date, clock_display(row.time_text)
+        if od == nd and (not nt or nt == ot):
+            continue
+        row.entry_date = nd
+        row.day = nd.strftime("%A")
+        if nt:
+            row.time_text = nt
+        row.resched_by = "admin"
+        moved.append((row, od, ot))
+    teachers = {row.teacher_id for row, _, _ in moved if row.teacher_id}
+    profiles = {tp.id: tp for tp in db.query(TeacherProfile).filter(
+        TeacherProfile.id.in_(teachers)).all()} if teachers else {}
+    # Keep the notification and schedule in the same transaction. Imported
+    # slots can have no teacher profile but still have a student audience.
+    for row, od, ot in moved:
+        tp = profiles.get(row.teacher_id)
+        _notify_class_moved(db, tp, [(row, od, ot)], "Class Rescheduled — ",
                             "The schedule was updated by the admin.")
-        if tp.user_id:
+        if tp and tp.user_id:
             db.add(Notification(
                 user_id=tp.user_id, title="Class Rescheduled by Admin",
-                message=(f"Admin ne aapki {e.subject} ({e.class_name or ''}) class "
-                         f"{od} {ot or ''} se {nd} {e.time_text or ''} pe move ki hai"
-                         + (f". Reason: {(payload.get('reason') or '').strip()}" if (payload.get('reason') or '').strip() else "")
+                message=(f"Admin ne aapki {row.subject} ({row.class_name or ''}) class "
+                         f"{od} {ot or ''} se {nd} {clock_display(row.time_text) or ''} pe move ki hai"
+                         + (f". Reason: {reason}" if reason else "")
                          + ". Ye aapke reschedule count ya salary pe asar nahi daalegi."),
                 notif_type="timetable"))
-    # MULTI-BATCH: same class doosre selected batches me bhi move karo -> admin ek baar reschedule
-    # kare, chune gaye sister entries (same slot, alag batch) bhi usi nayi date/time pe shift ho jaayein.
-    # Har sister ke teacher + uske students ko bhi notification jaati hai.
-    _synced = 0
-    _sync_ids = payload.get("sync_entry_ids") or []
-    if isinstance(_sync_ids, list) and _sync_ids:
-        for _sid in _sync_ids:
-            try:
-                se = db.query(TimetableEntry).filter(TimetableEntry.id == int(_sid)).first()
-            except Exception:
-                se = None
-            if not se or se.id == e.id:
-                continue
-            _sod, _sot = se.entry_date, se.time_text
-            se.entry_date = nd
-            se.day = nd.strftime("%A")
-            if nt:
-                se.time_text = nt
-            se.resched_by = "admin"
-            stp = db.query(TeacherProfile).filter(TeacherProfile.id == se.teacher_id).first() if se.teacher_id else None
-            if stp:
-                try:
-                    _notify_class_moved(db, stp, [(se, _sod, _sot)], "Class Rescheduled — ",
-                                        "The schedule was updated by the admin.")
-                except Exception:
-                    pass
-                if stp.user_id:
-                    db.add(Notification(
-                        user_id=stp.user_id, title="Class Rescheduled by Admin",
-                        message=(f"Admin ne aapki {se.subject} ({se.class_name or ''}) class "
-                                 f"{_sod} {_sot or ''} se {nd} {se.time_text or ''} pe move ki hai. "
-                                 "Ye aapke reschedule count ya salary pe asar nahi daalegi."),
-                        notif_type="timetable"))
-            _synced += 1
-        if _synced:
-            db.commit()
+    synced = sum(row.id != eid for row, _, _ in moved)
     db.commit()
-    return {"ok": True, "synced": _synced,
-            "message": "Class moved. The teacher and students have been notified. This does not affect the teacher's reschedule count or salary."}
+    return {"ok": True, "synced": synced, "moved": len(moved), "changed": len(moved),
+            "unchanged": len(rows)-len(moved),
+            "message": (f"Schedule updated for {len(moved)} of {len(rows)} selected. This does not affect the teacher's reschedule count or salary."
+                        if moved else "The selected times already match. No changes were needed.")}
 
 @router.post("/missed-class/{eid}/erase")
 def admin_erase_missed_class(eid: int, db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -4818,19 +4835,28 @@ def admin_tt_reschedules_pending(db: Session = Depends(get_db), _=Depends(get_ad
     from models import RescheduleRequest, RescheduleStatus, TimetableEntry, TeacherProfile
     from teacher_routes import _ensure_v86
     _ensure_v86(db)
-    rows = db.query(RescheduleRequest).filter(
-        RescheduleRequest.status == RescheduleStatus.pending,
-        RescheduleRequest.tt_entry_id != None).order_by(RescheduleRequest.created_at.desc()).all()
+    from models import Batch, User
+    # Resolve all batch labels and teacher names in the same read. Two approvals
+    # can have identical dates and titles but belong to different sessions.
+    rows = (db.query(RescheduleRequest, TimetableEntry, Batch.name, Batch.session, User.name)
+        .select_from(RescheduleRequest)
+        .outerjoin(TimetableEntry, TimetableEntry.id == RescheduleRequest.tt_entry_id)
+        .outerjoin(Batch, Batch.id == TimetableEntry.batch_id)
+        .outerjoin(TeacherProfile, TeacherProfile.id == RescheduleRequest.teacher_id)
+        .outerjoin(User, User.id == TeacherProfile.user_id)
+        .options(defer(TimetableEntry.shift_plan))
+        .filter(RescheduleRequest.status == RescheduleStatus.pending,
+                RescheduleRequest.tt_entry_id.isnot(None))
+        .order_by(RescheduleRequest.created_at.desc(), RescheduleRequest.id.desc()).all())
     out = []
-    for r in rows:
-        e = db.query(TimetableEntry).filter(TimetableEntry.id == r.tt_entry_id).first()
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == r.teacher_id).first()
-        out.append({"id": r.id,
-                    "teacher": tp.user.name if tp and tp.user else "",
+    for r, e, batch, session, teacher in rows:
+        out.append({"id": r.id, "teacher": teacher or "",
+                    "batch_id": e.batch_id if e else None, "batch_name": batch or "",
+                    "batch_session": session or "", "tt_entry_id": r.tt_entry_id,
                     "subject": e.subject if e else "", "class_name": (e.class_name if e else "") or "",
                     "chapter": (e.chapter if e else "") or "",
-                    "original_date": str(e.entry_date) if e and e.entry_date else str(r.original_date or ""),
-                    "original_time": ((e.time_text if e else "") or ""),
+                    "original_date": str(r.original_date or ""),
+                    "original_time": r.original_time.strftime("%I:%M %p").lstrip("0") if r.original_time else "",
                     "new_date": str(r.new_date) if r.new_date else "",
                     "new_time": r.new_time.strftime("%I:%M %p") if r.new_time else "",
                     "reason": r.reason or "",
@@ -4846,8 +4872,13 @@ def admin_tt_reschedule_review(rid: int, payload: dict = Body(default={}),
                         TeacherProfile, Notification)
     from teacher_routes import _ist_now, _ensure_v86, _notify_class_moved
     _ensure_v86(db)
-    rs = db.query(RescheduleRequest).filter(RescheduleRequest.id == rid).first()
-    if not rs or rs.tt_entry_id is None:
+    # Lock the slot before its pending request, as in teacher submission.
+    eid = db.query(RescheduleRequest.tt_entry_id).filter(RescheduleRequest.id == rid).scalar()
+    if eid is None:
+        raise HTTPException(404, "Request not found")
+    e = db.query(TimetableEntry).filter(TimetableEntry.id == eid).populate_existing().with_for_update().first()
+    rs = db.query(RescheduleRequest).filter(RescheduleRequest.id == rid).populate_existing().with_for_update().first()
+    if not rs or rs.tt_entry_id != eid:
         raise HTTPException(status_code=404, detail="Request not found")
     if rs.status != RescheduleStatus.pending:
         raise HTTPException(status_code=400, detail="This request has already been processed")
@@ -4858,12 +4889,22 @@ def admin_tt_reschedule_review(rid: int, payload: dict = Body(default={}),
     rs.status = RescheduleStatus.approved if action == "approved" else RescheduleStatus.rejected
     rs.admin_note = note or None
     rs.reviewed_at = _ist_now()
-    e = db.query(TimetableEntry).filter(TimetableEntry.id == rs.tt_entry_id).first()
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == rs.teacher_id).first()
+    tp = db.query(TeacherProfile).filter(TeacherProfile.id == rs.teacher_id).populate_existing().with_for_update().first()
     if action == "approved":
+        from teacher_routes import (_can_delete_schedule, _et14_date_guard, _et14_schedule_conflicts,
+                                    _et14_batch_rows, _parse_hhmm)
         if not e:
             raise HTTPException(status_code=404, detail="The timetable entry no longer exists")
-        od, ot = e.entry_date, e.time_text
+        old_minutes = (rs.original_time.hour * 60 + rs.original_time.minute) if rs.original_time else None
+        if (not tp or not _can_delete_schedule(tp, e) or e.status not in (None, "", "approved")
+                or e.completed or e.mirror_of_id or e.linked_test_id
+                or e.entry_date != rs.original_date or _parse_hhmm(e.time_text) != old_minutes
+                or (e.batch_id and e.batch_id not in _et14_batch_rows(db, [e.batch_id], True))):
+            raise HTTPException(409, "This slot changed or closed. Reject the stale request and review the timetable.")
+        _et14_date_guard(db, [e.batch_id], [e.entry_date, rs.new_date])
+        if rs.new_time:
+            _et14_schedule_conflicts(db, tp, [e], rs.new_time.strftime("%I:%M %p"), rs.new_date)
+        od, ot = e.entry_date, clock_display(e.time_text)
         e.entry_date = rs.new_date
         e.day = rs.new_date.strftime("%A")
         if rs.new_time:
@@ -4954,7 +4995,7 @@ def admin_timetable_pending(db: Session = Depends(get_db), _=Depends(get_admin))
         g["count"] += 1
         if len(g["sample"]) < 4:
             g["sample"].append({"date": (r.entry_date.isoformat() if r.entry_date else ""),
-                                "time": r.time_text or "", "chapter": r.chapter or ""})
+                                "time": clock_display(r.time_text) or "", "chapter": r.chapter or ""})
     return {"groups": list(groups.values())}
 
 
@@ -5143,7 +5184,7 @@ def admin_timetable_import_global(payload: dict = Body(...), db: Session = Depen
             db.add(TimetableEntry(
                 teacher_id=e.teacher_id, subject=e.subject, class_name=e.class_name,
                 batch_id=bid, chapter=e.chapter, part=e.part, entry_date=e.entry_date,
-                day=e.day, time_text=getattr(e, "time_text", None),
+                day=e.day, time_text=clock_display(getattr(e, "time_text", None)),
                 entry_type=getattr(e, "entry_type", None) or "chapter",
                 status=getattr(e, "status", None) or "approved",
                 completed=bool(getattr(e, "completed", False)),
@@ -5211,7 +5252,7 @@ def admin_timetable_create(payload: dict = Body(...), db: Session = Depends(get_
         if not chapter and not edate and not (e.get("time") or "").strip():
             continue  # skip empty rows
         _clean.append(dict(chapter=chapter, part=(e.get("part") or "").strip(), entry_date=edate,
-                           day=(e.get("day") or None), time_text=(e.get("time") or None),
+                           day=(e.get("day") or None), time_text=clock_input(e.get("time"), True, True) or None,
                            entry_type=(e.get("type") or "lecture"),
                            youtube_link=((e.get("youtube") or "").strip() or None)))
     added = 0
@@ -5234,7 +5275,7 @@ def admin_extra_class(payload: dict = Body(...), db: Session = Depends(get_db), 
     chapter = (payload.get("chapter") or "").strip()
     part = (payload.get("part") or "").strip()
     date = (payload.get("date") or "").strip()
-    time = (payload.get("time") or "").strip()
+    time = clock_input(payload.get("time"), True, True)
     youtube = (payload.get("youtube_link") or "").strip()
     batch_ids = payload.get("batch_ids") or []
     if not isinstance(batch_ids, list):
@@ -5361,7 +5402,7 @@ def _cc_parse_pdf(raw, year):
                         continue
                     row = {"subject": subj, "day": day,
                            "date": (cur_date.isoformat() if cur_date else None),
-                           "time": tcell, "teacher": teacher, "stream": cur_stream}
+                           "time": clock_display(tcell), "teacher": teacher, "stream": cur_stream}
                     (top if section == "top" else det).append(row)
     if not primary:
         from collections import Counter as _Ct
@@ -5486,7 +5527,7 @@ def crash_course_commit(payload: dict = Body(...), db: Session = Depends(get_db)
                 teacher_id=tid, subject=subj, class_name=class_name, batch_id=batch_id,
                 chapter="", part=("Day %s" % c.get("day", 1)),
                 entry_date=edate, day=(_CC_WEEK[edate.weekday()] if edate else None),
-                time_text=((c.get("time") or "").strip() or None),
+                time_text=clock_input(c.get("time"), True, True) or None,
                 entry_type="lecture", status="approved", youtube_link=None))
             added += 1
     db.commit()
@@ -6142,241 +6183,527 @@ def _normalize_batch(text):
     return s[:60] if s else None
 
 # ===== ADMIN: BULK IMPORT FROM APP SALES SHEET (name + phone + batch) =====
+from concurrent.futures import ThreadPoolExecutor as _SheetWorkers
+from threading import Lock as _SheetLock
+
+# Keep the existing password algorithm and cost. Only hashes run in the
+# worker pool. ORM objects and the transaction stay on the request thread.
+_SHEET_HASH_POOL = _SheetWorkers(max_workers=3, thread_name_prefix="student-import")
 _PORTAL_MAP_CACHE = {"at": 0.0, "map": None}
+_PORTAL_MAP_LOCK = _SheetLock()
+
+
+class _PortalContacts(dict):
+    available = True
 
 
 def _portal_phone_map():
-    """Sabhi unlocked MVS-Portal students ka phone->RAW item map. 120s cache.
-    unlocked-students list me hona hi = matched (import inline normalize karta hai:
-    subjects clean + class/medium + exam)."""
-    import time as _time
-    now = _time.time()
-    if _PORTAL_MAP_CACHE["map"] is not None and (now - _PORTAL_MAP_CACHE["at"]) < 120:
-        return _PORTAL_MAP_CACHE["map"]
-    m = {}
+    """Read a single directory snapshot. An unavailable portal isn't an empty directory."""
+    import time
+    with _PORTAL_MAP_LOCK:
+        cached = _PORTAL_MAP_CACHE["map"]
+        ttl = 120 if getattr(cached, "available", True) else 12
+        if cached is not None and time.monotonic() - _PORTAL_MAP_CACHE["at"] < ttl:
+            return cached
+        contacts = _PortalContacts()
+        contacts.ambiguous = set()
+        try:
+            from ext_materials import portal_unlocked_students
+            rows = portal_unlocked_students()
+            contacts.available = isinstance(rows, list)
+            for st in rows if contacts.available else ():
+                if not isinstance(st, dict):
+                    continue
+                phone = _sheet_phone(st.get("phone"))
+                if phone:
+                    # Keep directory semantics for other readers. An import may
+                    # use repeated identical contacts, but never pick between
+                    # conflicting records for one normalized phone number.
+                    if phone in contacts and dict(contacts[phone], phone=phone) != dict(st, phone=phone):
+                        contacts.ambiguous.add(phone)
+                    contacts[phone] = st
+        except Exception:
+            contacts.ambiguous.clear()
+            contacts.clear()
+            contacts.available = False
+        _PORTAL_MAP_CACHE.update(at=time.monotonic(), map=contacts)
+        return contacts
+
+
+def _sheet_phone(value):
+    # Never turn an arbitrary string, decimal, or another country's number into
+    # an existing student's account by silently keeping its last ten digits.
+    if str(value or "").strip().startswith("-"):
+        return ""
+    number = re.sub(r"[\s()\-]", "", str(value or ""))
+    match = re.fullmatch(r"(?:\+?91|0)?([0-9]{10})", number)
+    return match.group(1) if match else ""
+
+
+def _sheet_rows(payload):
+    rows = payload.get("students")
+    if not isinstance(rows, list):
+        raise HTTPException(422, "Choose a valid student sheet.")
+    unique, invalid, repeated = {}, 0, 0
+    for row in rows:
+        phone = _sheet_phone(row.get("phone")) if isinstance(row, dict) else ""
+        if not phone:
+            invalid += 1
+            continue
+        if phone in unique:
+            repeated += 1
+        data = {k: str(row.get(k) or "").strip() for k in ("name", "email", "batch")}
+        if len(data["name"]) > 120 or len(data["email"]) > 160 or len(data["batch"]) > 300:
+            raise HTTPException(422, "Shorten the student name, email or batch and review the sheet again.")
+        data["expected_status"] = row.get("expected_status")
+        if phone in unique and data != unique[phone]:
+            raise HTTPException(409, "Conflicting rows for the phone ending in " + phone[-4:] +
+                                ". Choose a single row for this number and review again.")
+        unique[phone] = data
+    return unique, invalid, repeated
+
+
+def _sheet_ambiguous(phone, directory):
+    raise HTTPException(409, "Multiple " + directory + " records match the phone ending in "
+                        + phone[-4:] + ". Resolve the duplicate records in " + directory
+                        + " and review the sheet again.")
+
+
+def _sheet_present(db, rows):
+    """Map canonical numbers to profile IDs. Recheck after hashing, before writing."""
+    phones = list(rows)
+    matches = {}
+    for i in range(0, len(phones), 500):
+        clause = StudentProfile.phone.in_(phones[i:i + 500])
+        if not i:
+            # The unique phone index protects the raw string only. Include legacy
+            # +91, 91, 0 and formatted values in one projection per pass. All
+            # supported aliases are longer than ten characters. Load no photos,
+            # user records or membership data for unrelated accounts.
+            clause = clause | (func.length(StudentProfile.phone) > 10)
+        for pid, raw in db.query(StudentProfile.id, StudentProfile.phone).filter(clause).yield_per(500):
+            number = _sheet_phone(raw)
+            if number not in rows:
+                continue
+            if number in matches and matches[number] != pid:
+                _sheet_ambiguous(number, "Exam Tutor")
+            matches[number] = pid
+    return matches
+
+
+def _sheet_status(rows, existing, portal):
+    ambiguous = getattr(portal, "ambiguous", ())
+    for phone in rows:
+        if phone in ambiguous:
+            _sheet_ambiguous(phone, "MVS Portal")
+    status = {p: "already_cm" if p in existing else "on_portal" if p in portal else "new_app"
+              for p in rows}
+    if any(r["expected_status"] is not None and r["expected_status"] != status[p]
+           for p, r in rows.items()):
+        raise HTTPException(409, "Student matches changed. Review the sheet again.")
+    return status
+
+
+# The same headers as the CSV reader. Only these four fields are returned.
+_SALES_HEADERS27 = [
+    [
+        "name",
+        "studentname",
+        "fullname",
+        "customername",
+        "usernameofstudent",
+        "learnername",
+        "buyername",
+        "purchasername"
+    ],
+    [
+        "phoneno",
+        "phonenumber",
+        "phone",
+        "mobile",
+        "mobileno",
+        "mobilenumber",
+        "registeredphonenumber",
+        "registeredmobile",
+        "contactnumber",
+        "studentphone",
+        "whatsappnumber"
+    ],
+    [
+        "item",
+        "batch",
+        "course",
+        "plan",
+        "itemname",
+        "batchname",
+        "coursename",
+        "planname",
+        "itembatch",
+        "purchaseditem"
+    ],
+    [
+        "email",
+        "emailaddress",
+        "emailid",
+        "studentemail"
+    ]
+]
+
+
+@router.post("/students/bulk-workbook")
+def admin_sales_workbook(file: UploadFile = File(...), _=Depends(get_admin)):
+    """Read-only preview when the optional browser Excel reader has not loaded."""
+    import io
+    import zipfile
+    from openpyxl import load_workbook
+
+    def invalid(message):
+        raise HTTPException(422, message)
+
+    limit = 8 * 1024 * 1024
+    if not (file.filename or "").lower().endswith(".xlsx"):
+        invalid("Choose a .xlsx sales sheet.")
+    raw = file.file.read(limit + 1)
+    if len(raw) > limit:
+        invalid("For a workbook larger than 8 MB, save the sales sheet as CSV.")
     try:
-        from ext_materials import portal_unlocked_students
-        for st in (portal_unlocked_students() or []):
-            ph = "".join(c for c in str(st.get("phone", "")) if c.isdigit())[-10:]
-            if len(ph) == 10:
-                m[ph] = st
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            entries = archive.infolist()
+            if len(entries) > 300 or sum(e.file_size for e in entries) > 48 * 1024**2:
+                invalid("This workbook is too large to preview. Save the sales sheet as CSV.")
+            for e in entries:
+                name = e.filename.lower()
+                if e.flag_bits & 1 or name.endswith((".bin", ".vba")):
+                    invalid("Use a workbook without passwords or macros.")
+                if name.endswith((".xml", ".rels")):
+                    data = archive.read(e).upper()
+                    if b"<!DOCTYPE" in data or b"<!ENTITY" in data or b"\0" in data:
+                        invalid("Unsupported workbook. Export the first sheet as CSV.")
+        wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True, keep_links=False)
+        try:
+            if not wb.worksheets:
+                invalid("This workbook has no sheets.")
+            sheet = wb.worksheets[0]
+            sheet.reset_dimensions()
+            rows, cols = [], None
+            for index, row in enumerate(sheet.iter_rows(values_only=True), 1):
+                if index > 50000 or len(row) > 512:
+                    invalid("This sheet is too wide or long. Save the sales columns as CSV.")
+                if cols is None:
+                    if index > 20:
+                        break
+                    keys = [re.sub("[^a-z0-9]", "", str(x or "").lower()) for x in row]
+                    fields = [next((keys.index(a) for a in aliases if a in keys), None)
+                              for aliases in _SALES_HEADERS27]
+                    if None not in fields[:3]:
+                        cols = fields
+                        rows.append(["Name", "Phone", "Item", "Email"])
+                    else:
+                        rows.append([])
+                    continue
+                if not any(x is not None and str(x).strip() for x in row):
+                    rows.append([])
+                    continue
+                values = [str(row[k]).strip() if k is not None and k < len(row)
+                          and row[k] is not None else "" for k in cols]
+                if any(len(x) > 2048 for x in values):
+                    invalid("Shorten long student fields in row %d." % index)
+                # A row containing unrelated data still counts as an invalid row.
+                rows.append(values if any(values) else ["", "", "", "", "incomplete"])
+            if cols is None:
+                invalid("Missing columns. Check Name, Phone No. and Item on the first sheet.")
+            return {"rows": rows}
+        finally:
+            wb.close()
+    except HTTPException:
+        raise
     except Exception:
-        m = {}
-    _PORTAL_MAP_CACHE["map"] = m
-    _PORTAL_MAP_CACHE["at"] = now
-    return m
+        invalid("Unable to read this workbook. Save as .xlsx or CSV and try again.")
+
+
+
+
+@router.post("/students/bulk-analyze")
+def admin_bulk_analyze(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
+    rows, invalid, repeated = _sheet_rows(payload)
+    db.rollback()  # Release the read-only authentication connection during the external call.
+    portal = _portal_phone_map() if rows else {}
+    statuses = _sheet_status(rows, _sheet_present(db, rows), portal)
+    values = statuses.values()
+    existing = sum(k == "already_cm" for k in values)
+    matches = sum(k == "on_portal" for k in values)
+    return {"total": len(rows), "already_cm": existing, "on_portal": matches,
+            "new_app": len(rows) - existing - matches, "will_import": len(rows) - existing,
+            "phone_status": statuses, "invalid": invalid, "in_sheet_duplicates": repeated,
+            "portal_available": getattr(portal, "available", True)}
+
+
+def _sheet_batch(text):
+    """Respect named products before generic 'Class 10' or 'Science' substitutions."""
+    name, label, sid = _parse_batch_and_session(text)
+    for key, canonical in (("safalta", "Safalta Batch"), ("jeet", "Jeet Batch"),
+                           ("manzil", "Manzil Batch"), ("aarambh", "Aarambh Batch")):
+        if re.search(r"\b" + key + r"\b", text, re.I):
+            name = canonical
+            break
+    if name in ("Safalta Batch", "Jeet Batch") or re.search(r"\bon[\s-]*demand\b|\bodes\b", text, re.I):
+        label, sid = "", "ondemand"
+    elif re.search(r"\bstream[\s-]*2\b", text, re.I):
+        label, sid = _CURRENT_OCT_SESSION, "stream2"
+    elif not re.search(r"\bstream[\s-]*[12]\b", text, re.I) and (
+            sid == "stream2" or (not sid and label == _CURRENT_OCT_SESSION)):
+        # "Mixed stream, Class 12" is not Stream 2.
+        label, sid = "", ""
+    return name, label, sid
+
+
+def _sheet_enrich(db, profile, st, sessions):
+    """Apply the same portal metadata to both new and existing accounts."""
+    from ext_materials import pick_medium
+    profile.source = "mvs_portal"
+    cl = re.search(r"(?<!\d)(10|12)(?!\d)", str(st.get("class_level") or st.get("class") or ""))
+    if cl:
+        profile.class_level = cl.group(1)
+    medium = pick_medium(st)
+    if medium and len(medium) <= 12:
+        profile.medium = medium
+    raw = st.get("subjects") or []
+    if isinstance(raw, str):
+        raw = re.split("[,;]", raw)
+    subjects = []
+    for item in raw:
+        value = item.get("name") if isinstance(item, dict) else item
+        subject = str(value or "").split("(")[0].strip()
+        if subject:
+            subjects.append(subject)
+    if subjects:
+        profile.subjects = _SR.canon_list(subjects, profile.class_level) if _SR else subjects
+    _apply_portal_exam_info(profile, st, db, session_lookup=sessions)
+
+
+def _sheet_enroll(db, profile, card, links, cards, crash):
+    """Align the profile and membership rows without deleting unrelated courses."""
+    from models import StudentBatch
+    current = profile.batch_id
+    memberships = {}
+    for link in links:
+        if link.batch_id in memberships:
+            if link.is_primary:
+                memberships[link.batch_id].is_primary = True
+            db.delete(link)
+        else:
+            memberships[link.batch_id] = link
+
+    def add(bid):
+        if bid not in memberships:
+            row = StudentBatch(student_id=profile.id, batch_id=bid, is_primary=False)
+            memberships[bid] = row
+            db.add(row)
+
+    # Older profiles can have a batch_id but no corresponding membership.
+    # Don't materialize an old same-course link just to remove it below.
+    previous = cards.get(current)
+    replacing = (previous and not crash and card.session and previous.name == card.name
+                 and previous.session != card.session and "crash" not in (previous.name or "").lower())
+    if previous and not replacing:
+        add(current)
+    if crash:
+        primary = current if current in memberships else next(
+            (bid for bid, link in memberships.items() if link.is_primary and bid in cards), None)
+        primary = primary or next((bid for bid in memberships if bid in cards), card.id)
+    else:
+        primary = card.id
+    add(card.id)
+    for bid, link in memberships.items():
+        old = cards.get(bid)
+        if (not crash and old and bid != primary and card.session and old.name == card.name
+                and old.session != card.session and "crash" not in (old.name or "").lower()):
+            # Same-course correction follows _realign_one. Keep all other add-ons.
+            db.delete(link)
+        else:
+            link.is_primary = bid == primary
+    profile.batch_id = primary
+    profile.batch_name = cards[primary].name
+    if not crash or not profile.active_batch_id or profile.active_batch_id not in memberships:
+        profile.active_batch_id = primary
+
+
+def _sheet_write(db, rows, portal, passwords):
+    from sqlalchemy.orm import joinedload, load_only
+    from models import Batch, StudentBatch, AppSetting
+
+    # Only the affected profiles and their membership rows. Never scan, merge,
+    # or commit unrelated enrolments while applying a sales sheet.
+    matches = _sheet_present(db, rows)
+    ids = sorted(matches.values())
+    profiles = {}
+    for i in range(0, len(ids), 500):
+        found = db.query(StudentProfile).options(
+            defer(StudentProfile.photo_b64), joinedload(StudentProfile.user).load_only(User.name, User.user_id)
+        ).filter(StudentProfile.id.in_(ids[i:i + 500])).all()
+        for sp in found:
+            phone = _sheet_phone(sp.phone)
+            if matches.get(phone) != sp.id:
+                raise HTTPException(409, "Student matches changed. Review the sheet again.")
+            profiles[phone] = sp
+    _sheet_status(rows, profiles, portal)
+    if set(rows) - profiles.keys() != passwords.keys():
+        raise HTTPException(409, "Student matches changed. Review the sheet again.")
+    ids = [sp.id for sp in profiles.values()]
+    links = {}
+    for i in range(0, len(ids), 500):
+        for link in db.query(StudentBatch).filter(StudentBatch.student_id.in_(ids[i:i + 500])):
+            links.setdefault(link.student_id, []).append(link)
+    new_users, profile_ids = {}, {}
+    if passwords:
+        # Existing admin-generated IDs are numeric with a minimum of four digits.
+        last = (db.query(User.user_id).filter(User.user_id.like("MVSS%"))
+                .order_by(func.length(User.user_id).desc(), User.user_id.desc()).first())
+        match = re.fullmatch(r"MVSS(\d+)", last[0]) if last else None
+        highest = int(match[1]) if match else 0
+        if last and not match:
+            highest = max((int(uid[4:]) for (uid,) in db.query(User.user_id)
+                           .filter(User.user_id.like("MVSS%")) if uid[4:].isdigit()), default=0)
+        for phone, hashed in passwords.items():
+            highest += 1
+            name = str(portal.get(phone, {}).get("name") or "").strip()[:120]
+            new_users[phone] = dict(name=name or rows[phone]["name"] or ("Student " + phone[-4:]),
+                                    user_id="MVSS%04d" % highest, password=hashed,
+                                    role=UserRole.student, is_active=True)
+        # Do not assume consecutive database identities or INSERT ... RETURNING
+        # support. Fetch generated keys in chunks using existing unique indexes.
+        db.bulk_insert_mappings(User, list(new_users.values()))
+        codes = [v["user_id"] for v in new_users.values()]
+        user_ids = {code: uid for i in range(0, len(codes), 500)
+                    for code, uid in db.query(User.user_id, User.id)
+                    .filter(User.user_id.in_(codes[i:i + 500]))}
+    targets, sessions, products = {}, {}, {}
+    cards = {b.id: b for b in db.query(Batch).options(
+        load_only(Batch.id, Batch.name, Batch.active, Batch.session, Batch.type)).order_by(Batch.id)}
+    for phone, row in rows.items():
+        batch, label, sid = _sheet_batch(row["batch"])
+        crash = "crash" in row["batch"].lower()
+        sp = profiles.get(phone)
+        user = new_users.get(phone)
+        if user:
+            sp = StudentProfile(user_id=user_ids[user["user_id"]], phone=phone, subjects=[],
+                                class_name="", is_verified=True, plain_password=phone, source="mvs_app")
+            profiles[phone] = sp
+        elif sp.user and sp.user.name == "Student " + phone[-4:] and row["name"]:
+            sp.user.name = row["name"]
+        if row["email"]:
+            sp.email = row["email"]
+        if phone in portal:
+            _sheet_enrich(db, sp, portal[phone], sessions)
+        if not batch:
+            continue
+        if not crash and sid and not sp.exam_session:
+            sp.exam_session = sid
+        # On-demand courses do not inherit the learner's regular exam date.
+        bucket = "" if crash or sid == "ondemand" else _session_id_to_batch_label(db, sp.exam_session) or label
+        key = batch, bucket, crash
+        if key not in products:
+            if crash:
+                stream = next((word for word in ("science", "commerce", "arts", "udaan", "10")
+                               if word in batch.lower()), None)
+                if stream:
+                    bid = _resolve_crash_batch_id(db, batch)
+                else:
+                    bid = _resolve_batch_id(db, batch if "crash" in batch.lower()
+                                            else batch + " Crash Course")
+            else:
+                same = [b for b in cards.values() if b.active and b.name == batch
+                        and (not bucket or b.session == bucket)]
+                if not bucket:
+                    unlabelled = [b for b in same if not b.session]
+                    same = unlabelled or same
+                if len(same) > 1:
+                    raise HTTPException(409, "Multiple active batches match " + batch +
+                                        ". Check the session and duplicate batch cards, then retry.")
+                preferred = same[0] if same else None
+                bid = preferred.id if preferred else _resolve_session_batch_id(db, batch, bucket)
+            if bid not in cards:
+                cards[bid] = db.query(Batch).filter(Batch.id == bid).one()
+                # Generic batch creation defaults to live. Only set defaults
+                # for new named courses, preserving staff-configured cards.
+                preset = {"Manzil Batch": ("rec", "12"), "Aarambh Batch": ("rec", "10"),
+                          "Jeet Batch": ("syc", "10"), "Safalta Batch": ("syc", "12")}.get(batch)
+                if not crash and preset:
+                    cards[bid].mode, cards[bid].class_level = preset
+            if not cards[bid].active:
+                raise HTTPException(409, "This batch is inactive. Check the batch before importing.")
+            products[key] = cards[bid]
+        targets[phone] = products[key], crash
+    for phone, (card, crash) in targets.items():
+        sp = profiles[phone]
+        if phone in new_users:
+            sp.batch_id = sp.active_batch_id = card.id
+            sp.batch_name = card.name
+        else:
+            _sheet_enroll(db, sp, card, links.get(sp.id, []), cards, crash)
+    if new_users:
+        fields = ("user_id", "phone", "subjects", "class_name", "is_verified", "plain_password",
+                  "source", "email", "class_level", "medium", "exam_session", "exam_stream", "nios_ref",
+                  "batch_id", "active_batch_id", "batch_name")
+        inserts = [{field: getattr(profiles[p], field) for field in fields} for p in new_users]
+        db.bulk_insert_mappings(StudentProfile, inserts, render_nulls=True)
+        people = list(new_users)
+        profile_ids = {p: sid for i in range(0, len(people), 500)
+                       for p, sid in db.query(StudentProfile.phone, StudentProfile.id)
+                       .filter(StudentProfile.phone.in_(people[i:i + 500]))}
+        enrollments = [dict(student_id=profile_ids[p], batch_id=profiles[p].batch_id, is_primary=True)
+                       for p in people if profiles[p].batch_id]
+        if enrollments:
+            db.bulk_insert_mappings(StudentBatch, enrollments)
+
+    # Counters are disjoint. New portal matches really do create a login.
+    ids = [profile_ids[p] for p in new_users]
+    app_ids = [profile_ids[p] for p in new_users if p not in portal]
+    stamp = db.query(AppSetting).filter(AppSetting.key == "last_student_sheet_upload").first()
+    if not stamp:
+        stamp = AppSetting(key="last_student_sheet_upload")
+        db.add(stamp)
+    stamp.value = datetime.utcnow().isoformat()
+    _commit_student_changes(db)
+    return {"created": len(app_ids), "created_portal": len(ids) - len(app_ids),
+            "updated": len(rows) - len(ids), "created_profile_ids": ids,
+            "created_app_profile_ids": app_ids}
 
 
 @router.post("/students/bulk-import")
 def admin_bulk_import(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Frontend Appx sales sheet parse karke {students:[{name,phone,batch}]} bhejega.
-    FAST: portal students EK BAAR fetch, user_id max+counter se (i=1 scan nahi),
-    collision pe savepoint-retry (batch kabhi fail na ho)."""
+    """One atomic chunk. Concurrent inserts restart the transaction with fresh IDs."""
     from sqlalchemy.exc import IntegrityError
-    # Defensive: agar deployed ext_materials.py purani/out-of-sync ho (pick_medium na ho)
-    # to bhi bulk import crash na kare — fallback medium khaali chhodta hai (baad me
-    # "Fix Medium" se bhar sakte hain). Sahi ext_materials.py deploy karne par full kaam.
-    try:
-        from ext_materials import pick_medium
-    except Exception:
-        def pick_medium(st):
-            return ""
-    rows = payload.get("students", []) or []
-    created, updated, skipped = 0, 0, 0
-    duplicates = []
-
-    # 0) self-heal: merge any exact (name, session) duplicate cards into one before importing,
-    #    so a re-upload never leaves two identical session cards behind.
-    try:
-        _consolidate_session_dupes(db)
-        _dedupe_student_enrollments(db)
-    except Exception:
-        pass
-
-    # 1) sabhi unlocked MVS-Portal students (cached — poore import me 1 baar)
-    portal_map = _portal_phone_map()
-
-    # 2) next MVSS id -> max EK BAAR, phir sirf counter (no per-row scan)
-    _mx = (db.query(User.user_id).filter(User.user_id.like("MVSS%"))
-           .order_by(func.length(User.user_id).desc(), User.user_id.desc()).first())
-    _ctr = [1]
-    if _mx and _mx[0]:
-        _m = re.match(r"MVSS(\d+)", _mx[0])
-        if _m:
-            _ctr[0] = int(_m.group(1)) + 1
-
-    def _next_uid():
-        c = "MVSS%04d" % _ctr[0]
-        _ctr[0] += 1
-        return c
-
-    for r in rows:
-        phone = "".join(ch for ch in str(r.get("phone", "")) if ch.isdigit())
-        if len(phone) < 10:
-            skipped += 1; continue
-        phone = phone[-10:]
-        name = (r.get("name") or "").strip() or ("Student " + phone[-4:])
-        batch, _sheet_sess_label, _sheet_sess_id = _parse_batch_and_session(r.get("batch"))
-        _is_crash = "crash" in str(r.get("batch") or "").lower()
-        email = (r.get("email") or "").strip() or None
-
-        existing = db.query(StudentProfile).filter(StudentProfile.phone == phone).first()
-        if existing:
-            _pst = portal_map.get(phone)
-            if _pst:
-                # MVS Portal par match -> mvs_portal tag + subjects/class/medium/exam auto-fetch
-                existing.source = "mvs_portal"
-                _pc = str(_pst.get("class_level") or _pst.get("class") or "")
-                if _pc:
-                    existing.class_level = _pc
-                _pmed = pick_medium(_pst)
-                if _pmed:
-                    existing.medium = _pmed
-                _rw = _pst.get("subjects") or []
-                _es = []
-                for _x in _rw:
-                    _nm = (_x.get("name") if isinstance(_x, dict) else str(_x)) or ""
-                    _nm = _nm.split("(")[0].strip()
-                    if _nm:
-                        _es.append(_nm)
-                if _es:
-                    existing.subjects = (_SR.canon_list(_es, existing.class_level) if _SR else _es)
-                try:
-                    _apply_portal_exam_info(existing, _pst, db)
-                except Exception:
-                    pass
-                duplicates.append({"phone": phone, "sheet_name": name,
-                                   "existing_name": existing.user.name if existing.user else "",
-                                   "existing_user_id": existing.user.user_id if existing.user else "",
-                                   "existing_batch": existing.batch_name or "",
-                                   "source": "mvs_portal"})
-            if batch:
-                if _is_crash:
-                    # CRASH COURSE: add it as an EXTRA batch (never overwrite the primary
-                    # batch or the exam session — the student fills their session themselves).
-                    _ensure_primary_enrollment(db, existing.id)
-                    _add_extra_enrollment(db, existing.id, _resolve_crash_batch_id(db, batch))
-                else:
-                    existing.batch_name = batch
-                    # session: portal exam_session (set above) wins; else from the sheet.
-                    # Stream-2 stays 'stream2' (filterable) but still groups under October.
-                    if _sheet_sess_id and _sheet_sess_id != "stream2" and not (existing.exam_session or ""):
-                        existing.exam_session = _sheet_sess_id
-                    _bucket = _session_id_to_batch_label(db, existing.exam_session) or _sheet_sess_label
-                    existing.batch_id = _resolve_session_batch_id(db, batch, _bucket)
-                    # BULLETPROOF: sales-sheet se bhi primary StudentBatch + active_batch_id
-                    # hamesha exam_session se match kare (same engine jaisa edit/onboarding).
-                    try:
-                        db.flush()
-                        _ensure_primary_enrollment(db, existing.id)
-                        _realign_one(db, existing)
-                    except Exception:
-                        pass
-            if email:
-                existing.email = email
-            if existing.user and name and existing.user.name == ("Student " + phone[-4:]):
-                existing.user.name = name
-            updated += 1
-            continue
-
-        # naya student — portal_map se check (koi external call nahi)
-        psrc, psubs, pmed, pcls = "mvs_app", [], None, None
-        _st_exam = None
-        st = portal_map.get(phone)
-        if st:  # unlocked-students endpoint -> ye sab MVS Portal ke UNLOCKED students hain
-            psrc = "mvs_portal"
-            pcls = str(st.get("class_level") or st.get("class") or "") or None
-            pmed = pick_medium(st) or None
-            _raw = st.get("subjects") or []
-            _subs = []
-            for _x in _raw:
-                _nm = (_x.get("name") if isinstance(_x, dict) else str(_x)) or ""
-                _nm = _nm.split("(")[0].strip()
-                if _nm:
-                    _subs.append(_nm)
-            psubs = (_SR.canon_list(_subs, pcls) if (_SR and _subs) else _subs)
-            if st.get("name"):
-                name = st["name"]
-            _st_exam = dict(st)
-
-        # collision-safe insert (savepoint retry) — koi bhi dup id/phone batch ko na todhe
-        u = None
-        for _try in range(6):
-            cand = _next_uid()
-            sp = db.begin_nested()
+    rows, invalid, repeated = _sheet_rows(payload)
+    result = {"created": 0, "created_portal": 0, "updated": 0,
+              "created_profile_ids": [], "created_app_profile_ids": []}
+    portal = {}
+    if rows:
+        db.rollback()
+        portal = _portal_phone_map()
+        existing = _sheet_present(db, rows)
+        _sheet_status(rows, existing, portal)
+        db.rollback()   # Keep DB connections and locks free until hashes are ready.
+        pending = [p for p in rows if p not in existing]
+        passwords = dict(zip(pending, _SHEET_HASH_POOL.map(hash_password, pending)))
+        for attempt in range(3):
             try:
-                u = User(name=name, user_id=cand, password=hash_password(phone),
-                         role=UserRole.student, is_active=True)
-                db.add(u)
-                db.flush()
-                sp.commit()
+                with db.no_autoflush:
+                    result = _sheet_write(db, rows, portal, passwords)
                 break
             except IntegrityError:
-                sp.rollback()
-                u = None
-        if u is None:
-            skipped += 1
-            continue
-
-        _nsp = StudentProfile(user_id=u.id, phone=phone, subjects=psubs, class_name="",
-                              batch_name=batch, email=email, is_verified=True,
-                              plain_password=phone, source=psrc,
-                              medium=pmed, class_level=pcls)
-        db.add(_nsp)
-        # exam session FIRST (portal wins; else from the sheet) so the batch bucket
-        # can honour the Stream-2 -> October grouping rule.
-        if _st_exam:
-            try:
-                _apply_portal_exam_info(_nsp, _st_exam, db)
+                db.rollback()
+                if attempt == 2:
+                    raise HTTPException(409, "Import conflicted with another change. Review the sheet again.")
             except Exception:
-                pass
-        if _sheet_sess_id and _sheet_sess_id != "stream2" and not (_nsp.exam_session or ""):
-            _nsp.exam_session = _sheet_sess_id
-        try:
-            if batch:
-                db.flush()
-                if _is_crash:
-                    from models import Batch as _Batch
-                    _cbid = _resolve_crash_batch_id(db, batch)
-                    _add_extra_enrollment(db, _nsp.id, _cbid)
-                    if _cbid:
-                        _cb = db.query(_Batch).filter(_Batch.id == _cbid).first()
-                        if _cb:
-                            _nsp.batch_name = _cb.name
-                else:
-                    _bucket = _session_id_to_batch_label(db, _nsp.exam_session) or _sheet_sess_label
-                    _nsp.batch_id = _resolve_session_batch_id(db, batch, _bucket)
-                    # BULLETPROOF: naya student bhi sales-sheet se sahi session-batch par link ho
-                    try:
-                        db.flush()
-                        _ensure_primary_enrollment(db, _nsp.id)
-                        _realign_one(db, _nsp)
-                    except Exception:
-                        pass
-        except Exception:
-            pass
-        if psrc == "mvs_portal":
-            duplicates.append({"phone": phone, "sheet_name": name,
-                               "existing_name": name, "existing_user_id": u.user_id,
-                               "existing_batch": batch or "", "source": "mvs_portal",
-                               "note": "Sheet me tha, par MVS Portal par mila -> MVS Portal me add kiya"})
-        else:
-            created += 1
+                db.rollback()
+                raise
+    return {**result, "skipped": invalid + repeated, "invalid": invalid,
+            "in_sheet_duplicates": repeated, "duplicates": [],
+            "portal_available": getattr(portal, "available", True),
+            "message": f"{result['created'] + result['created_portal']} added, "
+                       f"{result['updated']} refreshed, {invalid + repeated} skipped."}
 
-    # record the last student-sheet upload time so the Students page can show it
-    try:
-        from models import AppSetting as _AS
-        _row = db.query(_AS).filter(_AS.key == "last_student_sheet_upload").first()
-        if _row:
-            _row.value = datetime.utcnow().isoformat()
-        else:
-            db.add(_AS(key="last_student_sheet_upload", value=datetime.utcnow().isoformat()))
-    except Exception:
-        pass
-    _commit_student_changes(db)
-    return {"created": created, "updated": updated, "skipped": skipped,
-            "duplicates": duplicates,
-            "message": f"{created} new students, {updated} updated, {skipped} skipped (invalid phone), {len(duplicates)} duplicate(s) already on MVS Portal."}
 
 
 @router.post("/students/bulk-import-basic")
@@ -6495,37 +6822,6 @@ def admin_bulk_import_basic(payload: dict, db: Session = Depends(get_db), _=Depe
                         f"{skipped} invalid phone skipped. Each student picks their Batch and "
                         f"Subjects on their first login.")}
 
-
-@router.post("/students/bulk-analyze")
-def admin_bulk_analyze(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Import se PEHLE ka breakdown (kuch add nahi hota):
-      total        = sheet me unique valid phones
-      already_cm   = jo pehle se Class Manager par hain (DUPLICATE — dubara add NAHI honge)
-      on_portal    = baaki me se jo MVS Portal par match hue (unlock/pending)
-      new_app      = baaki (naye MVS App students jo add honge)
-      will_import  = on_portal + new_app  (already_cm skip)"""
-    phones = set()
-    for r in (payload.get("students") or []):
-        ph = "".join(c for c in str(r.get("phone", "")) if c.isdigit())[-10:]
-        if len(ph) == 10:
-            phones.add(ph)
-    total = len(phones)
-    if not phones:
-        return {"total": 0, "already_cm": 0, "on_portal": 0, "new_app": 0, "will_import": 0}
-    plist = list(phones)
-    existing = set()
-    for i in range(0, len(plist), 500):
-        for (p,) in db.query(StudentProfile.phone).filter(
-                StudentProfile.phone.in_(plist[i:i + 500])).all():
-            if p:
-                existing.add(p)
-    already_cm = len(phones & existing)
-    remaining = phones - existing
-    pmap = _portal_phone_map()
-    on_portal = sum(1 for p in remaining if p in pmap)
-    new_app = len(remaining) - on_portal
-    return {"total": total, "already_cm": already_cm, "on_portal": on_portal,
-            "new_app": new_app, "will_import": on_portal + new_app}
 
 # ===== ADMIN: EDIT + DELETE TEACHER / STUDENT =====
 from sqlalchemy import text as _sqltext
@@ -7008,7 +7304,7 @@ def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depend
                     except Exception:
                         pass
                 teachers.setdefault(label, tp.name if tp.linked_user is not None else "")
-        return {"rows": out, "teachers": teachers, "sla_hours": _sla_now,
+        return {"rows": out, "teachers": teachers, "sla_hours": _sla_now, "server_time": ist_iso(datetime.utcnow()),
                 "office_hours": {k: _oh[k] for k in ("enabled", "start", "end")}}
     return out
 
@@ -7422,8 +7718,8 @@ def _admin_class_report_rows(db, teacher_id, names):
                "duration_min": _duration_of(e)}
         rows.append(row)
         if len(recent) < 80:
-            recent.append(dict(row, id=e.id, scheduled=e.time_text, start_time=e.start_time,
-                               end_time=e.end_time, teacher_name=names.get(e.teacher_id, "")))
+            recent.append(dict(row, id=e.id, scheduled=clock_display(e.time_text), start_time=clock_display(e.start_time),
+                               end_time=clock_display(e.end_time), teacher_name=names.get(e.teacher_id, "")))
     if recent:
         details = {e.id: e for e in db.query(E.id, E.chapter, E.part, E.topic_covered,
                                               E.homework, E.dpp_given, E.remarks)
@@ -7516,12 +7812,12 @@ def admin_pending_class_reports(days: int = 60, db: Session = Depends(get_db),
         g["items"].append({
             "id": e.id, "subject": e.subject or "", "chapter": e.chapter or "",
             "part": e.part or "", "class_name": e.class_name or "",
-            "date": str(d), "time": getattr(e, "time_text", None) or "",
+            "date": str(d), "time": clock_display(getattr(e, "time_text", None)) or "",
             "days_overdue": (today - d).days,
         })
     groups = sorted(by_teacher.values(), key=lambda x: -x["count"])
     for g in groups:
-        g["items"].sort(key=lambda x: (-x["days_overdue"], x["date"], x["time"]))
+        g["items"].sort(key=lambda x: (-x["days_overdue"], x["date"], clock_sort(x["time"])))
         g["items"] = g["items"][:150]
     return {"total": sum(g["count"] for g in groups),
             "teacher_count": len(groups), "teachers": groups}
@@ -7736,7 +8032,7 @@ def admin_class_compliance(db: Session = Depends(get_db), _=Depends(get_admin)):
             p["missed"] += 1
             missed.append({"id": e.id, "teacher_id": e.teacher_id, "teacher_name": tname,
                            "subject": e.subject, "chapter": e.chapter, "part": e.part,
-                           "date": str(e.entry_date), "slot": e.time_text,
+                           "date": str(e.entry_date), "slot": clock_display(e.time_text),
                            "days_ago": (today - e.entry_date).days})
             continue
         if not _is_done(e):
@@ -7754,7 +8050,7 @@ def admin_class_compliance(db: Session = Depends(get_db), _=Depends(get_admin)):
             late_rows.append({"id": e.id, "teacher_id": e.teacher_id, "teacher_name": tname,
                               "subject": e.subject, "chapter": e.chapter, "part": e.part,
                               "date": str(e.entry_date) if e.entry_date else "",
-                              "slot": e.time_text, "started": e.start_time,
+                              "slot": clock_display(e.time_text), "started": clock_display(e.start_time),
                               "delay_min": d, "band": band})
 
     teachers = []
@@ -8282,10 +8578,14 @@ def _map_session_text(db, text, session_lookup=None):
     return ""
 
 
-def _stream_for_session(db, session_id):
+def _stream_for_session(db, session_id, session_lookup=None):
     try:
-        from syllabus_routes import _sessions
-        for x in _sessions(db):
+        if session_lookup is not None and "sessions" in session_lookup:
+            sessions = session_lookup["sessions"]
+        else:
+            from syllabus_routes import _sessions
+            sessions = _sessions(db)
+        for x in sessions:
             if (x.get("id") or "") == session_id:
                 return "1" if x.get("tma", True) else "2"
     except Exception:
@@ -8293,7 +8593,7 @@ def _stream_for_session(db, session_id):
     return ""
 
 
-def _apply_portal_exam_info(sp, st, db=None):
+def _apply_portal_exam_info(sp, st, db=None, session_lookup=None):
     """Class manager se exam session / stream / NIOS ref copy karo.
     RULE: kabhi bhi empty value se overwrite nahi — jo class manager
     na bheje wo portal ka apna value bana rahe."""
@@ -8307,12 +8607,12 @@ def _apply_portal_exam_info(sp, st, db=None):
     blob = " ".join(x for x in [raw_sess, raw_stream] if x)
     new_sid = ""
     if raw_sess and not re.search(r"stream", raw_sess, re.I):
-        new_sid = _map_session_text(db, raw_sess) or (raw_sess[:30] if re.fullmatch(r"[a-z0-9_-]+", raw_sess, re.I) else "")
+        new_sid = _map_session_text(db, raw_sess, session_lookup) or (raw_sess[:30] if re.fullmatch(r"[a-z0-9_-]+", raw_sess, re.I) else "")
     if not new_sid and blob:
-        new_sid = _map_session_text(db, blob)
+        new_sid = _map_session_text(db, blob, session_lookup)
     if new_sid:
         sp.exam_session = new_sid
-        stv = _stream_for_session(db, new_sid)
+        stv = _stream_for_session(db, new_sid, session_lookup)
         if stv:
             sp.exam_stream = stv
     elif raw_stream:
@@ -8681,29 +8981,264 @@ def admin_student_request_review(rid: int, payload: dict = Body(...), db: Sessio
 # ==================================================================
 #  WHATSAPP — WELCOME MESSAGE (sirf MVS App students ko)
 # ==================================================================
+# One cross-worker welcome campaign at a time, including direct/import sends.
+# The status record stores counts and opaque IDs. Credentials, names and phone
+# numbers are kept out of it. No automatic replay on restart or uncertain sends.
+_WA26_KEY = "welcome_dispatch_v26"
+_WA26_PARALLEL = 12
+_WA26_LEASE = 120
+
+
+def _wa26_recipients(db, resend=False):
+    sp = StudentProfile
+    q = db.query(sp.id, User.name, sp.phone, sp.batch_name).join(User, sp.user_id == User.id).filter(
+        User.is_active.is_(True), User.role == UserRole.student,
+        sp.blocked.isnot(True), sp.phone.isnot(None), sp.phone != "",
+        ((sp.source == "mvs_app") | sp.source.is_(None)))
+    return q if resend else q.filter(sp.welcome_sent_at.is_(None))
+
+
+def _wa27_targets(db, *, ids=None, resend=False, details=False, summary=False):
+    """One destination per welcome, across aliases, pages and wave boundaries."""
+    from whatsapp import welcome_number
+    sp = StudentProfile
+    fields = [sp.id, sp.phone, sp.welcome_sent_at.isnot(None).label("accepted")]
+    if details:
+        fields.extend([User.name, sp.batch_name])
+    q = _wa26_recipients(db, True).with_entities(*fields)
+    if ids is not None:
+        q = q.filter(sp.id.in_(ids))
+    # Stable smallest eligible profile ID, even on explicit resend. A scoped
+    # send never switches to the name or batch of an unselected profile.
+    if not summary:
+        q = q.order_by(sp.id)
+    first, sent = {}, set()
+    invalid = repeats = 0
+    for row in q:
+        number = welcome_number(row.phone)
+        if not number:
+            invalid += 1
+            continue
+        if number in first:
+            repeats += 1
+        else:
+            first[number] = row
+        if row.accepted:
+            sent.add(number)
+    if ids is not None and first and not resend:
+        # Only inspect possible aliases. Avoid loading the whole directory
+        # for each small sales-import chunk.
+        from sqlalchemy import or_
+        others = _wa26_recipients(db, True).with_entities(sp.phone).filter(
+            sp.welcome_sent_at.isnot(None),
+            or_(sp.phone.in_(list(first)), func.length(sp.phone) > 10))
+        for (raw,) in others:
+            number = welcome_number(raw)
+            if number in first:
+                sent.add(number)
+    counts = {"pending": len(first) - len(sent), "sent": len(sent),
+              "duplicates": repeats, "invalid": invalid}
+    selected = [] if summary else [r for number, r in first.items() if resend or number not in sent]
+    return selected, counts
+
+
+def _wa26_last(db):
+    import json, time
+    from models import AppSetting
+    raw = db.query(AppSetting.value).filter(AppSetting.key == _WA26_KEY).scalar()
+    data = json.loads(raw) if raw else {}
+    if data.get("state") == "running" and time.time() - data["seen"] > _WA26_LEASE:
+        data["state"] = "interrupted"
+    return raw, data
+
+
+def _wa26_checkpoint(db, old, data, accepted=()):
+    """Compare-and-set protects against overlapping sends and stale workers.
+    Write the accepted flags in the same transaction as the visible counters."""
+    import json, time
+    from sqlalchemy.exc import IntegrityError
+    from models import AppSetting
+    data["seen"] = time.time()
+    new = json.dumps(data, separators=(",", ":"))
+    try:
+        if old is None:
+            db.add(AppSetting(key=_WA26_KEY, value=new))
+        else:
+            changed = db.query(AppSetting).filter(
+                AppSetting.key == _WA26_KEY, AppSetting.value == old
+            ).update({AppSetting.value: new}, synchronize_session=False)
+            if not changed:
+                raise HTTPException(409, "The welcome list changed. Check its status before sending.")
+        if accepted:
+            from sqlalchemy import and_, or_
+            # Stamp only the profile and original phone that were actually sent.
+            # A new phone entered during provider I/O must remain pending.
+            db.query(StudentProfile).filter(or_(*(
+                and_(StudentProfile.id == sid, StudentProfile.phone == raw)
+                for sid, raw in accepted))).update(
+                    {StudentProfile.welcome_sent_at: datetime.now()}, synchronize_session=False)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, "A welcome send is already in progress.")
+    return new
+
+
+def _wa26_deliver(targets, config, initial, version, factory):
+    import whatsapp as W
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+    data = dict(initial, errors=[])
+
+    def send(row):
+        try:
+            return W.send(row.phone, name=row.name or "Student", batch=row.batch_name or "", config=config)
+        except Exception:
+            return False, "Send failed"
+
+    def save(accepted=()):
+        nonlocal version
+        with factory() as db:
+            version = _wa26_checkpoint(db, version, data, accepted)
+
+    try:
+        with ThreadPoolExecutor(max_workers=_WA26_PARALLEL, thread_name_prefix="wa-send") as pool:
+            for off in range(0, len(targets), _WA26_PARALLEL):
+                group = dict(targets[off:off+_WA26_PARALLEL])
+                with factory() as db:
+                    # Recheck eligibility and phone. An admin may have blocked or
+                    # edited a student since the original selection.
+                    found = _wa26_recipients(db, data["resend"]).filter(StudentProfile.id.in_(list(group))).all()
+                rows = [r for r in found if group[r.id] == r.phone]
+                data["skipped"] += len(group) - len(rows)
+                save()  # check ownership before each wave, release DB before I/O
+                work = {pool.submit(send, row): row.id for row in rows}
+                accepted = []
+                for i, task in enumerate(as_completed(work), 1):
+                    sid = work[task]
+                    ok, detail = task.result()
+                    if ok:
+                        data["sent"] += 1
+                        accepted.append((sid, group[sid]))
+                    else:
+                        data["failed"] += 1
+                        reason = str(detail)
+                        uncertain = reason.startswith("Send failed") or reason.startswith("HTTP 5")
+                        if uncertain:
+                            data["unconfirmed"] += 1
+                        if len(data["errors"]) < 25:
+                            data["errors"].append({"profile_id": sid, "error":
+                                "Unconfirmed. Check Combirds before retrying." if uncertain else
+                                "Invalid phone" if reason == "Invalid phone" else "Provider rejected the request."})
+                    if i == len(work) or i % 4 == 0:
+                        save(accepted)
+                        accepted = []
+        data["state"] = "complete"
+        save()
+    except Exception:
+        # Never replay an ambiguous network operation. Report only committed
+        # counts. A DB outage is covered by the lease expiration on the next read.
+        with factory() as db:
+            old, current = _wa26_last(db)
+            if old == version and current.get("id") == initial["id"]:
+                current["state"] = "interrupted"
+                _wa26_checkpoint(db, old, current)
+        return None
+    return data
+
+
+@router.get("/whatsapp/welcome-run")
+def whatsapp_welcome_progress(db: Session = Depends(get_db), _=Depends(get_admin)):
+    return _wa26_last(db)[1]
+
+
 @router.get("/whatsapp/status")
 def whatsapp_status(db: Session = Depends(get_db), _=Depends(get_admin)):
     import whatsapp as W
-    from models import StudentProfile as _SP
-    pend = db.query(_SP).filter(
-        _SP.welcome_sent_at.is_(None), _SP.phone.isnot(None)).count()
-    sent = db.query(_SP).filter(_SP.welcome_sent_at.isnot(None)).count()
-    c = W.cfg()
-    return {"configured": W.is_configured(), "provider": c["provider"],
-            "missing": W.missing(), "campaign": c["campaign"], "params": c["params"],
-            "pending": pend, "sent": sent, "link": c["link"], "template": c["template"],
-            "sample": W.build_message("Rahul Sharma", "Lakshya Science", "9876543210"),
-            "sample_params": W.build_params("Rahul Sharma", "Lakshya Science", "9876543210")}
+    c = W.cfg(db)
+    missing = W.missing(c)
+    _, counts = _wa27_targets(db, summary=True)
+    sample = ("Rahul Sharma", "Lakshya Science", "9876543210")
+    return {"configured": not missing, "provider": c["provider"],
+            "missing": missing, "campaign": c["campaign"], "params": c["params"],
+            **counts,
+            "link": c["link"], "template": c["template"], "run": _wa26_last(db)[1],
+            "sample": W.build_message(*sample, config=c), "sample_params": W.build_params(*sample, config=c)}
 
 
 @router.get("/whatsapp/pending")
 def whatsapp_pending(db: Session = Depends(get_db), _=Depends(get_admin)):
-    """MVS App students jinhe abhi welcome message nahi gaya."""
-    from models import StudentProfile as _SP
-    rows = db.query(_SP).filter(
-        _SP.welcome_sent_at.is_(None), _SP.phone.isnot(None)).all()
-    return [{"profile_id": x.id, "name": x.user.name if x.user else "Student",
-             "phone": x.phone, "batch": x.batch_name or ""} for x in rows]
+    return [{"profile_id": r.id, "name": r.name or "Student", "phone": r.phone, "batch": r.batch_name or ""}
+            for r in _wa27_targets(db, details=True)[0]]
+
+
+@router.post("/whatsapp/send-welcome")
+def whatsapp_send_welcome(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
+    """Start a background welcome campaign or return a legacy scoped batch receipt."""
+    import threading
+    import whatsapp as W
+    from sqlalchemy.orm import sessionmaker
+    for flag in ("resend", "all_pending", "background"):
+        if flag in payload and not isinstance(payload[flag], bool):
+            raise HTTPException(400, "Invalid welcome options")
+    bg, resend = payload.get("background", False), payload.get("resend", False)
+    request_id = payload.get("request_id")
+    if bg and (not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{12,72}", request_id)
+               or not payload.get("all_pending") or type(payload.get("expected")) is not int):
+        raise HTTPException(400, "Reopen the welcome panel to choose the recipients.")
+    old, prior = _wa26_last(db)
+    if bg and prior.get("id") == request_id:
+        return prior
+    if prior.get("state") == "running":
+        raise HTTPException(409, "A welcome send is in progress. Check its status before sending again.")
+    config = W.cfg(db)
+    if W.missing(config):
+        raise HTTPException(503, "Check Combirds settings before sending.")
+    try:
+        after_id = max(0, int(payload.get("after_id") or 0))
+        limit = min(50, max(1, int(payload.get("limit") or 50)))
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Invalid welcome page")
+    ids = None
+    if not payload.get("all_pending"):
+        ids = payload.get("profile_ids")
+        if not isinstance(ids, list) or not 0 < len(ids) <= 50 or any(type(i) is not int or i <= 0 for i in ids):
+            raise HTTPException(400, "Choose up to 50 valid student profiles.")
+        ids = sorted(set(ids))
+        limit = len(ids)
+    # Select once, before splitting pages or workers. An alias cannot appear
+    # in a later wave of the same explicit resend or a subsequent pending run.
+    unique, counts = _wa27_targets(db, ids=ids, resend=resend)
+    if bg and (not unique or len(unique) != payload["expected"]):
+        raise HTTPException(409, "The audience changed. Refresh the counts before sending.")
+    if ids is None and not bg and after_id:
+        unique = [r for r in unique if r.id > after_id]
+    more = not bg and len(unique) > limit
+    targets = [(r.id, r.phone) for r in (unique[:limit] if more else unique)]
+    skipped = len(ids) - len(targets) if ids is not None else 0
+    total = len(unique) + skipped if not more or not after_id else None
+    if not targets:
+        return {"sent": 0, "failed": 0, "skipped": skipped, "last_id": after_id, "has_more": False,
+                "errors": [], "total": total, "message": "No eligible students."}
+    data = {"id": request_id if bg else secrets.token_hex(12), "state": "running",
+            "sent": 0, "failed": 0, "unconfirmed": 0, "skipped": skipped, "resend": resend,
+            "total": len(targets)+skipped, "errors": [], "background": bg}
+    factory = sessionmaker(bind=db.get_bind())
+    version = _wa26_checkpoint(db, old, data)
+    args = (targets, config, data, version, factory)
+    if bg:
+        try:
+            threading.Thread(target=_wa26_deliver, args=args, daemon=True, name="welcome-run").start()
+        except RuntimeError:
+            data["state"] = "interrupted"
+            _wa26_checkpoint(db, version, data)
+            raise HTTPException(503, "Could not start the welcome send.")
+        return data
+    result = _wa26_deliver(*args)
+    if not result:
+        raise HTTPException(503, "Welcome send interrupted. Verify provider status before retrying.")
+    return {**result, "last_id": targets[-1][0], "has_more": more, "total": total,
+            "message": f'{result["sent"]} accepted, {result["failed"]} not confirmed.'}
+
 
 
 @router.get("/whatsapp/login-pending")
@@ -8716,18 +9251,19 @@ def whatsapp_login_pending(batch: str = "", db: Session = Depends(get_db), _=Dep
         _SP.last_seen.is_(None),
         _SP.active_session_token.is_(None))
     total = base.count()
-    # per-batch counts
+    counts = base.with_entities(_SP.batch_name, func.count(_SP.id)).group_by(_SP.batch_name).all()
     bc = {}
-    for x in base.all():
-        b = (x.batch_name or "—")
-        bc[b] = bc.get(b, 0) + 1
+    for name, count in counts:
+        key = name or "—"
+        bc[key] = bc.get(key, 0) + count
     per_batch = sorted([{"batch": k, "count": v} for k, v in bc.items()], key=lambda z: -z["count"])
-    q = base
     if (batch or "").strip():
-        q = q.filter(_SP.batch_name == batch.strip())
-    rows = q.order_by(_SP.id.desc()).limit(1000).all()
+        base = base.filter(_SP.batch_name == batch.strip())
+    rows = (base.outerjoin(User, User.id == _SP.user_id).with_entities(
+        _SP.id, User.name, _SP.phone, _SP.batch_name, _SP.login_reminder_at
+    ).order_by(_SP.id.desc()).limit(1000).all())
     return {"total": total, "per_batch": per_batch,
-            "students": [{"profile_id": x.id, "name": (x.user.name if x.user else "Student"),
+            "students": [{"profile_id": x.id, "name": x.name or "Student",
                           "phone": x.phone, "batch": x.batch_name or "",
                           "reminded": bool(x.login_reminder_at)} for x in rows]}
 
@@ -8739,14 +9275,16 @@ def whatsapp_send_login_reminder(payload: dict, db: Session = Depends(get_db), _
     import whatsapp as W
     from datetime import datetime as _dt
     from models import StudentProfile as _SP
-    if not W.is_configured():
+    config = W.cfg(db)
+    if W.missing(config):
         raise HTTPException(status_code=503,
-                            detail="WhatsApp is not configured. Missing on Railway: " + ", ".join(W.missing()))
+                            detail="WhatsApp is not configured. Missing on Railway: " + ", ".join(W.missing(config)))
     payload = payload or {}
     after_id = int(payload.get("after_id") or 0)
     limit = int(payload.get("limit") or 50)
     total = None
-    base = db.query(_SP).filter(
+    from sqlalchemy.orm import joinedload
+    base = db.query(_SP).options(joinedload(_SP.user).load_only(User.name)).filter(
         _SP.phone.isnot(None),
         _SP.last_seen.is_(None),
         _SP.active_session_token.is_(None))
@@ -8771,7 +9309,7 @@ def whatsapp_send_login_reminder(payload: dict, db: Session = Depends(get_db), _
         nm = sp.user.name if sp.user else "Student"
         bt = sp.batch_name or ""
         try:
-            msg = W.build_message(nm, bt, sp.phone)
+            msg = W.build_message(nm, bt, sp.phone, config=config)
         except Exception:
             msg = None
         jobs.append({"id": sp.id, "name": nm, "phone": sp.phone, "batch": bt, "msg": msg})
@@ -8792,7 +9330,7 @@ def whatsapp_send_login_reminder(payload: dict, db: Session = Depends(get_db), _
         try:
             if j["msg"] is None:
                 return (j["id"], False, "message build failed", j["name"], j["phone"])
-            ok, detail = W.send(j["phone"], text=j["msg"], name=j["name"], batch=j["batch"])
+            ok, detail = W.send(j["phone"], text=j["msg"], name=j["name"], batch=j["batch"], config=config)
             return (j["id"], bool(ok), str(detail), j["name"], j["phone"])
         except Exception as e:
             return (j["id"], False, str(e), j["name"], j["phone"])
@@ -8853,93 +9391,10 @@ def set_login_reminder_config(payload: dict, db: Session = Depends(get_db), _=De
     return {"ok": True, "hours": hours, "enabled": payload.get("enabled", True)}
 
 
-@router.post("/whatsapp/send-welcome")
-def whatsapp_send_welcome(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
-    """Welcome message bhejo. payload:
-       {"profile_ids": [1,2,3]}  ya  {"all_pending": true}
-       {"template": "...", "resend": false}"""
-    import whatsapp as W
-    from datetime import datetime as _dt
-    from models import StudentProfile as _SP
-    if not W.is_configured():
-        raise HTTPException(status_code=503,
-                            detail="WhatsApp is not configured. Missing on Railway: " + ", ".join(W.missing()))
-    payload = payload or {}
-    template = (payload.get("template") or "").strip() or None
-    resend = bool(payload.get("resend"))
-    after_id = int(payload.get("after_id") or 0)
-    limit = int(payload.get("limit") or 50)   # chhota batch -> koi timeout nahi
+@router.post("/whatsapp/welcome-run")
+def whatsapp_start_welcome(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
+    return whatsapp_send_welcome({**payload, "background": True, "all_pending": True}, db, _)
 
-    total = None
-    if payload.get("all_pending"):
-        q = db.query(_SP).filter(_SP.phone.isnot(None))
-        if not resend:
-            q = q.filter(_SP.welcome_sent_at.is_(None))
-        if after_id == 0:
-            total = q.count()
-        students = q.filter(_SP.id > after_id).order_by(_SP.id).limit(limit).all()
-    else:
-        ids = payload.get("profile_ids") or []
-        if not ids:
-            raise HTTPException(status_code=400, detail="No students selected")
-        students = (db.query(_SP).filter(_SP.phone.isnot(None), _SP.id.in_(ids))
-                    .order_by(_SP.id).limit(limit).all())
-
-    # Pehle plain data nikaal lo (threads me ORM/DB touch nahi — session thread-safe nahi).
-    last_id = after_id
-    jobs = []
-    for sp in students:
-        last_id = sp.id
-        name = sp.user.name if sp.user else "Student"
-        bt = sp.batch_name or ""
-        try:
-            msg = W.build_message(name, bt, sp.phone, template)
-        except Exception:
-            msg = None
-        jobs.append({"id": sp.id, "name": name, "phone": sp.phone, "batch": bt, "msg": msg})
-
-    # BULLETPROOF: slow WhatsApp sends se PEHLE DB connection pool me wapas chhod do.
-    # Warna 50 sequential/parallel slow sends ke dauraan MySQL idle connection maar deta tha
-    # -> baad me commit/agle request ke get_current_user par "ResourceClosedError". Ab send ke
-    # waqt koi DB connection held nahi; update ke liye fresh (pre-pinged) connection milega.
-    try:
-        db.commit()
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-
-    # Sends PARALLEL (network I/O) -> 50 messages bhi gateway timeout se pehle (sum nahi, max).
-    def _one(j):
-        try:
-            if j["msg"] is None:
-                return (j["id"], False, "message build failed", j["name"], j["phone"])
-            ok, detail = W.send(j["phone"], text=j["msg"], name=j["name"], batch=j["batch"])
-            return (j["id"], bool(ok), str(detail), j["name"], j["phone"])
-        except Exception as e:
-            return (j["id"], False, str(e), j["name"], j["phone"])
-
-    results = []
-    if jobs:
-        from concurrent.futures import ThreadPoolExecutor
-        with ThreadPoolExecutor(max_workers=min(15, len(jobs))) as ex:
-            results = list(ex.map(_one, jobs))
-
-    sent, failed, ok_ids = 0, [], []
-    for (sid, ok, detail, nm, ph) in results:
-        if ok:
-            ok_ids.append(sid); sent += 1
-        else:
-            failed.append({"name": nm, "phone": ph, "error": str(detail)[:120]})
-    # Jo bhej chuke unhe SAVE karo (fresh connection par bulk update) — crash ho bhi to progress na khoye.
-    if ok_ids:
-        db.query(_SP).filter(_SP.id.in_(ok_ids)).update(
-            {_SP.welcome_sent_at: _dt.now()}, synchronize_session=False)
-    db.commit()
-    return {"sent": sent, "failed": len(failed), "errors": failed[:25],
-            "last_id": last_id, "has_more": len(students) == limit, "total": total,
-            "message": f"{sent} message(s) sent, {len(failed)} failed."}
 
 @router.post("/whatsapp/test")
 def whatsapp_test(payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -12636,8 +13091,8 @@ def _sent_stats(q):
     ).group_by(Notification.batch_key).subquery()
 
 
-# R12.7.1 — the history list must not GROUP or COUNT the entire receipt table.
-# Each statement sees at most one primary-key range, or explicit batch keys.
+# Generic history uses primary-key ranges. Service reports have their own
+# scoped index so they can skip unrelated receipts altogether.
 _SENT_WINDOW = 16384
 _SENT_MAX_WINDOWS = 10
 
@@ -12666,18 +13121,22 @@ def _sent_windows(db, q, before):
         top = lo - 1
 
 
-def _sent_matching(q, samples, search):
-    """Text search runs only on representative primary keys, with literal wildcards."""
+def _sent_search(q, search):
+    """Apply a literal substring search to representative receipts only."""
+    if not search:
+        return q
     from sqlalchemy import or_
+    n = Notification
+    return q.filter(or_(*(col.icontains(search, autoescape=True)
+                          for col in (n.title, n.batch_label, n.message, n.link))))
+
+
+def _sent_matching(q, samples, search):
     n = Notification
     for i in range(0, len(samples), 250):
         ids = samples[i:i+250]
         found = q.with_entities(n.id, n.created_at).filter(n.id.in_(ids))
-        if search:
-            found = found.filter(or_(*(
-                col.icontains(search, autoescape=True)
-                for col in (n.title, n.batch_label, n.message, n.link))))
-        yield from found.all()
+        yield from _sent_search(found, search).all()
 
 
 def _sent_page(db, q, search, offset, limit):
@@ -12710,20 +13169,52 @@ def _sent_indexed(db, q):
     return q
 
 
-def _sent_selected(db, q, keys, *, include_id=False):
+def _sent_selected(db, q, keys, *, include_id=False, services=False):
     """Always count the entire scoped send, including chunks outside discovery."""
     if not keys:
         return []
-    q = _sent_indexed(db, q)
+    # Allow the service query to use the scoped covering index. Forcing the
+    # older batch-only index here would require a table lookup per recipient.
+    if not services:
+        q = _sent_indexed(db, q)
     result = []
-    # A typical broadcast has 10k+ receipts. Bound each aggregate separately.
-    for i in range(0, len(keys), 3):
-        part = q.filter(Notification.batch_key.in_(keys[i:i+3]))
+    step = 10 if services else 3
+    for i in range(0, len(keys), step):
+        part = q.filter(Notification.batch_key.in_(keys[i:i+step]))
         result.extend(_sent_summary(db, part, include_id=include_id))
     if not include_id:
         positions = {key: idx for idx, key in enumerate(keys)}
         result.sort(key=lambda row: positions[row["batch_key"]])
     return result
+
+
+def _sent_services(db, q, search, offset, limit, recent, before):
+    """Page service sends even when millions of unrelated receipts follow them."""
+    n = Notification
+    # The first three columns of ix_notif_scope_batch identify a service send.
+    # Compute its latest scoped id BEFORE applying the cursor or text filter.
+    # Otherwise a large or interleaved send can reappear on a later page.
+    sends = (q.with_entities(n.batch_key, func.max(n.id).label("sample_id"))
+             .group_by(n.notif_type, n.sender_role, n.batch_key).subquery())
+    page = db.query(sends.c.batch_key, sends.c.sample_id)
+    if search or not recent:
+        page = _sent_search(page.join(n, n.id == sends.c.sample_id), search)
+    if recent:
+        size = min(limit or 10, 10)
+        if before:
+            page = page.filter(sends.c.sample_id < before)
+        rows = page.order_by(sends.c.sample_id.desc()).limit(size + 1).all()
+        keys = [row.batch_key for row in rows[:size]]
+        return {"items": _sent_selected(db, q, keys, services=True), "recent": True,
+                "next_before": rows[size - 1].sample_id if len(rows) > size else None}
+
+    # Previous clients use creation-date ordering, offsets and an exact total.
+    total = page.count() if limit else None
+    page = page.order_by(n.created_at.isnot(None).desc(), n.created_at.desc(), sends.c.sample_id.desc())
+    if limit:
+        page = page.limit(min(limit, 100)).offset(offset)
+    items = _sent_selected(db, q, [row.batch_key for row in page], services=True)
+    return {"items": items, "total": total} if limit else items
 
 
 def _sent_recent(db, q, search, before, limit):
@@ -12821,6 +13312,8 @@ def admin_notify_log(db: Session = Depends(get_db), me=Depends(get_admin), scope
     if (limit < 0 or offset < 0 or len(search) > 200 or recent not in (0, 1)
             or not 0 <= before <= 9223372036854775807 or (before and not recent)):
         raise HTTPException(400, "Check the page or shorten the search.")
+    if scope == "services":
+        return _sent_services(db, q, search, offset, limit, recent, before)
     if recent:
         return _sent_recent(db, q, search, before, min(limit or 10, 10))
     keys, total = _sent_page(db, q, search, offset, min(limit, 100))
@@ -12834,7 +13327,8 @@ def admin_notify_log_detail(batch_key: str, db: Session = Depends(get_db), me=De
                             scope: str = "", status: str = "", offset: int = 0, limit: int = 0):
     from sqlalchemy import String, type_coerce
     q = _sent_scope(db, me, scope).filter(Notification.batch_key == batch_key)
-    q = _sent_indexed(db, q)
+    if scope != "services":
+        q = _sent_indexed(db, q)
     rows = _sent_summary(db, q)
     if not rows:
         raise HTTPException(404, "Notification unavailable")

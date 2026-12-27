@@ -601,6 +601,10 @@ def ensure_indexes():
         # cover karte hain -> poll fast + sort bina filesort.
         "CREATE INDEX ix_notif_user_read ON notifications (user_id, is_read)",
         "CREATE INDEX ix_notif_user_created ON notifications (user_id, created_at)",
+        # R12.25: service delivery reports seek one scope and aggregate narrow
+        # receipt rows before fetching the message bodies for the visible page.
+        "CREATE INDEX ix_notif_scope_batch ON notifications "
+        "(notif_type, sender_role, batch_key, id, is_read, clicked_at, read_at)",
     ]
     for s in idx:
         try:
@@ -1276,7 +1280,18 @@ self.addEventListener('push', function(e){
     data: { url: d.url || '/', portal: d.portal || '' },
     vibrate: [90, 40, 90]
   };
-  e.waitUntil(self.registration.showNotification(title, opts));
+  // Ask visible student tabs to check their own authenticated inbox. No content or identifiers are broadcast.
+  var refresh = Promise.resolve();
+  if ((d.portal || _mvsPortalOf(d.url || '/')) === 'student') {
+    refresh = self.clients.matchAll({ type:'window', includeUncontrolled:true }).then(function(tabs){
+      tabs.forEach(function(tab){
+        if (_mvsPortalOf(tab.url)==='student' && tab.visibilityState!=='hidden') {
+          try{ tab.postMessage({type:'mvs_inbox_changed'}); }catch(_){}
+        }
+      });
+    }).catch(function(){});
+  }
+  e.waitUntil(Promise.all([self.registration.showNotification(title, opts),refresh]));
 });
 function _mvsPortalOf(u){
   try{

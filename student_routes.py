@@ -1,4 +1,5 @@
 import exam_policy as _ep
+from lecture_audience import clock_minutes, clock_label, clock_input, clock_display, clock_start, clock_sort, clock_excel
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, BackgroundTasks, Response
 import base64
 import re
@@ -1785,28 +1786,9 @@ def get_progress(
 # hain (kabhi double nahi):
 #   1) Background scheduler (main.py _class_notif_loop) -> app BAND ho tab bhi push.
 #   2) /notifications poll (request-triggered) -> app khula ho to bell turant fresh.
+
 def _parse_tt_minutes(tstr):
-    """'4:00 PM' / '16:00' / '4 PM' -> minutes-since-midnight, warna None."""
-    import re as _re
-    s = (tstr or "").strip()
-    if not s:
-        return None
-    m = _re.search(r"(\d{1,2})(?::(\d{2}))?\s*([ap]\.?\s*m\.?)?", s, _re.I)
-    if not m:
-        return None
-    try:
-        h = int(m.group(1))
-        mi = int(m.group(2) or 0)
-    except Exception:
-        return None
-    ap = (m.group(3) or "").lower().replace(".", "").replace(" ", "")
-    if ap == "pm" and h != 12:
-        h += 12
-    if ap == "am" and h == 12:
-        h = 0
-    if h > 23 or mi > 59:
-        return None
-    return h * 60 + mi
+    return clock_start(tstr)
 
 
 def _student_window_classes(db, sp, now_min, today):
@@ -1893,7 +1875,7 @@ def _student_window_classes(db, sp, now_min, today):
                 "mins": (max(1, delta) if kind == "soon" else 0),
                 "teacher_id": e.teacher_id or 0,
                 "teacher_name": _tmap.get(e.teacher_id, "") or "",
-                "time": getattr(e, "time_text", "") or "",
+                "time": clock_display(getattr(e, "time_text", "")) or "",
             })
     except Exception:
         pass
@@ -1984,6 +1966,15 @@ def _check_class_start_notifs(db, current_user):
             pass
 
 
+@router.get("/notifications/head")
+def notification_head(response: Response, db: Session = Depends(get_db), current_user=Depends(get_student)):
+    """Small, indexed change check for an open student portal without device push."""
+    response.headers["Cache-Control"] = "private, no-store"
+    n = Notification
+    newest = db.query(n.id).filter(n.user_id == current_user.id).order_by(n.id.desc()).limit(1).scalar()
+    return {"latest": newest or 0}
+
+
 @router.get("/notifications")
 def get_notifications(db: Session = Depends(get_db), current_user=Depends(get_student)):
     # Best-effort: class-start (30-min + LIVE) notifications — request-triggered self-healing.
@@ -2007,7 +1998,7 @@ def get_notifications(db: Session = Depends(get_db), current_user=Depends(get_st
             pass
     rows = db.query(Notification).filter(
         Notification.user_id == current_user.id
-    ).order_by(Notification.created_at.desc()).limit(50).all()
+    ).order_by(Notification.created_at.desc(), Notification.id.desc()).limit(50).all()
     # Purane notifications ka display bhi emoji-free karo (DB write kiye bina — detach).
     try:
         from models import _notif_clean
@@ -2768,7 +2759,7 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             "id": e.id, "subject": _scope.get(e.subject, e.subject), "class_name": e.class_name,
             "chapter": e.chapter, "part": e.part,
             "date": str(e.entry_date) if e.entry_date else None,
-            "day": e.day, "time": getattr(e,"time_text",None),
+            "day": e.day, "time": clock_display(getattr(e,"time_text",None)),
             "type": getattr(e,"entry_type",None) or "chapter",
             "youtube_link": getattr(e, "youtube_link", None) or "",
             "teacher_id": e.teacher_id, "teacher_name": tname,
@@ -2782,8 +2773,8 @@ def timetable_plan(batch: int = 0, gen: int = 0, db: Session = Depends(get_db), 
             "test_id": (_match_test(e) if (_audience.timetable_test_slot(e) or getattr(e, "linked_test_id", None)) else None),
             # v114: report ke asli start/end + duration — student dashboard ab
             # auto 90-min Done nahi dikhata; report aane par Done + asli minutes.
-            "start_time": (e.start_time if e.completed else None),
-            "end_time": (e.end_time if e.completed else None),
+            "start_time": (clock_display(e.start_time) if e.completed else None),
+            "end_time": (clock_display(e.end_time) if e.completed else None),
             "duration_min": (_report_duration_min(e) if e.completed else None),
             "verif_status": verif_status, "cooling": cooling,
         })

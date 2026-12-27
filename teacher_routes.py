@@ -2,6 +2,7 @@ import exam_policy as _ep
 import base64
 import json
 import re
+from lecture_audience import clock_minutes, clock_label, clock_input, clock_display, clock_start, clock_sort, clock_excel
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, BackgroundTasks, Request, Response
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import func, extract
@@ -212,7 +213,7 @@ def teacher_tt_create(payload: dict = Body(...), db: Session = Depends(get_db), 
         if not chapter and not edate and not (e.get("time") or "").strip():
             continue
         _clean.append(dict(chapter=chapter, part=(e.get("part") or "").strip(), entry_date=edate,
-                           day=(e.get("day") or None), time_text=(e.get("time") or None),
+                           day=(e.get("day") or None), time_text=clock_input(e.get("time"), True, True) or None,
                            entry_type=(e.get("type") or "lecture"),
                            youtube_link=((e.get("youtube") or "").strip() or None)))
     _targets = (_et14_create_batches(db, tp, "add", payload, [c["entry_date"] for c in _clean])
@@ -519,10 +520,36 @@ def request_reschedule(req: RescheduleCreate, db: Session = Depends(get_db), cur
                   "Reschedule to %s%s \u2014 %s" % (req.new_date, (" " + (req.new_time or "")) if req.new_time else "", (req.reason or "")[:200]))
     return rs
 
-@router.get("/reschedule", response_model=List[RescheduleOut])
+# Timetable requests use tt_entry_id instead of class_entry_id. Legacy
+# class requests keep their response fields and ISO time values.
+from datetime import time as _ScheduleTime
+
+
+class ScheduleHistoryOut(RescheduleOut):
+    class_entry_id: Optional[int] = None
+    tt_entry_id: Optional[int] = None
+    original_date: Optional[date] = None
+    original_time: Optional[_ScheduleTime] = None
+    batch_id: Optional[int] = None
+    batch_name: Optional[str] = None
+    batch_session: Optional[str] = None
+
+
+@router.get("/reschedule", response_model=List[ScheduleHistoryOut])
 def get_my_reschedules(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    from models import TimetableEntry as T, Batch as B
     tp = _schedule_profile(current_user, db)
-    return db.query(RescheduleRequest).filter(RescheduleRequest.teacher_id == tp.id).all()
+    q = (db.query(RescheduleRequest, T.batch_id, B.name, B.session)
+         .outerjoin(T, T.id == RescheduleRequest.tt_entry_id)
+         .outerjoin(B, B.id == T.batch_id)
+         .filter(RescheduleRequest.teacher_id == tp.id)
+         .order_by(RescheduleRequest.created_at.desc(), RescheduleRequest.id.desc()))
+    result = []
+    for row, bid, batch, session in q:
+        item = ScheduleHistoryOut.model_validate(row, from_attributes=True)
+        item.batch_id, item.batch_name, item.batch_session = bid, batch, session
+        result.append(item)
+    return result
 
 # ===== DPP =====
 @router.post("/dpp", response_model=DPPOut)
@@ -1708,14 +1735,14 @@ def _serialize_tt(e, canon=None):
         "id": e.id, "subject": canon or e.subject, "class_name": e.class_name,
         "chapter": e.chapter, "part": e.part,
         "date": str(e.entry_date) if e.entry_date else None, "day": e.day,
-        "time": getattr(e, "time_text", None), "type": getattr(e, "entry_type", None) or "chapter", "status": getattr(e, "status", None) or "approved",
+        "time": clock_display(getattr(e, "time_text", None)), "type": getattr(e, "entry_type", None) or "chapter", "status": getattr(e, "status", None) or "approved",
         "completed": bool(getattr(e, "completed", False)),
         "topic_covered": getattr(e, "topic_covered", None),
         "homework": getattr(e, "homework", None),
         "dpp_given": bool(getattr(e, "dpp_given", False)),
         "remarks": getattr(e, "remarks", None),
-        "start_time": getattr(e, "start_time", None),
-        "end_time": getattr(e, "end_time", None),
+        "start_time": clock_display(getattr(e, "start_time", None)),
+        "end_time": clock_display(getattr(e, "end_time", None)),
         "resched_by": getattr(e, "resched_by", None),
         "batch_id": getattr(e, "batch_id", None),
         "mirror_of_id": getattr(e, "mirror_of_id", None),
@@ -1745,7 +1772,7 @@ def add_tt_entry(payload: dict, db: Session = Depends(get_db), current_user=Depe
         part=(payload.get("part") or "").strip() or None,
         entry_date=edate,
         day=(payload.get("day") or "").strip() or None,
-        time_text=(payload.get("time") or "").strip() or None,
+        time_text=clock_input(payload.get("time"), True, True) or None,
         entry_type=(payload.get("type") or "chapter").strip(),
         batch_id=bid
     ) for bid in bids]
@@ -1798,7 +1825,7 @@ def tt_entry_batches(entry_id: int, db: Session = Depends(get_db), current_user=
             "completed": bool(e.completed), "is_this": True}
     return {"id": e.id, "part": e.part or "", "chapter": e.chapter or "",
             "subject": e.subject or "", "date": str(e.entry_date) if e.entry_date else "",
-            "time": e.time_text or "", "count": 1, "batches": [item]}
+            "time": clock_display(e.time_text) or "", "count": 1, "batches": [item]}
 
 
 @router.delete("/timetable-entry/{entry_id}")
@@ -1890,7 +1917,7 @@ def teacher_timetable_pdf_commit(payload: dict, db: Session = Depends(get_db), c
         rc = (r.get("class_name") or "").strip() or class_name
         clean.append({"subject": sub, "chapter": ch, "part": (r.get("part") or "").strip() or None,
                       "date": r.get("date") or "", "day": (r.get("day") or "").strip(),
-                      "time": (r.get("time") or "").strip(), "type": r.get("type") or "chapter",
+                      "time": clock_input(r.get("time"), True, True), "type": r.get("type") or "chapter",
                       "class_name": rc})
     if not clean:
         raise HTTPException(status_code=400, detail="No valid rows left — keep at least 1 chapter.")
@@ -2159,7 +2186,7 @@ def _parse_timetable_xlsx(raw, filename=""):
             "part": str(_get("part") or "").strip(),
             "date": dstr,
             "day": day,
-            "time": str(_get("time") or "").strip(),
+            "time": clock_excel(_get("time")),
             "type": (str(_get("type") or "").strip() or "chapter"),
         })
     return out
@@ -2179,7 +2206,7 @@ def teacher_timetable_export(batch: str = "", db: Session = Depends(get_db), cur
         rows.append([
             e.subject or "", e.class_name or "", e.chapter or "", e.part or "",
             (e.entry_date.strftime("%Y-%m-%d") if e.entry_date else ""),
-            e.day or "", getattr(e, "time_text", None) or "",
+            e.day or "", clock_display(getattr(e, "time_text", None)) or "",
             getattr(e, "entry_type", None) or "chapter",
         ])
     data = _xlsx_bytes(headers, rows)
@@ -2214,10 +2241,10 @@ def _report_group_siblings(db, e, *, strict=False):
     try:
         siblings = (db.query(T).options(defer(T.shift_plan)).filter(
             T.id != e.id, T.teacher_id == e.teacher_id, T.subject == e.subject,
-            T.entry_date == e.entry_date, T.time_text == e.time_text,
+            T.entry_date == e.entry_date,
             T.entry_type.in_(("chapter", "lecture")), T.batch_id != e.batch_id,
             T.archive_gen_id.is_(None)).order_by(T.id).with_for_update().all())
-        return _tt_running(db, siblings)
+        return _tt_running(db, [s for s in siblings if clock_display(s.time_text) == clock_display(e.time_text)])
     except Exception:
         if strict:
             raise
@@ -2236,7 +2263,7 @@ def _same_report_lesson(primary, other, *, previous_chapter=None):
         # schedules *before* the report so another batch's edit is never overwritten.
         chapter = previous_chapter if e is primary and previous_chapter is not None else e.chapter
         return tuple((x or "").strip().casefold() for x in
-                     (e.subject, chapter, e.part, e.time_text))
+                     (e.subject, chapter, e.part, clock_display(e.time_text)))
     return bool(primary and other and primary.entry_date and (primary.time_text or "").strip()
                 and (primary.chapter or "").strip() and active(primary) and active(other)
                 and primary.teacher_id == other.teacher_id and primary.entry_date == other.entry_date
@@ -2305,13 +2332,13 @@ def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), c
     e = rows[0]
     if not _can_delete_schedule(tp, e):
         raise HTTPException(status_code=404, detail="Entry not found")
-    _old_time = e.time_text or ""
+    _old_time = clock_display(e.time_text) or ""
     _old_date = e.entry_date.strftime("%d %b") if e.entry_date else ""
     _changed = []
     patch = {}
     for key, attr in (("part", "part"), ("time", "time_text"), ("youtube_link", "youtube_link")):
         if key in payload:
-            patch[attr] = (payload.get(key) or "").strip() or None
+            patch[attr] = (clock_input(payload.get(key), True, True) if key == "time" else (payload.get(key) or "").strip()) or None
     chapter = (payload.get("chapter") or "").strip()
     if chapter:
         patch["chapter"] = chapter
@@ -2326,7 +2353,16 @@ def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), c
         patch.update(entry_date=day, day=day.strftime("%A") if day else None)
     next_date = patch.get("entry_date", e.entry_date)
     next_time = patch.get("time_text", e.time_text)
-    if selected and (next_date != e.entry_date or next_time != e.time_text):
+    if _tt_is_test_entry(e):
+        if e.completed or e.linked_test_id or e.mirror_of_id or (not selected and not _tt_running(db, rows)):
+            raise HTTPException(409, "This test slot is no longer editable.")
+        # Topic saves cannot move one or more tests around the approval flow,
+        # even if the original batch is already at the proposed time.
+        if any(("entry_date" in patch and next_date != row.entry_date) or
+               ("time_text" in patch and clock_display(next_time) != clock_display(row.time_text))
+               for row in rows):
+            raise HTTPException(409, "Use Reschedule to send test timing changes for admin approval.")
+    if selected and (next_date != e.entry_date or clock_display(next_time) != clock_display(e.time_text)):
         _et14_date_guard(db, [row.batch_id for row in rows], [next_date])
         if next_date and next_time:
             _et14_schedule_conflicts(db, tp, rows, next_time, next_date)
@@ -2338,7 +2374,7 @@ def edit_tt_entry(entry_id: int, payload: dict, db: Session = Depends(get_db), c
         for key, value in patch.items():
             setattr(row, key, value)
     db.commit()
-    _new_time = e.time_text or ""
+    _new_time = clock_display(e.time_text) or ""
     _new_date = e.entry_date.strftime("%d %b") if e.entry_date else ""
     if _old_time != _new_time:
         _changed.append("time %s \u2192 %s" % (_old_time or "\u2014", _new_time or "\u2014"))
@@ -2460,15 +2496,11 @@ def _my_students(db, tp):
             out.append(sp)
     return out
 
-def _teacher_notification_groups(db, current_user):
+def _teacher_notification_groups(db, profile):
     """Build one class-aware audience for both the picker and the actual send."""
     from models import User, StudentProfile as S
     from collections import defaultdict
     from functools import lru_cache
-    T = TeacherProfile
-    profile = db.query(T.id, T.subjects, T.subject_classes).filter(T.user_id == current_user.id).first()
-    if not profile:
-        raise HTTPException(404, "Teacher profile not found")
     groups = defaultdict(set)
     match = _teacher_directory_matcher(profile)
 
@@ -2487,53 +2519,179 @@ def _teacher_notification_groups(db, current_user):
     return groups, bool(profile.subjects or profile.subject_classes)
 
 
+
+def _tn_profile(db, uid, serial=False):
+    """Serialize send intents by teacher, including requests reaching other workers."""
+    T = TeacherProfile
+    if serial and db.get_bind().dialect.name == "sqlite":
+        # SQLite ignores SELECT FOR UPDATE. Obtain the writer lock before the receipt check.
+        db.execute(T.__table__.update().where(T.user_id == uid).values(id=T.id))
+    q = db.query(T.id, T.subjects, T.subject_classes).filter(T.user_id == uid)
+    profile = (q.with_for_update() if serial else q).first()
+    if not profile:
+        raise HTTPException(404, "Teacher profile not found")
+    return profile
+
+
 @router.get("/notify-targets")
 def teacher_notify_targets(db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    groups, scoped = _teacher_notification_groups(db, current_user)
-    subjects = [{"key": f"{subject}|{cls}", "name": subject, "class": cls, "count": len(ids)}
+    profile = _tn_profile(db, current_user.id)
+    groups, scoped = _teacher_notification_groups(db, profile)
+    visible = _teacher_sees_students(profile, db)
+    subjects = [{"key": f"{subject}|{cls}", "name": subject, "class": cls,
+                 "count": len(ids) if visible else None}
                 for (subject, cls), ids in groups.items()]
-    subjects.sort(key=lambda x: (-x["count"], x["name"], x["class"]))
-    return {"subjects": subjects, "all_count": len(set().union(*groups.values())), "scoped": scoped}
+    subjects.sort(key=lambda x: (-(x["count"] or 0), x["name"], x["class"]))
+    return {"subjects": subjects, "all_count": len(set().union(*groups.values())) if visible else None,
+            "scoped": scoped}
+
+
+def _tn_key(uid, key):
+    import hashlib
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{16,80}", key):
+        raise HTTPException(400, "Invalid send reference. Reopen Notify students.")
+    # Reuse the indexed sent-log batch identifier as a receipt. Never accept a raw batch ID.
+    return "tn" + hashlib.sha256(f"notice:{uid}:{key}".encode()).hexdigest()[:32]
+
+
+def _tn_receipt(batch, label, count, duplicate, push_queued=None):
+    target = "student inboxes" if count is None else f"{count} student inbox{'es' if count != 1 else ''}"
+    message = ("Already sent to " if duplicate else "Sent to ") + target + "."
+    if push_queued is True:
+        message += " Phone notifications queued."
+    elif push_queued is False:
+        message += " Phone notifications unavailable."
+    return {"ok": True, "found": True, "message": message, "count": count, "batch_key": batch,
+            "label": label, "duplicate": duplicate, "push_queued": push_queued}
+
+
+def _tn_previous(db, uid, batch, visible, expected=None):
+    n = Notification
+    q = db.query(n.id, n.batch_label).filter(n.sender_id == uid, n.sender_role == "teacher",
+                                          n.notif_type == "teacher_message", n.batch_key == batch)
+    if db.get_bind().dialect.name == "mysql":
+        from admin_routes import _sent_indexed
+        q = _sent_indexed(db, q)
+    if expected is not None:
+        # Use a current read after waiting for another worker, even under InnoDB REPEATABLE READ.
+        q = q.with_for_update()
+        row = q.add_columns(n.title, n.message).first()
+        if row and (row.title, row.message, row.batch_label) != expected:
+            raise HTTPException(409, "This send reference was already used. Start a new notification.")
+    else:
+        row = q.first()
+    if not row:
+        return None
+    count = None
+    if visible:
+        # No repeated title/message payload on the wire when confirming a large send.
+        count = (len(q.with_entities(n.id).all()) if expected is not None else q.count())
+    return _tn_receipt(batch, row.batch_label, count, True)
+
+
+@router.get("/notify-status/{client_key}")
+def teacher_notify_status(client_key: str, response: Response, db: Session = Depends(get_db),
+                          current_user=Depends(get_teacher)):
+    response.headers["Cache-Control"] = "private, no-store"
+    uid = current_user.id
+    batch = _tn_key(uid, client_key)
+    visible = _teacher_sees_students(_tn_profile(db, uid), db)
+    return _tn_previous(db, uid, batch, visible) or {"ok": True, "found": False}
+
+
+def _tn_write_inboxes(db, recipients, title, message, uid, batch, label):
+    """One INSERT SELECT per chunk. Bind long text once and commit all chunks together."""
+    from sqlalchemy import literal, select
+    from datetime import timezone
+    users = User.__table__
+    inbox = Notification.__table__
+    now = datetime.now(timezone.utc).replace(tzinfo=None)
+    cols = ["user_id", "title", "message", "notif_type", "is_read", "sender_id",
+            "sender_role", "batch_key", "batch_label", "created_at"]
+    vals = [title, message, "teacher_message", False, uid, "teacher", batch, label, now]
+    for i in range(0, len(recipients), 800):
+        ids = recipients[i:i+800]
+        source = select(users.c.id, *(literal(v) for v in vals)).where(
+            users.c.id.in_(ids), users.c.is_active == True, users.c.role == "student")
+        res = db.execute(inbox.insert().from_select(cols, source, include_defaults=False))
+        if res.rowcount is not None and res.rowcount >= 0 and res.rowcount != len(ids):
+            raise HTTPException(409, "Student access changed. Refresh the audience and try again.")
 
 
 @router.post("/notify")
 def teacher_notify(payload: dict, db: Session = Depends(get_db), current_user=Depends(get_teacher)):
     import uuid
-    title = (payload.get("title") or "").strip()
-    message = (payload.get("message") or "").strip()
-    subject = (payload.get("subject") or "").strip()
-    if not title or not message:
-        raise HTTPException(status_code=400, detail="Title and message are required")
-    groups, _ = _teacher_notification_groups(db, current_user)
-    if subject:
-        # Older clients send just the subject name. Restrict both formats to the
-        # same directory as the current teacher and never broaden an empty match.
-        name, _, requested = subject.partition("|")
-        recipients = set()
-        for (display, cls), ids in groups.items():
-            if requested and requested != cls:
+    from models import _notif_clean
+    from sqlalchemy.exc import DBAPIError
+    uid, sender = current_user.id, current_user.name
+    key = payload.get("client_key", None)
+    batch = _tn_key(uid, key if key is not None else uuid.uuid4().hex)
+    for field in ("title", "message", "subject"):
+        value = payload.get(field, "")
+        if not isinstance(value, str) or re.search(r"[\x00\ud800-\udfff]", value):
+            raise HTTPException(400, "Check the title, message and audience.")
+    title, msg = (_notif_clean(payload.get(k, "").strip()) for k in ("title", "message"))
+    subject = payload.get("subject", "").strip()
+    if not title or not msg:
+        raise HTTPException(400, "Title and message must include text.")
+    if len(title) > 160 or len(msg.encode("utf-8")) > 65535:
+        raise HTTPException(400, "Shorten the title or message and try again.")
+    name, sep, requested = subject.partition("|")
+    if sep and (not name or not requested or "|" in requested):
+        raise HTTPException(400, "Choose a valid subject and class.")
+    label = name if subject else "All My Students"
+    if requested:
+        label += " (Class unspecified)" if requested == "?" else f" (Class {requested})"
+    if len(label) > 160:
+        raise HTTPException(400, "This audience name is too long.")
+    sender = (_notif_clean(sender or "") or "Teacher")[:198 - len(title)].rstrip()
+    full_title = sender + ": " + title
+    for attempt in range(2):
+        try:
+            profile = _tn_profile(db, uid, serial=True)
+            visible = _teacher_sees_students(profile, db)
+            if key is not None:
+                previous = _tn_previous(db, uid, batch, visible, (full_title, msg, label))
+                if previous:
+                    db.commit()
+                    return previous
+            groups, _ = _teacher_notification_groups(db, profile)
+            if subject:
+                # Preserve legacy subject-only requests and the class-aware picker.
+                targets = set()
+                for (display, cls), ids in groups.items():
+                    if requested and requested != cls:
+                        continue
+                    canon = _SR.canon_key(name, cls) if _SR else _subj_key(name)
+                    actual = _SR.canon_key(display, cls) if _SR else _subj_key(display)
+                    if canon and canon == actual:
+                        targets.update(ids)
+            else:
+                targets = set().union(*groups.values())
+            if not targets:
+                raise HTTPException(400, "No matching students. Check your assigned subjects and class.")
+            recipients = sorted(targets)
+            _tn_write_inboxes(db, recipients, full_title, msg, uid, batch, label)
+            db.commit()
+            break
+        except DBAPIError as exc:
+            db.rollback()
+            code = getattr(exc.orig, "pgcode", None) or (exc.orig.args or [None])[0]
+            if not attempt and code in (1205, 1213, "40001", "40P01"):
                 continue
-            canon = _SR.canon_key(name, cls) if _SR else _subj_key(name)
-            actual = _SR.canon_key(display, cls) if _SR else _subj_key(display)
-            if canon == actual:
-                recipients.update(ids)
-        label = name + (f" (Class {requested})" if requested and requested != "?" else "")
-    else:
-        recipients = set().union(*groups.values())
-        label = "All My Students"
-    if not recipients:
-        raise HTTPException(400, "No matching students. Check your assigned subjects and class.")
-    batch = uuid.uuid4().hex[:24]
-    sender = current_user.name
-    sent = 0
-    for uid in sorted(recipients):
-        notify(db, uid, sender + ": " + title, message, "teacher_message",
-               sender_id=current_user.id, sender_role="teacher",
-               batch_key=batch, batch_label=label)
-        sent += 1
-    db.commit()
-    scope_txt = f"{label} — {sent} student{'s' if sent != 1 else ''}"
-    return {"message": f"Sent to {scope_txt}!", "count": sent, "batch_key": batch, "label": label}
+            raise HTTPException(503, "Could not confirm delivery. Check your send status.") from exc
+        except Exception:
+            db.rollback()
+            raise
+    # Core inserts bypass ORM push hooks. Queue once, after commit, with the enrolled role known.
+    queued = False
+    try:
+        import push_service
+        queued = push_service.enqueue_student_notice(recipients, full_title, msg, batch)
+    except Exception:
+        import logging
+        logging.getLogger(__name__).warning("Student notice saved but push could not be queued")
+    return _tn_receipt(batch, label, len(recipients) if visible else None, False, bool(queued))
 
 
 def _teacher_sent_scope(db, current_user):
@@ -3060,6 +3218,7 @@ def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher
         or_(TimetableEntry.status.is_(None), TimetableEntry.status != "pending"), *days
     ).order_by(TimetableEntry.subject, TimetableEntry.entry_date).all()
     es = _class_filter(tp, es)
+    es.sort(key=lambda e: (e.subject or "", str(e.entry_date or ""), clock_sort(e.time_text), e.id))
     rows = [_serialize_tt(e, scope.get(e.subject)) for e in es]
     if permissions:
         for d, e in zip(rows, es):
@@ -3266,7 +3425,7 @@ def request_class(payload: dict, db: Session = Depends(get_db), current_user=Dep
         teacher_id=tp.id, subject=subject, class_name=payload.get("class_name", "Class 12"),
         chapter=(payload.get("chapter") or payload.get("topic") or "Extra Class").strip(),
         part=((payload.get("topic") or "").strip() or None),
-        entry_date=edate, day=day, time_text=(payload.get("time") or "").strip() or None,
+        entry_date=edate, day=day, time_text=clock_input(payload.get("time"), True, True) or None,
         entry_type="chapter", status="pending"
     )
     db.add(e); db.flush()
@@ -5014,6 +5173,7 @@ def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), curren
     q = q.order_by(TimetableEntry.entry_date, TimetableEntry.time_text, TimetableEntry.id)
     starts = _batch_start_map(db)
     entries = [e for e in _class_filter(tp, q.all()) if not _entry_before_batch_start(e, starts)]
+    entries.sort(key=lambda e: (str(e.entry_date or ""), clock_sort(e.time_text), e.id))
 
     today_entries = [e for e in entries if e.entry_date == today]
     states = _today_material_states(db, today_entries, subs)
@@ -5055,8 +5215,8 @@ def _set_class_report_fields(e, payload):
                 previous_chapter = e.chapter or ""
             e.chapter = " | ".join(_clean)
             e.topic_covered = " | ".join(_clean)
-    e.start_time = (payload.get("start_time") or "").strip() or None
-    e.end_time = (payload.get("end_time") or "").strip() or None
+    e.start_time = clock_input(payload.get("start_time"), True) or None
+    e.end_time = clock_input(payload.get("end_time"), True) or None
     e.homework = (payload.get("homework") or "").strip() or None
     e.dpp_given = bool(payload.get("dpp_given"))
     e.remarks = (payload.get("remarks") or "").strip() or None
@@ -5333,7 +5493,7 @@ def teacher_crash_add_day(payload: dict = Body(...), db: Session = Depends(get_d
     except Exception:
         day = 0
     date = (payload.get("date") or "").strip()
-    time = (payload.get("time") or "").strip()
+    time = clock_input(payload.get("time"), True, True)
     if not (batch_id and subject and day):
         raise HTTPException(status_code=400, detail="Batch, subject aur Day number zaroori hai.")
     if subject not in (tp.subjects or []):
@@ -7980,7 +8140,7 @@ def teacher_tt_entries_lite(db: Session = Depends(get_db), current_user=Depends(
         or_(T.teacher_id == tp.id, (T.teacher_id.is_(None) & T.subject.in_(names))))
         .order_by(T.entry_date.desc(), T.id.desc()).all())
     out = [{"id": e.id, "subject": e.subject, "chapter": e.chapter, "part": e.part,
-            "date": str(e.entry_date) if e.entry_date else None, "time": e.time_text,
+            "date": str(e.entry_date) if e.entry_date else None, "time": clock_display(e.time_text),
             "class_name": e.class_name, "batch_id": e.batch_id}
            for e in _tt_running(db, rows) if _can_delete_schedule(tp, e) and e.entry_type not in ("test", "exam", "event")
            and not _tt_is_test_entry(e)]
@@ -8250,34 +8410,13 @@ def delete_lecture(lecture_id: int, db: Session = Depends(get_db), current_user=
 # Delay tracking + teaching-hours analytics, computed from the timetable's
 # scheduled slot (time_text) vs what the teacher actually reported (start_time).
 
+
 def _parse_hhmm(s):
-    """'6:30 pm' / '18:30' / '6.30pm' -> minutes since midnight, or None."""
-    if not s:
-        return None
-    m = re.search(r"(\d{1,2})\s*[:.]\s*(\d{2})\s*(am|pm)?", str(s), re.I)
-    if not m:
-        m2 = re.search(r"(\d{1,2})\s*(am|pm)", str(s), re.I)
-        if not m2:
-            return None
-        h = int(m2.group(1)) % 12
-        if m2.group(2).lower() == "pm":
-            h += 12
-        return h * 60
-    h, mi = int(m.group(1)), int(m.group(2))
-    ap = (m.group(3) or "").lower()
-    if ap == "pm" and h < 12:
-        h += 12
-    if ap == "am" and h == 12:
-        h = 0
-    return h * 60 + mi
+    return clock_start(s)
 
 
 def _slot_start(time_text):
-    """The scheduled slot may be a range ('6:30 pm - 7:30 pm'); take its start."""
-    if not time_text:
-        return None
-    first = re.split(r"[-\u2013\u2014to]+", str(time_text))[0]
-    return _parse_hhmm(first)
+    return clock_start(time_text)
 
 
 def _delay_of(e):
@@ -8331,7 +8470,7 @@ def _report_rows(db, subjects, teacher_map=None, tp=None):
         rows.append({
             "id": e.id, "subject": e.subject, "chapter": e.chapter, "part": e.part,
             "date": str(e.entry_date) if e.entry_date else None,
-            "scheduled": e.time_text, "start_time": e.start_time, "end_time": e.end_time,
+            "scheduled": clock_display(e.time_text), "start_time": clock_display(e.start_time), "end_time": clock_display(e.end_time),
             "delay_min": d, "delay_band": _delay_band(d),
             "duration_min": _duration_of(e),
             "topic_covered": e.topic_covered, "homework": e.homework,
@@ -8886,7 +9025,7 @@ def create_extra_class(payload: dict, db: Session = Depends(get_db), current_use
         nd = _dt2.strptime(payload["date"], "%Y-%m-%d").date()
     except Exception:
         raise HTTPException(status_code=400, detail="Please choose a valid date")
-    time_text = (payload.get("time") or "").strip()
+    time_text = clock_input(payload.get("time"), True, True)
     chapter = (payload.get("chapter") or payload.get("topic") or "Extra Class").strip()
     part = (payload.get("topic") or "").strip() or None
 
@@ -8905,7 +9044,7 @@ def create_extra_class(payload: dict, db: Session = Depends(get_db), current_use
     if clash:
         raise HTTPException(status_code=400,
             detail=f"Is date/time pe aapki {clash.subject} class already hai "
-                   f"({clash.time_text or ''}). Extra class ke liye alag timing choose karein.")
+                   f"({clock_display(clash.time_text) or ''}). Extra class ke liye alag timing choose karein.")
 
     targets = (_et14_create_batches(db, tp, "extra", payload, [nd]) if "batch_selection" in payload
                else _tt_new_batches(payload))
@@ -8947,7 +9086,7 @@ def _tt_student_users(db, subject, batch_id, class_name):
     from models import StudentProfile as sp, StudentBatch as sb, User
     from sqlalchemy import or_
     q = db.query(sp.user_id, sp.subjects, sp.class_level, sp.class_name).join(
-        User, sp.user_id == User.id).filter(User.is_active.is_(True))
+        User, sp.user_id == User.id).filter(User.is_active.is_(True), User.role == "student")
     if batch_id:
         q = q.filter(or_(sp.batch_id == batch_id,
                          sp.id.in_(db.query(sb.student_id).filter(sb.batch_id == batch_id))))
@@ -8974,7 +9113,7 @@ def _notify_class_moved(db, tp, moved, headline, note):
             cls = f" ({e.class_name})" if e.class_name else ""
             ods = od.strftime("%d %b") if od else "—"
             nds = e.entry_date.strftime("%d %b") if e.entry_date else "—"
-            parts.append(f"{subj}{cls}: {ods} {ot or ''} → {nds} {e.time_text or ''}".replace("  ", " ").strip())
+            parts.append(f"{subj}{cls}: {ods} {clock_display(ot) or ''} → {nds} {clock_display(e.time_text) or ''}".replace("  ", " ").strip())
         if len(rows) > 6:
             parts.append(f"+{len(rows) - 6} more")
         msg = (note + " " if note else "") + "; ".join(parts) + ". Check your time table."
@@ -9045,22 +9184,42 @@ def request_tt_reschedule(payload: dict = Body(...), db: Session = Depends(get_d
         nd = _dt2.strptime((payload.get("new_date") or "").strip(), "%Y-%m-%d").date()
     except Exception:
         raise HTTPException(status_code=400, detail="Please choose a valid new date")
-    nt_txt = (payload.get("new_time") or "").strip()
+    nt_txt = clock_input(payload.get("new_time"))
     mins = _parse_hhmm(nt_txt)
     if not nt_txt or mins is None or mins < 0 or mins >= 1440:
         raise HTTPException(status_code=400, detail="Please enter a valid new time (e.g. 5:00 PM)")
     reason = (payload.get("reason") or "").strip()
     if not reason:
         raise HTTPException(status_code=400, detail="Please write a short reason")
-    if selected:
+    before = len(rows)
+    is_test = _tt_is_test_entry(e)
+    if is_test:
+        if e.linked_test_id or e.mirror_of_id or (not selected and not _tt_running(db, rows)):
+            raise HTTPException(409, "This test slot is no longer available.")
+        # One batch may already have the intended time. Avoid a duplicate
+        # approval, notification and monthly reschedule charge for that row.
+        rows = [r for r in rows if r.entry_date != nd or _parse_hhmm(r.time_text) != mins]
+    if selected or is_test:
         _et14_date_guard(db, [r.batch_id for r in rows], [nd])
-        _et14_schedule_conflicts(db, tp, rows, nt_txt, nd)
-    dup = db.query(RescheduleRequest.tt_entry_id).filter(
+        if rows:
+            _et14_schedule_conflicts(db, tp, rows, nt_txt, nd)
+    # Fresh locking read after acquiring all selected slot locks.
+    pending = db.query(RescheduleRequest).filter(
         RescheduleRequest.tt_entry_id.in_([r.id for r in rows]),
-        RescheduleRequest.status == RescheduleStatus.pending).with_for_update().first()
-    if dup:
+        RescheduleRequest.status == RescheduleStatus.pending).order_by(RescheduleRequest.id).with_for_update().all()
+    for req in pending:
+        if (is_test and req.teacher_id == tp.id and req.new_date == nd
+                and req.new_time == _time(*divmod(mins, 60))):
+            continue
+        target = next(r for r in rows if r.id == req.tt_entry_id)
+        label = f"Batch #{target.batch_id}" if target.batch_id else "This class"
         raise HTTPException(409 if selected else 400,
-                            "A selected class already has a pending reschedule request. Review the batches.")
+                            f"{label} already has a pending reschedule request. Review the batches.")
+    already = {req.tt_entry_id for req in pending}
+    rows = [r for r in rows if r.id not in already]
+    if not rows:
+        return {"requested": 0, "unchanged": before,
+                "message": "The selected times already match or are awaiting approval. No new request was needed."}
     batches = _et14_batch_rows(db, {r.batch_id for r in rows if r.batch_id}) if selected else {}
     for row in rows:
         om = _parse_hhmm(row.time_text)
@@ -9079,10 +9238,10 @@ def request_tt_reschedule(payload: dict = Body(...), db: Session = Depends(get_d
         db.add(Notification(
             user_id=adm.id, title="Reschedule Request",
             message=(f"{current_user.name} wants to move {e.subject} ({count} selected) "
-                     f"of {e.entry_date} {e.time_text or ''} to {nd} {nt_txt}. Reason: {reason}"),
+                     f"of {e.entry_date} to {nd} {nt_txt}. Reason: {reason}"),
             notif_type="reschedule_request"))
     db.commit()
-    return {"requested": count, "message": (f"{count} requests sent. Each class will move after admin approval "
+    return {"requested": count, "unchanged": before - count, "message": (f"{count} requests sent. Each class will move after admin approval "
             "and each approved request counts toward your monthly reschedules." if count > 1 else
             "Request sent to the admin. The class will move after approval, and this will count toward your monthly reschedule count.")}
 
@@ -11149,7 +11308,7 @@ def _et14_series(db, tp, action, payload, *, lock=False):
         # Do not infer associations from a bare day number or repeated course name.
         part = (e.part or "").strip().casefold()
         ch = (e.chapter or "").strip().casefold()
-        time = (e.time_text or "").strip().casefold()
+        time = (clock_display(e.time_text) or "").strip().casefold()
         if not (e.entry_date and time and (ch or re.fullmatch(r"day\s*\d+", part))):
             return None
         mode = (batches[e.batch_id].report_mode or "regular").strip().lower() if e.batch_id else ""
@@ -11277,7 +11436,7 @@ def change_slot(payload: dict, db: Session = Depends(get_db), current_user=Depen
     tp = get_teacher_profile(current_user, db)
     from models import TimetableEntry, User, UserRole
     subject = (payload.get("subject") or "").strip()
-    new_time = (payload.get("new_time") or "").strip()
+    new_time = clock_input(payload.get("new_time"))
     if not subject:
         raise HTTPException(status_code=400, detail="Subject is required")
     if not new_time or len(new_time) > 20:
@@ -11293,10 +11452,11 @@ def change_slot(payload: dict, db: Session = Depends(get_db), current_user=Depen
         q = _tt_subject_query(db, tp, subject, payload.get("batch_id"), cls)
         rows = q.filter(TimetableEntry.entry_date >= today,
                         TimetableEntry.completed.isnot(True)).with_for_update().all()
-        entries = [row for row in rows if _can_delete_schedule(tp, row)]
+        entries = [row for row in rows if _can_delete_schedule(tp, row)
+                   and not row.linked_test_id and not row.mirror_of_id and not _tt_is_test_entry(row)]
     if not entries:
         raise HTTPException(status_code=400, detail="No upcoming classes found for this subject")
-    old_times = sorted({e.time_text for e in entries if e.time_text})
+    old_times = sorted({clock_display(e.time_text) for e in entries if e.time_text}, key=clock_sort)
     for e in entries:
         e.time_text = new_time
     eff = today.strftime("%d %b")
@@ -12050,7 +12210,8 @@ def _et14_snapshot(action, entries, extra=None):
     cols = ('id','teacher_id','batch_id','archive_gen_id','entry_type','status','entry_date',
             'time_text','class_name','subject','chapter','part','youtube_link','completed',
             'completed_at','topic_covered','mirror_of_id','linked_test_id','resched_by','created_at')
-    data = [[getattr(e, col, None) for col in cols] for e in sorted(entries, key=lambda e:e.id)]
+    data = [[clock_display(e.time_text) if col == 'time_text' else getattr(e, col, None)
+             for col in cols] for e in sorted(entries, key=lambda e:e.id)]
     return hashlib.sha256(json.dumps([action, data, extra], default=str, sort_keys=True,
                                      separators=(',', ':')).encode()).hexdigest()
 
@@ -12078,6 +12239,104 @@ def _et14_manual(db, tp, payload):
     return [valid[i] for i in ids]
 
 
+
+def _et24_test_scope(db, tp, entry_id, action, lock=False):
+    """Return active copies of an unlinked timetable test for explicit review.
+    tp=None is reserved for authenticated admin handlers. No Exam is changed.
+    """
+    from models import TimetableEntry as T
+    from lecture_audience import timetable_test_title
+    if action not in ('edit', 'reschedule'):
+        raise HTTPException(400, 'Choose edit or reschedule for a test.')
+    def allowed(e):
+        return bool(e and e.archive_gen_id is None and e.status in (None, '', 'approved')
+                    and (tp is None or _can_delete_schedule(tp, e)))
+    source = db.query(T).options(defer(T.shift_plan)).filter(T.id == entry_id).first()
+    if not allowed(source) or not _tt_is_test_entry(source):
+        raise HTTPException(409, 'This test slot is unavailable. Refresh the timetable.')
+
+    # A correction may have been made to just one copy. Lock the day in stable
+    # order and compare the original test identity, independent of its time.
+    q = db.query(T).options(defer(T.shift_plan)).filter(T.archive_gen_id.is_(None))
+    if source.batch_id and source.entry_date:
+        q = q.filter(T.teacher_id == source.teacher_id, T.entry_date == source.entry_date,
+                     T.batch_id.isnot(None))
+    else:
+        q = q.filter(T.id == entry_id)
+    q = q.order_by(T.id)
+    entries = (q.populate_existing().with_for_update() if lock else q).all()
+    origin = next((e for e in entries if e.id == entry_id), None)
+    batches = _et14_batch_rows(db, {e.batch_id for e in entries if e.batch_id}, lock)
+    def eligible(e):
+        if (not allowed(e) or e.completed or e.linked_test_id or e.mirror_of_id
+                or not _tt_is_test_entry(e)):
+            return False
+        if e.batch_id is None:
+            return True
+        b = batches.get(e.batch_id)
+        return bool(b and (not e.entry_date or (
+            (not b.start_date or e.entry_date >= b.start_date)
+            and (not b.end_date or e.entry_date <= b.end_date))))
+
+    if not eligible(origin):
+        raise HTTPException(409, 'This test is linked, completed or outside the active timetable. Refresh and review it.')
+    def norm(value):
+        return ' '.join(str(value or '').casefold().split())
+    def grade(value):
+        text = norm(value)
+        m = re.fullmatch(r'(?:class\s*)?(\d{1,2})', text)
+        return m.group(1) if m else text
+    def key(e):
+        b = batches.get(e.batch_id)
+        title = norm(e.chapter)
+        if not b or not e.entry_date or not title or not norm(e.subject):
+            return None
+        # Imported events include non-exam activities. Never promote them to
+        # a multi-batch test based on a date or time alone.
+        if not (norm(e.entry_type) in ('test', 'exam') or timetable_test_title(title)
+                or re.search(r'\b(?:exams?|examination|quiz)\b', title)):
+            return None
+        cls = grade(e.class_name) or grade(b.class_level)
+        if not cls or (b.class_level and grade(b.class_level) != cls):
+            return None
+        mode = norm(b.report_mode) or ('crash' if 'crash' in norm(b.name) else 'regular')
+        return (e.teacher_id, e.entry_date, norm(e.subject), cls, title, norm(e.part), mode)
+    origin_key = key(origin)
+    same = {}
+    if origin_key is not None:
+        for e in entries:
+            if eligible(e) and key(e) == origin_key:
+                same.setdefault(e.batch_id, []).append(e)
+    # One copy per current batch run. A repeated source title on this day
+    # would make every sister ambiguous, so keep only the selected source.
+    chosen = [origin]
+    skipped = 0
+    if len(same.get(origin.batch_id, ())) > 1:
+        skipped = len(same)
+    else:
+        for bid, members in same.items():
+            if bid == origin.batch_id:
+                continue
+            if len(members) != 1:
+                skipped += 1
+            else:
+                chosen.append(members[0])
+    items, meta = [], []
+    for row in chosen:
+        b = batches.get(row.batch_id)
+        label = clock_display(row.time_text)
+        items.append(dict(id=row.id, batch_id=row.batch_id,
+                          batch=(b.name or 'Batch') if b else 'Global timetable',
+                          session=b.session if b else '', class_name=row.class_name or '',
+                          is_this=row.id == entry_id, time_text=label,
+                          entry_date=str(row.entry_date or ''),
+                          different_time=label != clock_display(origin.time_text)))
+        meta.append(list(b) if b else None)
+    actor = ['teacher', tp.id] if tp is not None else ['admin']
+    snapshot = _et14_snapshot(action, chosen, [actor, entry_id, meta])
+    return dict(batches=items, snapshot=snapshot, skipped=skipped, is_test=True), chosen
+
+
 def _et14_scope(db, tp, entry_id, action, lock=False):
     from models import TimetableEntry as T
     if action not in ('edit','reschedule','notes','report','lecture','material'):
@@ -12087,13 +12346,15 @@ def _et14_scope(db, tp, entry_id, action, lock=False):
     source = db.query(T).options(defer(T.shift_plan)).filter(T.id==entry_id).first()
     if not _can_delete_schedule(tp,source):
         raise HTTPException(404, 'This class is unavailable. Refresh the timetable.')
+    if action in ('edit', 'reschedule') and _tt_is_test_entry(source):
+        return _et24_test_scope(db, tp, entry_id, action, lock)
     single = not (source.batch_id and source.entry_date and source.subject and (source.time_text or '').strip())
     q = db.query(T).options(defer(T.shift_plan)).filter(T.archive_gen_id.is_(None))
     if single:
         q = q.filter(T.id==entry_id)
     else:
         q = q.filter(T.teacher_id==source.teacher_id,T.subject==source.subject,
-                     T.entry_date==source.entry_date,T.time_text==source.time_text,T.batch_id.isnot(None))
+                     T.entry_date==source.entry_date,T.batch_id.isnot(None))
     q = q.order_by(T.id)
     entries = (q.populate_existing().with_for_update() if lock else q).all()
     origin = next((e for e in entries if e.id==entry_id),None)
@@ -12123,8 +12384,8 @@ def _et14_scope(db, tp, entry_id, action, lock=False):
     def matches(e):
         if single or e.batch_id==origin.batch_id or not valid(e):
             return False
-        if not (is_lesson(e) and is_lesson(origin)):
-            return False  # edits of tests and events always stay with their own slot
+        if not (is_lesson(e) and is_lesson(origin)) or clock_display(e.time_text) != clock_display(origin.time_text):
+            return False
         if (norm(e.chapter),norm(e.part))!=(norm(origin.chapter),norm(origin.part)):
             return False
         mode = lambda row: norm(batches[row.batch_id].report_mode) or 'regular'
@@ -12182,7 +12443,8 @@ def _et14_select(db,tp,entry_id,action,payload):
     if (not isinstance(ids,list) or not ids or len(ids)>500 or
             any(type(n) is not int or n<=0 for n in ids) or entry_id not in ids or len(set(ids))!=len(ids)):
         raise HTTPException(400,'Keep the current batch selected and review your selection.')
-    data,entries = _et14_scope(db,tp,entry_id,action,lock=True)
+    scope = _et14_scope if tp is not None else _et24_test_scope
+    data,entries = scope(db,tp,entry_id,action,lock=True)
     wanted = set(ids)
     if sel.get('snapshot') != data['snapshot'] or not wanted.issubset(e.id for e in entries):
         raise HTTPException(409,'The timetable or batch list changed. Reopen the form and review the batches.')
