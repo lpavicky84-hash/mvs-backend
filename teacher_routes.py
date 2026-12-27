@@ -4500,7 +4500,9 @@ def teacher_dpp_pdf(pack_id: int, kind: str = "q", medium: str = "",
     uploaded DPP -> stored file (language ignore)."""
     from models import DppPack
     tp = get_teacher_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id, DppPack.teacher_id == tp.id).first()
+    # Uploads are optimized when saved. Read only the requested original after ownership checks.
+    pk = (db.query(DppPack).options(defer(DppPack.q_pdf), defer(DppPack.s_pdf), defer(DppPack.questions))
+          .filter(DppPack.id == pack_id, DppPack.teacher_id == tp.id).first())
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     if kind not in ("q", "s"):
@@ -4524,7 +4526,6 @@ def teacher_dpp_pdf(pack_id: int, kind: str = "q", medium: str = "",
             blob = (pk.q_pdf if kind == "q" else pk.s_pdf)
     else:
         blob = (pk.q_pdf if kind == "q" else pk.s_pdf)
-    blob = _dpp_shrink(db, pk, kind, blob)
     if not blob:
         raise HTTPException(status_code=404, detail="File not available")
     selected_medium = (medium or pk.medium or "").lower()
@@ -4690,34 +4691,6 @@ def _compress_pdf(pdf_bytes):
     return pdf_bytes
 
 
-def _dpp_shrink(db, pk, kind, blob):
-    """Uploaded pack ka BADA PDF ek baar compress karke DB me chhota save + wahi serve.
-    Guarded: chhoti (<500KB) file ko chhodo; >8% shrink pe hi save. Fail ho to as-is —
-    download kabhi nahi tootega. Purane bade DPPs isse next open pe hi chhote ho jaate hain."""
-    try:
-        if not blob or (isinstance(blob, str) and blob.startswith("http")) \
-                or (getattr(pk, "source", "") == "created"):
-            return blob
-        raw = base64.b64decode(blob)
-        if len(raw) < 500000:
-            return blob
-        smaller = _compress_pdf(raw)
-        if smaller and len(smaller) < len(raw) * 0.92:
-            nb = base64.b64encode(smaller).decode()
-            if kind == "s":
-                pk.s_pdf = nb
-            else:
-                pk.q_pdf = nb
-            db.commit()
-            return nb
-    except Exception:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-    return blob
-
-
 @router.post("/dpp-packs/upload")
 async def teacher_dpp_upload(subject: str = Form(...), chapter: str = Form(""), part: str = Form(""),
                              title: str = Form(""), medium: str = Form("English"),
@@ -4810,7 +4783,7 @@ def teacher_dpp_questions(pack_id: int, db: Session = Depends(get_db), current_u
     tph = False
     try:
         tname = tp.user.name if tp and tp.user else ""
-        tph = bool(tp.photo_b64)
+        tph = bool(db.query(TeacherProfile.photo_b64 != "").filter(TeacherProfile.id == tp.id).scalar())
     except Exception:
         pass
     return {"id": pk.id, "title": pk.title, "subject": pk.subject, "chapter": pk.chapter,
@@ -4829,9 +4802,14 @@ def admin_dpp_questions_any(pack_id: int, db: Session = Depends(get_db), _=Depen
     admin panel can build the SAME browser-rendered, Hindi-safe PDF the teacher portal uses.
     Same JSON shape as /dpp-packs/{id}/questions."""
     from models import DppPack
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
-    if not pk:
+    # This legacy admin URL lives outside /api/admin, so enforce the same grants as the file.
+    from admin_routes import _require_any, admin_allowed_sections
+    _require_any(admin_allowed_sections(_), "material", "dpptracker")
+    match = (db.query(DppPack, DppPack.s_pdf != "").options(defer(DppPack.q_pdf), defer(DppPack.s_pdf))
+             .filter(DppPack.id == pack_id).first())
+    if not match:
         raise HTTPException(status_code=404, detail="DPP not found")
+    pk, has_solution = match
     qs = []
     for i, q in enumerate(_dpp_sort_questions(pk.questions, getattr(pk, "arrange", None)), 1):
         qs.append({"qno": i, "q": q.get("q") or "", "q_hi": q.get("q_hi") or "",
@@ -4841,16 +4819,17 @@ def admin_dpp_questions_any(pack_id: int, db: Session = Depends(get_db), _=Depen
     tname = ""
     tph = False
     try:
-        tp = db.query(TeacherProfile).filter(TeacherProfile.id == pk.teacher_id).first()
-        if tp:
-            tname = tp.user.name if tp.user else ""
-            tph = bool(tp.photo_b64)
+        teacher = (db.query(User.name, TeacherProfile.photo_b64 != "")
+                   .select_from(TeacherProfile).outerjoin(User, User.id == TeacherProfile.user_id)
+                   .filter(TeacherProfile.id == pk.teacher_id).first())
+        if teacher:
+            tname, tph = teacher[0] or "", bool(teacher[1])
     except Exception:
         pass
     return {"id": pk.id, "title": pk.title, "subject": pk.subject, "chapter": pk.chapter,
             "part": pk.part, "medium": pk.medium, "source": pk.source, "teacher": tname,
             "teacher_id": pk.teacher_id, "has_teacher_photo": tph,
-            "class_name": pk.class_name, "has_solution": bool(pk.s_pdf) or any(
+            "class_name": pk.class_name, "has_solution": bool(has_solution) or any(
                 (q.get("model") or q.get("model_hi") or q.get("model_image")) for q in (pk.questions or [])),
             "questions": qs}
 
@@ -4984,7 +4963,9 @@ def teacher_dpp_pack_file(pack_id: int, kind: str = "q", db: Session = Depends(g
                           current_user=Depends(get_teacher)):
     from models import DppPack
     tp = get_teacher_profile(current_user, db)
-    pk = db.query(DppPack).filter(DppPack.id == pack_id, DppPack.teacher_id == tp.id).first()
+    # Uploads are optimized when saved. Read only the requested original after ownership checks.
+    pk = (db.query(DppPack).options(defer(DppPack.q_pdf), defer(DppPack.s_pdf), defer(DppPack.questions))
+          .filter(DppPack.id == pack_id, DppPack.teacher_id == tp.id).first())
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     if kind not in ("q", "s"):
@@ -7270,18 +7251,24 @@ async def teacher_exam_pdf_upload(subject: str = Form(...), title: str = Form(""
     return {"ok": True, "id": (made[0][0] if made else None), "batches": len(made)}
 
 
-@router.get("/mission75-pdf/{eid}/file")
-def teacher_mission75_pdf_file(eid: int, kind: str = "q", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
-    from models import Exam
-    tp = get_teacher_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == eid, Exam.teacher_id == tp.id).first()
-    if not ex:
-        raise HTTPException(status_code=404, detail="Not found")
-    ref = ex.s_pdf if kind == "a" else ex.q_pdf
+def _staff_uploaded_exam_file(db, exam_id, kind, *, teacher_id):
+    if kind not in ("q", "a"):
+        raise HTTPException(400, "Choose questions or answers.")
+    column = Exam.s_pdf if kind == "a" else Exam.q_pdf
+    query = db.query(column).filter(Exam.id == exam_id, Exam.is_active == True)
+    if teacher_id is not None:
+        query = query.filter(Exam.teacher_id == teacher_id)
+    ref = query.scalar()
     if not ref:
         raise HTTPException(status_code=404, detail="No PDF")
     return __import__("r2_storage").proxy_response(ref, "application/pdf",
-                        ("answers.pdf" if kind == "a" else "questions.pdf"), False, sniff=True)
+                        ("answers.pdf" if kind == "a" else "questions.pdf"), False, sniff=True, force_proxy=True)
+
+
+@router.get("/mission75-pdf/{eid}/file")
+def teacher_mission75_pdf_file(eid: int, kind: str = "q", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    tp = get_teacher_profile(current_user, db)
+    return _staff_uploaded_exam_file(db, eid, kind, teacher_id=tp.id)
 
 
 @router.patch("/exam-pdf/{eid}")
@@ -7518,6 +7505,45 @@ def _bg_translate_exam(exam_id):
 
 
 
+def _staff_exam_print(db, exam_id, kind, *, teacher_id):
+    """Paper only. Never join submissions, student profiles or answer sheets."""
+    if kind not in ("q", "s"):
+        raise HTTPException(400, "Choose questions or solutions.")
+    _ensure_exam_columns(db)
+    query = db.query(
+        Exam.id, Exam.title, Exam.class_name, Exam.teacher_id, Exam.teacher_name, Exam.subject,
+        Exam.chapter, Exam.total_marks, Exam.medium, Exam.duration_min, Exam.test_type,
+        Exam.batch_id, Exam.scheduled_at, Exam.q_count, (Exam.q_pdf != "").label("has_qpdf"),
+        (Exam.s_pdf != "").label("has_apdf")
+    ).filter(Exam.id == exam_id, Exam.is_active == True)
+    if teacher_id is not None:
+        query = query.filter(Exam.teacher_id == teacher_id)
+    ex = query.first()
+    if not ex:
+        raise HTTPException(404, "Exam not found")
+    meta = dict(ex._mapping)
+    meta.update(is_pdf=bool(ex.has_qpdf), has_qpdf=bool(ex.has_qpdf), has_apdf=bool(ex.has_apdf),
+                schedule_mode=_ep.policy(db, ex))
+    questions = []
+    if not ex.has_qpdf:
+        fields = [ExamQuestion.q_no, ExamQuestion.question_text, ExamQuestion.question_text_hi,
+                  ExamQuestion.image_b64, ExamQuestion.alt_image_b64, ExamQuestion.options,
+                  ExamQuestion.options_hi, ExamQuestion.max_marks]
+        if kind == "s":
+            fields.extend([ExamQuestion.model_answer, ExamQuestion.model_answer_hi,
+                           ExamQuestion.model_answer_image, ExamQuestion.correct_option,
+                           ExamQuestion.explanation, ExamQuestion.explanation_hi])
+        rows = db.query(*fields).filter(ExamQuestion.exam_id == ex.id).order_by(ExamQuestion.q_no, ExamQuestion.id)
+        questions = [dict(row._mapping) for row in rows]
+    return {"exam": meta, "questions": questions}
+
+
+@router.get("/exam/{exam_id}/print")
+def teacher_exam_print(exam_id: int, kind: str = "q", db: Session = Depends(get_db), current_user=Depends(get_teacher)):
+    tp = get_teacher_profile(current_user, db)
+    return _staff_exam_print(db, exam_id, kind, teacher_id=tp.id)
+
+
 @router.get("/exam/{exam_id}/pdf")
 def teacher_exam_pdf(exam_id: int, medium: str = "english",
                      db: Session = Depends(get_db), current_user=Depends(get_teacher)):
@@ -7526,9 +7552,13 @@ def teacher_exam_pdf(exam_id: int, medium: str = "english",
     import exam_pdf
     from fastapi import Response
     tp = get_teacher_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.teacher_id == tp.id).first()
-    if not ex:
+    match = (db.query(Exam, Exam.q_pdf != "").options(defer(Exam.q_pdf), defer(Exam.s_pdf))
+             .filter(Exam.id == exam_id, Exam.teacher_id == tp.id).first())
+    if not match:
         raise HTTPException(404, "Test not found")
+    ex, uploaded = match
+    if uploaded:
+        return _staff_uploaded_exam_file(db, exam_id, "q", teacher_id=tp.id)
     qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).order_by(ExamQuestion.q_no).all()
     med = ("both" if str(medium).lower().startswith("bo") else ("hindi" if str(medium).lower().startswith("hi") else "english"))
     if med in ("hindi", "both"):
@@ -7539,7 +7569,7 @@ def teacher_exam_pdf(exam_id: int, medium: str = "english",
     except Exception as e:
         raise HTTPException(500, "Could not generate the PDF. The server needs fpdf2, "
                                  "uharfbuzz and the Devanagari font. (%s)" % e)
-    safe = (ex.title or "test").replace('"', "").replace("/", "-").strip()[:60] or "test"
+    safe = _dpp_download_name(ex.title or "test").strip()[:60] or "test"
     return Response(content=data, media_type="application/pdf",
                     headers={"Content-Disposition": 'attachment; filename="%s-%s.pdf"' % (safe, med)})
 
@@ -8414,7 +8444,8 @@ def attempt_answer_image(attempt_id: int, db: Session = Depends(get_db), current
         raise HTTPException(404, "No answer sheet uploaded")
     if att.status == "grading":
         _mark_viewed(db, att.id)
-    safe = "".join(c for c in (att.student_name or "student") if c.isalnum() or c in " -_").strip() or "student"
+    title = "".join(c for c in (att.student_name or "") if c.isalnum() or c in " -_").strip()
+    safe = title.encode("ascii", "ignore").decode().strip()[:80] or "student"
     # BULLETPROOF: viewer (openDocViewer) answer sheet ko fetch() se load karta hai. CDN par 302
     # redirect karte to cross-origin fetch pe CORS headers na hone se "Preview couldn't load" aata
     # aur download corrupt hota (1-2 ghante baad edge-cache expire hote hi). Isliye HAMESHA

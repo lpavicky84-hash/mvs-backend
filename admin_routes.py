@@ -207,6 +207,8 @@ def check_admin_request(request, user):
             request.query_params.get("role"), ()))
     if first == "reset-password":  # target role verified again after body parsing
         return _require_any(allowed, "students", "teachers")
+    if first == "dpp-pack-pdf" and request.method == "GET":
+        return _require_any(allowed, "material", "dpptracker")
     if first == "dpp-rankings":
         return _require_any(allowed, "dpptracker", "tranks")
     if first == "notify-log":
@@ -10883,7 +10885,10 @@ def admin_dpp_pack_pdf(pack_id: int, kind: str = "q", medium: str = "",
     """Admin: Classes Material tree se kisi bhi teacher ke DPP pack ka PDF (view/download).
     (teacher endpoint teacher_id se filter karta hai -> admin ke liye alag, bina filter.)"""
     from models import DppPack
-    pk = db.query(DppPack).filter(DppPack.id == pack_id).first()
+    if kind not in ("q", "s"):
+        raise HTTPException(400, "Choose questions or solutions.")
+    pk = (db.query(DppPack).options(defer(DppPack.q_pdf), defer(DppPack.s_pdf), defer(DppPack.questions))
+          .filter(DppPack.id == pack_id).first())
     if not pk:
         raise HTTPException(status_code=404, detail="DPP not found")
     blob = None
@@ -10895,19 +10900,15 @@ def admin_dpp_pack_pdf(pack_id: int, kind: str = "q", medium: str = "",
             blob = (pk.q_pdf if kind == "q" else pk.s_pdf)
     else:
         blob = (pk.q_pdf if kind == "q" else pk.s_pdf)
-    try:
-        from teacher_routes import _dpp_shrink
-        blob = _dpp_shrink(db, pk, kind, blob)
-    except Exception:
-        pass
     if not blob:
         raise HTTPException(status_code=404, detail="File not available")
-    med = ("both" if (medium or "").lower().startswith("bo")
-           else ("hindi" if (medium or "").lower().startswith("hin") else "english"))
+    selected_medium = (medium or pk.medium or "").lower()
+    med = "both" if selected_medium.startswith(("bo", "bi")) else ("hindi" if selected_medium.startswith("hin") else "english")
     fname = (pk.title or "DPP").replace("/", "-") + \
         ("-solutions" if kind == "s" else "-questions") + "-" + med + ".pdf"
     # BULLETPROOF: viewer fetch() se load karta hai -> same-origin stream (CDN redirect/CORS se azaad)
-    return __import__("r2_storage").proxy_response(blob, "application/pdf", _hsafe(fname), False, sniff=True, force_proxy=True)
+    from teacher_routes import _dpp_download_name
+    return __import__("r2_storage").proxy_response(blob, "application/pdf", _dpp_download_name(fname), False, sniff=True, force_proxy=True)
 
 @router.get("/office-location")
 def admin_get_office(db: Session = Depends(get_db), _=Depends(get_admin)):
@@ -11327,6 +11328,18 @@ def _ensure_exam_columns(db):
     _EXAM_COLS_READY_ADMIN = True
 
 
+@router.get("/exam/{exam_id}/print")
+def admin_exam_print(exam_id: int, kind: str = "q", db: Session = Depends(get_db), _=Depends(get_admin)):
+    from teacher_routes import _staff_exam_print
+    return _staff_exam_print(db, exam_id, kind, teacher_id=None)
+
+
+@router.get("/exam/{exam_id}/pdf")
+def admin_exam_file(exam_id: int, kind: str = "q", db: Session = Depends(get_db), _=Depends(get_admin)):
+    from teacher_routes import _staff_uploaded_exam_file
+    return _staff_uploaded_exam_file(db, exam_id, kind, teacher_id=None)
+
+
 @router.get("/exams")
 def admin_exams(db: Session = Depends(get_db), _=Depends(get_admin)):
     """All tests across teachers with submission tracking (for the admin Tests Tracker)."""
@@ -11337,13 +11350,13 @@ def admin_exams(db: Session = Depends(get_db), _=Depends(get_admin)):
         _esig = lambda e: str(getattr(e, "id", ""))
     from sqlalchemy import case, func
     from sqlalchemy.orm import load_only
-    rows = db.query(Exam).options(load_only(
+    rows = db.query(Exam, Exam.q_pdf != "", Exam.s_pdf != "").options(load_only(
         Exam.id, Exam.title, Exam.subject, Exam.chapter, Exam.teacher_name, Exam.test_type, Exam.teacher_id, Exam.archive_gen_id,
         Exam.medium, Exam.class_name, Exam.copy_group, Exam.total_marks, Exam.duration_min,
         Exam.batch_id, Exam.q_count, Exam.scheduled_at, Exam.created_at
     )).filter(Exam.is_active == True).order_by(Exam.created_at.desc()).all()
     counts, attempts = {}, {}
-    ids = [e.id for e in rows]
+    ids = [e.id for e, _, _ in rows]
     boards = _ep.board_ids(db, ids)
     latest = {}
     for offset in range(0, len(ids), 800):
@@ -11357,7 +11370,7 @@ def admin_exams(db: Session = Depends(get_db), _=Depends(get_admin)):
             latest[eid] = last.isoformat() if last else None
             attempts[eid] = (int(total), int(checked))
     out = []
-    for e in rows:
+    for e, has_qpdf, has_apdf in rows:
         nq = e.q_count or counts.get(e.id, 0)
         na, ng = attempts.get(e.id, (0, 0))
         out.append({"id": e.id, "title": e.title, "subject": e.subject, "chapter": e.chapter,
@@ -11366,7 +11379,8 @@ def admin_exams(db: Session = Depends(get_db), _=Depends(get_admin)):
                     "group_key": f"{e.teacher_id}:{e.archive_gen_id}:{e.test_type}:{e.total_marks}:" + _esig(e) + _ep.group(e, e.id in boards),
                     "last_submission": latest.get(e.id), "schedule_mode": "boards" if e.id in boards else "competitive",
                     "total_marks": e.total_marks, "duration_min": e.duration_min,
-                    "questions": nq, "attempts": na, "graded": ng,
+                    "questions": nq, "attempts": na, "graded": ng, "teacher_id": e.teacher_id,
+                    "is_pdf": bool(has_qpdf), "has_qpdf": bool(has_qpdf), "has_apdf": bool(has_apdf),
                     "batch_id": getattr(e, "batch_id", None),
                     "scheduled_at": e.scheduled_at.isoformat() if getattr(e, "scheduled_at", None) else None,
                     "created_at": e.created_at.isoformat() if e.created_at else None})
@@ -11497,19 +11511,21 @@ def admin_dpp_rankings(db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import DppPack, TeacherProfile, User as _U
     from teacher_routes import _dpp_sig, _dpp_add_counts
     from sqlalchemy.orm import load_only
-    pairs = db.query(DppPack, _U.name).options(load_only(
+    pairs = db.query(DppPack, _U.name, DppPack.s_pdf != "").options(load_only(
         DppPack.id, DppPack.title, DppPack.subject, DppPack.chapter, DppPack.part,
         DppPack.class_name, DppPack.medium, DppPack.source, DppPack.teacher_id,
         DppPack.batch_id, DppPack.copy_group, DppPack.created_at, DppPack.archive_gen_id
     )).outerjoin(TeacherProfile, TeacherProfile.id == DppPack.teacher_id).outerjoin(
         _U, _U.id == TeacherProfile.user_id).order_by(DppPack.created_at.desc()).all()
     out = []
-    for pk, tname in pairs:
+    for pk, tname, has_file in pairs:
         tname = tname or ""
         out.append({"id": pk.id, "title": pk.title or "DPP", "subject": pk.subject or "",
                     "chapter": pk.chapter or "", "part": pk.part or "",
                     "class_name": getattr(pk, "class_name", "") or "",
                     "medium": pk.medium or "", "source": pk.source or "",
+                    # Created packs hold model answers inside questions, resolved on open.
+                    "has_solution": bool(has_file) if pk.source == "uploaded" else None,
                     "teacher": tname,
                     "teacher_id": pk.teacher_id,
                     "batch_id": getattr(pk, "batch_id", None),

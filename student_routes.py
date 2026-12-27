@@ -3643,17 +3643,36 @@ def _log_exam_action(db, exam_id, student_id, action):
             raise HTTPException(503, "Could not record this download. Retry once.")
 
 
+def _student_paper_questions(db, exam_id, *, reveal=False):
+    # Model diagrams can be larger than the paper itself. Fetch only authorized columns.
+    fields = [ExamQuestion.q_no, ExamQuestion.question_text, ExamQuestion.question_text_hi,
+              ExamQuestion.image_b64, ExamQuestion.alt_image_b64, ExamQuestion.options,
+              ExamQuestion.options_hi, ExamQuestion.max_marks]
+    if reveal:
+        fields.extend([ExamQuestion.model_answer, ExamQuestion.model_answer_hi,
+                       ExamQuestion.model_answer_image, ExamQuestion.correct_option,
+                       ExamQuestion.explanation, ExamQuestion.explanation_hi])
+    return (db.query(*fields).filter(ExamQuestion.exam_id == exam_id)
+            .order_by(ExamQuestion.q_no, ExamQuestion.id).all())
+
+
 @router.get("/exam/{exam_id}/paper")
 def student_exam_paper(exam_id: int, medium: str = "english", db: Session = Depends(get_db),
                        current_user=Depends(get_student)):
     """Download the question paper PDF (counts as a download)."""
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
-    if not ex:
+    match = (db.query(Exam, Exam.q_pdf != "").options(defer(Exam.q_pdf), defer(Exam.s_pdf))
+             .filter(Exam.id == exam_id, Exam.is_active == True).first())
+    if not match:
         raise HTTPException(404, "Test not found")
+    ex, uploaded = match
     _exam_access21(db, sp, ex)
-    qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
+    if uploaded:
+        ref = ex.q_pdf
+        _log_exam_action(db, exam_id, sp.id, "download")
+        return __import__("r2_storage").proxy_response(ref, "application/pdf", "questions.pdf", True, sniff=True, force_proxy=True)
+    qs = _student_paper_questions(db, exam_id)
     _med2 = str(medium).lower()
     if _med2.startswith("hi") or _med2.startswith("bo"):
         _kick_exam_hindi(ex.id, qs)   # non-blocking: student ki connection hold nahi hoti
@@ -3666,9 +3685,10 @@ def student_exam_paper(exam_id: int, medium: str = "english", db: Session = Depe
               model_answer_image=None, explanation=None, explanation_hi=None) for q in qs]
     from exam_pdf import build_exam_pdf
     data = build_exam_pdf(ex, qs, medium)
+    safe = re.sub(r'[\x00-\x1f\x7f"\\/]', "-", _hsafe(ex.title or "paper")).strip()[:80] or "paper"
     _log_exam_action(db, exam_id, sp.id, "download")
     return Response(content=data, media_type="application/pdf",
-                    headers={"Content-Disposition": 'attachment; filename="%s.pdf"' % (ex.title or "paper")})
+                    headers={"Content-Disposition": 'attachment; filename="%s.pdf"' % safe})
 
 
 @router.post("/exam/{exam_id}/track-download")
@@ -3679,7 +3699,8 @@ def student_exam_track_download(exam_id: int, db: Session = Depends(get_db),
     Ab frontend paper download hote hi ye call karta hai -> ExamView me 'download' row (ek baar per
     student) -> card ka download count aur 'Downloaded by' popup dono sahi bharte hain."""
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
+    ex = (db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf))
+          .filter(Exam.id == exam_id, Exam.is_active == True).first())
     if not ex:
         raise HTTPException(404, "Test not found")
     _exam_access21(db, sp, ex)
@@ -3703,12 +3724,6 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
     ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).first()
     _reup = bool(getattr(att, "reupload_allowed", False)) if att else False
     _log_exam_action(db, exam_id, sp.id, "view")
-    qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).order_by(ExamQuestion.q_no).all()
-    # Hindi/Bilingual test -> Hindi fields missing ho to on-demand translate + cache (student panel
-    # par language switch karte hi Hindi dikhe). English-only test slow na ho.
-    _exm = (getattr(ex, "medium", "") or "").lower()
-    if _exm.startswith("hi") or _exm.startswith("bi") or _exm.startswith("bo"):
-        _kick_exam_hindi(ex.id, qs)   # non-blocking: student ki connection hold nahi hoti
     # scheduled window: [scheduled_at, scheduled_at + duration]; stored naive = IST wall time
     now = ist_now()
     board = _ep.is_boards(db, ex)
@@ -3724,14 +3739,12 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
     _reveal = _exp or ((board or not ex.scheduled_at) and _submitted)
     # A reload after a competitive deadline can still finish a previous
     # autosave. The player gets a zero-second session, never an extra attempt.
-    closed_draft = False
-    if _exp and ex.test_type == "mcq" and not att:
-        existing = db.query(ExamSession.submitted, ExamSession.answers).filter(
-            ExamSession.exam_id == exam_id, ExamSession.student_id == sp.id
-        ).order_by(ExamSession.id.desc()).first()
-        closed_draft = bool(existing and not existing.submitted and
-                            _valid_mcq_answers(qs, existing.answers))
+    closed_draft = bool(_exp and ex.test_type == "mcq" and not att and
+                        _exam_drafts(db, sp.id, [ex], {}, now))
     _reveal = _reveal and not closed_draft and not _reup
+    qs = _student_paper_questions(db, exam_id, reveal=_reveal)
+    if (ex.medium or "").lower().startswith(("hi", "bi", "bo")):
+        _kick_exam_hindi(ex.id, qs)
     questions = []
     for q in qs:
         d = {"q_no": q.q_no, "question_text": q.question_text, "max_marks": q.max_marks,
@@ -3745,7 +3758,7 @@ def student_get_exam(exam_id: int, db: Session = Depends(get_db), current_user=D
                       "correct_option": q.correct_option, "explanation": q.explanation,
                       "explanation_hi": q.explanation_hi, "model_answer_image": q.model_answer_image})
         questions.append(d)
-    return {"id": ex.id, "title": ex.title, "subject": ex.subject, "chapter": ex.chapter,
+    return {"id": ex.id, "title": ex.title, "subject": ex.subject, "chapter": ex.chapter, "class_name": ex.class_name or "",
             "test_type": ex.test_type, "medium": ex.medium, "duration_min": ex.duration_min or (60 if ex.scheduled_at else 0), "total_marks": ex.total_marks,
             "teacher_name": ex.teacher_name, "teacher_id": ex.teacher_id, "questions": questions,
             "scheduled_at": ex.scheduled_at.isoformat() if getattr(ex, "scheduled_at", None) else None,
@@ -4131,29 +4144,28 @@ def student_answer_sheet(exam_id: int, db: Session = Depends(get_db), current_us
     """Download the student's own uploaded handwritten answer sheet."""
     _ensure_exam_columns(db)
     sp = get_student_profile(current_user, db)
-    att = db.query(ExamAttempt).filter(
+    att = db.query(ExamAttempt.id, ExamAttempt.answer_image_b64, ExamAttempt.status,
+                   ExamAttempt.total_awarded, ExamAttempt.verdict).filter(
         ExamAttempt.exam_id == exam_id, ExamAttempt.student_id == sp.id
-    ).order_by(ExamAttempt.submitted_at.desc()).first()
+    ).order_by(ExamAttempt.submitted_at.desc(), ExamAttempt.id.desc()).first()
     if not att or not att.answer_image_b64:
         raise HTTPException(404, "No answer sheet found")
+    import r2_storage as storage
     if str(att.answer_image_b64).startswith("http"):
-        # SPEED: seedhe CDN par redirect (fast). Client bytes se type khud detect karta hai.
-        return __import__("r2_storage").proxy_response(att.answer_image_b64, "image/jpeg", "my-answer", False, sniff=True)
-    raw = att.answer_image_b64
-    mime = "image/jpeg"
-    if "," in raw and raw.startswith("data:"):
-        header, raw = raw.split(",", 1)
-        try:
-            mime = header.split(":", 1)[1].split(";", 1)[0] or "image/jpeg"
-        except Exception:
-            mime = "image/jpeg"
+        # Same authenticated origin as the other viewers, even when storage lacks CORS headers.
+        return storage.proxy_response(att.answer_image_b64, "image/jpeg", "my-answer", False, sniff=True, force_proxy=True)
+    # Older DB records can be bare base64 or have an inaccurate data URL MIME type.
     try:
-        data = base64.b64decode(raw)
+        raw = "".join(att.answer_image_b64.split(",")[-1].split())
+        data = base64.b64decode(raw + "=" * (-len(raw) % 4))
     except Exception:
+        raise HTTPException(400, "Could not read the answer sheet")
+    mime = storage._sniff_ct(data)
+    if not mime or not (mime.startswith("image/") or mime == "application/pdf"):
         raise HTTPException(400, "Could not read the answer sheet")
     # once checked, stamp the awarded marks on the sheet itself (photo or PDF)
     if (att.status or "") == "graded":
-        ex = db.query(Exam).filter(Exam.id == exam_id).first()
+        ex = db.query(Exam.total_marks).filter(Exam.id == exam_id).first()
         if ex:
             res = db.query(ExamResult).filter(
                 ExamResult.attempt_id == att.id).order_by(ExamResult.q_no).all()
@@ -4601,8 +4613,11 @@ def student_exam_pdf(exam_id: int, kind: str = "q", db: Session = Depends(get_db
     from models import Exam
     from datetime import datetime, timedelta
     sp = get_student_profile(current_user, db)
-    ex = db.query(Exam).filter(Exam.id == exam_id, Exam.is_active == True).first()
-    if not ex or not ex.q_pdf:
+    if kind not in ("q", "a"):
+        raise HTTPException(400, "Choose questions or answers.")
+    ex = (db.query(Exam).options(defer(Exam.q_pdf), defer(Exam.s_pdf))
+          .filter(Exam.id == exam_id, Exam.is_active == True, Exam.q_pdf != "").first())
+    if not ex:
         raise HTTPException(status_code=404, detail="Not found")
     _exam_access21(db, sp, ex)
     if kind == "a":
@@ -4622,11 +4637,10 @@ def student_exam_pdf(exam_id: int, kind: str = "q", db: Session = Depends(get_db
                 raise HTTPException(status_code=403, detail="Answers unlock after you submit the test.")
         if not ex.s_pdf:
             raise HTTPException(status_code=404, detail="Answers not available")
-        return __import__("r2_storage").proxy_response(ex.s_pdf, "application/pdf", "answers.pdf", False, sniff=True)
-    if not ex.q_pdf:
-        raise HTTPException(status_code=404, detail="Question paper not available")
+        return __import__("r2_storage").proxy_response(ex.s_pdf, "application/pdf", "answers.pdf", False, sniff=True, force_proxy=True)
+    ref = ex.q_pdf  # The engagement commit expires the ORM instance. Keep the authorized copy.
     _log_exam_action(db, exam_id, sp.id, "view")
-    return __import__("r2_storage").proxy_response(ex.q_pdf, "application/pdf", "questions.pdf", False, sniff=True)
+    return __import__("r2_storage").proxy_response(ref, "application/pdf", "questions.pdf", False, sniff=True, force_proxy=True)
 
 
 def _exam_sig_local(e):
@@ -5210,7 +5224,7 @@ def student_dpp_questions(pack_id: int, db: Session = Depends(get_db),
     except Exception:
         pass
     return {"id": pk.id, "title": pk.title, "subject": pk.subject, "chapter": pk.chapter,
-            "part": pk.part, "medium": pk.medium, "teacher": tname, "source": pk.source,
+            "part": pk.part, "class_name": pk.class_name, "medium": pk.medium, "teacher": tname, "source": pk.source,
             "teacher_id": pk.teacher_id, "has_teacher_photo": tph,
             "submitted": submitted, "can_resubmit": can_re, "questions": qs}
 
@@ -5314,11 +5328,7 @@ def student_dpp_file(pack_id: int, kind: str = "q", med: str = "", db: Session =
             blob = None
     if not blob:
         blob = pk.s_pdf if kind == "s" else pk.q_pdf
-    try:
-        import teacher_routes as _TR2
-        blob = _TR2._dpp_shrink(db, pk, kind, blob)
-    except Exception:
-        pass
+    # Upload already optimized the file. Never run PyMuPDF or rewrite a stored upload on GET.
     if not blob:
         raise HTTPException(status_code=404, detail="File not available")
     fname = (pk.title or "DPP").replace("/", "-") + ("-solutions.pdf" if kind == "s" else "-questions.pdf")
@@ -5764,6 +5774,27 @@ _migrate_dpp_bigtext()
 
 
 # ============================= MVS SERVICES (student) =============================
+def _service_practicals36(db, prof):
+    """The list and its total use the same enrolment and current marks as Syllabus Tracker."""
+    if not prof:
+        return []
+    import math
+    from syllabus_routes import get_subject
+    level, subjects, _ = _catalog28(db).enrolled(prof.subjects, prof.class_level, prof.class_name)
+    rows = []
+    for subject in subjects:
+        marks = (get_subject(db, level, subject["code"]) or {}).get("marks") or {}
+        if not marks.get("has_practical"):
+            continue
+        try:
+            maximum = float(marks.get("practical_max") or 0)
+        except (TypeError, ValueError, OverflowError):
+            continue
+        if math.isfinite(maximum) and maximum > 0:
+            rows.append({"name": subject["name"], "code": subject["code"], "practical_max": maximum})
+    return sorted(rows, key=lambda row: row["code"])
+
+
 @router.get("/services")
 def student_services(db: Session = Depends(get_db), current_user=Depends(get_student)):
     import mvs_services as MS
@@ -5773,7 +5804,20 @@ def student_services(db: Session = Depends(get_db), current_user=Depends(get_stu
         return {"services": [], "has_practical": False}
     svcs = db.query(MVSService).filter(MVSService.active == True).order_by(  # noqa: E712
         MVSService.sort.asc(), MVSService.id.desc()).all()
-    visible = [s for s in svcs if MS.service_visible_to(s, prof, db)]
+    has_practical = bool(_service_practicals36(db, prof))
+    visible = []
+    for service in svcs:
+        target = service
+        if service.require_practical or service.kind == "practical":
+            if not has_practical:
+                continue
+            # The legacy helper's second practical test uses exact names and base marks.
+            # Apply its original active, class, session and batch checks only.
+            from types import SimpleNamespace
+            target = SimpleNamespace(active=service.active, target_class=service.target_class,
+                                     target_session=service.target_session, target_batches=service.target_batches)
+        if MS.service_visible_to(target, prof, db):
+            visible.append(service)
     my = {}
     try:
         for r in db.query(MI).filter(MI.student_id == prof.id).all():
@@ -5823,17 +5867,14 @@ def student_services(db: Session = Depends(get_db), current_user=Depends(get_stu
             "my_response": (r.response if r else ""),
             "chat": chat_by_sid.get(s.id),
         })
-    return {"services": out, "has_practical": MS.student_has_practical(prof)}
+    return {"services": out, "has_practical": has_practical}
 
 
 @router.get("/services/practical-subjects")
 def student_practical_subjects(db: Session = Depends(get_db), current_user=Depends(get_student)):
-    import mvs_services as MS
-    prof = get_student_profile(current_user, db)
-    subs = (getattr(prof, "subjects", None) or []) if prof else []
-    ps = MS.practical_subjects_for(getattr(prof, "class_level", "") if prof else "", subs)
+    ps = _service_practicals36(db, get_student_profile(current_user, db))
     return {"subjects": ps, "count": len(ps),
-            "total_marks": sum(p["practical_max"] for p in ps)}
+            "total_marks": round(sum(p["practical_max"] for p in ps), 6)}
 
 
 def _svc_interaction(db, prof, sid, user=None):

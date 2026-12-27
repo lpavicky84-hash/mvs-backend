@@ -2795,7 +2795,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/api\/admin\/(?:credentials|quick-search)\b|\/api\/admin\/whatsapp\/(?:welcome-run|pending|status|config)\b|\/api\/admin\/doubts\?index_only=1\b|[?&]report=png\b|\/api\/student\/notifications\/head\b|\/api\/teacher\/notify-(?:status|targets)\b|\/api\/(?:teacher|admin)\/timetable-entry\/\d+\/targets\b|\/api\/teacher\/attempt\/\d+\/grading-sheet\b|\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/api\/student\/exam\/\d+(?:\/result)?(?:\?|$)|\/exam\/\d+\/print\b|\/dpp-pack-questions-any\/\d+|\/dpp-packs\/\d+\/questions\b|\/api\/admin\/(?:credentials|quick-search)\b|\/api\/admin\/whatsapp\/(?:welcome-run|pending|status|config)\b|\/api\/admin\/doubts\?index_only=1\b|[?&]report=png\b|\/api\/student\/notifications\/head\b|\/api\/teacher\/notify-(?:status|targets)\b|\/api\/(?:teacher|admin)\/timetable-entry\/\d+\/targets\b|\/api\/teacher\/attempt\/\d+\/grading-sheet\b|\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -3503,7 +3503,7 @@ function _authReset(revokedTeacher=false){
   etFaculty.reset();
   roster28.clear('admin');roster28.clear('teacher');
   ++_etEpoch; ++_etOtp; window._ssoToken=''; window._ssoProfile=null;
-  ++_sessionEpoch; _salesStudents26?.reset();
+  ++_sessionEpoch; _clearPaper35(); _salesStudents26?.reset();
   et24Notify.reset();
   ++_adminNavSeq;
   if(ROLE==='admin'){
@@ -5362,7 +5362,7 @@ function _sessionKicked(){
   try{ if(window._hbTimer){ clearInterval(window._hbTimer); window._hbTimer=null; } }catch(e){}
   try{ if(window._prodLiveInt){ clearInterval(window._prodLiveInt); window._prodLiveInt=null; } }catch(e){}
   // saved session clear + token hatao -> refresh/redirect par dobara andar na aaye (loop na ho)
-  ++_sessionEpoch; _salesStudents26?.reset(); _cookieRefresh=null; _apiBust();
+  ++_sessionEpoch; _clearPaper35(); _salesStudents26?.reset(); _cookieRefresh=null; _apiBust();
   try{ _clearSession(); }catch(e){}
   try{ TOKEN=null; }catch(e){}
   // reload ke baad bhi recover na ho: (1) ek-baar ka kicked flag -> boot pe seedha login,
@@ -5836,22 +5836,46 @@ function anScope(){
     <div style="font-size:.84rem"><b>${esc(label)}</b><br><span style="color:var(--text-muted);font-size:.74rem">${star?'Reaches the matching subset of these '+n+' students.':'This notification will reach '+n+' user'+(n===1?'':'s')+'.'}</span></div>
   </div>`;
 }
+function anPreview36(){
+  const box=document.getElementById('an-imgbox');
+  if(!box)return;
+  const choose=`<button type="button" class="btn btn-ghost btn-sm" onclick="document.getElementById('an-imgfile').click()">${ic('upload')} ${window._anImg?'Replace':'Choose image'}</button>`;
+  if(!window._anImg){box.innerHTML=choose;return;}
+  box.innerHTML=`<div class="an-preview36"><img alt="Preview of attached notification image"><div><b>Notification cover</b><small>Recipients can open the full image.</small>
+    <div>${choose}<button type="button" class="btn btn-ghost btn-sm" onclick="anClearImg()">${ic('trash')} Remove</button></div></div></div>`;
+  box.querySelector('img').src=window._anImg;
+}
 async function anPickImg(inp){
-  const f=inp.files&&inp.files[0]; if(!f) return;
+  const f=inp.files&&inp.files[0];if(!f)return;
+  inp.value='';
+  const send=document.querySelector('#modal-footer button[onclick="submitAdminNotify()"]');
+  const seq=inp._preparing={},epoch=_sessionEpoch;
+  const live=()=>inp._preparing===seq&&epoch===_sessionEpoch&&inp.closest('#modal.open');
+  if(send)send.disabled=true;
+  document.getElementById('an-imgbox').innerHTML='<span role="status">Preparing image…</span>';
   try{
     let file=f;
-    if(typeof smartCompress==='function'){ try{ const r=await smartCompress(f,()=>{}); if(r&&r.ok&&r.file) file=r.file; }catch(e){} }
-    const b64=await new Promise((res,rej)=>{ const rd=new FileReader(); rd.onload=()=>res(rd.result); rd.onerror=rej; rd.readAsDataURL(file); });
-    if(!inp.closest('#modal.open'))return;
-    window._anImg=b64;
-    const box=document.getElementById('an-imgbox');
-    if(box) box.innerHTML=`<div style="display:flex;align-items:center;gap:10px"><img loading="lazy" src="${b64}" style="width:72px;height:72px;object-fit:cover;border-radius:10px;border:1px solid var(--border)"><button class="btn btn-ghost btn-sm" onclick="anClearImg()">${ic('trash')} Remove</button></div>`;
-  }catch(e){ toast('Could not load image',true); }
+    if(typeof smartCompress==='function'){
+      try{const result=await smartCompress(f,()=>{});if(result?.ok&&result.file)file=result.file;}catch(_){}
+    }
+    if(!live())return;
+    if(file.size>8*1024*1024)return toast('Please choose an image under 8 MB.',true);
+    const b64=await new Promise((resolve,reject)=>{
+      const rd=new FileReader();rd.onload=()=>resolve(rd.result);rd.onerror=reject;rd.readAsDataURL(file);
+    });
+    const probe=new Image();
+    await new Promise((resolve,reject)=>{probe.onload=resolve;probe.onerror=reject;probe.src=b64;});
+    if(live())window._anImg=b64;
+  }catch(_){if(live())toast('Could not open this image. Please choose another file.',true);}
+  finally{
+    if(live()){inp._preparing=null;if(send)send.disabled=false;anPreview36();}
+  }
 }
 function anClearImg(){
   window._anImg=null;
-  const box=document.getElementById('an-imgbox');
-  if(box) box.innerHTML=`<button class="btn btn-ghost btn-sm" onclick="document.getElementById('an-imgfile').click()">${ic('upload')} Choose image</button>`;
+  const inp=document.getElementById('an-imgfile');
+  if(inp)inp.value='';
+  anPreview36();
 }
 function etRestoreCompose(draft){
   if(!draft)return;
@@ -5868,15 +5892,13 @@ function etRestoreCompose(draft){
   if(draft.batch)field('batch').add(new Option('Loading batch…',draft.batch,true,true));
   if(draft.image){
     window._anImg=draft.image;
-    const box=field('imgbox');
-    box.innerHTML=`<img alt="Notification attachment" width="72" height="72" style="object-fit:cover;border-radius:10px;margin-right:10px"><button type="button" class="btn btn-ghost btn-sm">${ic('trash')} Remove</button>`;
-    box.querySelector('img').src=draft.image;
-    box.querySelector('button').onclick=anClearImg;
+    anPreview36();
   }
   anScope();
 }
 async function submitAdminNotify(){
   const form=document.querySelector('#modal.open #an-target');
+  if(document.getElementById('an-imgfile')?._preparing)return;
   if(ROLE!=='admin'||!adminAllowed('notify')||!form||form._pending)return;
   const epoch=_sessionEpoch;
   const title=val('an-title'),message=document.getElementById('an-msg').value.trim(),target=form.value;
@@ -7487,10 +7509,119 @@ function _etReadLogo(host){
   const attempt=()=>{if(sources.length)logo.src=sources.shift()};
   logo.onerror=attempt;attempt();
 }
+// A reader owns its transfer. Only this live reader (including its expanded
+// preview and crop dialog) can share it. No cross-session document cache.
+function _et35Within(promise,signal,ms,stop){
+  return new Promise((resolve,reject)=>{
+    let done=false;
+    const finish=(ok,value)=>{
+      if(done)return;
+      done=true;clearTimeout(timer);signal.removeEventListener('abort',abort);
+      if(ok)resolve(value);else reject(value);
+    };
+    const abort=()=>finish(false,new Error('aborted'));
+    const timer=setTimeout(()=>{finish(false,new Error('timeout'));try{stop?.()}catch(_){}},ms);
+    signal.addEventListener('abort',abort,{once:true});
+    Promise.resolve(promise).then(v=>finish(true,v),e=>finish(false,e));
+    if(signal.aborted)abort();
+  });
+}
+async function _et35Transfer(url,signal,live,progress){
+  const request=new AbortController();
+  const cancel=()=>request.abort();
+  signal.addEventListener('abort',cancel,{once:true});
+  try{
+    const r=await _et35Within(fetch(url,{headers:{Authorization:'Bearer '+TOKEN},signal:request.signal}),signal,45000,cancel);
+    if(!r.ok)throw new Error('http-'+r.status);
+    if(!live())throw new Error('aborted');
+    // Compressed HTTP responses report encoded length, not decoded bytes.
+    const encoding=r.headers.get('content-encoding');
+    const size=!encoding||encoding==='identity'?Number(r.headers.get('content-length')):0;
+    const expected=Number.isSafeInteger(size)&&size>0?size:0;
+    const type=r.headers.get('content-type')||'';
+    progress(0,expected);
+    async function complete(raw,bytes){
+      if(!live())throw new Error('aborted');
+      if(!raw.size||expected&&raw.size!==expected)throw new Error('incomplete');
+      // A stream can close cleanly mid-file without Content-Length. Both
+      // classic trailers and xref streams end with %%EOF. Keep photos and
+      // non-PDF attachments independent of this check, even if mislabelled.
+      if(!expected&&/^application\/pdf\b/i.test(type)&&/\/api\/(?:student|admin|teacher)\/(?:dpp-packs|dpp-pack-pdf|exam|mission75-pdf)\//.test(url)){
+        const head=await raw.slice(0,1024).text();
+        if(/^[\s\uFEFF]*%PDF-/.test(head)&&!(await raw.slice(-65536).text()).includes('%%EOF'))throw new Error('incomplete');
+        if(!live())throw new Error('aborted');
+      }
+      return {raw,bytes};
+    }
+    if(!r.body?.getReader){
+      const raw=await _et35Within(r.blob(),signal,90000,cancel);
+      return complete(raw);
+    }
+    // Hand PDF.js the same contiguous buffer when the size is known.
+    // Blob takes a snapshot first so transfer to the worker is safe.
+    const bytes=expected&&expected<=48*1024*1024?new Uint8Array(expected):null;
+    const chunks=[],stream=r.body.getReader();
+    let loaded=0,last=-Infinity;
+    try{
+      for(;;){
+        const part=await _et35Within(stream.read(),signal,45000,cancel);
+        if(!live())throw new Error('aborted');
+        if(part.done)break;
+        if(expected&&loaded+part.value.byteLength>expected)throw new Error('incomplete');
+        if(bytes)bytes.set(part.value,loaded);else chunks.push(part.value);
+        loaded+=part.value.byteLength;
+        const now=performance.now();
+        if(now-last>=100||loaded===expected){
+          last=now;progress(loaded,expected);
+        }
+      }
+    }finally{try{stream.releaseLock()}catch(_){}}
+    return complete(new Blob(bytes?[bytes]:chunks,{type}),bytes);
+  }catch(err){cancel();throw err}
+  finally{signal.removeEventListener('abort',cancel)}
+}
+function _et35Progress(notice){
+  notice.innerHTML=`<div class="et35-lead">
+    <span class="et35-sheet" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9zm0 0v6h6M8 13h8m-8 4h5"/></svg></span>
+    <div><strong></strong><small></small></div>
+    <span class="et35-percent"></span>
+    </div><progress aria-label="File transfer"></progress>`;
+  const label=notice.querySelector('strong'),info=notice.querySelector('small'),pct=notice.querySelector('.et35-percent'),bar=notice.querySelector('progress');
+  const amount=n=>n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?Math.ceil(n/1024)+' KB':n+' B';
+  const stage=(text,detail='')=>{
+    if(label.textContent!==text)label.textContent=text;
+    info.textContent=detail;pct.textContent='';bar.removeAttribute('value');
+  };
+  const update=(n,total)=>{
+    stage('Loading file',amount(n)+(total?' of '+amount(total):' received'));
+    if(total){bar.max=total;bar.value=n;pct.textContent=Math.floor(100*n/total)+'%'}
+  };
+  stage('Opening file');
+  return {stage,update};
+}
+// Start the PDF worker while the authenticated response is on the way.
+// Missing/blocked viewer libraries leave the original file downloadable.
+function _et35Warm(signal,preload){
+  let worker,disposed=false;
+  function release(){
+    disposed=true;
+    if(worker){try{worker.destroy()}catch(_){}worker=null}
+  }
+  const result=_etPDFLibrary(signal).then(lib=>{
+    if(!disposed&&!signal.aborted&&preload&&lib.PDFWorker&&window.Worker){
+      try{
+        worker=new lib.PDFWorker();
+        worker.promise.catch(()=>{});
+      }catch(_){release()}
+    }
+    return lib;
+  }).catch(()=>null);
+  return {result,release,get worker(){return worker}};
+}
 async function _etPDFLibrary(signal){
   if(!window.pdfjsLib?.getDocument){
     const lib=document.querySelector('script[src*="/pdf.js/"][src*="pdf.min.js"]');
-    if(!lib||signal.aborted)throw new Error('library');
+    if(!lib||lib.dataset.failed||signal.aborted)throw new Error('library');
     await new Promise(resolve=>{
       const end=()=>{clearTimeout(timer);lib.removeEventListener('load',end);lib.removeEventListener('error',end);signal.removeEventListener('abort',end);resolve()};
       const timer=setTimeout(end,8000);
@@ -7512,6 +7643,7 @@ function etReaderStyle22(){
   const node=document.createElement('style');
   node.id='et22-reader-css';
   node.textContent="/* Exam reader. Header wraps by panel size, independently of the viewport. */\n#pl-qpdf-frame{height:70vh;height:70dvh;min-height:280px;max-height:900px}\n.et22-reader{--paper-bg:#e8eef2;--paper-stroke:#d2e1e5;--deep:#102c43;--sea:#006d68;--button:36px;container:exam-reader / inline-size;display:flex;flex-direction:column;box-sizing:border-box;position:fixed;inset:0;z-index:120050;isolation:isolate;overflow:hidden;color:var(--deep);background:var(--paper-bg);font:inherit;font-size:14px;line-height:1.4;text-align:left}\n.et22-reader.et22-inline{z-index:0;position:relative;inset:auto;width:100%;height:100%;border-radius:14px;box-shadow:0 0 0 1px var(--paper-stroke)}\n.et22-reader *{box-sizing:border-box}\n.et22-reader [hidden]{display:none!important}\n.et22-reader>header{position:relative;display:flex;align-items:center;gap:12px;flex:none;flex-wrap:wrap;justify-content:space-between;padding:12px 20px;padding-top:calc(12px + env(safe-area-inset-top,0px));padding-left:max(20px,env(safe-area-inset-left,0px));padding-right:max(20px,env(safe-area-inset-right,0px));color:#fff;background:linear-gradient(110deg,#0d243d 0%,#103c50 50%,#056660 100%);box-shadow:0 3px 12px #142d3c20;z-index:1}\n.et22-reader.et22-inline>header{padding:10px 12px}\n.et22-reader .et8-brand,.et22-reader .et8-actions,.et22-reader .et8-tools,.et22-reader .et8-seek,.et22-reader .et8-zoom,.et22-reader .et8-seek label{display:flex;align-items:center;margin:0;gap:6px}\n.et22-reader .et8-brand{gap:10px;flex:1 1 0;min-width:0}\n.et22-reader .et8-brand>div{min-width:0}\n.et22-reader .et8-brand h2,.et22-reader .et8-brand small{display:block;color:#fff!important;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;line-height:1.35;margin:0;font-size:16px!important;font-weight:750;letter-spacing:-.02em}\n.et22-reader .et8-brand small{font-size:10px!important;font-weight:650;letter-spacing:.1em;text-transform:uppercase;color:#a0e7de!important}\n.et22-reader .et8-logo{display:grid;place-items:center;flex:none;width:39px;height:39px;overflow:hidden;border-radius:50%;background:#0d253a;box-shadow:0 0 0 1px #c9f9ff59}\n.et22-reader .et8-logo img{width:100%;height:100%;object-fit:contain;border-radius:inherit}\n.et22-reader .et8-actions{justify-content:flex-end;flex:1 1 0}\n.et22-reader .et8-tools{gap:12px;position:static;padding:0;box-shadow:none;background:transparent;border:0}\n.et22-reader .et8-zoom:before,.et22-photo .et8-progress{display:none}\n.et22-reader .et8-zoom,.et22-reader .et8-seek{gap:1px;padding:2px;background:#0623386b;border:1px solid #ffffff33;border-radius:11px;line-height:1}\n.et22-reader button[data-act]{display:inline-flex;align-items:center;justify-content:center;flex:none;min-width:var(--button);width:auto;min-height:var(--button);height:var(--button);margin:0;padding:0 5px;gap:6px;border:1px solid #ffffff30;border-radius:9px;box-shadow:none;color:white!important;background:#ffffff12;transition:background .15s ease;font-family:inherit;font-size:13px;font-weight:650;line-height:1;letter-spacing:normal;cursor:pointer;touch-action:manipulation}\n.et22-reader button[data-act=download]{background:#e6fffa;color:#005450!important;border-color:#cdf9f0;padding:0 12px}\n.et22-reader .et8-tools button[data-act]{background:transparent;border:0}\n.et22-reader button[data-act=fit]{min-width:49px;color:#a7f7e4!important;font-size:12px;font-variant-numeric:tabular-nums}\n.et22-reader button[data-act]:hover:not(:disabled){background:#ffffff30}\n.et22-reader button[data-act=download]:hover{background:#a7f7e4}\n.et22-reader button[data-act]:disabled{opacity:.4;cursor:default}\n.et22-reader button[data-act] svg,.et22-reader .et8-logo svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;fill:none;margin:0;display:block}\n.et22-reader .et8-seek label{gap:5px;font:inherit;font-size:13px;font-weight:600;line-height:1.2;color:#d5edee;font-variant-numeric:tabular-nums}\n.et22-reader .et8-seek input{width:38px!important;min-width:0!important;height:calc(var(--button) - 6px)!important;min-height:0!important;border-radius:6px!important;text-align:center;padding:0!important;border:1px solid #ffffff42!important;margin:0!important;font:inherit!important;background:#ffffff17!important;color:white!important;box-shadow:none!important}\n.et22-reader .et8-seek output{color:#fff}\n.et22-reader button[data-act]:focus-visible,.et22-reader .et8-seek input:focus-visible,.et22-reader .et8-scroll:focus-visible{outline:2px solid #6cf3d7!important;outline-offset:-2px}\n.et22-reader .et8-progress{position:absolute;left:0;bottom:0;width:var(--position,0);height:2px;background:#58dfc6;transition:width .16s ease}\n.et22-reader .et8-scroll{overflow:auto;position:relative;flex:1;min-height:0;min-width:0;padding:18px;padding-bottom:max(18px,env(safe-area-inset-bottom));overscroll-behavior:contain;scrollbar-color:#91a7b8 transparent;scrollbar-width:thin;outline:none;background:var(--paper-bg)}\n.et22-reader .et8-stack{display:flex;flex-flow:column;gap:14px;align-items:center;margin:auto;max-width:none}\n.et22-reader .et8-sheet,.et22-reader .et8-stack>img{width:100%;height:auto;flex:none;display:grid;place-items:center;position:relative;margin:0;overflow:hidden;border-radius:4px;background:#fff;box-shadow:0 1px 3px #102c431a,0 4px 15px #102c4314}\n.et22-reader .et8-sheet canvas{display:block;width:100%;height:100%;position:absolute;inset:0}\n.et22-reader.et22-photo .et8-scroll{display:flex;flex-direction:column}\n.et22-reader.et22-photo .et8-stack{flex:none}\n.et22-reader .et8-notice{position:absolute;left:50%;top:55%;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;padding:12px 16px;background:#fff;color:var(--deep);max-width:92%;width:max-content;border-radius:12px;font-size:14px;text-align:center;box-shadow:0 3px 14px #102c4314}\n.et22-reader button:is([data-act=retry],[data-act=pageRetry]){background:#00766a;padding:0 12px}\n.et22-reader button:is([data-act=retry],[data-act=pageRetry]):hover:not(:disabled){background:#004e4b}\n.et22-reader .et8-wait{display:inline-block;width:16px;height:16px;border:2px solid #bcddd7;border-top-color:#077269;border-radius:50%;animation:et22-spin .8s linear infinite}\n@keyframes et22-spin{to{transform:rotate(1turn)}}\n@container exam-reader (max-width:860px){\n .et22-reader>header{gap:8px}\n .et22-reader .et8-tools{order:3;flex-basis:100%;justify-content:center;gap:8px}\n .et22-reader .et8-actions{flex:0 0 auto}\n .et22-reader .et8-scroll{padding:10px}\n}\n@container exam-reader (max-width:480px){\n .et22-reader>header,.et22-reader.et22-inline>header{--button:34px;padding-left:10px;padding-right:10px}\n .et22-reader .et8-actions{gap:5px}\n .et22-reader .et8-logo{height:33px;width:33px}\n .et22-reader .et8-brand{gap:8px}\n .et22-reader .et8-brand h2{font-size:14px!important}\n .et22-reader button[data-act=download]{padding:0 6px}\n .et22-reader .et8-seek input{font-size:16px!important}\n .et22-reader button[data-act=download] span{display:none}\n .et22-reader .et8-tools{justify-content:space-between;gap:4px}\n .et22-reader.et22-photo .et8-tools{justify-content:center}\n .et22-reader .et8-scroll{padding:6px}\n}\n@container exam-reader (max-width:310px){\n .et22-reader>header,.et22-reader.et22-inline>header{--button:30px;padding-left:5px;padding-right:5px;gap:6px}\n .et22-reader .et8-seek label{gap:3px}\n .et22-reader .et8-seek input{width:27px!important;font-size:13px!important}\n .et22-reader button[data-act=fit]{min-width:39px}\n .et22-reader .et8-logo{display:none}\n}\n@media(prefers-reduced-motion:reduce){.et22-reader *{animation:none!important;transition:none!important}}\n";
+  node.textContent+="\n/* Exam Tutor • uploaded papers and answers */\n.et22-reader {\n  --paper-bg:#edf3f6; --paper-stroke:#d7e3e9;\n  --file-ink:#112f42; --file-muted:#506879; --file-panel:#fff;\n  --file-track:#e4f0f0; --file-accent:#00796f;\n}\nbody.dark .et22-reader {\n  --paper-bg:#0e1a27; --paper-stroke:#2c4457;\n  --file-ink:#ecf5fa; --file-muted:#b3c8d6; --file-panel:#172c3e;\n  --file-track:#284457; --file-accent:#65e5d1;\n}\n.et22-reader>header {\n  background:linear-gradient(107deg,#0b263f,#103b50 48%,#00655f);\n  border-bottom:1px solid #6ae5d342;\n}\n.et22-reader .et8-brand small{letter-spacing:.12em}\n.et22-reader .et8-actions{flex-basis:0;min-width:max-content}\n.et22-reader .et8-seek,.et22-reader .et8-zoom{border-color:#ffffff38;background:#031d30a3}\n.et22-reader .et8-seek label{padding:0 6px}\n.et22-reader .et8-progress{height:3px;border-radius:0 8px 8px 0}\n.et22-reader .et8-sheet,.et22-reader .et8-stack>img{box-shadow:0 1px 2px #0e2e4314,0 7px 25px -8px #0e2e4330;outline:1px solid #0e2e4308}\n.et22-reader .et8-notice{\n  width:min(342px,90%);min-width:0;display:grid;gap:16px;padding:20px;\n  top:calc(50% + 30px);background:var(--file-panel);color:var(--file-ink);border:1px solid var(--paper-stroke);\n  border-radius:18px;box-shadow:0 14px 38px -16px #14344e35,0 1px 3px #14344e0d;\n  justify-content:stretch;text-align:left;\n}\n.et22-reader .et35-lead{display:flex;align-items:center;gap:12px;min-width:0}\n.et22-reader .et35-lead strong,.et22-reader .et35-lead small{display:block;font-size:14px;font-weight:700;line-height:1.35;color:var(--file-ink)}\n.et22-reader .et35-lead small{font-size:12px;font-weight:500;color:var(--file-muted);font-variant-numeric:tabular-nums}\n.et22-reader .et35-lead small:not(:empty){margin-top:3px}\n.et22-reader .et35-sheet{width:42px;height:42px;flex:none;display:grid;place-items:center;border-radius:12px;color:var(--file-accent);background:var(--file-track)}\n.et22-reader .et35-sheet svg{width:22px;height:22px;stroke:currentColor;fill:none;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.75}\n.et22-reader .et35-percent{margin-left:auto;font-size:14px;font-weight:700;font-variant-numeric:tabular-nums;color:var(--file-accent)}\n.et22-reader .et8-notice progress{display:block;width:100%;height:5px;overflow:hidden;appearance:none;accent-color:var(--file-accent);border:0;border-radius:4px;background:var(--file-track)}\n.et22-reader .et8-notice progress::-webkit-progress-bar{background:transparent}\n.et22-reader .et8-notice progress::-webkit-progress-value{background:var(--file-accent);border-radius:4px}\n.et22-reader .et8-notice progress::-moz-progress-bar{background:var(--file-accent);border-radius:4px}\n.et22-reader .et8-notice progress:indeterminate{background:linear-gradient(100deg,transparent 34%,var(--file-accent) 50%,transparent 64%) var(--file-track);background-size:310% 100%;animation:et35-progress 1.4s ease-in-out infinite}\n@keyframes et35-progress{from{background-position:100% 0}to{background-position:0 0}}\n.et22-reader .et8-notice.et35-failed{font-size:14px;line-height:1.55;text-align:center;justify-items:center}\n.et22-reader .et8-notice.et35-failed button{padding:0 18px;min-height:38px}\n.et22-reader .et8-actions button[aria-busy=true]{opacity:.9}\n.et22-reader .et8-actions button[aria-busy=true] svg{display:none}\n.et22-reader .et8-actions button[aria-busy=true]::before{content:\"\";width:14px;height:14px;border:2px solid #98cfc8;border-top-color:#005450;border-radius:50%;animation:et22-spin .8s linear infinite}\n@container exam-reader (max-width:860px){\n  .et22-reader .et8-actions{flex-basis:auto}\n  .et22-reader .et8-notice{top:calc(50% + 37px)}\n}\n@container exam-reader (max-width:480px){\n  .et22-reader .et8-seek label{padding:0 1px}\n  .et22-reader .et8-brand small{font-size:9px!important;letter-spacing:.07em}\n  .et22-reader .et8-notice{gap:12px;padding:15px}\n  .et22-reader .et35-sheet{width:36px;height:36px;border-radius:10px}\n}\n@container exam-reader (max-width:335px){\n  .et22-reader .et8-brand small{display:none}\n  .et22-reader .et8-brand h2{white-space:normal;display:-webkit-box;overflow-wrap:anywhere;-webkit-line-clamp:2;-webkit-box-orient:vertical}\n  .et22-reader .et8-tools{--button:30px}\n  .et22-reader .et8-seek input{width:29px!important}\n  .et22-reader button[data-act=fit]{min-width:36px}\n  .et22-reader .et35-sheet{display:none}\n}";
   document.head.append(node);
 }
 function etEmbed22(container,url,opts={}){
@@ -7560,7 +7692,7 @@ async function _portalRead11(url,name,id,admin,exam=null){
   }else{document.body.appendChild(root);document.body.style.overflow='hidden'}
   const q=s=>root.querySelector(s), action=k=>q('[data-act="'+k+'"]');
   const scroll=q('.et8-scroll'),stack=q('.et8-stack'),bar=q('.et8-tools'),num=q('input'),notice=q('.et8-notice');
-  let watch,downloadFile;
+  let watch,downloadFile,pending,waiting,warm;
   if(exam){
     root.className='et22-reader'+(host?' et22-inline':'');
     root.querySelector('.et8-brand').after(bar);
@@ -7608,23 +7740,34 @@ async function _portalRead11(url,name,id,admin,exam=null){
     window.removeEventListener('resize',resize);(host?root:document).removeEventListener('keydown',keys,true);
     for(const p of new Set([...work.keys(),...shown]))discard(p);
     if(fileUrl)URL.revokeObjectURL(fileUrl);
-    try{task?.destroy()?.catch(()=>{})}catch(_){}
+    delete root._et35File;
+    release();
     if(host){root.remove();return}
     document.body.style.overflow=lock;document.body.classList.remove('et8-reading');root.remove();
     if(prev?.isConnected&&valid())prev.focus({preventScroll:true});
   };
   if(host)host._clearEt22=root._disposeReader;
   else document.body.classList.add('et8-reading');
+  function release(){
+    const current=task,prepared=warm;task=null;warm=null;
+    try{
+      const stopped=current?.destroy();
+      if(stopped?.then){stopped.then(()=>prepared?.release(),()=>prepared?.release());return}
+    }catch(_){}
+    prepared?.release();
+  }
   const close=()=>{if(root.isConnected)root._disposeReader()};
   function reveal(){
     if(ready||!live())return;
     ready=true;notice.hidden=true;
+    if(exam)root.removeAttribute('aria-busy');
     if(exam?.dppId&&ROLE==='student')_dppTrack(exam.dppId,'view');
     if(exam?.onReady)try{exam.onReady(downloadFile)}catch(_){}
     if(id!=null)try{_matMarkSeenGlobal('student',id)}catch(_){}
   }
   function fail(message){
     if(!live())return;
+    if(exam){root.removeAttribute('aria-busy');notice.classList.add('et35-failed')}
     notice.hidden=false;notice.replaceChildren(document.createTextNode(message));
     const b=document.createElement('button');b.type='button';b.dataset.act='retry';b.textContent='Try again';notice.appendChild(b);
   }
@@ -7675,7 +7818,7 @@ async function _portalRead11(url,name,id,admin,exam=null){
     const current=()=>live()&&rev===job.rev&&work.get(item)===job;
     const index=Number(item.dataset.page);
     try{
-      const page=await pdf.getPage(index);
+      const page=await (exam?_et35Within(pdf.getPage(index),signal,30000):pdf.getPage(index));
       if(!current())return;
       const view=page.getViewport({scale:1});
       item.style.aspectRatio=view.width+' / '+view.height;
@@ -7687,7 +7830,7 @@ async function _portalRead11(url,name,id,admin,exam=null){
       cv.setAttribute('aria-label','Page '+index+' of '+total);
       const render=page.render({canvasContext:cv.getContext('2d'),viewport:vp});
       job.stop=()=>render.cancel();
-      await render.promise;
+      await (exam?_et35Within(render.promise,signal,45000,job.stop):render.promise);
       if(!current())return;
       item.replaceChildren(cv);shown.add(item);
       if(index===active||item.offsetTop<scroll.scrollTop+scroll.clientHeight&&item.offsetTop+item.offsetHeight>scroll.scrollTop)reveal();
@@ -7695,7 +7838,7 @@ async function _portalRead11(url,name,id,admin,exam=null){
       if(!current()||err?.name==='RenderingCancelledException')return;
       const retry=document.createElement('button');retry.dataset.act='pageRetry';retry.type='button';retry.textContent='Retry page '+index;
       item.replaceChildren(retry);
-      if(index===active)notice.hidden=true;
+      if(index===active){notice.hidden=true;if(exam)root.removeAttribute('aria-busy')}
     }finally{if(work.get(item)===job)work.delete(item)}
   }
   function nearby(){
@@ -7734,15 +7877,33 @@ async function _portalRead11(url,name,id,admin,exam=null){
     const b=e.target.closest('button');if(!b)return;
     const act=b.dataset.act;
     if(act==='close'||!valid())return close();
-    if(act==='expand')return etFull22(url,{...exam,host:null,initialPage:active,source:downloadFile});
-    if(act==='retry'){close();if(exam)return _portalRead11(url,name,id,admin,{...exam,source:null});return admin?openDocViewer(url,name):_etReadResource(url,name,id)}
+    if(act==='expand')return etFull22(url,{...exam,host:null,initialPage:active,source:downloadFile||pending});
+    if(act==='retry'){
+      close();
+      if(exam){
+        if(!window.pdfjsLib?.getDocument){
+          const old=document.querySelector('script[src*="/pdf.js/"][src*="pdf.min.js"]');
+          if(old){
+            const retry=document.createElement('script');
+            retry.src=old.src;retry.async=true;
+            retry.onerror=()=>{retry.dataset.failed='1'};
+            old.replaceWith(retry);
+          }
+        }
+        return _portalRead11(url,name,id,admin,{...exam,source:downloadFile||null});
+      }
+      return admin?openDocViewer(url,name):_etReadResource(url,name,id)
+    }
     if(act==='download'){
       b.disabled=true;
       try{if(exam){
         if(!downloadFile){
-          const ok=await _smartDownload(url,name,valid);
-          if(ok&&valid()){if(exam.paperId!=null)_trackPaperDl(exam.paperId);if(exam.dppId)d23RecordDownload(exam,name)}
-        }else{
+          b.setAttribute('aria-busy','true');
+          try{await pending}
+          catch(_){if(live())toast('File unavailable. Retry the preview first.',true);return}
+          finally{b.removeAttribute('aria-busy')}
+        }
+        if(live()&&downloadFile){
           const a=document.createElement('a');a.href=URL.createObjectURL(downloadFile);
           a.download=_dlName(name,downloadFile.type);a.rel='noopener';document.body.appendChild(a);
           a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
@@ -7750,7 +7911,7 @@ async function _portalRead11(url,name,id,admin,exam=null){
           if(exam.dppId&&valid())d23RecordDownload(exam,name);
         }
       }else if(id!=null)await downloadMaterial('student',id,name);else if(admin)await _smartDownload(url,name);else await _smartDownload(url,name,valid)}
-      finally{if(live())b.disabled=false}
+      finally{if(live())b.disabled=!!exam&&!downloadFile}
       return;
     }
     if(act==='open'&&fileUrl){window.open(fileUrl,'_blank','noopener,noreferrer');return}
@@ -7778,35 +7939,68 @@ async function _portalRead11(url,name,id,admin,exam=null){
   num.onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();num.blur()}};
   if(!host)action('close').focus({preventScroll:true});
   try{
-    let raw=exam?.source;
-    if(!raw){
+    let raw,buffer;
+    if(exam){
+      waiting=_et35Progress(notice);
+      root.setAttribute('aria-busy','true');
+      warm=_et35Warm(signal,!!(exam.dppKind||/\.pdf(?:$|\?)/i.test(name)||/\/exam\/\d+\/pdf|\/mission75-pdf\//.test(url)));
+      pending=(async()=>{
+        if(exam.source)raw=await exam.source;
+        else{
+          const transfer=await _et35Transfer(url,signal,live,waiting.update);
+          raw=transfer.raw;buffer=transfer.bytes;
+        }
+        if(!live()||!raw?.size)throw new Error('empty');
+        const kind=await _blobKind(raw);
+        if(!live())throw new Error('aborted');
+        // Login redirects and SPA fallback responses can be HTTP 200.
+        // Never pass an HTML response off as a paper or a download.
+        if(!kind.isPdf&&!kind.isImg)throw new Error('not-file');
+        if(kind.isPdf){
+          const head=buffer?buffer.subarray(0,1024):new Uint8Array(await raw.slice(0,1024).arrayBuffer());
+          if(!String.fromCharCode(...head).includes('%PDF-'))throw new Error('not-file');
+        }
+        if(!live())throw new Error('aborted');
+        downloadFile=raw.type===kind.type?raw:new Blob([raw],{type:kind.type});
+        return downloadFile;
+      })();
+      root._et35File=src=>live()&&src===url?pending:null;
+      raw=await pending;
+      if(!live())return;
+      waiting.stage('Preparing preview');
+    }else{
       const r=await fetch(url,{headers:{Authorization:'Bearer '+TOKEN},signal});
       if(!r.ok)throw new Error('fetch');
       raw=await r.blob();
     }
     if(!live()||!raw.size)throw new Error('empty');
-    const kind=await _blobKind(raw);
+    const kind=exam?{type:raw.type,isPdf:raw.type==='application/pdf',isImg:raw.type.startsWith('image/')}:await _blobKind(raw);
     if(!live())return;
     if(!kind.isPdf&&!kind.isImg)return fail('Preview unavailable for this file. Use Download to save it.');
-    const file=new Blob([raw],{type:kind.type});
-    if(exam)downloadFile=file;
+    const file=exam?raw:new Blob([raw],{type:kind.type});
     fileUrl=URL.createObjectURL(file);action('open').disabled=false;
     if(kind.isImg){
       if(exam){root.classList.add('et22-photo');action('fit').title='Fit image';action('fit').setAttribute('aria-label','Fit image')}
       img=true;const pic=new Image();pic.alt=title;pic.src=fileUrl;
-      await pic.decode();
+      if(exam){warm.release();buffer=null}
+      await (exam?_et35Within(pic.decode(),signal,30000):pic.decode());
       if(!live())return;
       q('.et8-seek').hidden=true;
       pages.push(pic);stack.appendChild(pic);
     }else{
-      const lib=await _etPDFLibrary(signal);
-      const bytes=await file.arrayBuffer();
+      const [lib,bytes]=await Promise.all([exam?warm.result:_etPDFLibrary(signal),buffer||file.arrayBuffer()]);
+      buffer=null;
       if(!live())return;
-      task=lib.getDocument({data:bytes,isEvalSupported:false});
-      pdf=await task.promise;
+      if(!lib)throw new Error('library');
+      const worker=warm?.worker;
+      if(worker)await _et35Within(worker.promise,signal,25000);
+      if(!live())return;
+      task=lib.getDocument({data:bytes,isEvalSupported:false,...(worker?{worker}:{})});
+      pdf=await (exam?_et35Within(task.promise,signal,45000):task.promise);
       if(!live())return;
       total=pdf.numPages;
-      const first=(await pdf.getPage(1)).getViewport({scale:1});
+      if(exam)waiting.stage('Rendering page '+Math.min(total,Math.max(1,Number(exam.initialPage)||1)),total+(total===1?' page':' pages'));
+      const first=(await (exam?_et35Within(pdf.getPage(1),signal,30000):pdf.getPage(1))).getViewport({scale:1});
       if(!live())return;
       q('output').textContent=String(total);
       const pack=document.createDocumentFragment();
@@ -7833,6 +8027,22 @@ async function _portalRead11(url,name,id,admin,exam=null){
       sizer.observe(scroll);
     }else window.addEventListener('resize',resize);
   }catch(err){
+    if(exam){
+      release();
+      if(!live())return;
+      if(!downloadFile){
+        delete root._et35File;
+        action('download').disabled=true;
+      }
+      if(err?.message==='http-403'&&viewerRole==='student'&&/[?&]kind=a(?:&|$)/.test(url))return fail('Solutions are locked. Try again after submission or at the release time.');
+      if(err?.message==='http-403')return fail('You do not have access to this file yet.');
+      if(err?.message==='http-401')return fail('Sign in again to open this file.');
+      if(err?.message==='http-404')return fail('This file is no longer available.');
+      if(err?.message==='timeout')return fail(fileUrl?'Preview timed out. Open or download the file.':'Transfer paused. Check your connection and retry.');
+      if(err?.message==='incomplete')return fail('The file did not finish loading. Check your connection and retry.');
+      if(err?.message==='not-file')return fail('This response was not a valid document.');
+      if(err?.message==='library')return fail('Reader unavailable. Open or download the file.');
+    }
     if(live())fail(fileUrl?'Preview unavailable. Try Open or Download.':'Could not open this file. Check your connection and retry.');
   }
 }
@@ -13996,10 +14206,10 @@ function _mtPaint(wrapId){
         ? `<span class="mt-eng" style="cursor:default">${ic('users')} ${i.views}</span><span class="mt-eng" style="cursor:default">${ic('download')} ${i.downloads}</span>`
         : `<button class="mt-eng" title="Students who viewed" onclick="event.stopPropagation();openMatAudience(${i.id},'view')">${ic('users')} ${i.views}</button><button class="mt-eng" title="Students who downloaded" onclick="event.stopPropagation();openMatAudience(${i.id},'download')">${ic('download')} ${i.downloads}</button>`;
       const dlBtn=isDpp
-        ? `<button class="btn btn-primary btn-sm" onclick='event.stopPropagation();dppLangPick(${i.dpp_pack_id},"download",{id:${i.dpp_pack_id},source:${JSON.stringify(i.dpp_source||"")},medium:${JSON.stringify(i.dpp_medium||"")},title:${JSON.stringify(i.title||"DPP")}})'>${ic('download')} Download</button>`
+        ? `<button class="btn btn-primary btn-sm" onclick='event.stopPropagation();dppLangPick(${i.dpp_pack_id},"download",{id:${i.dpp_pack_id},source:${JSON.stringify(i.dpp_source==='uploaded'?'uploaded':'created')},medium:${JSON.stringify(['English','Hindi'].includes(i.dpp_medium)?i.dpp_medium:'')}})'>${ic('download')} Download</button>`
         : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation();_matSeenFromBtn('${who}',${i.id},this);downloadMaterial('${who}',${i.id},'${esc(fname)}')">${ic('download')} Download</button>`;
       const viewBtn=isDpp
-        ? `<button class="btn btn-ghost btn-sm" title="View before download" onclick='event.stopPropagation();dppLangPick(${i.dpp_pack_id},"view",{id:${i.dpp_pack_id},source:${JSON.stringify(i.dpp_source||"")},medium:${JSON.stringify(i.dpp_medium||"")},title:${JSON.stringify(i.title||"DPP")}})'>${ic('eye')} View</button>`
+        ? `<button class="btn btn-ghost btn-sm" title="View before download" onclick='event.stopPropagation();dppLangPick(${i.dpp_pack_id},"view",{id:${i.dpp_pack_id},source:${JSON.stringify(i.dpp_source==='uploaded'?'uploaded':'created')},medium:${JSON.stringify(['English','Hindi'].includes(i.dpp_medium)?i.dpp_medium:'')}})'>${ic('eye')} View</button>`
         : `<button class="btn btn-ghost btn-sm" title="View before download" onclick="event.stopPropagation();_matSeenFromBtn('${who}',${i.id},this);viewMaterial('${who}',${i.id},'${esc(fname)}')">${ic('eye')} View</button>`;
       const delBtn=isDpp?'':`<button class="mat-del" title="Delete this file permanently" onclick="event.stopPropagation();deleteMaterial('${who}',${i.id},'${encodeURIComponent(i.filename||i.title||'')}')">${ic('trash')}</button>`;
       const copyBtn=isDpp?'':`<button class="btn btn-ghost btn-sm" title="Copy this material into another batch" onclick="event.stopPropagation();openCopyMatToBatch('${who}',${i.id},'${encodeURIComponent(i.title||i.filename||i.chapter||'')}')">${ic('copy')} Copy to batch</button>`;
@@ -14798,23 +15008,23 @@ async function dppDl(pid,kind){
 }
 // ---------- View / Download with language selection (test jaise) ----------
 function dppLangPick(pid,action,packInfo){
-  const pk=(window._dppPacks||[]).find(x=>x.id===pid) || packInfo; if(!pk) return;
-  window._dppPickInfo={pid:pid, action:action, pk:pk};   // step-2 (language) ke liye yaad rakho
-  const created=(pk.source==='created');
+  const pk=(+packInfo?.id===+pid?packInfo:_paperDppPack35(pid));if(!pk)return toast('Reopen the paper and try again.',true);
+  window._dppPickInfo={pid,action,pk,epoch:_sessionEpoch,role:ROLE};   // step-2 (language) ke liye yaad rakho
+  const created=pk.source!=='uploaded';
   // STEP 1: pehle paper choose (Question Paper / Solutions)
   const qClick = created ? `dppPickLang(${pid},'${action}','q')` : `closeModal();dppPdfGo(${pid},'${action}','q','')`;
   const sClick = created ? `dppPickLang(${pid},'${action}','s')` : `closeModal();dppPdfGo(${pid},'${action}','s','')`;
   showModal((action==='view'?'View':'Download')+' PDF',
-    `<div class="pm-grid d23-modal d23">
+    `<div class="pm-grid print35 d23-modal d23">
       <button class="pm-opt" onclick="${qClick}"><span class="pm-ic">Q</span><span class="pm-tx"><b>Question Paper</b><small>Questions only — student copy</small></span></button>
-      <button class="pm-opt" onclick="${sClick}"><span class="pm-ic">A</span><span class="pm-tx"><b>Solutions</b><small>Solution paper for this DPP</small></span></button>
+      ${pk.has_solution===false?'':`<button class="pm-opt" onclick="${sClick}"><span class="pm-ic">A</span><span class="pm-tx"><b>Solutions</b><small>Solution paper for this DPP</small></span></button>`}
     </div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
 }
 function dppPickLang(pid,action,kind){
   // STEP 2: paper choose karne ke baad language — jo select karo wahi khul jayega
   const info=window._dppPickInfo||{};
-  const pk=info.pk||(window._dppPacks||[]).find(x=>x.id===pid)||{};
+  const pk=_paperDppPack35(pid)||{};
   const meds=_dppMeds(pk);
   if(meds.length===1){ closeModal(); dppPdfGo(pid,action,kind,meds[0]); return; }
   const _mlbl={english:['English','Full paper in English medium'],
@@ -14822,13 +15032,14 @@ function dppPickLang(pid,action,kind){
                both:['Hindi + English','दोनों भाषाएँ एक साथ — bilingual paper']};
   const _mic={english:'A', hindi:'अ', both:'A\u0905'};
   showModal('Select Language',
-    `<div class="pm-grid d23-modal d23">
+    `<div class="pm-grid print35 d23-modal d23">
       ${meds.map(m=>`<button class="pm-opt" onclick="closeModal();dppPdfGo(${pid},'${action}','${kind}','${m}')"><span class="pm-ic">${_mic[m]}</span><span class="pm-tx"><b>${_mlbl[m][0]}</b><small>${_mlbl[m][1]}</small></span></button>`).join('')}
     </div>`,
     `<button class="btn btn-ghost" onclick="dppLangPick(${pid},'${action}',window._dppPickInfo?.pk)">Back</button>`);
 }
 // ---------- DPP premium View/Download hub (test-section jaisa) ----------
 function _dppMeds(pk){
+  if(/both|bilingual/i.test(pk?.medium||'')&&!_subjLang(pk?.subject))return ['english','hindi','both'];
   if(pk&&pk.medium==='Hindi') return ['hindi'];
   if(pk&&pk.medium==='English') return ['english'];
   var sl=_subjLang(pk&&(pk.subject||pk.subject_name||pk.subject_title));
@@ -14838,7 +15049,7 @@ function _dppMeds(pk){
 }
 function _dppHubHTML(pid,kind,action,created,goFn){
   // medium selection step (sirf created packs ke liye)
-  const pk=(ROLE==='student'?_ds23Pack(pid):(window._dppPacks||[]).find(x=>x.id===pid))||{};
+  const pk=_paperDppPack35(pid)||{};
   if(!created){ closeModal(); window[goFn](pid,action,kind,''); return; }
   const meds=_dppMeds(pk);
   const _MED={
@@ -14847,7 +15058,7 @@ function _dppHubHTML(pid,kind,action,created,goFn){
     both:{ic:'Aअ', t:'English + हिंदी', s:'दोनों माध्यम — bilingual'}
   };
   showModal('Select Medium',
-   `<div class="pm-grid d23-modal d23">`+meds.map(m=>{const o=_MED[m]||_MED.english;
+   `<div class="pm-grid print35 d23-modal d23">`+meds.map(m=>{const o=_MED[m]||_MED.english;
      return `<button class="pm-opt" onclick="closeModal();${goFn}(${pid},'${action}','${kind}','${m}')"><span class="pm-ic">${o.ic}</span><span class="pm-tx"><b>${o.t}</b><small>${o.s}</small></span></button>`;}).join('')+`</div>`,
    `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
 }
@@ -14856,7 +15067,7 @@ function _dppHub(pid,kind,goFn,cacheName){
   const created=pk.source==='created';
   const kName=kind==='s'?'Solutions':'Question Paper';
   showModal(kName+(pk.title?' — '+esc(pk.title):''),
-   `<div class="pm-grid d23-modal d23">`
+   `<div class="pm-grid print35 d23-modal d23">`
    +`<button class="pm-opt" onclick="_dppHubHTML(${pid},'${kind}','view',${created?1:0},'${goFn}')"><span class="pm-ic">V</span><span class="pm-tx"><b>View ${kind==='s'?'Solutions':'Paper'}</b><small>Read right here on the portal${created?' — choose a medium':''}</small></span></button>`
    +`<button class="pm-opt" onclick="_dppHubHTML(${pid},'${kind}','download',${created?1:0},'${goFn}')"><span class="pm-ic">D</span><span class="pm-tx"><b>Download PDF</b><small>Premium formatted PDF${created?' — choose a medium':''}</small></span></button>`
    +`</div>`,
@@ -14865,68 +15076,228 @@ function _dppHub(pid,kind,goFn,cacheName){
 // View/Download hub step HATA DIYA — Download click pe seedha medium puchho, phir turant download
 function sDppHub(pid,kind){ const pk=_ds23Pack(pid)||{}; _dppHubHTML(pid,kind,'download',pk.source==='created'?1:0,'sDppGo'); }
 function tDppHub(pid,kind){ const pk=(window._dppPacks||[]).find(x=>x.id===pid)||{}; _dppHubHTML(pid,kind,'download',pk.source==='created'?1:0,'dppPdfGo'); }
-// Bulletproof PDF fetch: 4 tak retry, har attempt pe 2 min timeout (AbortController),
-// empty/partial file reject. Slow Railway pe connection toot-toot ke bhi eventually mil jaati hai.
-async function _dlPdfBlob(url){
-  let lastErr;
-  for(let attempt=0; attempt<4; attempt++){
-    const ctrl=new AbortController();
-    const to=setTimeout(()=>ctrl.abort(), 120000);
+// Every portal uses the same print composer. Keep original uploads as files.
+function _paperScope35(){
+  const epoch=_sessionEpoch,role=ROLE,token=TOKEN,practice=role==='student'?_etPracticeKey():'';
+  return ()=>role===ROLE&&epoch===_sessionEpoch&&TOKEN===token&&(role!=='student'||practice===_etPracticeKey());
+}
+async function _dlPdfBlob(url,pdf=true){
+  const current=_paperScope35();
+  for(let i=0;i<2;i++){
+    if(!current())throw Error('aborted');
     try{
-      const r=await fetch(url,{headers:{Authorization:'Bearer '+TOKEN}, signal:ctrl.signal});
-      clearTimeout(to);
-      if(!r.ok) throw new Error('HTTP '+r.status);
-      const bl=await r.blob();
-      if(!bl || bl.size<200) throw new Error('empty');
-      return bl;
-    }catch(e){
-      clearTimeout(to); lastErr=e;
-      if(attempt<3){
-        if(attempt===0) toast('PDF aa rahi hai — server thoda slow hai, ho jaayega…');
-        await new Promise(r=>setTimeout(r, 2500*(attempt+1)));
-      }
+      const {raw}=await _et35Transfer(url,new AbortController().signal,current,()=>{});
+      if(!current())throw Error('aborted');
+      if(!pdf&&raw.size&&!/text\/html/i.test(raw.type))return raw;
+      if(!/^[\s\uFEFF]*%PDF-/.test(await raw.slice(0,1024).text()))throw Error('invalid-pdf');
+      return raw.type==='application/pdf'?raw:new Blob([raw],{type:'application/pdf'});
+    }catch(err){
+      if(i||!current()||/^(?:http-4|aborted|timeout|invalid-pdf)/.test(err.message))throw err;
+      await new Promise(r=>setTimeout(r,500));
     }
   }
-  throw lastErr||new Error('download failed');
 }
-// student PDF fetch — VIEW: in-app viewer; DOWNLOAD: browser-print (teacher/admin jaisa, Hindi/
-// fonts perfect — server-PDF ka font error khatam).
-async function sDppGo(pid,action,kind,med){
-  if(action!=='view')return sDppBrowserPdf(pid,kind,med);
-  const url=API+`/api/student/dpp-packs/${pid}/file?kind=${kind}&med=${encodeURIComponent(med||'')}`;
-  const title=kind==='s'?'DPP solutions':'DPP questions';
-  return etFull22(url,{title,name:title+'.pdf',dppId:pid,dppKind:kind});
-}
-// STUDENT browser-print DPP PDF — bilkul teacher/admin (dppBrowserPdf) jaisa: structured questions
-// fetch karke premium HTML browser me print karo (Hindi shaping browser karta hai -> koi font error
-// nahi). Uploaded/structured na ho -> server PDF fallback. Solutions sirf submit ke baad.
-// PDF print target: pehle ek asli popup window try karo (desktop/browser me user naya tab me
-// PDF dekhta + print/save karta hai). App WebView me popup BLOCK ho jaati hai -> tab ek HIDDEN
-// same-origin iframe me PDF-HTML likho; buildPdfDoc ka embedded auto-print (load -> window.print)
-// iframe ke ANDAR chalta hai -> native "Save as PDF" / print sheet BINA kisi popup ke khul jaati
-// hai. Isse "Popup blocked" error khatam. .write(html) ya .nav(blobUrl) se content do, .close()
-// se band.
 function _pdfTarget(){
-  var w=null; try{ w=window.open('','_blank'); }catch(e){ w=null; }
-  if(w){ return {
-    popup:true,
-    write:function(html){ try{ w.document.open(); w.document.write(html); w.document.close(); }catch(e){} },
-    nav:function(url){ try{ w.location.href=url; }catch(e){} },
-    close:function(){ try{ w.close(); }catch(e){} }
-  }; }
-  var f=document.getElementById('_mvsprintfrm'); if(f){ try{ f.remove(); }catch(_){ } }
-  f=document.createElement('iframe'); f.id='_mvsprintfrm';
-  f.setAttribute('aria-hidden','true');
-  f.style.cssText='position:fixed;right:0;bottom:0;width:1px;height:1px;border:0;visibility:hidden';
-  document.body.appendChild(f);
-  var _cleanup=function(){ setTimeout(function(){ try{ f.remove(); }catch(e){} }, 300000); };
-  return {
-    popup:false,
-    write:function(html){ try{ var d=(f.contentWindow||f.contentDocument).document; d.open(); d.write(html); d.close(); }catch(e){} _cleanup(); },
-    nav:function(url){ try{ f.src=url; }catch(e){} _cleanup(); },
-    close:function(){ try{ f.remove(); }catch(e){} }
-  };
+  // Reserve the tab during the click even if the API is slow. A blocked
+  // popup gets a visible, closable preview rather than an invisible frame.
+  let tab=null,frame,dialog;
+  try{tab=window.open('','_blank');}catch(_){}
+  if(!tab){
+    dialog=document.createElement('dialog');
+    dialog.style.cssText='padding:0;border:0;width:min(100vw,940px);max-width:100vw;max-height:100dvh;background:#102b41;color:white;border-radius:12px;';
+    dialog.innerHTML='<button type="button" style="font:inherit;cursor:pointer;color:white;background:none;border:none;padding:12px 18px">← Back to portal</button><iframe title="Paper preview" style="border:0;display:block;width:100%;height:80vh"></iframe>';
+    document.body.append(dialog);frame=dialog.lastElementChild;
+    dialog.onclose=()=>dialog.remove();dialog.firstElementChild.onclick=()=>dialog.remove();
+    if(dialog.showModal)dialog.showModal();else{dialog.setAttribute('open','');dialog.style.cssText+='position:fixed;inset:0;z-index:219999;';}
+    tab=frame.contentWindow;
+  }
+  const open=()=>!!tab&&!tab.closed&&(!frame||frame.isConnected);
+  const close=()=>{if(dialog)dialog.remove();else if(open())tab.close();};
+  try{
+    const doc=tab.document;
+    doc.open();doc.write('<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><title>MVS · Preparing paper</title><body style="background:#f0f6f8;font:16px system-ui;color:#153548;display:grid;place-items:center;min-height:90vh"><section><b style="color:#00746a">MVS Foundation</b><h2>Preparing your paper…</h2><progress aria-label="Preparing pages"></progress></section>');doc.close();
+    if(!frame)tab.opener=null;
+  }catch(_){}
+  return {open,close,popup:!frame,write(html){
+    if(!open())return false;
+    try{
+      const url=URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}));
+      tab.location.replace(url);setTimeout(()=>URL.revokeObjectURL(url),120000);
+    }catch(_){const doc=tab.document;doc.open();doc.write(html);doc.close();}
+    return true;
+  }};
 }
+function _paperError35(e){
+  if(/^http-40[13]/.test(e.message))return 'Access is restricted. Check your account and the solution release time.';
+  if(e.message==='http-404')return 'This file is unavailable.';
+  if(e.message==='invalid-pdf')return 'This file is not a readable PDF.';
+  if(/^http-|timeout|aborted|incomplete/i.test(e.message))return 'The transfer stopped. Please try again.';
+  return e.message||'Could not open the paper. Try again.';
+}
+function _paperDppPack35(id){
+  if(ROLE==='student')return _ds23Pack(+id);
+  const info=window._dppPickInfo;
+  const pk=ROLE==='admin'?_aDppPool()[id]:(window._dppPacks||[]).find(x=>+x.id===+id);
+  return pk||(+info?.pid===+id&&+info.pk?.id===+id&&info.role===ROLE&&info.epoch===_sessionEpoch?info.pk:null);
+}
+function _paperMed35(m){
+  return m==='hi'||m==='hindi'?'hi':m==='both'?'both':'en';
+}
+function _paperHasSol35(q){
+  return [q.correct_option,q.correct_index,q.correct,q.correct_answer,q.model,q.model_hi,q.model_answer,q.model_answer_hi,q.model_answer_image,q.model_image,q.explanation,q.explanation_hi].some(x=>_paperText35(x)!=='');
+}
+async function _paperStudent35(id,solutions){
+  const data=await api('/api/student/exam/'+id);
+  const ex=data.exam||data;
+  const questions=data.questions||ex.questions||[];
+  if(!solutions||ex.has_qpdf)return {exam:ex,questions};
+  if(!(ex.can_view_solution??data.can_view_solution))throw Error('Solutions are locked until submission or the end of the test window.');
+  if(questions.some(_paperHasSol35))return {exam:ex,questions};
+  // Some older graded exams store written feedback only on the result.
+  const rr=await api('/api/student/exam/'+id+'/result').catch(()=>null);
+  if(!rr||rr.can_view_solution===false||!(rr.results||[]).some(_paperHasSol35))throw Error('No solution has been provided for this test yet.');
+  const result=new Map(rr.results.map(v=>[+v.q_no,v]));
+  return {exam:ex,questions:(questions.length?questions:rr.results).map(q=>{
+    const row=result.get(+q.q_no)||{};
+    return {...row,...q,question_text:q.question_text??row.question,question_text_hi:q.question_text_hi??row.question_hi,
+      max_marks:q.max_marks??row.max,correct_option:row.correct_answer,model_answer:row.model_answer,model_answer_hi:row.model_answer_hi,
+      model_answer_image:row.model_answer_image,explanation:row.explanation,explanation_hi:row.explanation_hi};
+  })};
+}
+async function _paperTranslation35(qs,ex,sol,live){
+  // Keep the existing staff translation fallback, but do not stall printing
+  // on the translator, alter cached questions or replace real Hindi text.
+  const subject=spDetectSubject((ex.subject||'')+' '+(ex.title||''));
+  const jobs=[],pending=new Map(),start=Date.now();
+  function fill(obj,key,src){
+    const s=_paperText35(src);
+    if(_paperText35(obj[key])||!s||!/[a-z]/i.test(s)||_notation31.formulaOnly(s))return;
+    jobs.push(async()=>{
+      if(!pending.has(s))pending.set(s,spTranslate(s,subject).catch(()=>null));
+      const v=await pending.get(s);
+      if(v&&live()&&Date.now()-start<8000)obj[key]=v;
+    });
+  }
+  for(const q of qs){
+    if(!q.question_hi)fill(q,'question_text_hi',q.question_text);
+    if(Array.isArray(q.options)){
+      q.options_hi=Array.isArray(q.options_hi)?q.options_hi.slice():[];
+      q.options.forEach((o,j)=>fill(q.options_hi,j,o));
+    }
+    if(sol){fill(q,'model_answer_hi',q.model_answer);fill(q,'explanation_hi',q.explanation);}
+  }
+  if(!jobs.length)return;
+  const worker=async()=>{while(jobs.length&&live()&&Date.now()-start<8000)await jobs.shift()().catch(()=>{});};
+  await Promise.race([Promise.all(Array.from({length:Math.min(6,jobs.length)},worker)),new Promise(r=>setTimeout(r,8000))]);
+}
+const _paperJobs35=new Set();
+async function _paperPrint35(id,dp,sol,medium,view){
+  const student=ROLE==='student',med=_paperMed35(medium),current=_paperScope35();
+  const key=[ROLE,_sessionEpoch,id,dp,sol,med,view].join('|');
+  if(_paperJobs35.has(key))return;
+  const app=student&&dp&&!view&&typeof _isWebView==='function'&&_isWebView();
+  const target=app?null:_pdfTarget();
+  const valid=()=>current()&&(!target||target.open());
+  _paperJobs35.add(key);
+  let shown=false;
+  try{
+    const kind=sol?'s':'q';
+    let ex,questions;
+    if(dp){
+      const path=student?'/api/student/dpp-packs/'+id+'/questions':ROLE==='admin'?'/api/teacher/dpp-pack-questions-any/'+id:'/api/teacher/dpp-packs/'+id+'/questions';
+      const data=await api(path);
+      if(!valid())return;
+      if(student&&sol&&!data.submitted)throw Error('Submit your DPP first to unlock solutions.');
+      if(data.source==='uploaded'){
+        target?.close();return _paperFile35(id,view?'view':'download',kind,medium);
+      }
+      ex={...data,title:data.title||'Daily Practice Paper',teacher_name:data.teacher||data.teacher_name};
+      questions=data.questions;
+    }else{
+      const data=student?await _paperStudent35(id,sol):await api('/api/'+(ROLE==='admin'?'admin':'teacher')+'/exam/'+id+'/print?kind='+kind);
+      if(!valid())return;
+      ex=data.exam;
+      if(ex.has_qpdf||ex.is_pdf){
+        target?.close();
+        if(student&&!sol&&!view)return await etPaper21(id);
+        return _m75View(id,ROLE,sol?'a':'q');
+      }
+      questions=data.questions;
+    }
+    if(!Array.isArray(questions)||!questions.length)throw Error('Questions are not available for this paper yet.');
+    if(sol&&!questions.some(_paperHasSol35))throw Error('No solutions have been added to this paper yet.');
+    const mcq=!dp&&ex.test_type==='mcq',parts=[];
+    if(!student&&!dp&&med!=='en'){
+      questions=questions.map(q=>({...q}));
+      await _paperTranslation35(questions,ex,sol,valid);
+    }
+    for(let i=0;i<questions.length;i++){
+      if(!valid())return;
+      parts.push(_paperQuestion35(questions[i],i,med,dp,mcq,sol));
+      if(i%8===7)await new Promise(r=>setTimeout(r,0));
+    }
+    if(!valid())return;
+    const opts={view:!!view,app,count:questions.length,typeChip:dp?'DPP':''};
+    const portrait=student&&ex.teacher_id?_imgBlobCache['/api/student/teacher/'+ex.teacher_id+'/photo']:null;
+    const doc=()=>buildPdfDoc(ex,parts.join(''),sol,mcq,med,portrait,opts);
+    const fname=(dp?'DPP':'Test')+'-'+id+'-'+(sol?'solutions':'questions')+'-'+med+'.pdf';
+    if(app){
+      try{await _appPdfFlow(doc(),fname,valid);shown=true;}
+      catch(_){if(!valid())return;opts.app=false;shown=_pdfTarget().write(doc());}
+    }else shown=target.write(doc());
+    if(!current()||!student||!shown||view)return;
+    if(dp)d23RecordDownload({dppId:id,dppKind:kind},fname,medium);
+    else if(!sol)_trackPaperDl(id);
+  }catch(e){if(current())toast(_paperError35(e),true);}
+  finally{if(!shown)target?.close();_paperJobs35.delete(key);}
+}
+async function _paperFile35(id,action,kind,med){
+  const current=_paperScope35(),student=ROLE==='student',admin=ROLE==='admin';
+  const title=kind==='s'?'DPP solutions':'DPP questions',name='DPP-'+id+'-'+(kind==='s'?'solutions':'questions')+'.pdf';
+  const url=admin?API+'/api/admin/dpp-pack-pdf/'+id+'?kind='+kind:
+    API+'/api/'+(student?'student':'teacher')+'/dpp-packs/'+id+'/file?kind='+kind;
+  const opts={title,name,dppId:student?id:0,dppKind:kind};
+  const key=_sessionEpoch+'|'+url;
+  if(_paperJobs35.has(key))return;
+  _paperJobs35.add(key);
+  try{
+    if(action==='view')return await etFull22(url,opts);
+    toast('Preparing '+title+'…');
+    const active=document.querySelector('.d23-pdf .et22-reader')?._et35File?.(url);
+    const blob=await (active||_dlPdfBlob(url));
+    if(!current())return;
+    await _savePdfBlobApp(blob,name);
+    if(current()){if(student)d23RecordDownload(opts,name,med);toast('Download started.');}
+  }catch(e){if(current())toast(_paperError35(e),true);}
+  finally{_paperJobs35.delete(key);}
+}
+function sDppGo(pid,action,kind,med){
+  return _paperDppPack35(pid)?.source==='uploaded'?_paperFile35(pid,action,kind,med):_paperPrint35(pid,true,kind==='s',med,action==='view');
+}
+function sDppBrowserPdf(pid,kind,med){return sDppGo(pid,'download',kind,med);}
+function sDppGoServer(pid,kind,med){return _paperFile35(pid,'download',kind,med);}
+function dppPdfGo(pid,action,kind,med){
+  return _paperDppPack35(pid)?.source==='uploaded'?dppPdfGoServer(pid,action,kind,med):dppBrowserPdf(pid,kind,med,action==='view');
+}
+function dppBrowserPdf(pid,kind,med,view=false){return _paperPrint35(pid,true,kind==='s',med,view);}
+function dppPdfGoServer(pid,action,kind,med){return _paperFile35(pid,action,kind,med);}
+function examPdfPremium(id,mode,medium,view){return _paperPrint35(id,false,mode==='solutions',medium,!!view);}
+function downloadExamPdf(id,medium){return examPdfPremium(id,'paper',medium,false);}
+function examPdfStudent(id,medium,withSol){return _paperPrint35(id,false,!!withSol,medium,false);}
+function _solPdf(id,med){closeModal();return examPdfStudent(id,med,true);}
+async function etPaper21(id){
+  const current=_paperScope35(),url=API+'/api/student/exam/'+id+'/pdf?kind=q';
+  const key=_sessionEpoch+'|'+url;
+  if(_paperJobs35.has(key))return;
+  _paperJobs35.add(key);
+  try{
+    const blob=await (document.querySelector('.et22-reader')?._et35File?.(url)||_dlPdfBlob(url));
+    if(!current())return;
+    _dlSaveBlob(blob,'Question-Paper-'+id+'.pdf');_trackPaperDl(id);
+  }catch(e){if(current())toast(_paperError35(e),true);}
+  finally{_paperJobs35.delete(key);}
+}
+
 // ===== App (WebView) me generated PDF ko REAL FILE bana ke phone me DIRECT save =====
 // Portal pe print (window.open) hi rahega. App me: browser jo HTML render karta hai (Hindi BILKUL
 // sahi — device font se) usko html2canvas se capture karke jsPDF se asli multi-page PDF blob
@@ -14937,66 +15308,108 @@ function _ensureH2C(){
     try{ if(window.html2canvas) return res(window.html2canvas); }catch(e){}
     var s=document.createElement('script');
     s.src='https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js';
-    s.onload=function(){ res(window.html2canvas); };
-    s.onerror=function(){ rej(new Error('pdf helper load failed')); };
+    const timer=setTimeout(()=>{s.remove();rej(new Error('pdf helper timed out'));},10000);
+    s.onload=function(){clearTimeout(timer);res(window.html2canvas);};
+    s.onerror=function(){clearTimeout(timer);rej(new Error('pdf helper load failed'));};
     (document.head||document.documentElement).appendChild(s);
   });
 }
-// HTML ke http(s) image URLs ko base64 me badlo -> html2canvas CORS-taint se bachta hai (blank
-// canvas nahi). Same-origin pe auth header; R2/public pe plain. Fail ho to us image ko chhod do.
-async function _inlineImgs(html){
+function _clearPaper35(){
   try{
-    var urls=[], re=/src\s*=\s*"(https?:\/\/[^"]+)"/gi, m;
-    while((m=re.exec(html))){ if(urls.indexOf(m[1])<0) urls.push(m[1]); }
-    for(var i=0;i<urls.length;i++){
+    if(window._sLastPdf?.url)URL.revokeObjectURL(window._sLastPdf.url);
+    window._sLastPdf=null;_dlOvClose();
+  }catch(_){}
+}
+// Used only by the installed app's DPP file saver. Do not forward an
+// access token to an external image or silently print an incomplete file.
+async function _inlineImgs(html,live=()=>true){
+  const urls=[...new Set(Array.from(html.matchAll(/<img\b[^>]*?\bsrc="(https?:\/\/[^"]+)"/gi),m=>m[1]))];
+  const base=new URL(API||location.origin,location.origin);
+  const worker=async()=>{
+    while(urls.length){
+      if(!live())throw Error('aborted');
+      const raw=urls.shift(),url=new URL(raw.replace(/&amp;/g,'&'));
+      const headers=url.origin===base.origin&&url.pathname.startsWith('/api/')?{Authorization:'Bearer '+TOKEN}:{};
+      const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),8000);
       try{
-        var u=urls[i], same=(u.indexOf(API)===0)||(u.indexOf(location.origin)===0);
-        var r=await fetch(u, same?{headers:{Authorization:'Bearer '+TOKEN}}:{});
-        if(!r||!r.ok) continue;
-        var b=await r.blob(); if(!b||!b.size) continue;
-        var d=await new Promise(function(rz){ var fr=new FileReader(); fr.onload=function(){rz(fr.result);}; fr.onerror=function(){rz(null);}; fr.readAsDataURL(b); });
-        if(d){ html=html.split('"'+u+'"').join('"'+d+'"'); }
-      }catch(e){}
+        const r=await fetch(url.href,{headers,signal:ac.signal,referrerPolicy:'no-referrer'});
+        if(!r.ok)throw Error('image unavailable');
+        const blob=await r.blob();
+        if(!blob.size||!/^(image\/|application\/octet-stream)/i.test(blob.type))throw Error('image unavailable');
+        const data=await new Promise((resolve,reject)=>{
+          const fr=new FileReader();fr.onload=()=>resolve(fr.result);fr.onerror=reject;fr.readAsDataURL(blob);
+        });
+        html=html.split('"'+raw+'"').join('"'+data+'"');
+      }finally{clearTimeout(timer);}
     }
-  }catch(e){}
+  };
+  await Promise.all(Array.from({length:Math.min(3,urls.length)},worker));
   return html;
 }
-// full HTML doc -> real multi-page A4 PDF blob (html2canvas capture + jsPDF). Mobile canvas-area
-// limit ke andar rehne ke liye scale adaptive.
-async function _htmlToPdfBlob(html){
-  var h2c=await _ensureH2C();
-  var J=(window.jspdf&&window.jspdf.jsPDF)||window.jsPDF;
-  if(!h2c||!J) throw new Error('pdf libs missing');
-  html=await _inlineImgs(html);
-  var f=document.createElement('iframe');
+// Measure at one fixed print width. Render page-sized canvases in sequence
+// to avoid device bitmap limits and clipping between adjacent questions.
+async function _htmlToPdfBlob(html,live=()=>true,ov){
+  const capture=await _ensureH2C(),J=window.jspdf?.jsPDF||window.jsPDF;
+  if(!capture||!J)throw Error('pdf libs missing');
+  html=await _inlineImgs(html,live);
+  if(!live())throw Error('aborted');
+  const f=document.createElement('iframe');
   f.setAttribute('aria-hidden','true');
   f.style.cssText='position:fixed;left:-99999px;top:0;width:800px;height:1200px;border:0;background:#fff';
   document.body.appendChild(f);
   try{
-    var doc=(f.contentWindow||f.contentDocument).document; doc.open(); doc.write(html); doc.close();
-    await new Promise(function(res){ var done=false, fin=function(){ if(!done){done=true;res();} };
-      try{ if(doc.readyState==='complete') setTimeout(fin,450); else f.onload=function(){ setTimeout(fin,450); }; }catch(e){ setTimeout(fin,450); }
-      setTimeout(fin,8000); });
-    try{ if(doc.fonts && doc.fonts.ready){ await Promise.race([doc.fonts.ready, new Promise(function(r){setTimeout(r,3500);})]); } }catch(e){}
-    var el=doc.body;
-    var CW=Math.max(el.scrollWidth||0,794), TH=Math.max(el.scrollHeight||0,100);
-    // iframe ko poore content-height tak bada karo -> html2canvas SAARA content capture kare
-    // (warna wo sirf iframe-viewport (1200px) tak capture karke tall DPP ko clip kar deta tha).
-    try{ f.style.height=(TH+40)+'px'; }catch(e){}
-    await new Promise(function(r){ setTimeout(r,120); });
-    TH=Math.max(el.scrollHeight||0,100);
-    var scale=2; try{ var CAP=14000000; if(CW*TH*scale*scale>CAP){ scale=Math.max(1, Math.sqrt(CAP/(CW*TH))); } }catch(e){}
-    var canvas=await h2c(el,{scale:scale,backgroundColor:'#ffffff',useCORS:true,logging:false,width:CW,height:TH,windowWidth:CW,windowHeight:TH,scrollX:0,scrollY:0});
-    var pdf=new J({unit:'pt',format:'a4',orientation:'portrait',compress:true});
-    var PW=pdf.internal.pageSize.getWidth(), PH=pdf.internal.pageSize.getHeight();
-    var imgW=PW, imgH=canvas.height*(PW/canvas.width);
-    var img=canvas.toDataURL('image/jpeg',0.92);
-    var heightLeft=imgH, pos=0;
-    pdf.addImage(img,'JPEG',0,pos,imgW,imgH,'','FAST'); heightLeft-=PH;
-    while(heightLeft>0.5){ pos-=PH; pdf.addPage(); pdf.addImage(img,'JPEG',0,pos,imgW,imgH,'','FAST'); heightLeft-=PH; }
+    const doc=f.contentDocument;
+    const loaded=new Promise((resolve,reject)=>{
+      const timer=setTimeout(()=>reject(Error('page load timeout')),12000);
+      f.onload=()=>{if(doc.querySelector('main')){clearTimeout(timer);resolve();}};
+    });
+    doc.open();doc.write(html);doc.close();
+    await loaded;
+    await Promise.race([doc.fonts?.ready,new Promise(r=>setTimeout(r,3500))]);
+    if(Array.from(doc.querySelectorAll('.qimg')).some(im=>!im.naturalWidth)||
+       doc.querySelector('.katex')&&!doc.getElementById('math-css')?.sheet)throw Error('Check paper preview');
+    const paper=doc.querySelector('main');
+    paper.style.cssText='width:800px;padding:0 52px;margin:0;box-shadow:none;background:white';
+    const pdf=new J({unit:'pt',format:'a4',orientation:'portrait',compress:true});
+    const pw=pdf.internal.pageSize.getWidth(),ph=pdf.internal.pageSize.getHeight();
+    const width=Math.max(800,paper.scrollWidth),ratio=pw/width,limit=Math.floor((ph-80)/ratio);
+    const top=paper.getBoundingClientRect().top,parts=[...paper.children];
+    const pages=[];
+    let start=0;
+    for(const part of parts){
+      const box=part.getBoundingClientRect(),y=Math.round(box.top-top),end=Math.ceil(box.bottom-top);
+      if(end-start>limit&&y>start){pages.push([start,y]);start=y;}
+      if(end-start>limit){
+        const range=doc.createRange();range.selectNodeContents(part);
+        const spans=[...range.getClientRects()].filter(r=>r.height&&r.height<limit*.75).map(r=>[Math.floor(r.top-top)-2,Math.ceil(r.bottom-top)+2]);
+        while(end-start>limit){
+          let stop=start+limit;
+          for(const [a,b] of spans.sort((a,b)=>b[0]-a[0]))if(a<stop&&b>stop&&a>start+limit*.45)stop=a;
+          pages.push([start,stop]);start=stop;
+        }
+      }
+    }
+    const bottom=Math.ceil(paper.getBoundingClientRect().height);
+    if(bottom>start)pages.push([start,bottom]);
+    if(!pages.length)throw Error('empty paper');
+    for(let i=0;i<pages.length;i++){
+      if(!live())throw Error('aborted');
+      const [y,end]=pages[i],height=end-y;
+      ov?.pct(42+Math.round(42*i/pages.length),'Rendering page '+(i+1)+' of '+pages.length+'…');
+      const canvas=await capture(paper,{x:0,y,width,height,windowWidth:800,windowHeight:1200,scrollX:0,scrollY:0,
+        scale:Math.min(2,Math.sqrt(5000000/(width*height))),backgroundColor:'#ffffff',useCORS:true,logging:false});
+      if(i)pdf.addPage();
+      pdf.addImage(canvas.toDataURL('image/jpeg',.94),'JPEG',0,34,pw,height*ratio,'sheet'+i,'FAST');
+      canvas.height=0;
+      pdf.setFontSize(8);pdf.setTextColor(29,74,86);
+      pdf.text('MVS FOUNDATION   /   DPP',38,ph-22);
+      pdf.text((i+1)+' / '+pages.length,pw-38,ph-22,{align:'right'});
+    }
     return pdf.output('blob');
-  } finally { try{ f.remove(); }catch(e){} }
+  }finally{f.remove();}
 }
+
+
 // blob ko phone me save: pehle native share-sheet (iOS "Save to Files"), warna <a download>.
 function _isIOSDev(){ try{ var ua=navigator.userAgent||''; return /iP(hone|ad|od)/.test(ua) || (navigator.platform==='MacIntel' && (navigator.maxTouchPoints||0)>1); }catch(e){ return false; } }
 // Android/wrapper: blob ko <a download> se SEEDHA phone storage me (system Downloads + notification).
@@ -15069,14 +15482,15 @@ function _dlShareLast(){ var p=window._sLastPdf; if(!p||!p.blob) return;
 }
 function _dlGotoDownloads(){ _dlOvClose(); try{ openDownloads(); }catch(e){} }
 // Generate PDF -> overlay progress -> platform ke hisab se save/open.
-async function _appPdfFlow(html, fname){
+async function _appPdfFlow(html, fname, live=()=>true){
   var ov=_dlOvShow(fname);
   try{
     ov.pct(12,'Preparing your PDF…');
     await _ensureH2C();
     ov.pct(42,'Rendering pages…');
-    var blob=await _htmlToPdfBlob(html);
+    var blob=await _htmlToPdfBlob(html,live,ov);
     if(!blob || !blob.size) throw new Error('empty pdf');
+    if(!live())throw Error('aborted');
     ov.pct(88,'Saving…');
     try{ if(window._sLastPdf&&window._sLastPdf.url) URL.revokeObjectURL(window._sLastPdf.url); }catch(e){}
     window._sLastPdf={ url:URL.createObjectURL(blob), name:fname, blob:blob };
@@ -15094,102 +15508,6 @@ async function _appPdfFlow(html, fname){
     }
   }catch(e){ _dlOvClose(); throw e; }
 }
-async function sDppBrowserPdf(pid,kind,med){
-  try{
-    // App: PDF-helper lib ko questions-fetch ke SAATH parallel me load kar do -> generation fast
-    // rahe aur iOS ke ~5s user-gesture window ke andar native "Save to Files" chal jaaye.
-    if(typeof _isWebView==='function' && _isWebView()){ try{ _ensureH2C(); }catch(e){} }
-    toast('Preparing the '+(med==='hindi'?'Hindi ':'')+(kind==='s'?'solutions':'question')+' PDF…');
-    const scope=_etPracticeKey();
-    if(_ds23Pack(pid)?.source==='uploaded')return sDppGoServer(pid,kind,med);
-    let d=null;
-    try{ d=await api('/api/student/dpp-packs/'+pid+'/questions'); }catch(e){ d=null; }
-    if(scope!==_etPracticeKey())return;
-    if(!d || !Array.isArray(d.questions) || !d.questions.length){
-      return sDppGoServer(pid,kind,med);   // uploaded / no structured questions -> server PDF
-    }
-    const withSol=(kind==='s');
-    if(withSol && !d.submitted)return toast('Submit your DPP first to unlock solutions.',true);   // solutions gating (server 403s)
-    const isHi=(med==='hindi'), isBoth=(med==='both'); const blang=isHi?'hi':'en';
-    // teacher photo (student-accessible endpoint) -> header "Set By"
-    let logo=null;
-    try{
-      if(d.has_teacher_photo && d.teacher_id){
-        const lr=await fetch(API+'/api/student/teacher/'+d.teacher_id+'/photo',{headers:{Authorization:'Bearer '+TOKEN}});
-        if(lr.ok){ const lb=await lr.blob(); logo=await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>res(null); fr.readAsDataURL(lb); }); }
-      }
-    }catch(e){}
-    if(scope!==_etPracticeKey())return;
-    const ex={ title:d.title||'Daily Practice Paper', subject:d.subject||'', chapter:d.chapter||'',
-               total_marks:d.questions.length, class_name:d.class_name||'', teacher_name:d.teacher||'' };
-    const qLbl=isHi?'प्रश्न':'Question';
-    const body=d.questions.map((q,i)=>{
-      const qno=q.qno||i+1;
-      const en=q.q||'', hi=q.q_hi||'';
-      const qMain=isHi?(hi.trim()?hi:en):(isBoth||en.trim()?en:hi);
-      let h='';
-      if(isBoth && hi.trim()) h+=_pdfQHTML(hi,null,null,'q-hi');
-      if(withSol){
-        const mdl=q.model||'', mdlHi=q.model_hi||'';
-        if((mdl||'').trim() || (mdlHi||'').trim()||q.model_image){
-          const solMain=isHi?((mdlHi||'').trim()?mdlHi:mdl):(isBoth||mdl.trim()?mdl:mdlHi);
-          h+='<div class="sol"><div class="sol-l">'+(isHi?'उत्तर':'Answer')+'</div><div class="sol-t">'+_examRich32(solMain)+'</div>'
-            +((isBoth&&(mdlHi||'').trim())?'<div class="q-hi">'+_examRich32(mdlHi)+'</div>':'')
-            +(q.model_image?'<img loading="lazy" class="qimg" src="'+esc(_imgSrc(q.model_image))+'">':'')+'</div>';
-        }
-      }
-      return '<div class="q"><div class="q-h"><b>'+qLbl+' '+qno+'</b></div>'+_pdfQHTML(qMain,esc(_imgSrc(q.image)),esc(_imgSrc(q.alt_image)),'q-t')+h+'</div>';
-    }).join('');
-    var _fn=(kind==='s'?'DPP-solutions':'DPP-questions')+(med?('-'+med):'')+'.pdf';
-    if(typeof _isWebView==='function' && _isWebView()){
-      // APP: browser-quality (Hindi sahi) PDF — overlay progress + platform-aware save.
-      // _appPdfFlow khud overlay dikhata hai (koi toast nahi). Fail hua to overlay band karke
-      // chupchaap browser-print par fall back (Hindi wahi, print-quality).
-      try{
-        await _appPdfFlow(buildPdfDoc(ex,body,withSol,false,blang,logo,{view:true,tag:'Daily Practice Paper',typeChip:'DPP'}), _fn);
-      }catch(_e){
-        if(scope!==_etPracticeKey())return;
-        _pdfTarget().write(buildPdfDoc(ex,body,withSol,false,blang,logo,{tag:'Daily Practice Paper',typeChip:'DPP'}));
-      }
-      if(scope!==_etPracticeKey())return;
-      try{ _dppTrack(pid,'download'); }catch(e){}
-      try{ _trackDownload('dpp', pid, kind+(med?('|'+med):''), (kind==='s'?'DPP Solutions':'DPP Questions'), _fn); }catch(e){}
-    }else{
-      // PORTAL: browser print (window.open) — user ke kehne par yehi rakha.
-      _pdfTarget().write(buildPdfDoc(ex,body,withSol,false,blang,logo,{tag:'Daily Practice Paper',typeChip:'DPP'}));
-      if(scope!==_etPracticeKey())return;
-      try{ _dppTrack(pid,'download'); }catch(e){}
-      try{ _trackDownload('dpp', pid, kind+(med?('|'+med):''), (kind==='s'?'DPP Solutions':'DPP Questions'), _fn); }catch(e){}
-    }
-  }catch(e){ toast('PDF nahi ban payi — dobara try karein.',true); }
-}
-// Fallback: server-generated PDF (uploaded packs / solutions-gating) — direct download.
-async function sDppGoServer(pid,kind,med){
-  const key=_etPracticeKey(), url=API+`/api/student/dpp-packs/${pid}/file?kind=${kind}&med=${encodeURIComponent(med||'')}`;
-  const fname=(kind==='s'?'DPP-solutions':'DPP-questions')+'-'+(med||'paper')+'.pdf';
-  for(let i=0;i<3&&key===_etPracticeKey();i++){
-    const ctl=new AbortController(), timeout=setTimeout(()=>ctl.abort(),120000);
-    try{
-      const r=await fetch(url,{headers:{Authorization:'Bearer '+TOKEN},signal:ctl.signal});
-      if(key!==_etPracticeKey())return;
-      if(!r.ok&&r.status<500)return toast(r.status===403?'This paper is unavailable for your account. Check your submission or batch.':'Unable to download this paper.',true);
-      if(!r.ok)throw Error();
-      const bl=await r.blob();
-      const header=await bl.slice(0,1024).text();
-      if(!header.includes('%PDF-'))throw Error();
-      if(key!==_etPracticeKey())return;
-      await _savePdfBlobApp(bl,fname);
-      if(key!==_etPracticeKey())return;
-      _dppTrack(pid,'download');
-      try{_trackDownload('dpp',pid,kind+(med?('|'+med):''),kind==='s'?'DPP Solutions':'DPP Questions',fname);}catch(e){}
-      return toast('Download started.');
-    }catch(e){
-      if(key!==_etPracticeKey())return;
-      if(i===2)return toast('Download failed. Please try again.',true);
-      await new Promise(resolve=>setTimeout(resolve,2000*(i+1)));
-    }finally{clearTimeout(timeout);}
-  }
-}
 
 function pdfViewerModal(u,title,fname){
   showModal(esc(title||'PDF'), `<div id="pvm-view"></div>`,
@@ -15197,99 +15515,7 @@ function pdfViewerModal(u,title,fname){
   { const _mm=document.querySelector('#modal .modal'); if(_mm)_mm.classList.add('cx'); }
   _pdfView(document.getElementById('pvm-view'), u, {title:title||'PDF', downloadName:fname||'document.pdf', src:u});
 }
-async function dppPdfGo(pid,action,kind,med){
-  // CREATED DPPs -> render via the browser (same as Tests): the browser shapes Hindi
-  // perfectly, so the PDF matches the portal view with no server font/shaping dependency.
-  // UPLOADED DPPs are a static PDF -> keep the server download.
-  // This now applies to ADMIN too (admin ka server PDF me Hindi toot rahi thi).
-  try{
-    const info=window._dppPickInfo||{};
-    const pk=(window._dppPacks||[]).find(x=>x.id===pid) || info.pk;
-    const isCreated = pk ? ((pk.source||'created')==='created') : true;   // unknown -> try browser (it falls back)
-    if(isCreated){ return dppBrowserPdf(pid,kind,med); }
-  }catch(e){}
-  return dppPdfGoServer(pid,action,kind,med);
-}
 
-// Browser-print DPP PDF — fetches the pack's questions and prints premium HTML that the
-// browser renders (Hindi correct by construction). Falls back to the server PDF if there
-// are no structured questions (e.g. an uploaded pack).
-async function dppBrowserPdf(pid,kind,med){
-  try{
-    toast('Preparing the '+(med==='hindi'?'Hindi ':'')+(kind==='s'?'solutions':'question')+' PDF\u2026');
-    const _isAdmin=(typeof ROLE!=='undefined' && ROLE==='admin');
-    let d=null;
-    try{
-      // admin can't hit the teacher-scoped endpoint (filtered by teacher_id) -> admin route
-      d=await api(_isAdmin ? ('/api/teacher/dpp-pack-questions-any/'+pid)
-                           : ('/api/teacher/dpp-packs/'+pid+'/questions'));
-    }catch(e){ d=null; }
-    if(!d || !Array.isArray(d.questions) || !d.questions.length){
-      return dppPdfGoServer(pid,'download',kind,med);   // uploaded / no structured questions
-    }
-    const withSol=(kind==='s');
-    const isHi=(med==='hindi'), isBoth=(med==='both');
-    const blang=isHi?'hi':'en';
-    // header photo — teacher: apni photo; admin: DPP creator (pack ke teacher) ki photo
-    let logo=null;
-    try{
-      const _photoUrl=_isAdmin
-        ? (d.has_teacher_photo && d.teacher_id ? ('/api/teacher/teacher/'+d.teacher_id+'/photo') : '')
-        : _selfPhoto('teacher');
-      if(_photoUrl){
-        const lr=await fetch(API+_photoUrl,{headers:{Authorization:'Bearer '+TOKEN}});
-        if(lr.ok){ const lb=await lr.blob(); logo=await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>res(null); fr.readAsDataURL(lb); }); }
-      }
-    }catch(e){}
-    const ex={ title:d.title||'Daily Practice Paper', subject:d.subject||'',
-               chapter:d.chapter||'', total_marks:d.questions.length,
-               class_name:d.class_name||'', teacher_name:d.teacher||'' };
-    const qLbl=isHi?'\u092a\u094d\u0930\u0936\u094d\u0928':'Question';   // प्रश्न
-    const body=d.questions.map((q,i)=>{
-      const qno=q.qno||i+1;
-      const en=q.q||'', hi=q.q_hi||'';
-      const qMain=isHi?(hi.trim()?hi:en):en;
-      let h='';
-      if(isBoth && hi.trim()) h+=_pdfQHTML(hi,null,null,'q-hi');
-      if(withSol){
-        const mdl=q.model||'', mdlHi=q.model_hi||'';
-        if((mdl||'').trim() || (mdlHi||'').trim()){
-          const solMain=isHi?((mdlHi||'').trim()?mdlHi:mdl):mdl;
-          h+='<div class="sol"><div class="sol-l">'+(isHi?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t">'+_examRich32(solMain)+'</div>'
-            +((isBoth&&(mdlHi||'').trim())?'<div class="q-hi">'+_examRich32(mdlHi)+'</div>':'')
-            +(q.model_image?'<img loading="lazy" class="qimg" src="'+q.model_image+'">':'')+'</div>';
-        }
-      }
-      return '<div class="q"><div class="q-h"><b>'+qLbl+' '+qno+'</b></div>'
-        +_pdfQHTML(qMain,q.image,q.alt_image,'q-t')+h+'</div>';
-    }).join('');
-    _pdfTarget().write(buildPdfDoc(ex,body,withSol,false,blang,logo,{tag:'Daily Practice Paper',typeChip:'DPP'}));
-  }catch(e){ toast('PDF nahi khul paya — dobara Download dabayein.',true); }
-}
-
-async function dppPdfGoServer(pid,action,kind,med){
-  toast('PDF '+(med==='hindi'?'(Hindi ':'(English ')+(kind==='s'?'solutions)':'questions)')+' aa rahi hai…');
-  try{
-    // Admin Classes Material se download -> admin endpoint (teacher endpoint teacher_id se filter
-    // karta hai, admin ke liye 404/403 aata tha). Role ke hisaab se base.
-    const _isAdmin=(typeof ROLE!=='undefined' && ROLE==='admin');
-    const _url=_isAdmin
-      ? API+`/api/admin/dpp-pack-pdf/${pid}?kind=${kind}&medium=${med||''}`
-      : API+`/api/teacher/dpp-packs/${pid}/pdf?kind=${kind}&medium=${med||''}`;
-    const bl=await _dlPdfBlob(_url);
-    const u=URL.createObjectURL(bl);
-    const fname=(kind==='s'?'DPP-solutions':'DPP-questions')+'-'+(med||'english')+'.pdf';
-    if(action==='view'){
-      etFull22(_url,{source:bl,title:kind==='s'?'DPP solutions':'Question paper',name:fname});
-    }else{
-      const a=document.createElement('a'); a.href=u; a.download=fname; document.body.appendChild(a); a.click(); a.remove(); toast('Downloaded.');
-    }
-    setTimeout(()=>URL.revokeObjectURL(u),300000);
-  }catch(e){
-    toast('The PDF could not be generated — the server is busy. Please try again in a minute.',true);
-  }
-}
-// ---------- submissions (results) — Checking / Checked + Remarks (no marks) ----------
 async function dppDelete(pid,title){
   if(!confirm(`Delete "${title||'this DPP'}"?\n\nIski saari student submissions bhi delete ho jayengi. Ye action undo nahi hoga.`)) return;
   try{ await api('/api/teacher/dpp-packs/'+pid,'DELETE'); toast('DPP deleted.'); loadTDpp(); }
@@ -15525,23 +15751,18 @@ async function submitEditMission75Pdf(id){
   }catch(e){ toast((e&&e.message)||'Update failed',true); if(btn){btn.disabled=false;btn.textContent='Save Changes';} if(prog)prog.classList.remove('show'); }
 }
 async function _m75View(eid, role, kind){
-  var url=(role==='teacher'?(API+'/api/teacher/mission75-pdf/'+eid+'/file'):(API+'/api/student/exam/'+eid+'/pdf'))+'?kind='+kind;
-  var title=(kind==='a'?'Answer / Solution':'Question Paper');
-  // student solution time-gated ho to pehle check (warna premium viewer generic error dikhata)
-  if(role==='student' && kind==='a'){
-    try{ var r=await fetch(url,{headers:{Authorization:'Bearer '+TOKEN}, method:'HEAD'}); if(r.status===403){ toast('Answers are locked for now.',true); return; } }catch(e){}
-  }
-  try{ await etFull22(url,{title,name:title+'.pdf',paperId:role==='student'&&kind==='q'?eid:null}); }
-  catch(e){ toast('Could not open the PDF',true); }
+  const url=API+(role==='teacher'?'/api/teacher/mission75-pdf/'+eid+'/file':'/api/'+(role==='admin'?'admin':'student')+'/exam/'+eid+'/pdf')+'?kind='+kind;
+  const title=kind==='a'?'Solutions':'Question paper';
+  try{await etFull22(url,{title,name:'Test-'+eid+'-'+title+'.pdf',paperId:role==='student'&&kind==='q'?eid:null});}
+  catch(e){toast('Could not open the PDF',true);}
 }
 function _m75ViewMenu(eid){
-  showModal('View PDF',
-    `<div style="display:flex;flex-direction:column;gap:11px">
-      <button class="btn btn-primary" style="width:100%;justify-content:center" onclick="closeModal();_m75View(${eid},'teacher','q')">${ic('book')} View Question Paper</button>
-      <button class="btn btn-ghost" style="width:100%;justify-content:center" onclick="closeModal();_m75View(${eid},'teacher','a')">${ic('eye')} View Answer / Solution</button>
-    </div>`,
-    `<button class="btn btn-ghost" onclick="closeModal()">Close</button>`);
+  const role=ROLE==='admin'?'admin':'teacher';
+  const ex=((role==='admin'?window._aTestsRows:window._tExams)||[]).find(e=>+e.id===+eid);
+  const open=(kind,label,icon)=>`<button class="pm-opt" onclick="closeModal();_m75View(${+eid},'${role}','${kind}')"><span class="pm-ic">${ic(icon)}</span><span class="pm-tx"><b>${label}</b><small>Open or download the uploaded PDF</small></span></button>`;
+  showModal('Test files','<div class="pm-grid print35">'+open('q','Question paper','book')+(ex?.has_apdf===false?'':open('a','Solutions','check'))+'</div>');
 }
+
 function _dppFilter(mode){
   document.querySelectorAll('#t-dpp-list .dp-row').forEach(r=>{
     const p=+r.dataset.pending, c=+r.dataset.checked;
@@ -15552,207 +15773,565 @@ function _dppFilter(mode){
 
 /* ================= PREMIUM PDF (question paper + with solutions) ================= */
 function escH(x){ return String(x==null?'':x).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
-function buildPdfDoc(ex,body,withSol,isM,lang,logo,opts){
-  opts=opts||{};
-  lang=lang||'en';
-  const docTitle='MVS '+(ex.title||'Test')+(withSol?' — With Solutions':' — Question Paper');
-  const logoHtml=logo
-    ?'<img loading="lazy" src="'+logo+'" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2.5px solid rgba(255,255,255,.55);box-shadow:0 2px 10px rgba(0,0,0,.28)">'
-    :'<div style="width:52px;height:52px;border-radius:50%;background:rgba(255,255,255,.14);border:2.5px solid rgba(255,255,255,.4);display:flex;align-items:center;justify-content:center;font-size:14px;font-weight:800;letter-spacing:.06em;flex:0 0 52px">MVS</div>';
-  return '<!DOCTYPE html><html><head><meta charset="utf-8"><title>'+escH(docTitle)+'</title>'
-  +'<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">'
-  +'<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Noto+Sans+Devanagari:wght@400;600;700&family=Plus+Jakarta+Sans:wght@400;600;700;800&display=swap">'
-  +'<style>'
-  +'@page{size:A4;margin:12mm}*{box-sizing:border-box}'
-  +'body{font-family:"Plus Jakarta Sans","Noto Sans Devanagari","Segoe UI",Arial,sans-serif;color:#0f172a;font-size:12.5px;line-height:1.55;margin:0}'
-  +'.band{display:flex;align-items:center;gap:14px;background:linear-gradient(135deg,#b8941f 0%,#8a6d10 70%,#6b550b 100%);color:#fff;padding:15px 20px;border-radius:14px;margin-bottom:12px;box-shadow:0 4px 14px -6px rgba(90,70,15,.4)}'
-  +'.brand{flex:1;min-width:0}'
-  +'.logo-t{font-size:21px;font-weight:800;letter-spacing:.08em}'
-  +'.tag{font-size:9px;opacity:.85;letter-spacing:.16em;text-transform:uppercase;margin-top:3px}'
-  +'.band-r{display:flex;flex-direction:column;gap:5px;align-items:flex-end}'
-  +'.yr{font-size:10px;background:rgba(255,255,255,.16);padding:5px 12px;border-radius:99px;font-weight:700;white-space:nowrap}'
-  +'.tcopy{font-size:8.5px;background:#b8941f;padding:4px 10px;border-radius:99px;font-weight:800;letter-spacing:.1em}'
-  +'.tstrip{border:1px solid #e8e3d3;border-left:5px solid #b8941f;background:#faf7ec;border-radius:10px;padding:10px 14px;margin-bottom:11px}'
-  +'.ttitle{font-size:15px;font-weight:800;color:#4a3c12}'
-  +'.tchips{margin-top:5px;display:flex;gap:6px;flex-wrap:wrap}'
-  +'.tchip{font-size:9.5px;font-weight:700;background:#eef3fb;color:#4a3c12;border:1px solid #dbe3f0;border-radius:99px;padding:2px 9px}'
-  +'.meta{display:flex;gap:9px;flex-wrap:wrap;margin-bottom:11px}'
-  +'.meta>div{flex:1;min-width:95px;border:1px solid #e8e3d3;border-radius:9px;padding:7px 11px;background:#fff;box-shadow:0 1px 3px rgba(15,23,42,.05)}'
-  +'.meta span{display:block;font-size:8px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#8a7c55;margin-bottom:2px}'
-  +'.meta b{font-size:12.5px;color:#4a3c12}'
-  +'.ins{font-size:11px;background:#fff7ed;border:1px solid #fed7aa;border-radius:9px;padding:8px 12px;margin-bottom:14px}'
-  +'.q-or,.rt-or{display:block;text-align:center;font-weight:800;letter-spacing:.14em;margin:7px 0;color:#6b5d33;font-size:11.5px}'
-  +'.math-block{display:block;margin:5px 0;overflow-x:auto;max-width:100%;font-size:1.08em}.math-block .katex-display{margin:0}.rt-m{font-size:1.07em}'
-  +'.rt-ul,.rt-ol{margin:3px 0 5px;padding-left:20px}.rt-ul li,.rt-ol li{margin:1px 0;line-height:1.45}.rt-h{font-weight:800;font-size:1.02em;margin:6px 0 3px}.rt-bq{border-left:3px solid #b8941f;padding:2px 10px;margin:4px 0;color:#6b5d33}.rt-tw{overflow-x:auto;margin:6px 0;max-width:100%}.rt-t{border-collapse:collapse;font-size:.88em}.rt-t th,.rt-t td{border:1px solid #e8e3d3;padding:4px 9px;text-align:left}.rt-t th{background:#f4f1e8}body .rt-tw .rt-t th{text-transform:none!important;letter-spacing:normal!important}'
-  +'.q-t b,.q-hi b,.sol-t b{font-weight:800}.q-t u,.q-hi u,.sol-t u{text-decoration:underline}'
-  +'.q{border:1px solid #e6ebf4;border-left:4px solid #b8941f;border-radius:10px;padding:11px 13px;margin-bottom:10px;page-break-inside:avoid;background:#fff}'
-  +'.q-h{display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;border-bottom:1px dashed #e8e3d3;padding-bottom:5px}'
-  +'.q-h b{color:#4a3c12;font-size:12.5px}'
-  +'.q-m{font-size:9.5px;color:#4a3c12;font-weight:800;background:#eef3fb;border:1px solid #dbe3f0;border-radius:99px;padding:2px 9px;white-space:nowrap}'
-  +'.q-t{white-space:pre-wrap;overflow-x:auto}'
-  +'.q-hi{white-space:pre-wrap;margin-top:5px;padding-top:5px;border-top:1px dotted #e8e3d3;color:#334155}'
-  +'.qimg{max-width:100%;max-height:280px;border-radius:8px;margin-top:8px;border:1px solid #e8e3d3}'
-  +'.opts{margin:8px 0 0 2px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}.opt>span{min-width:0;overflow-wrap:anywhere}.sci31{white-space:nowrap;unicode-bidi:isolate;line-height:1.65}.sci31 sup,.sci31 sub{font-size:.76em;line-height:0}'
-  +'.paper32{white-space:pre-wrap;overflow-wrap:anywhere}.paper32 .katex{white-space:normal}.paper32 .katex .base{white-space:nowrap}.paper32 .rt-t{border-collapse:collapse}.paper32 .rt-t :is(td,th){border:1px solid #bfcbd2;padding:4px 6px}.paper32 .rt-tw{overflow:visible!important}'
-  +'.opt{font-size:12px;display:flex;gap:7px;align-items:baseline}'
-  +'.opt b{background:#f1f5fb;border:1px solid #e8e3d3;border-radius:6px;padding:0 6px;font-size:10.5px;color:#4a3c12;flex:0 0 auto}'
-  +'.opt.correct{color:#047857;font-weight:700}'
-  +'.opt.correct b{background:#dcfce7;border-color:#bbf7d0;color:#047857}'
-  +'.sol{margin-top:9px;border:1px solid #bbf7d0;border-left:4px solid #059669;background:linear-gradient(180deg,#f0fdf4,#ecfdf5);border-radius:8px;padding:9px 12px}'
-  +'.sol-l{display:inline-block;font-size:8.5px;font-weight:800;letter-spacing:.1em;text-transform:uppercase;color:#fff;background:#059669;border-radius:99px;padding:2px 9px;margin-bottom:4px}'
-  +'.sol-t{white-space:pre-wrap;font-size:12px;overflow-x:auto}'
-  +'.foot{margin-top:16px;text-align:center;font-size:9px;color:#7a6d45;letter-spacing:.07em;border-top:1px solid #e8e3d3;padding-top:8px}'
-  +'</style></head><body>'
-  +'<div class="band">'+logoHtml+'<div class="brand"><div class="logo-t">MVS FOUNDATION</div><div class="tag">'+escH(opts.tag||'Test Series')+'</div></div><div class="band-r"><div class="yr">'+escH(new Date().toLocaleDateString('en-IN',{day:'2-digit',month:'short',year:'numeric'}))+'</div>'+(withSol?'<div class="tcopy">TEACHER COPY</div>':'')+'</div></div>'
-  +'<div class="tstrip"><div class="ttitle">'+escH(ex.title||'Test')+'</div><div class="tchips">'
-  +(ex.subject?'<span class="tchip">'+escH(ex.subject)+'</span>':'')
-  +(spCleanCh(ex.chapter)?'<span class="tchip">'+escH(spCleanCh(ex.chapter))+'</span>':'')
-  +'<span class="tchip">'+escH(opts.typeChip||(isM?'Objective':'Mission 75'))+'</span>'
-  +(lang==='hi'?'<span class="tchip">\u0939\u093f\u0902\u0926\u0940 \u092e\u093e\u0927\u094d\u092f\u092e</span>':'')
-  +'</div></div>'
-  +'<div class="meta">'
-  +(ex.duration_min?'<div><span>Time</span><b>'+escH(ex.duration_min)+' min</b></div>':'')
-  +'<div><span>Max Marks</span><b>'+escH(ex.total_marks||'\u2014')+'</b></div></div>'
-  +(lang==='hi'
-    ?'<div class="ins"><b>\u0928\u093f\u0930\u094d\u0926\u0947\u0936:</b> \u0938\u092d\u0940 \u092a\u094d\u0930\u0936\u094d\u0928 \u0905\u0928\u093f\u0935\u093e\u0930\u094d\u092f \u0939\u0948\u0902\u0964 '+(isM?'\u092a\u094d\u0930\u0924\u094d\u092f\u0947\u0915 \u092a\u094d\u0930\u0936\u094d\u0928 \u0915\u0947 \u0932\u093f\u090f \u090f\u0915 \u0938\u0939\u0940 \u0935\u093f\u0915\u0932\u094d\u092a \u091a\u0941\u0928\u0947\u0902\u0964':'\u0909\u0924\u094d\u0924\u0930 \u0938\u093e\u092b\u093c-\u0938\u093e\u092b\u093c \u0932\u093f\u0916\u0947\u0902\u0964 \u092a\u094d\u0930\u0924\u094d\u092f\u0947\u0915 \u092a\u094d\u0930\u0936\u094d\u0928 \u0915\u0947 \u0905\u0902\u0915 \u0909\u0938\u0915\u0947 \u0938\u093e\u092e\u0928\u0947 \u0926\u093f\u090f \u0917\u090f \u0939\u0948\u0902\u0964')+'</div>'
-    :'<div class="ins"><b>Instructions:</b> All questions are compulsory. '+(isM?'Choose the one correct option for each question.':'Write answers neatly in the space provided. Marks for each question are shown against it.')+'</div>')
-  +body
-  +'<div class="foot">Generated from MVS Portal \u00b7 '+(withSol?'Teacher copy — includes solutions':'Student question paper')+'</div>'
-  +'<scr'+'ipt src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></scr'+'ipt>'
-  +'<scr'+'ipt src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/mhchem.min.js"></scr'+'ipt>'
-  +'<scr'+'ipt>window.addEventListener(\'load\',function(){'
-  +'document.querySelectorAll(\'.q-t,.q-hi,.opt>span,.sol-t,.ins\').forEach(function(el){'
-  +'var W=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,null),NL=[],nd;'
-  +'while(nd=W.nextNode())if(!nd.parentElement.closest(\'.sci31,.katex,.paper32\'))NL.push(nd);'
-  +'NL.forEach(function(node){'
-  +'var t=node.nodeValue;'
-  +'t=t.split(/(\\$[^$]+\\$)/g).map(function(seg){'
-  +'if(seg.length>1&&seg[0]==="$"&&seg[seg.length-1]==="$")return seg;'
-  +'var s=seg,math=[];'
-  +'var M=function(x){math.push(x);return "\\u0006"+(math.length-1)+"\\u0007";};'
-  +'s=s.replace(/\\\\boxed\\{((?:[^{}]|\\{[^{}]*\\})+)\\}/g,function(m,c){return M("\\\\boxed{"+((c.trim().indexOf(" ")>=0)?"\\\\text{"+c.trim()+"}":c)+"}");});'
-  +'s=s.replace(/\\\\[a-zA-Z]+(?:\\s*\\{(?:[^{}]|\\{[^{}]*\\})*\\})*/g,function(m){return M(m);});'
-  +'s=s.replace(/\\(([A-Za-z0-9.,+\\-*^{}_\\\\ ]{1,14})\\)\\s*\\/\\s*\\(([A-Za-z0-9.,+\\-*^{}_\\\\ ]{1,14})\\)/g,function(m,x,y){if(!/[\\d_^]/.test(x+y))return m;return M("\\\\frac{"+x+"}{"+y+"}");});'
-  +'s=s.replace(/\\b([A-Za-z])_(\\{[A-Za-z0-9]+\\}|[A-Za-z0-9]{1,4})(?![A-Za-z0-9{])/g,function(m,x,y){return M(x+"_"+y);});'
-  +'s=s.replace(/([A-Za-z0-9]+|\\})\\^(\\{[^{}]+\\})/g,function(m,x,y){return M(x+"^"+y);});'
-  +'s=s.replace(/\\u0006(\\d+)\\u0007/g,function(m,i){return "$"+math[+i]+"$";});'
-  +'return s;}).join("");'
-  +'var frag=document.createDocumentFragment();'
-  +'t.split(/(\\$[^$]+\\$)/g).forEach(function(p){'
-  +'if(!p)return;'
-  +'var m=p.match(/^\\$([\\s\\S]+)\\$$/);'
-  +'if(m){var bk=/\\\\begin\\{(array|matrix|aligned|cases)\\}/.test(m[1]);var sp=document.createElement(bk?\'div\':\'span\');if(bk)sp.className=\'math-block\';try{window.katex.render(m[1],sp,{displayMode:bk,throwOnError:true,strict:"ignore"});}catch(_){sp.textContent=p;}frag.appendChild(sp);}'
-  +'else frag.appendChild(document.createTextNode(p));'
-  +'});'
-  +'if(node.parentNode)node.parentNode.replaceChild(frag,node);'
-  +'});});'
-  +((opts&&opts.view)?'':'setTimeout(function(){window.print();},600);')+'});</scr'+'ipt>'
-  +'</body></html>';
-}
-function _pdfQHTML(text, img, altImg, cls){
-  // Print/PDF view me OR wale question ke dono parts ka apna figure
-  const im=src=>src?'<img loading="lazy" class="qimg" src="'+src+'">':'';
-  const sp=_splitOr(text||'');
-  if(sp.b===null||!altImg) return '<div class="'+cls+'">'+_examRich32(text||'')+'</div>'+im(img);
-  return '<div class="'+cls+'">'+_examRich32(sp.a)+'</div>'+im(img)
-    +'<div class="q-or">'+(sp.tok||'OR')+'</div>'
-    +'<div class="'+cls+'">'+_examRich32(sp.b)+'</div>'+im(altImg);
-}
-async function examPdfPremium(id,mode,medium,view){
-  try{
-    medium=medium||'en';
-    toast(view?'Opening preview\u2026':'Preparing premium PDF\u2026');
-    const d=await api('/api/teacher/exam/'+id+'/attempts');
-    const ex=d.exam||{}, qs=d.questions||[];
-    if(!qs.length){ toast('No questions found for this test yet.',true); return; }
-    const isM=(ex.test_type==='mcq');
-    const withSol=mode==='solutions';
-    const sub=spDetectSubject((ex.subject||'')+' '+(ex.title||''));
-    if(medium!=='en'){
-      // FAST: use the Hindi ALREADY stored with the test (question_text_hi / options_hi /
-      // model_answer_hi). Only translate fields that are genuinely still empty. A test created
-      // or bulk-uploaded WITH Hindi now downloads INSTANTLY (no re-translation). The old code
-      // checked q.question_hi (a field the API never returns \u2014 the DB column is question_text_hi),
-      // so it re-translated every question every time. That was the whole "Translating 1/40..." delay.
-      const tasks=[];
-      qs.forEach(q=>{
-        const haveQ=((q.question_text_hi||q.question_hi||'').trim());
-        if(!haveQ&&(q.question_text||'').trim()) tasks.push(async()=>{ const t=await spTranslate(q.question_text,sub); if(t)q.question_text_hi=t; });
-        if(isM&&Array.isArray(q.options)){
-          q.options_hi=Array.isArray(q.options_hi)?q.options_hi:[];
-          q.options.forEach((o,j)=>{ if(!((q.options_hi[j]||'').trim())&&(o||'').trim()) tasks.push(async()=>{ const t=await spTranslate(o,sub); if(t)q.options_hi[j]=t; }); });
-        }
-        const mdl0=q.model_answer||q.model||q.answer||'', mdlH0=q.model_answer_hi||q.model_hi||q.answer_hi||'';
-        if(withSol&&!(mdlH0||'').trim()&&(mdl0||'').trim()) tasks.push(async()=>{ const t=await spTranslate(mdl0,sub); if(t)q.model_answer_hi=t; });
-        const ex0=q.explanation||q.expl||'', exH0=q.explanation_hi||q.expl_hi||'';
-        if(withSol&&isM&&!(exH0||'').trim()&&(ex0||'').trim()) tasks.push(async()=>{ const t=await spTranslate(ex0,sub); if(t)q.explanation_hi=t; });
-      });
-      if(tasks.length){
-        toast('Translating '+tasks.length+' missing item(s)\u2026 (one-time)');
-        const CONC=6;   // bounded parallelism: fast, without hammering the free endpoint
-        for(let i=0;i<tasks.length;i+=CONC){ try{ await Promise.all(tasks.slice(i,i+CONC).map(fn=>fn().catch(()=>{}))); }catch(e){} }
+// A view over the authored answer. No model calls or writes to the question bank.
+// Use the same path for spreadsheet review, typing, practice and printed copies.
+const _answer36=(()=>{
+  const sub='₀₁₂₃₄₅₆₇₈₉₊₋ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓᵧ';
+  const base='0123456789+-aehijklmnoprstuvxy';
+  const fixDecimal=s=>s.replace(/(\\[dt]?frac\{(?:[^{}\n]|\{[^{}\n]*\})+\}\{[+−-]?0)\}\.(\d+)\b/g,'$1.$2}');
+  function normal(s){
+    return s.replace(/[₀-₉₊₋ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓᵧ]+/g,r=>'_{'+[...r].map(c=>base[sub.indexOf(c)]).join('')+'}')
+      .replace(/\b([A-Za-z])_(net|max|min|avg|total|[0-9]+)\b/g,'$1_{$2}')
+      .replace(/\^([+−-]?\d+)(?![\d.])/g,'^{$1}')
+      .replace(/√\[([^\[\]]+)\]/g,'\\sqrt{$1}').replace(/½/g,'\\tfrac{1}{2}').replace(/¼/g,'\\tfrac{1}{4}').replace(/¾/g,'\\tfrac{3}{4}');
+  }
+  // Promote only complete multiplication terms. Do not guess at ambiguous
+  // chains, calendar dates, units, or the scope of a user-entered TeX command.
+  function quotient(raw){
+    const s=raw.trim();
+    let depth=0,slash=-1,start=0,end=s.length;
+    for(let i=0;i<s.length;i++){
+      const c=s[i];
+      if('([{'.includes(c))depth++;
+      if(')]}'.includes(c))depth--;
+      if(depth<0)return s;
+      if(depth)continue;
+      if(c==='/'){
+        if(slash>=0)return s;
+        slash=i;
+      }else if(i>0&&'+−-×·÷≈⇒<>'.includes(c)&&!'^_'.includes(s[i-1])){
+        if(slash<0)start=i+1;
+        else {end=i;break;}
       }
     }
-    let logo=null;
-    try{
-      const lr=await fetch(API+_selfPhoto('teacher'),{headers:{Authorization:'Bearer '+TOKEN}});
-      if(lr.ok){ const lb=await lr.blob(); logo=await new Promise(res=>{ const fr=new FileReader(); fr.onload=()=>res(fr.result); fr.onerror=()=>res(null); fr.readAsDataURL(lb); }); }
-    }catch(e){}
-    const qLbl=medium==='hi'?'\u092a\u094d\u0930\u0936\u094d\u0928':'Question';
-    const mkLbl=m=>medium==='hi'?('[ '+(m||1)+' \u0905\u0902\u0915 ]'):('[ '+(m||1)+' mark'+((m||1)>1?'s':'')+' ]');
-    const body=qs.map((q,qi)=>{
-      const qno=q.q_no||qi+1;
-      const en=q.question_text||'', hi=q.question_text_hi||q.question_hi||'';
-      let h='';
-      if(medium==='both'&&hi.trim()) h+=_pdfQHTML(hi,null,null,'q-hi');
-      if(isM&&Array.isArray(q.options)&&q.options.length){
-        let ci=-1;
-        if(q.correct_index!=null)ci=q.correct_index;
-        else if(q.correct!=null)ci=q.correct;
-        else if(q.correct_option!=null)ci=q.options.findIndex(o=>String(o).trim()===String(q.correct_option).trim());
-        h+='<div class="opts">'+q.options.map((o,oi)=>{
-          const oh=(medium!=='en'&&Array.isArray(q.options_hi)&&(q.options_hi[oi]||'').trim())?q.options_hi[oi]:null;
-          const txt=medium==='hi'?(oh||o):(medium==='both'&&oh&&String(oh).trim()!==String(o).trim()?(o+' / '+oh):o);
-          return '<div class="opt'+(withSol&&ci===oi?' correct':'')+'"><b>'+String.fromCharCode(65+oi)+'</b><span>'+_examRich32(txt)+'</span></div>';
-        }).join('')+'</div>';
-        if(withSol&&ci>=0&&q.options[ci]!=null){
-          const ansO=medium==='hi'?((Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim())?q.options_hi[ci]:q.options[ci]):q.options[ci];
-          const ansBoth=medium==='both'&&Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim()&&q.options_hi[ci].trim()!==String(ansO).trim()?q.options_hi[ci]:null;
-          h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t"><b>('+String.fromCharCode(65+ci)+')</b> '+_examRich32(ansO)+(ansBoth?' / '+_examRich32(ansBoth):'')+'</div>';
-          const ex0=q.explanation||q.expl||'', exH=q.explanation_hi||q.expl_hi||'';
-          if((ex0||'').trim()||(exH||'').trim()){
-            if(medium==='hi'&&(exH||'').trim()) h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(exH)+'</div>';
-            else{ if((ex0||'').trim())h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(ex0)+'</div>'; if(medium==='both'&&(exH||'').trim())h+='<div class="q-hi">'+_examRich32(exH)+'</div>'; }
-          }
-          h+='</div>';
+    if(depth||slash<0)return s;
+    const a=s.slice(start,slash).trim(),b=s.slice(slash+1,end).trim();
+    if(!a||!b||/[\\/:;%]/.test(a+b)||/^(?:km|m|cm|mm|kg|g|mg|mol|rad|N|J)$/i.test(a)&&/^(?:s|h|min|kg|m|L|mol)\b/.test(b))return s;
+    if(!/^(?:\([^()]+\)|[0-9]+(?:[,.][0-9]+)*|[a-zA-Zα-ωΑ-Ω](?:_\{[^{}]+\})?|Δ[a-zA-Z]|√\d+)$/.test(b))return s;
+    if(/[+−-]$/.test(a)||/\s/.test(a.replace(/\([^()]*\)/g,''))||/\d[eE]$/.test(a))return s;
+    const unwrap=v=>/^\([^(),]+\)$/.test(v)?v.slice(1,-1):v;
+    return s.slice(0,start)+'\\frac{'+unwrap(a)+'}{'+unwrap(b)+'}'+s.slice(end);
+  }
+  function tex(s){
+    if(s.includes('\\'))return _uniTex(fixDecimal(s),true);
+    let v=normal(s).split('=').map(quotient).join(' = ');
+    v=v.replace(/(\d|\))\s+(kg·m\/s|kg m\/s|kg·m|N·s|N s|m\/s|km\/h|cm\/s|kg|mg|cm|mm|km|mol|kW|kJ|m|s|g|N|W|J|V|Pa|Hz|C|A|K)(?![A-Za-z0-9_/])/g,
+      (m,n,u)=>n===')'&&/^[gm]$/.test(u)?m:n+'\\,\\mathrm{'+u.replace(/[ ·]/g,'\\,')+'}');
+    return _uniTex(v,true);
+  }
+  const mathLine=s=>{
+    if(!s||s.length>580||/[=≈×±+→⇒−-]\s*$/.test(s)||/[₹$#@&;:"'`\u0900-\u097f]/.test(s)||/^(?:=|https?:)|==|:=|!=|=>|<\w|<\/|\d+\/\d+\/\d+|(?:[a-zA-Z]+_){2}/.test(s))return false;
+    if(/\b(?:[A-Z][a-z]?\d+){1,4}[A-Z]|(?:\b[A-Z][a-z]?\d+){2}|[A-Za-z]\d+[A-Za-z]|(?:^|\s)(?:if|else|let|var|const|def|int)\s|[{}]\s*;/.test(s))return false;
+    if(!/[=≈∝→⇌⇒≤≥]|\\(?:frac|sqrt|int|sum|boxed)\b/.test(s))return false;
+    const t=s.replace(/\\[a-zA-Z]+/g,'').replace(/\{[^{}]*\}/g,'').replace(/_(net|avg|total|max|min)\b/g,'');
+    if(/[a-zA-Z]{3,}/.test(t.replace(/\b(?:sin|cos|tan|cot|sec|log|ln|lim|mgh|mol|rad|kPa|[A-Z]{3,})\b/g,'')))return false;
+    return !/[\w)]\.(?:\s|$)/.test(t)&&!/^\s*(?:if|for|let|var|def|int)\s/i.test(t);
+  };
+  function display(src,explicit){
+    let parts=[src];
+    if(!explicit&&!/[,⇒]/.test(src)&&!/[\\{}<>]|[→⇌⇒]/.test(src)){
+      const eq=src.split(/\s*=\s*/);
+      const simple=/^[|ΣΔ]?[A-Za-zα-ωΑ-Ω][₀-₉ₐ-ₜₓᵧₛ²³|A-Za-z_]{0,9}$/.test(eq[0]);
+      if(simple&&eq.length>=4&&!/\d/.test(eq[1])&&/\d/.test(eq[2])&&eq.every(Boolean)){
+        parts=[eq.slice(0,2).join(' = '),[eq[0],...eq.slice(2)].join(' = ')];
+      }
+    }
+    return '<div class="aw-eq paper32" dir="ltr">'+parts.map(v=>{
+      const expression=explicit?_uniTex(fixDecimal(v),true):tex(v);
+      return _fmtMath(expression,true,true);
+    }).join('')+'</div>';
+  }
+  function facts(question,ans,hi){
+    const q=_paperDppText35(question).stem.slice(0,3500);
+    if(!q||/[`$]|https?:\/\//.test(q))return '';
+    const given=[];
+    const add=(name,pattern,units,text=q)=>{
+      const matches=[...text.matchAll(pattern)];
+      if(matches.length!==1)return;
+      const m=matches[0];given.push([name,m[1]+(units?' '+(m[2]||units):'')]);
+    };
+    add(hi?'द्रव्यमान':'Mass',hi?/(?<![\d.,-])(\d+(?:\.\d+)?)\s*(kg|g)\s*द्रव्यमान/g:/\bmass\s+(?:of\s+)?(\d+(?:\.\d+)?)\s*(kg|g)\b/gi,'kg');
+    add(hi?'घर्षण गुणांक':'Coefficient of friction',hi?/[μm]\s*=\s*(\d+(?:\.\d+)?)\s*घर्षण गुणांक/g:/coefficient of (?:kinetic |static )?friction\s*(?:[μm]\s*)?(?:=|is|of)\s*(\d+(?:\.\d+)?)(?![\d.%])/gi,'');
+    add(hi?'बल':'Applied force',hi?/(?<![\d.,-])(\d+(?:\.\d+)?)\s*N\s*का\s*(?:क्षैतिज\s*)?बल/g:/\b(?:horizontal )?force\s+(?:of\s+)?(\d+(?:\.\d+)?)\s*N\b/gi,'N');
+    add(hi?'गुरुत्वीय त्वरण':'Acceleration due to gravity',/\bg\s*=\s*(\d+(?:\.\d+)?)\s*(m\/s²|m\/s\^2|m s⁻²)(?![⁰-⁹\d])/g,'m/s²',q+'\n'+ans.slice(0,800));
+    if(given.length<2||!/(?:kg|\bg\b|त्वरण|बल)/.test(q))return '';
+    return '<div class="aw-given"><div class="aw-label">'+(hi?'दिया गया है':'Given')+'</div><ul>'+given.map(([label,v])=>'<li><span>'+label+'</span> <b>'+_examRich32(v)+'</b></li>').join('')+'</ul></div>';
+  }
+  function heading(s,ctx,hi){
+    const match=s.match(/^([a-zA-ZΔΣ][₀-₉ₓᵧa-zA-Z]*)\s*=/);
+    if(!match)return '';
+    const key=match[1];
+    const labels={
+      N:[/normal reaction|normal force|अभिलंब|अभिलम्ब/i,'Normal reaction','अभिलंब प्रतिक्रिया'],
+      f:[/friction|घर्षण/i,'Frictional force','घर्षण बल'],
+      a:[/accelera|त्वरण/i,'Acceleration','त्वरण'],F:[/\bforce\b|बल/i,'Force','बल'],
+      W:[/\bwork\b|कार्य/i,'Work','कार्य'],p:[/momentum|संवेग/i,'Momentum','संवेग'],
+      m:[/\bmass\b|द्रव्यमान/i,'Mass','द्रव्यमान'],T:[/tension|तनाव/i,'Tension','तनाव'],
+      'ΣFₓ':[/./,'Horizontal components','क्षैतिज घटक'],'ΣFᵧ':[/./,'Vertical components','ऊर्ध्वाधर घटक']
+    };
+    const item=Object.hasOwn(labels,key)&&labels[key];
+    return item&&item[0].test(ctx)?item[hi?2:1]:'';
+  }
+  // Keep preformatted regions intact. In prose, only isolate assignments
+  // with recognisable boundaries, leaving ambiguous narrative in the source.
+  function tokens(src){
+    const list=[];
+    const add=(k,s,extra)=>{s=s.trim();if(s)list.push({k,s,...extra});};
+    const part=/^\(([a-h]|[ivx]{1,6}|\d{1,2}|[कखगघङचछज])\)\s*/i;
+    function line(s){
+      s=s.trim();if(!s)return;
+      const label=s.match(/^(?:#{1,4}\s*)?(?:\*\*)?((?:step|चरण)\s*\d+(?:[.:\s–—-]+[^:=]{1,96})?|given|दिया गया है|दिया है|solution|हल|formula|सूत्र|final answer|final result|अंतिम उत्तर|निष्कर्ष)\s*[:：]?(?:\*\*)?$/i);
+      if(label){add('title',label[1].replace(/\*\*$/,''));return;}
+      const lead=s.match(/^(?:\*\*)?(given|दिया गया है|दिया है|solution|हल|formula|सूत्र|(?:step|चरण)\s*\d+|final answer|final result|अंतिम उत्तर|निष्कर्ष)\s*[:：](?:\*\*)?\s*/i);
+      if(lead){add('title',lead[1]);s=s.slice(lead[0].length);if(!s)return;}
+      const marker=part.exec(s);
+      if(marker){add('part',marker[0]);s=s.slice(marker[0].length);if(!s)return;}
+      if(/^[-•*]\s+/.test(s)){add('point',s.slice(2));return;}
+      const explicit=s.match(/^\$\$([^$]+)\$\$$|^\$([^$]+)\$$|^\\\[([\s\S]+)\\\]$|^\\\((.+)\\\)$/);
+      if(explicit){add('eq',explicit.slice(1).find(Boolean),{explicit:true});return;}
+      if(mathLine(s)){add('eq',s);return;}
+      if(/[.।]$/.test(s)&&mathLine(s.slice(0,-1))){add('eq',s.slice(0,-1));return;}
+      if(!/[`$\\<>{}]/.test(s)&&s.length<900){
+        const pick=/(?:^|(?<=[\s।.]))(?:(?:correct\s+)?option|सही विकल्प|विकल्प)\s*[:—-]?\s*(?:\([a-eकखगघङ]\)|[a-e]\b)(?:\s+है)?[.।]?(?=\s|$)/i.exec(s);
+        if(pick&&(!pick.index||/[.।:!?]\s*$/.test(s.slice(0,pick.index)))){
+          if(pick.index)line(s.slice(0,pick.index));
+          add('result',pick[0]);add('text',s.slice(pick.index+pick[0].length));return;
+        }
+        const at=s.match(/(?:^|\s)((?:[ΣΔ]?[A-Za-zα-ωΑ-Ω][₀-₉ₐ-ₜₓᵧA-Za-z_]{0,4}|\d+(?:\.\d+)?\s*×\s*\d+(?:\.\d+)?)\s*=\s*[^=]+.*)$/);
+        if(at&&at.index>0&&!/[=≠≈]|[+×−*/-]\s*$/.test(s.slice(0,at.index))&&!/[,;:]$/.test(s)&&
+           (at[1].match(/\(/g)||[]).length===(at[1].match(/\)/g)||[]).length&&mathLine(at[1].replace(/[.।]$/,''))&&!/^\s*(?:if|for|let|var|def|int)\b/i.test(s)){
+          add('text',s.slice(0,at.index));add('eq',at[1].replace(/[.।]$/,''));return;
         }
       }
-      const mdl=q.model_answer||q.model||q.answer||'', mdlHi=q.model_answer_hi||q.model_hi||q.answer_hi||'';
-      if(!isM&&withSol&&((mdl||'').trim()||(mdlHi||'').trim())){
-        const solMain=medium==='hi'?((mdlHi||'').trim()?mdlHi:mdl):mdl;
-        h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0939\u0932':'Solution')+'</div><div class="sol-t">'+_examRich32(solMain)+'</div>'
-          +(medium==='both'&&(mdlHi||'').trim()?'<div class="q-hi">'+_examRich32(mdlHi)+'</div>':'')
-          +(q.model_answer_image?'<img loading="lazy" class="qimg" src="'+q.model_answer_image+'">':'')+'</div>';
+      add('text',s);
+    }
+    const rows=src.split('\n');
+    for(let i=0;i<rows.length;i++){
+      const row=rows[i];
+      if(!row.trim())continue;
+      const env=row.match(/\\begin\{([a-zA-Z*]+)\}/);
+      const end=env?'\\end{'+env[1]+'}':row.trim().startsWith('```')?'```':row.split('$$').length===2?'$$':row.includes('\\[')&&!row.includes('\\]')?'\\]':'';
+      if(end){
+        let block=row;
+        if(end==='```'||end==='$$'||!row.includes(end)){
+          while(i+1<rows.length){block+='\n'+rows[++i];if(rows[i].includes(end))break;}
+        }
+        add('rich',block);continue;
       }
-      const qMain=medium==='hi'?(hi.trim()?hi:en):en;
-      return '<div class="q"><div class="q-h"><b>'+qLbl+' '+qno+'</b><span class="q-m">'+mkLbl(q.max_marks)+'</span></div>'
-        +_pdfQHTML(qMain,q.image_b64,q.alt_image_b64,'q-t')+h+'</div>';
-    }).join('');
-    _pdfTarget().write(buildPdfDoc(ex,body,withSol,isM,medium==='hi'?'hi':'en',logo,{view:!!view}));
-  }catch(e){ toast(e.message,true); }
+      // Accept TSV and Markdown with or without outer pipes, but only a
+      // real header rule or matching adjacent columns can start a table.
+      const md=/(?:^|\|)\s*:?-{2,}:?\s*\|/.test(rows[i+1]||'');
+      if((row.includes('|')&&md)||(row.includes('\t')&&rows[i+1]?.includes('\t'))){
+        const sequence=[row];
+        while(i+1<rows.length&&/[\t|]/.test(rows[i+1]))sequence.push(rows[++i]);
+        add('rich',_spReadable(sequence.join('\n')));continue;
+      }
+      if(row.includes('\t')||!/^\s*\|[^|]+\|\s*=/.test(row)&&row.split('|').length>=3&&/^\s*\||\|\s*$/.test(row)){
+        let block=row;
+        while(i+1<rows.length&&/[\t|]/.test(rows[i+1]))block+='\n'+rows[++i];
+        add('rich',block);continue;
+      }
+      if(/[$`\\]/.test(row)||row.length>1600){
+        if(!/[`]|\\begin|(?:\$[A-Za-z]{1,3}\$?\d+)\b/.test(row)&&row.length<=1600&&/\$\$|\\\[/.test(row)){
+          for(const part of row.split(/(\$\$[^$]+\$\$|\\\[.*?\\\])/))line(part);
+        }else line(row);
+        continue;
+      }
+      // A copied paragraph can flatten numbered items and complete formula lines.
+      const pieces=row.split(/(?<=[.।;:])\s+(?=\((?:[ivx]{1,6}|[a-h]|\d{1,2})\)\s+|(?:step|चरण)\s+\d+[:. ]|(?:final answer|अंतिम उत्तर)[: ]|(?:[ΣΔ]?[A-Za-zα-ω][₀-₉ₐ-ₜₓᵧ_]{0,5})\s*=(?!=))/i);
+      for(const piece of pieces){
+        if(!piece.includes('=')||/[$₹@#;&]|==|^=|<\w|^\s*(?:if|for|let|var|def|int)\s/.test(piece)){line(piece);continue;}
+        const boundary=piece.match(/^(.{1,240}?[=≈].{1,260}?)([.।]?)\s+((?:The|Option|Hence|Therefore|Thus|Since|Here|So|Answer|This|Where|Now|Using|Final|Then|Both|With)\s+.+)$/);
+        if(boundary&&mathLine(boundary[1])&&!/[+−×\/=<>-]\s*$/.test(boundary[1])&&
+           (boundary[1].match(/\(/g)||[]).length===(boundary[1].match(/\)/g)||[]).length){
+          add('eq',boundary[1]);line(boundary[3]);
+        }else line(piece);
+      }
+    }
+    return list;
+  }
+  function render(value,question='',hi=false){
+    const src=String(value??'').replace(/\r\n?|[\u2028\u2029]/g,'\n').trim();
+    if(!src)return '';
+    if(src.length>32000)return _examRich32(src);
+    try{
+      const list=tokens(fixDecimal(src)),steps=list.filter(x=>x.k==='eq');
+      const manual=list.some(x=>x.k==='title'||x.k==='part');
+      const auto=!manual&&steps.length>1&&steps.length<=24;
+      const given=auto?facts(question,src,hi):'';
+      const ctx=String(question||'').slice(0,1800)+' '+src.slice(0,2500);
+      let n=0,html='',pending='',label='',current='';
+      const flush=()=>{
+        if(!label&&!pending&&!current)return;
+        html+='<div class="aw-step">'+label+pending+current+'</div>';
+        label=pending=current='';
+      };
+      for(const item of list){
+        const {k,s}=item;
+        if(k==='title'||k==='part'){
+          flush();
+          label=k==='part'?'<div class="aw-part">'+esc(s)+'</div>':'<div class="aw-title">'+_examRich32(s)+'</div>';
+        }else if(k==='eq'){
+          n++;
+          if(auto){
+            const name=heading(s,ctx,hi);
+            label='<div class="aw-head"><b>'+(hi?'चरण ':'Step ')+n+'</b>'+(name?'<strong>'+name+'</strong>':'')+'</div>';
+          }
+          current+=display(s,item.explicit);
+          flush();
+        }else if(k==='result'){
+          flush();html+='<div class="aw-final"><span>'+(hi?'उत्तर':'Answer')+'</span><strong>'+esc(s)+'</strong></div>';
+        }else{
+          if(k==='rich'&&pending)flush();
+          const point=k==='point';
+          pending+='<div class="'+(point?'aw-point':'aw-copy')+'">'+_examRich32(s)+'</div>';
+          if(k==='rich'||(!manual&&!auto))flush();
+        }
+      }
+      flush();
+      return '<div class="worked36"'+(hi?' lang="hi"':'')+'>'+given+html+'</div>';
+    }catch(_){return _examRich32(src);}
+  }
+  function pair(en,hi,lang,q,qhi){
+    const [x,y]=_paperPair35(en,hi,lang);
+    const hindi=!!_paperText35(hi)&&(lang==='hi'||!_paperText35(en));
+    return render(x,hindi?qhi:q,hindi||/[\u0900-\u097F]/.test(x)&&!/[a-z]{3,}/i.test(x))+(y?render(y,qhi,true):'');
+  }
+  function preview(id,text){
+    const hit=window._dppMode&&/^pv-a-(\d+)$/.exec(id);
+    if(!hit)return _examRich32(text);
+    const i=+hit[1],q=_examQs[i],hi=_examMedium==='Hindi'||(_examMedium==='Bilingual'&&q?._tab==='hi');
+    return render(text,document.getElementById('exq-'+i)?.value??(hi?q?.q_hi:q?.q),hi);
+  }
+  return {pair,render,preview};
+})();
+
+
+function _diagram36(src,label){
+  const img=_paperImage35(src,label);
+  if(!img)return '';
+  return '<button type="button" class="aw-figure" aria-haspopup="dialog" aria-label="Enlarge '+esc(label)+'" onclick="_diagramOpen36(this)">'+img.replace('class="qimg"','loading="lazy" class="rt-qimg"')+'<span>'+ic('search')+' Enlarge</span></button>';
+}
+function _diagramOpen36(button){
+  const source=button.querySelector('img');
+  if(!source)return;
+  const modal=document.createElement('dialog');
+  modal.className='aw-zoom';
+  modal.setAttribute('aria-label',source.alt);
+  modal.innerHTML='<div class="az-bar"><b></b><button aria-label="Zoom out">−</button><button aria-label="Fit diagram">Fit</button><button aria-label="Zoom in">+</button><button aria-label="Close diagram" autofocus>×</button></div><div class="az-body" tabindex="0"></div>';
+  const panel=modal.lastElementChild,[out,fit,plus,close]=modal.querySelectorAll('button');
+  const img=new Image();
+  img.alt=source.alt;img.referrerPolicy='no-referrer';
+  modal.querySelector('b').textContent=source.alt;
+  panel.append(img);document.body.append(modal);
+  const done=()=>{modal.remove();if(button.isConnected)button.focus({preventScroll:true});};
+  if(modal.showModal){modal.onclose=done;modal.showModal();}
+  else modal.setAttribute('open','');
+  const leave=()=>modal.close?modal.close():done();
+  let factor=1;
+  function show(n){
+    factor=Math.min(5,Math.max(1,n));
+    const x=(panel.scrollLeft+panel.clientWidth/2)/Math.max(1,panel.scrollWidth);
+    const y=(panel.scrollTop+panel.clientHeight/2)/Math.max(1,panel.scrollHeight);
+    img.style.width=img.style.height=factor*100+'%';
+    out.disabled=factor===1;plus.disabled=factor===5;
+    img.style.cursor=factor===1?'zoom-in':'zoom-out';
+    panel.scrollLeft=x*panel.scrollWidth-panel.clientWidth/2;
+    panel.scrollTop=y*panel.scrollHeight-panel.clientHeight/2;
+  }
+  img.onerror=()=>{panel.textContent='Diagram unavailable. Close and try again.';out.disabled=fit.disabled=plus.disabled=true;};
+  img.src=source.currentSrc||source.src;
+  show(1);
+  close.onclick=leave;fit.onclick=()=>show(1);
+  img.onclick=()=>show(factor===1?2:1);
+  plus.onclick=()=>show(factor+.5);out.onclick=()=>show(factor-.5);
+  modal.onclick=e=>{if(e.target===modal)leave();};
+  modal.onkeydown=e=>{
+    e.stopPropagation();
+    if(e.key==='Escape'){e.preventDefault();leave();}
+    if(e.key==='+'||e.key==='=')show(factor+.5);
+    if(e.key==='-')show(factor-.5);
+  };
 }
 
-async function downloadExamPdf(id, medium){
-  try{
-    toast('Preparing the '+(medium==='hindi'?'Hindi':'English')+' question paper PDF\u2026');
-    const r=await fetch(API+'/api/teacher/exam/'+id+'/pdf?medium='+medium,{headers:{Authorization:'Bearer '+TOKEN}});
-    if(!r.ok){ let d; try{ d=await r.json(); }catch(e){ d=null; } toast((d&&d.detail)?d.detail:'Could not generate the PDF',true); return; }
-    const blob=await r.blob(); const u=URL.createObjectURL(blob);
-    const a=document.createElement('a'); a.href=u; a.download='question-paper-'+medium+'.pdf'; document.body.appendChild(a); a.click(); a.remove();
-    setTimeout(()=>URL.revokeObjectURL(u),4000);
-  }catch(e){ toast('Could not download the PDF',true); }
+
+// Runs inside the print document. This code never sees portal credentials or the answer data.
+function _paperReady35(auto){
+  const status=document.getElementById('print-status'),button=document.getElementById('print-btn');
+  const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+  function fit(){
+    for(const row of document.querySelectorAll('.opts:not(.stack)')){
+      if(Array.from(row.querySelectorAll('.opt>span')).some(n=>n.scrollWidth>n.clientWidth+2))row.classList.add('stack');
+    }
+    for(const el of document.querySelectorAll('main .math-block,main .rt-tw')){
+      el.style.removeProperty('font-size');
+      if(el.clientWidth&&el.scrollWidth>el.clientWidth+2)el.style.fontSize=Math.max(.48,el.clientWidth/el.scrollWidth*.98)+'em';
+    }
+    for(const el of document.querySelectorAll('main .q'))el.classList.toggle('long',el.offsetHeight>920);
+  }
+  window.addEventListener('beforeprint',fit);
+  window.addEventListener('afterprint',fit);
+  async function ready(){
+    try{
+      if(document.fonts)await Promise.race([document.fonts.ready,wait(4500)]);
+      const images=Array.from(document.querySelectorAll('.qimg'));
+      await Promise.race([Promise.all(images.map(im=>im.decode?.().catch(()=>{}))),wait(3500)]);
+      const bad=images.some(im=>!im.naturalWidth);
+      fit();
+      const badMath=document.querySelector('.katex')&&!document.getElementById('math-css')?.sheet;
+      if(status)status.textContent=bad?'A diagram is missing. Reopen the paper before printing.':badMath?'Math styles could not load. Check formulas before printing.':'A4  ·  Print or choose Save as PDF';
+      if(button){button.disabled=false;button.onclick=()=>window.print();}
+      if(auto&&!bad&&!badMath)setTimeout(()=>window.print(),80);
+    }catch(_){
+      if(button){button.disabled=false;button.onclick=()=>window.print();}
+      if(status)status.textContent='Check this preview before printing.';
+    }
+  }
+  window.addEventListener('load',ready,{once:true});
 }
-// ========================================================
+function buildPdfDoc(ex,body,withSol,isM,lang,logo,opts={}){
+  const hi=lang==='hi',dp=opts.typeChip==='DPP',both=lang==='both'||opts.both;
+  const name=String(ex.title||(dp?'Daily Practice Paper':'Test'));
+  const kind=withSol?(hi?'हल सहित प्रश्न पत्र':'Questions & solutions'):(hi?'प्रश्न पत्र':'Question paper');
+  const mode=dp?'Daily practice paper':isM?'Objective test':'Subjective test';
+  const count=opts.count??(body.match(/class="q"/g)||[]).length;
+  const cl=String(ex.class_name||'').trim().replace(/^class\s*/i,'');
+  const meta=[ex.subject,cl?'Class '+cl:'',spCleanCh(ex.chapter),ex.part].filter(Boolean).map(t=>'<span>'+esc(t)+'</span>');
+  if(ex.teacher_name)meta.push('<span>'+(logo&&/^(?:blob:|data:image\/(?:png|jpeg|webp);base64,)/i.test(logo)?'<img alt="" src="'+esc(logo)+'">':'')+esc(ex.teacher_name)+'</span>');
+  const facts=[[hi?'प्रश्न':'Questions',count]];
+  if(!dp&&+ex.total_marks>0)facts.push([hi?'पूर्णांक':'Max marks',ex.total_marks]);
+  if(+ex.duration_min>0)facts.push([hi?'समय':'Duration',ex.duration_min+(hi?' मिनट':' min')]);
+  facts.push([hi?'भाषा':'Medium',both?'English + हिंदी':hi?'हिंदी':_paperLangName35(ex)]);
+  const rule=ex.instructions||(withSol?'':dp?(hi?'प्रत्येक प्रश्न का हल अलग से लिखें।':'Solve each question on a separate sheet.'):isM?(hi?'प्रत्येक प्रश्न के लिए एक सही विकल्प चुनें।':'Choose one correct option for each question.'):'');
+  const css=`*{box-sizing:border-box}
+:root{color-scheme:light;--ink:#102c43;--sea:#006c64;--line:#cfdee1;--muted:#475f70}
+body{margin:0;color:var(--ink);background:#e6eef1;font:15px/1.5 "Segoe UI",Arial,"Noto Sans Devanagari",sans-serif;text-rendering:optimizeLegibility}
+main{background:white;width:min(100%,210mm);margin:24px auto 48px;padding:12mm 14mm;box-shadow:0 10px 38px #0a33481c;border-radius:6px}
+.tools{display:flex;align-items:center;justify-content:space-between;gap:12px;position:sticky;z-index:5;top:0;background:#102b41;color:#fff;padding:11px max(16px,calc((100% - 210mm)/2));box-shadow:0 1px 10px #061c3022}
+.tools div{font-size:13px;min-width:0}.tools b{display:block}.tools span{font-size:12px;color:#cbe9ee}.tools button{border:none;border-radius:9px;background:#b9f7e9;font:inherit;font-weight:700;font-size:14px;display:flex;align-items:center;justify-content:center;gap:8px;padding:11px 16px;color:#063632;cursor:pointer;flex:none}.tools button:hover{background:white}.tools button:disabled{opacity:.7;cursor:progress}.tools svg{width:18px}
+header{break-inside:avoid;break-after:avoid;margin-bottom:17px}
+.brand,.brandname,.type,.label,.q-h,.stats,.stats div,.meta,.pyq,.q-id,.sol-l{display:flex;align-items:center}
+.brand{justify-content:space-between;border-bottom:2px solid var(--ink);gap:12px;padding:0 0 12px}
+.brandname{gap:9px;font-weight:800;letter-spacing:-.04em;font-size:1.21em;line-height:1.05}
+.brandname svg{width:36px;flex:none}
+.brand small,.type,.stats dt,.sol-l,.label,.pyq,.q-id,.q-m{font-size:10.5px;font-weight:700;letter-spacing:.11em;text-transform:uppercase;line-height:1.45}
+.brand small{color:var(--sea);display:block;margin-top:3px;letter-spacing:.155em;font-size:9px}
+.type{text-align:right;color:var(--sea);gap:9px}
+.type:before{content:'';width:20px;border-top:2px solid currentColor}
+.label{margin-top:19px;gap:7px;color:var(--sea)}
+h1{font-size:1.94em;letter-spacing:-.036em;line-height:1.18;margin:5px 0 8px;overflow-wrap:anywhere;text-wrap:balance}
+.meta{gap:4px 0;color:var(--muted);flex-wrap:wrap;font-size:.9em;line-height:1.4;overflow-wrap:anywhere}
+.meta span+span:before{content:'·';margin:0 8px;color:var(--sea);font-weight:900}
+.meta img{width:24px;height:24px;object-fit:cover;border-radius:50%;vertical-align:middle;margin-right:5px}
+.stats{margin:16px 0 0;align-items:stretch;border:1px solid #c6dcdb;background:#f1f9f8;padding:10px 0;border-radius:9px}
+.stats div{flex:1;display:block;padding:1px 14px;min-width:0}
+.stats div+div{border-left:1px solid #bfd8d6}.stats dt{font-size:9.5px;color:var(--muted);letter-spacing:.09em}
+.stats dd{margin:3px 0 0;line-height:1.22;font-size:1em;font-weight:700;color:#0d3942;font-variant-numeric:tabular-nums}
+.guide{font-size:.87em;margin:11px 0 0;color:#345161;line-height:1.46}
+.q{position:relative;padding:15px 0 16px;border-top:1px solid var(--line);break-inside:avoid;page-break-inside:avoid;overflow-wrap:anywhere;orphans:3;widows:3}
+.q-h{gap:9px;break-after:avoid;flex-wrap:wrap;margin-bottom:6px}
+.q-id{color:var(--sea);font-size:11px;gap:7px;letter-spacing:.07em}
+.q-id:before{content:'';border-left:4px solid currentColor;height:13px;border-radius:3px}
+.q-m{margin-left:auto;letter-spacing:.015em;text-transform:none;color:var(--muted);font-size:.78em}
+.pyq{color:#774d0a;background:#fff9ec;border:1px solid #eddab6;border-radius:5px;font-size:.69em;letter-spacing:.04em;padding:2px 6px;gap:5px;flex-wrap:wrap;max-width:100%}
+.q-t,.q-hi,.sol-t{line-height:1.52;min-width:0;font-size:1em}
+.q-hi{color:#253f54;margin-top:5px}.q-t:empty,.q-hi:empty{display:none}
+.qimg{max-width:100%;max-height:94mm;display:block;margin:10px auto;object-fit:contain;border-radius:3px;break-inside:avoid}
+.q-or,.rt-or{display:block;text-align:center;text-transform:uppercase;letter-spacing:.13em;margin:6px 0;font-weight:700;color:var(--muted);font-size:.78em}
+.opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 16px;margin-top:10px;align-items:start}
+.opts.stack{grid-template-columns:minmax(0,1fr)}
+.opt{display:flex;align-items:baseline;line-height:1.48;gap:8px;min-width:0;font-size:.95em;break-inside:avoid}
+.opt>span{min-width:0;flex:1}.opt>b{flex:none;display:inline-block;min-width:1.8em;line-height:1.7;font-size:.82em;font-weight:700;text-align:center;border:1px solid #cedbdf;color:#314d66;background:#f6f9fb;border-radius:6px}
+.opt.correct>b{color:var(--sea);border-color:var(--sea);background:#dbf4ee}
+.opt .q-hi{display:block;margin:2px 0 0}
+.sol{margin-top:12px;font-size:.96em;padding:11px 14px;border-radius:0 8px 8px 0;border-left:3px solid #158276;background:#f0faf7;box-decoration-break:clone;-webkit-box-decoration-break:clone}
+.sol-l{color:var(--sea);gap:6px;margin-bottom:5px;break-after:avoid}
+.sol-t+.sol-t{margin-top:6px}
+.rt-ul,.rt-ol{margin:4px 0;padding-left:21px}.rt-h{font-weight:700;margin:6px 0 3px}.rt-bq{border-left:3px solid var(--sea);padding-left:10px;margin:4px 0}
+.rt-tw{margin:7px 0;max-width:100%;overflow-x:auto;white-space:normal}.rt-t{border-collapse:collapse;width:100%;font-size:.92em}
+.rt-t th,.rt-t td{border:1px solid #b4c9cf;padding:4px 8px;text-align:left}.rt-t th{background:#e9f4f4}.rt-t tr{break-inside:avoid}
+.paper32{white-space:pre-wrap;overflow-wrap:anywhere}.math-block{display:block;margin:7px 0;overflow-x:auto;max-width:100%;text-align:center;break-inside:avoid}.math-block .katex-display{margin:0}
+.paper32 .katex{white-space:normal;font-size:1.1em}.paper32 .katex .base,.sci31{white-space:nowrap}.sci31{unicode-bidi:isolate;line-height:1.6}.sci31 sup,.sci31 sub{font-size:.77em;line-height:0}
+.sci31,.katex{word-break:normal;overflow-wrap:normal}.paper32 code{white-space:pre-wrap}
+@media screen and (max-width:700px){
+ main{margin:0;padding:20px 17px;border-radius:0;font-size:15px}.brandname{font-size:1.05em}.brand small{font-size:8px}.type{font-size:9px}.type:before{display:none}h1{font-size:1.55em}
+ .stats{display:grid;grid-template-columns:1fr 1fr;row-gap:10px}.stats div:nth-child(odd){border:0}.stats div{padding:2px 10px}.stats dd{font-size:.93em}.opts{grid-template-columns:minmax(0,1fr)}.tools button{padding:11px 13px;font-size:13px}.tools b{font-size:12px}
+}
+@page{size:A4;margin:14mm 15mm 17mm;
+ @top-left{content:" ";font:8pt Arial}
+ @bottom-left{content:"MVS FOUNDATION    /    __PAPER__";font:700 8pt Arial;letter-spacing:.08em;color:#39586b;border-top:.6pt solid #c4d6da;margin-top:4mm}
+ @bottom-right{content:counter(page) "   /   " counter(pages);font:700 8.5pt Arial;color:#00675e;border-top:.6pt solid #c4d6da;margin-top:4mm}
+}
+@media print{
+ :root{background:white}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}.tools{display:none!important}body,main{margin:0;width:100%;box-shadow:none;border-radius:0;padding:0;background:white;font-size:10.8pt}
+ .brand{padding-bottom:9px}.label{margin-top:14px}header{margin-bottom:11px}.stats{margin-top:12px}.opts{gap:5px 14px}.q{padding:11px 0 12px}.q-h{margin-bottom:5px}
+ .math-block,.rt-tw{overflow:visible!important}.long{page-break-inside:auto;break-inside:auto}.q-t,.q-hi,.sol,.opt{orphans:2;widows:2}
+}
+.q-t,.q-hi,.sol-t{text-wrap:pretty}
+.paper32 .rt-m{display:inline-block;vertical-align:middle;max-width:100%}
+@media screen and (max-width:420px){.tools #print-status{font-size:11px;line-height:1.4;display:block}.brand .type{max-width:36%}}
+
+.worked36{--aw-fg:#19374b;--aw-teal:#006b60;--aw-dim:#546b7b;--aw-rule:#dbe7eb;--aw-soft:#f4f8fb;--aw-tint:#e0f6ee;color:var(--aw-fg);white-space:normal;font-weight:400;line-height:1.66;overflow-wrap:anywhere;text-align:start;min-width:0}
+body.dark .worked36{--aw-fg:#dfedf6;--aw-teal:#6de3cd;--aw-dim:#afc6d9;--aw-rule:#314858;--aw-soft:#162c3f;--aw-tint:#103f42}
+.worked36+.worked36{border-top:1px solid var(--aw-rule);padding-top:1em;margin-top:1em}
+.worked36 .aw-step{margin-top:.76em;min-width:0}
+.worked36 .aw-step:first-child,.worked36 .aw-copy:first-child{margin-top:0}
+.worked36 .aw-copy{margin:.35em 0 0}
+.worked36 .aw-given{background:var(--aw-soft);border:1px solid var(--aw-rule);border-radius:12px;padding:.8em 1em;break-inside:avoid}
+.worked36 .aw-given ul{padding:0;margin:.3em 0 0;list-style:none;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(18em,40%)),1fr));gap:.32em 1.6em;font-size:.92em}
+.worked36 .aw-given li{margin:0;display:flex;align-items:baseline;gap:.45em;color:var(--aw-dim)}
+.worked36 .aw-given b{margin-left:auto;white-space:nowrap;color:var(--aw-fg);font-variant-numeric:tabular-nums}
+.worked36 .aw-label,.worked36 .aw-head b,.worked36 .aw-final>span{font-size:.77em;font-weight:800;color:var(--aw-teal);text-transform:uppercase;letter-spacing:.075em}
+.worked36 .aw-head,.worked36 .aw-title,.worked36 .aw-final{display:flex;gap:.78em;align-items:center;break-after:avoid;margin-bottom:.3em}
+.worked36 .aw-head{padding-top:.44em}
+.worked36 .aw-head b,.worked36 .aw-part{background:var(--aw-tint);padding:.2em .65em;border-radius:7px;flex:none}
+.worked36 .aw-title,.worked36 .aw-part{color:var(--aw-teal);font-weight:750}
+.worked36 .aw-part{float:left;margin:.12em .68em 0 0;font-size:.88em;line-height:1.5}
+.worked36 .aw-step:has(.aw-part){display:flow-root;clear:both}
+.worked36 .aw-point{padding-left:1.25em;position:relative}
+.worked36 .aw-point:before{content:"";position:absolute;left:.3em;top:.68em;width:.34em;aspect-ratio:1;background:var(--aw-teal);border-radius:50%}
+.worked36 .aw-eq.paper32{display:block;white-space:normal;margin:.68em 0 .42em;padding:.54em .8em;border:1px solid var(--aw-rule);border-radius:10px;background:var(--aw-soft);break-inside:avoid;max-width:100%;line-height:1.6}
+.worked36 .aw-eq .math-block{margin:0 auto;max-width:100%;padding-block:.22em;overflow-x:auto;text-align:center;white-space:nowrap;font-size:1.08em;scrollbar-width:thin}
+.worked36 .aw-eq .katex-display{margin:0;text-align:center}
+.worked36 .aw-eq .katex-display>.katex{font-size:1.12em;white-space:nowrap;min-width:max-content}
+.worked36 .aw-final{background:var(--aw-tint);color:var(--aw-teal);padding:.52em 1em;border-radius:9px;margin-top:.9em;break-before:avoid;break-after:auto;break-inside:avoid;flex-wrap:wrap}
+.worked36 .aw-final>span{padding-right:1em;border-right:1px solid currentColor}
+.worked36 .aw-final+.aw-step{margin-top:.4em}
+.worked36 .aw-head strong,.worked36 .aw-final strong{font-weight:750}
+.worked36[lang="hi"]{line-height:1.8}
+.worked36[lang="hi"] .aw-label,.worked36[lang="hi"] .aw-head b,.worked36[lang="hi"] .aw-final>span{letter-spacing:normal;font-size:.92em}
+@media(max-width:600px){
+ .worked36 .aw-eq.paper32{padding:.4em .35em}
+ .worked36 .aw-eq .math-block{font-size:.98em}
+ .worked36 .aw-given{padding:.65em .75em}
+}
+
+
+main .qimg{max-height:54mm;max-width:min(100%,112mm);height:auto;width:auto}
+main .sol:has(.worked36){background:white;border:1px solid #cbdfe1;border-radius:10px;padding:10px 14px}
+main .sol:has(.worked36)>.sol-l{padding-bottom:6px;border-bottom:1px solid #cbdfe1;margin-bottom:8px}
+main .worked36{line-height:1.49}
+main .aw-eq.paper32{padding:.38em .6em}
+main .worked36 .aw-step{margin-top:.62em}
+main .worked36 .aw-step:first-child{margin-top:0}
+main .worked36 .aw-head{padding-top:0}
+main .worked36 .aw-given{padding:.55em .85em}
+main .worked36 .aw-eq .math-block{font-size:1em}
+main .worked36 .aw-given ul{grid-template-columns:repeat(2,minmax(0,1fr))}
+@media screen and (max-width:570px){main .worked36 .aw-given ul{grid-template-columns:1fr}}
+@media print{
+ main .aw-step{break-inside:avoid}
+ main .aw-head,main .aw-title,main .aw-part,main .aw-copy:has(+.aw-eq){break-after:avoid}
+ main .aw-given,main .aw-eq,main .aw-final,main .aw-head b,main .aw-part{print-color-adjust:exact;-webkit-print-color-adjust:exact}
+ main .aw-given ul{row-gap:.15em}
+ main .worked36 .aw-eq.paper32{margin:.45em 0 .32em}
+ main .worked36 .aw-eq .math-block{padding-block:.17em}
+}
+
+`.replace('__PAPER__',(dp?'DPP':'TEST')+(withSol?' SOLUTIONS':' PAPER'));
+  const math=body.includes('class="katex')?'<link id="math-css" rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.css">':'';
+  const tools=opts.app?'':`<div class="tools"><div><b>Print preview</b><span id="print-status" role="status">Preparing pages…</span></div><button type="button" disabled id="print-btn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 8V3h12v5M6 17H3V8h18v9h-3M6 14h12v7H6zM16 11h2"/></svg>Print / Save PDF</button></div>`;
+  const runtime='('+_paperReady35.toString()+')('+(!opts.view&&!opts.app)+');';
+  return `<!doctype html><html lang="${hi?'hi':'en'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MVS · ${esc(name)} — ${esc(kind)}</title>
+    ${math}<style>${css}${opts.app?'body,main{margin:0;border-radius:0;box-shadow:none;background:#fff}':''}</style></head><body>${tools}<main>
+    <header><div class="brand"><div class="brandname"><svg width="36" height="36" viewBox="0 0 36 36" aria-hidden="true"><rect x="0" y="0" width="36" height="36" rx="10" fill="#102d45"/><path d="M7 25V12l11 11 11-11v13" fill="none" stroke="#fff" stroke-linejoin="round" stroke-width="3"/><path d="M14 10l4 4 7-7" fill="none" stroke="#57dfca" stroke-width="3"/></svg><div>MVS Foundation<small>Exam Tutor</small></div></div><b class="type">${esc(kind)}</b></div>
+    <div class="label">${mode}</div><h1>${esc(name)}</h1><div class="meta">${meta.join('')}</div>
+    <dl class="stats">${facts.map(([k,v])=>'<div><dt>'+esc(k)+'</dt><dd>'+esc(v)+'</dd></div>').join('')}</dl>
+    ${rule?'<p class="guide">'+esc(rule)+'</p>':''}</header>
+    ${body}</main><script>${runtime}<\/script></body></html>`;
+}
+function _paperLangName35(ex){
+  const sub=String(ex.subject||'').trim();
+  return /^(?:Sanskrit|Urdu|Punjabi|Bengali|Gujarati|Marathi|Tamil|Telugu|Kannada|Malayalam|Odia|Oriya|Assamese|Sindhi|Nepali|Arabic|Persian)\b/i.test(sub)?sub:'English';
+}
+function _paperImage35(src,label){
+  if(!src)return '';
+  const val=String(src).trim();
+  const url=/^https?:\/\//i.test(val)?val:_imgSrc(val);
+  if(!/^(?:https?:\/\/|data:image\/(?:png|jpe?g|gif|webp|bmp|avif);base64,)/i.test(url))return '';
+  return '<img class="qimg" alt="'+esc(label||'Question diagram')+'" referrerpolicy="no-referrer" src="'+esc(url)+'">';
+}
+function _pdfQHTML(text,img,altImg,cls='q-t'){
+  const sp=_splitOr(text??'');
+  const part=t=>'<div class="'+cls+'">'+_examRich32(t)+'</div>';
+  return part(sp.a)+_paperImage35(img)+(sp.b===null?'':'<div class="q-or">'+esc(sp.tok||'OR')+'</div>'+part(sp.b))+_paperImage35(altImg,'Additional diagram');
+}
+const _paperText35=v=>String(v??'').trim();
+function _paperPair35(en,hi,med){
+  const a=_paperText35(en),b=_paperText35(hi);
+  return [med==='hi'?b||a:a||b, med==='both'&&a&&b&&a!==b?b:''];
+}
+function _paperAnswer35(q){
+  const list=Array.isArray(q.options)?q.options:[];
+  const ci=q.correct_index??q.correct;
+  if(ci!=null&&/^\d+$/.test(String(ci))&&+ci<list.length)return +ci;
+  const value=_paperText35(q.correct_option??q.correct_answer);
+  if(!value)return -1;
+  const i=list.findIndex(v=>_paperText35(v)===value);
+  if(i>=0)return i;
+  const matches=list.map((o,i)=>_paperText35(o).toLowerCase()===value.toLowerCase()?i:-1).filter(i=>i>=0);
+  return matches.length===1?matches[0]:-1;
+}
+function _paperOptions35(list,ci=-1){
+  if(!list.length)return '';
+  const stack=list.some(x=>x.a.length+x.b.length>82||/[\n|]|\\(?:begin|displaystyle)/.test(x.a+x.b));
+  return '<div class="opts'+(stack?' stack':'')+'">'+list.map(({k,a,b},i)=>
+    '<div class="opt'+(ci===i?' correct':'')+'"><b>'+esc(k)+'</b><span>'+_examRich32(a)+(b?'<span lang="hi" class="q-hi">'+_examRich32(b)+'</span>':'')+'</span></div>').join('')+'</div>';
+}
+function _paperDppText35(v){
+  const text=_paperText35(v), tag=text.match(/^\[([^\]\n]+)\]\s*/);
+  const badge=tag&&(/\bPYQ\b/i.test(tag[1])||/\b(?:19|20)\d{2}\b/.test(tag[1])&&tag[0].includes('\n'))?tag[1]:'';
+  const raw=badge?text.slice(tag[0].length):text;
+  const split=_dppSplitOptions(raw);
+  return {badge,stem:split?split.body:raw,opts:split?.options||[]};
+}
+function _paperQuestion35(q,i,med,dp,mcq,sol){
+  const hi=med==='hi',n=q.qno??q.q_no??i+1;
+  let [a,b]=_paperPair35(dp?q.q:q.question_text,dp?q.q_hi:q.question_text_hi||q.question_hi,med);
+  let badge='',options=[],extra='',ci=-1;
+  if(dp){
+    const x=_paperDppText35(a),y=_paperDppText35(b);
+    badge=x.badge||y.badge;
+    if(y.badge&&x.badge&&y.badge!==x.badge)badge+=' / '+y.badge;
+    a=x.stem;b=y.stem;
+    const together=x.opts.length===y.opts.length&&x.opts.every((o,j)=>o.k.toUpperCase()===y.opts[j].k.toUpperCase());
+    const conv=(o,j)=>({k:o.k,a:o.t,b:together&&y.opts[j].t!==o.t?y.opts[j].t:''});
+    options=x.opts.map(conv);
+    if(!together&&y.opts.length)extra=_paperOptions35(y.opts.map(conv));
+  }else if(mcq){
+    const en=Array.isArray(q.options)?q.options:[],hn=Array.isArray(q.options_hi)?q.options_hi:[];
+    options=Array.from({length:en.length||hn.length},(_,j)=>{
+      const [a,b]=_paperPair35(en[j],hn[j],med);return {k:String.fromCharCode(65+j),a,b};
+    });
+    if(sol)ci=_paperAnswer35(q);
+  }
+  const marks=!dp&&q.max_marks!=null?_paperText35(q.max_marks):'';
+  const label=hi?'प्रश्न':'Question';
+  let h='<div class="q"><div class="q-h"><b class="q-id">'+label+' '+esc(n)+'</b>'
+    +(badge?'<span class="pyq">'+esc(badge)+'</span>':'')
+    +(marks?'<span class="q-m">'+esc(marks)+(hi?' अंक':+marks===1?' mark':' marks')+'</span>':'')+'</div>';
+  h+=_pdfQHTML(a,q.image_b64||q.image,q.alt_image_b64||q.alt_image,'q-t');
+  if(b)h+=_pdfQHTML(b,null,null,'q-hi');
+  h+=_paperOptions35(options,ci)+extra;
+  if(sol){
+    const pair=(src,translated)=>{
+      const [a,b]=_paperPair35(src,translated,med);
+      return (a?'<div class="sol-t">'+_examRich32(a)+'</div>':'')+(b?'<div class="q-hi" lang="hi">'+_examRich32(b)+'</div>':'');
+    };
+    let answer='';
+    if(mcq){
+      if(ci>=0&&options[ci])answer='<div class="sol-t"><strong>('+options[ci].k+')</strong> '+_examRich32(options[ci].a)+(options[ci].b?' / '+_examRich32(options[ci].b):'')+'</div>';
+      else answer=pair(q.correct_option??q.correct_answer,'');
+      answer+=pair(q.explanation||q.expl,q.explanation_hi||q.expl_hi);
+    }
+    const en=q.model_answer??q.model??q.answer,hindi=q.model_answer_hi??q.model_hi??q.answer_hi;
+    answer+=dp?_answer36.pair(en,hindi,med,q.q,q.q_hi):pair(en,hindi);
+    answer+=_paperImage35(q.model_answer_image||q.model_image,'Solution diagram');
+    if(answer)h+='<div class="sol"><div class="sol-l">'+(hi?'उत्तर':mcq?'Answer':'Model answer')+'</div>'+answer+'</div>';
+  }
+  return h+'</div>';
+}
+
 //  TEACHER: LECTURE REPORTS
 // ========================================================
 let _lecTT=[];          // timetable entries for optional linking
@@ -17218,6 +17797,7 @@ async function _autoFmtField(t, viaPaste){
   if(!t||!t.id||_autoFmtBusy[t.id]) return;
   const before=t.value||'';
   const assessment=/^(exo|oxh|exq|exe|exa)-(\d+)/.exec(t.id);
+  if(window._dppMode&&assessment&&['exa','exq'].includes(assessment[1]))return;
   if(assessment&&(!viaPaste||assessment[1]==='exo'||assessment[1]==='oxh'||_examQs[+assessment[2]]?._sheet32))return;
   if(!before.trim()||_spHasTable(before)) return;
   if(/^(?:exo|oxh)-\d+-\d+$/.test(t.id)&&/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ₀-₉₊₋]|[\^_]\s*(?:\{|[−+\-]?\d)/.test(before))return;
@@ -17824,7 +18404,12 @@ function _examPrevNow(inp,prevId){
   if(inp.nodeType===1&&!inp.isConnected) return;
   const p=document.getElementById(prevId); if(!p) return;
   const v=inp.value||'';
-  p.innerHTML=_examRich32(v);
+  p.innerHTML=_answer36.preview(prevId,v);
+  const edited=window._dppMode&&/^pv-q-(\d+)$/.exec(prevId);
+  if(edited){
+    const other=document.getElementById('exa-'+edited[1]);
+    if(other?.value)_examPv('pv-a-'+edited[1],other.value);
+  }
   if(typeof _hasMathSig==='function' && !_hasMathSig(v)){ p.dataset.kx='0'; return; }  // plain text -> skip KaTeX
   renderMath(p);
   if(p.querySelector('.rt-msrc')&&!window.katex){ const n=+(p.dataset.kx||0)+1; p.dataset.kx=n; if(n<10) setTimeout(()=>_examPrevNow(inp,prevId),600); }
@@ -18685,7 +19270,7 @@ async function _pickSheet32(mcq){
         <button type="button" aria-label="Previous question" ${!i?'disabled':''}>‹</button><button type="button" aria-label="Next question" ${i===n-1?'disabled':''}>›</button></div>
         <div class="q32">${pair(q.question_text,q.question_text_hi)}${q.image_b64?' <small>Question image attached</small>':''}</div>
         ${mcq?'<div class="opts32">'+opts.map((o,j)=>'<div class="'+(o===q.correct_option?'key32':'')+'"><b>'+('ABCD'[j])+'</b><div>'+pair(o,q.options_hi?.[j])+'</div>'+(o===q.correct_option?'<span aria-label="Correct answer">✓</span>':'')+'</div>').join('')+'</div>':''}
-        ${q.model_answer||q.explanation||q.model_answer_image?'<details><summary>'+(mcq?'Explanation':'Model answer')+'</summary>'+pair(q.model_answer||q.explanation,q.model_answer_hi||q.explanation_hi)+(q.model_answer_image?' <small>Answer image attached</small>':'')+'</details>':''}`;
+        ${q.model_answer||q.explanation||q.model_answer_image?'<details><summary>'+(mcq?'Explanation':'Model answer')+'</summary>'+(window._dppMode&&!mcq?_answer36.pair(q.model_answer,q.model_answer_hi,'both',q.question_text,q.question_text_hi):pair(q.model_answer||q.explanation,q.model_answer_hi||q.explanation_hi))+(q.model_answer_image?' <small>Answer image attached</small>':'')+'</details>':''}`;
       renderMath(sample);
       const [prev,next]=sample.querySelectorAll('button');
       prev.onclick=()=>{if(i)show(i-1)};
@@ -19219,7 +19804,7 @@ function _hasMathSig(v){
 function _examPv(id, text){
   var p=document.getElementById(id); if(!p) return;
   var t=String(text||'');
-  p.innerHTML=_examRich32(t);
+  p.innerHTML=_answer36.preview(id,t);
   if(_hasMathSig(t)){ try{ renderMath(p); }catch(e){} }
 }
 // Previews (rich + KaTeX) for one card — called for a single card on partial updates.
@@ -19501,6 +20086,7 @@ async function examTranslateAll(btn){
 /* ---- PDF medium chooser ---- */
 function _examMedList(ex){
   var m=String((ex&&ex.medium)||'').toLowerCase();
+  if(m.includes('hindi')&&m.includes('english'))return ['en','hi','both'];
   if(m.indexOf('hindi')>=0||m==='hi') return ['hi'];
   if(m.indexOf('english')>=0||m==='en') return ['en'];
   var sl=_subjLang(ex&&(ex.subject||ex.subject_name||ex.subject_title));
@@ -19516,11 +20102,11 @@ var _EX_MED_BTN={
 function examPdfChoose(id,mode,view){
   view=view?1:0;
   const lbl=(mode==='solutions')?'Question Paper + Solutions':'Question Paper';
-  const ex=((window._tExams||[]).find(function(e){return e.id===id;}))||{};
+  const ex=((ROLE==='admin'?window._aTestsRows:window._tExams)||[]).find(e=>+e.id===+id)||{};
   const meds=_examMedList(ex);
   if(meds.length===1){ examPdfPremium(id,mode,meds[0],view); return; }
   const btns=meds.map(function(k){ var b=_EX_MED_BTN[k]; return `<button class="pm-opt" onclick="closeModal();examPdfPremium(${id},'${mode}','${k}',${view})"><span class="pm-ic">${b[0]}</span><span class="pm-tx"><b>${b[1]}</b><small>${b[2]}</small></span></button>`; }).join('');
-  showModal((view?'View':'Download PDF')+' \u2014 '+lbl, `<div class="pm-grid">`+btns+`</div>`);
+  showModal((view?'View':'Download PDF')+' \u2014 '+lbl, `<div class="pm-grid print35">`+btns+`</div>`);
 }
 
 /* ================= EXAM SCHEDULING + TRACKING HELPERS =================
@@ -19757,9 +20343,9 @@ async function examRecreate(){
 function examPdfHub(id, view){
   view=view?1:0;
   showModal(view?'View test':'Download PDF',
-  `<div class="pm-grid">`
+  `<div class="pm-grid print35">`
   +`<button class="pm-opt" onclick="examPdfChoose(${id},'paper',${view})"><span class="pm-ic">Q</span><span class="pm-tx"><b>Question Paper</b><small>Questions only — student copy</small></span></button>`
-  +`<button class="pm-opt" onclick="examPdfChoose(${id},'solutions',${view})"><span class="pm-ic">A</span><span class="pm-tx"><b>Ques. with Answer</b><small>Questions + solutions — teacher copy</small></span></button>`
+  +`<button class="pm-opt" onclick="examPdfChoose(${id},'solutions',${view})"><span class="pm-ic">A</span><span class="pm-tx"><b>Questions &amp; solutions</b><small>Answer key and available explanations</small></span></button>`
   +`</div>`);
 }
 /* map saved exam questions back into the create-form structure (for editing) */
@@ -20508,6 +21094,7 @@ function _renderATests(){
       <div class="tc21-head"><h3>${esc(e.title||'Test')}</h3>${_tcPill21(e._new21?1:0)}<span class="tc21-tag">${e.test_type==='mcq'?'Objective':'Mission 75'}</span></div>
       ${_tcMeta21(e,bchip,true)}
       <div class="tc21-actions">
+        <button class="btn btn-ghost btn-sm" onclick="${e.is_pdf||e.has_qpdf?`_m75ViewMenu(${+e.id})`:`examPdfHub(${+e.id},0)`}">${ic('download')} Paper &amp; solutions</button>
         <button class="btn btn-ghost btn-sm" onclick="${subClick}">${ic('users')} ${e.attempts||0} submitted</button>
         <button class="btn btn-ghost btn-sm" onclick="${evClick}">${ic('check')} ${e.graded||0} graded</button>
         <button class="btn btn-ghost btn-sm" onclick="${pdClick}">${ic('clock')} ${pend} pending</button>
@@ -20726,7 +21313,7 @@ function _renderADppTracker(){
     const lbl=_admBatLabel(e.batch_id); return lbl?`<span class="xm-chip" style="color:var(--a9-accent)">${ic('folder')} ${esc(lbl)}</span>`:'';
   };
   const _rankBtn=e=>(e.submitted||0)>0?((e._ids?.length||1)>1?`<button class="btn btn-ghost btn-sm" title="Ranking across all batches" onclick="openDppRankingGroupA('${(e._ids||[e.id]).join(',')}')">${ic('chart')} Ranking</button>`:`<button class="btn btn-ghost btn-sm" title="DPP ranking" onclick="openDppRanking(${e.id},'admin')">${ic('chart')} Ranking</button>`):'';
-  const _row=e=>`<div class="today-row"><div><div class="tr-sub">${esc(e.title||'DPP')} ${_bchip(e)}</div><div class="tr-topic">${esc(e.teacher||'')}${e.chapter?' \u00b7 '+esc(e.chapter):''}${e.part?' \u00b7 Part: '+esc(e.part):''}${e.class_name?' \u00b7 '+esc(e.class_name):''}${e.created_at?' \u00b7 '+esc(e.created_at):''}</div></div><div class="tmeta"><span class="tstatus">${e.submitted||0} submitted</span><span class="tstatus ${(e.checked||0)>0?'done':''}">${e.checked||0} checked</span><span class="tstatus" style="color:#b45309">${_pend(e)} pending</span>${_rankBtn(e)}</div></div>`;
+  const _row=e=>`<div class="today-row"><div><div class="tr-sub">${esc(e.title||'DPP')} ${_bchip(e)}</div><div class="tr-topic">${esc(e.teacher||'')}${e.chapter?' \u00b7 '+esc(e.chapter):''}${e.part?' \u00b7 Part: '+esc(e.part):''}${e.class_name?' \u00b7 '+esc(e.class_name):''}${e.created_at?' \u00b7 '+esc(e.created_at):''}</div></div><div class="tmeta"><span class="tstatus">${e.submitted||0} submitted</span><span class="tstatus ${(e.checked||0)>0?'done':''}">${e.checked||0} checked</span><span class="tstatus" style="color:#b45309">${_pend(e)} pending</span><button class="btn btn-ghost btn-sm" onclick="dppLangPick(${+e.id},'download')">${ic('download')} Paper</button>${_rankBtn(e)}</div></div>`;
   const clsPill=(v,lbl)=>`<button class="btn ${cls===v?'btn-primary':'btn-ghost'} btn-sm" onclick="aDppTrClassPick('${v}')">${lbl}</button>`;
   a10Track.show(el,false,rows,sel,clsPill,_row);
 }
@@ -40830,7 +41417,7 @@ async function loadSServices(){
     var cards=svcs.map(function(s){
       var thumb='<div class="svc-thumb">'+_svcPoster(s.title,s.id,false)+(s.thumbnail?'<img loading="lazy" decoding="async" src="'+esc(s.thumbnail)+'" alt="" referrerpolicy="no-referrer" onerror="this.style.display=\'none\'">':'')+'</div>';
       var price=(s.kind!=='practical' && s.price)?('<div class="svc-price"><span class="svc-new">'+esc(s.price)+'</span>'+(s.old_price?'<span class="svc-old">'+esc(s.old_price)+'</span>':'')+'</div>'):'';
-      var pracBtn=(s.kind==='practical')?('<button class="svc-prac" onclick="openPracticalSubjects()"><span class="svc-prac-ic">'+ic('book')+'</span><span class="svc-prac-tx"><b>Know your practical subjects</b><small>See your subjects &amp; marks</small></span><span class="svc-prac-ar">&rarr;</span></button>'):'';
+      var pracBtn=(s.kind==='practical')?('<button type="button" class="svc-prac" aria-haspopup="dialog" onclick="openPracticalSubjects(this)"><span class="svc-prac-ic">'+ic('book')+'</span><span class="svc-prac-tx"><b>Practical subjects</b><small>View subjects and marks</small></span><span class="svc-prac-ar">&rarr;</span></button>'):'';
       var done=(s.my_response==='yes')?'<div class="svc-done">'+ic('check')+' Thank you! Your purchase has been recorded.</div>':'';
       var chatBtn='';
       if(s.chat){
@@ -40888,15 +41475,15 @@ function _svcPurchasePopup(sid){
   if(!svc) return;
   if(document.getElementById('svc-ov')) return;
   _svcCss();
-  var ov=document.createElement('div'); ov.id='svc-ov'; ov.className='svc-ov';
-  ov.innerHTML='<div class="svc-modal">'+_svcAskInner(sid, svc)+'</div>';
+  var ov=document.createElement('div'); ov.id='svc-ov'; ov.className='svc-ov sv36-flow';
+  ov.innerHTML='<div class="svc-modal" role="dialog" aria-label="Purchase feedback">'+_svcAskInner(sid, svc)+'</div>';
   document.body.appendChild(ov);
   // Feedback compulsory: tap outside does NOT dismiss — student must answer Yes or No.
 }
 function _svcAskInner(sid, svc){
   return '<div class="bar"></div><div style="padding:24px 22px" id="svc-modal-in">'
-    +'<div style="width:60px;height:60px;border-radius:16px;margin:0 auto 14px;background:rgba(201,162,59,.14);display:flex;align-items:center;justify-content:center">'
-    +'<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="#b8941f" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>'
+    +'<div style="width:60px;height:60px;border-radius:16px;margin:0 auto 14px;background:var(--su-soft);display:flex;align-items:center;justify-content:center">'
+    +'<svg viewBox="0 0 24 24" width="30" height="30" fill="none" stroke="var(--su-accent)" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>'
     +'<div style="font-weight:800;font-size:1.2rem;text-align:center;color:var(--text)">Did you purchase this?</div>'
     +'<div style="text-align:center;color:var(--text-muted);font-size:.9rem;margin-top:6px">'+esc(svc.title||'')+'</div>'
     +'<div style="text-align:center;color:var(--text-muted);font-size:.78rem;margin-top:10px">Please let us know so we can help you. This quick answer is required.</div>'
@@ -40912,8 +41499,21 @@ function _svcAskAgain(sid){
 }
 async function _svcAnswer(sid, ans){
   if(ans==='no'){
-    try{ await api('/api/student/services/'+sid+'/purchase','POST',{response:'no'}); }catch(e){}
-    var ov=document.getElementById('svc-ov'); if(ov) ov.remove();
+    const panel=document.querySelector('#svc-ov.sv36-flow');
+    if(!panel||panel.hasAttribute('aria-busy')) return;
+    panel.setAttribute('aria-busy','true');
+    panel.querySelectorAll('button').forEach(b=>b.disabled=true);
+    try{ await api('/api/student/services/'+sid+'/purchase','POST',{response:'no'}); }
+    catch(e){
+      if(panel.isConnected){
+        panel.removeAttribute('aria-busy');
+        panel.querySelectorAll('button').forEach(b=>b.disabled=false);
+        toast('Could not save your feedback. Please try again.',true);
+      }
+      return;
+    }
+    if(!panel.isConnected) return;
+    panel.remove();
     toast('Thanks for the feedback!');
     return;
   }
@@ -40921,17 +41521,24 @@ async function _svcAnswer(sid, ans){
   var box=document.getElementById('svc-modal-in'); if(!box) return;
   box.innerHTML='<div style="font-weight:800;font-size:1.15rem;color:var(--text)">Confirm your purchase</div>'
     +'<div style="color:var(--text-muted);font-size:.85rem;margin-top:4px">Enter the amount you paid and upload the payment screenshot.</div>'
-    +'<input class="svc-inp" id="svc-amt" inputmode="numeric" placeholder="Amount paid (e.g. 500)">'
-    +'<label class="svc-up"><span id="svc-up-label">'+ic('upload')+' Upload payment screenshot</span><input type="file" accept="image/*" hidden id="svc-ss" onchange="_svcSsPick(this)"></label>'
+    +'<input class="svc-inp" id="svc-amt" aria-label="Amount paid" inputmode="numeric" placeholder="Amount paid (e.g. 500)">'
+    +'<label class="svc-up" role="button" tabindex="0" onkeydown="if(event.key===&quot;Enter&quot;||event.key===&quot; &quot;){event.preventDefault();this.click()}"><span id="svc-up-label">'+ic('upload')+' Upload payment screenshot</span><input type="file" accept="image/*" hidden id="svc-ss" onchange="_svcSsPick(this)"></label>'
     +'<div id="svc-ss-prevwrap"></div>'
     +'<div style="display:flex;gap:10px;margin-top:18px">'
     +'<button class="btn btn-ghost" style="flex:1" onclick="_svcAskAgain('+sid+')">Back</button>'
     +'<button class="btn btn-primary" style="flex:1" id="svc-submit" onclick="_svcSubmitYes('+sid+')">Submit</button></div>';
 }
 function _svcSsPick(input){
-  var f=input.files&&input.files[0]; if(!f) return;
+  var f=input.files&&input.files[0];
+  input._svcShot='';
+  document.getElementById('svc-ss-prevwrap').replaceChildren();
+  const label=document.getElementById('svc-up-label');
+  label.textContent='Upload payment screenshot';
+  if(!f) return;
   var rd=new FileReader();
-  rd.onload=function(){ window._svcSsData=rd.result;
+  rd.onload=function(){
+    if(!input.isConnected||input.files[0]!==f) return;
+    input._svcShot=rd.result;
     var w=document.getElementById('svc-ss-prevwrap'); if(w) w.innerHTML='<img class="svc-ss-prev" src="'+rd.result+'">';
     var l=document.getElementById('svc-up-label'); if(l) l.innerHTML=ic('check')+' Screenshot added (tap to change)';
   };
@@ -40939,21 +41546,21 @@ function _svcSsPick(input){
 }
 async function _svcSubmitYes(sid){
   var amt=(document.getElementById('svc-amt')||{}).value||'';
-  var shot=window._svcSsData||'';
+  var shot=document.getElementById('svc-ss')?._svcShot||'';
   if(!shot){ toast('Please upload the payment screenshot.',true); return; }
-  var btn=document.getElementById('svc-submit'); if(btn){ btn.disabled=true; btn.textContent='Submitting…'; }
+  var btn=document.getElementById('svc-submit'); if(btn){ if(btn.disabled) return; btn.disabled=true; btn.previousElementSibling.disabled=true; btn.textContent='Submitting…'; }
   try{
     await api('/api/student/services/'+sid+'/purchase','POST',{response:'yes',amount:amt,screenshot:shot});
-    window._svcSsData='';
+    if(!btn?.isConnected) return;
     var inb=document.getElementById('svc-modal-in');
     if(inb){
       inb.innerHTML='<div style="text-align:center;padding:8px 4px">'
         +'<div style="width:66px;height:66px;border-radius:50%;margin:0 auto 14px;background:linear-gradient(135deg,#1f7a52,#2fae77);display:flex;align-items:center;justify-content:center;box-shadow:0 10px 22px -10px rgba(31,122,82,.6)">'
         +'<svg viewBox="0 0 24 24" width="34" height="34" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg></div>'
-        +'<div style="font-weight:900;font-size:1.4rem;color:#14213d">Thank you!</div>'
+        +'<div style="font-weight:900;font-size:1.4rem;color:var(--su-ink)">Thank you!</div>'
         +'<div style="color:var(--text-muted);font-size:.9rem;margin-top:7px;line-height:1.5">Your purchase has been recorded successfully.<br>Our team will verify it shortly.</div>'
         +'<div style="background:rgba(18,140,126,.09);border:1px solid rgba(18,140,126,.22);border-radius:12px;padding:12px 14px;margin-top:18px;text-align:left">'
-        +'<div style="font-weight:800;color:#0f5132;font-size:.9rem;margin-bottom:3px">Have a doubt?</div>'
+        +'<div style="font-weight:800;color:var(--su-accent);font-size:.9rem;margin-bottom:3px">Have a doubt?</div>'
         +'<div style="color:var(--text-muted);font-size:.82rem;line-height:1.5">If you have any questions or doubts about this service, chat directly with our support team — we are here to help.</div></div>'
         +'<button class="sc-chat-btn" style="margin-top:14px" onclick="var o=document.getElementById(\'svc-ov\');if(o)o.remove();sOpenServiceChat('+sid+',\''+esc((((window._svcData&&window._svcData.services)||[]).filter(function(x){return x.id===sid;})[0]||{}).title||'MVS Service').replace(/\x27/g,'\\u0027')+'\')">'+ic('chat')+' Chat with MVS Support</button>'
         +'<button class="btn btn-ghost" style="width:100%;margin-top:9px" onclick="var o=document.getElementById(\'svc-ov\');if(o)o.remove()">Done</button></div>';
@@ -40961,7 +41568,7 @@ async function _svcSubmitYes(sid){
     _svcConfetti();
     toast('Thank you! Your purchase is recorded.');
     loadSServices();
-  }catch(e){ toast((e&&e.message)||'Failed',true); if(btn){ btn.disabled=false; btn.textContent='Submit'; } }
+  }catch(e){ toast((e&&e.message)||'Failed',true); if(btn){ btn.disabled=false; btn.previousElementSibling.disabled=false; btn.textContent='Submit'; } }
 }
 function _svcConfetti(){
   _svcCss();
@@ -40977,28 +41584,81 @@ function _svcConfetti(){
   document.body.appendChild(layer);
   setTimeout(function(){ try{ layer.remove(); }catch(e){} }, 5200);
 }
-async function openPracticalSubjects(){
-  _svcCss();
-  if(document.getElementById('svc-ov')) return;
-  var ov=document.createElement('div'); ov.id='svc-ov'; ov.className='svc-ov';
-  ov.innerHTML='<div class="svc-modal"><div class="bar"></div><div style="padding:22px 20px"><div class="spinner"></div></div></div>';
-  document.body.appendChild(ov);
-  ov.addEventListener('click',function(e){ if(e.target===ov) ov.remove(); });
-  try{
-    var d=await api('/api/student/services/practical-subjects');
-    var subs=(d.subjects||[]);
-    var rows=subs.length?subs.map(function(p){
-      return '<div class="svc-prow"><span><b>'+esc(p.name)+'</b>'+(p.code?' <span style="color:var(--text-muted);font-size:.78rem">('+esc(p.code)+')</span>':'')+'</span><span class="pm">'+p.practical_max+' marks</span></div>';
-    }).join(''):'<div style="color:var(--text-muted);text-align:center;padding:10px">No practical subjects found in your profile.</div>';
-    var box=ov.querySelector('.svc-modal');
-    box.innerHTML='<div class="bar"></div><div style="padding:22px 20px">'
-      +'<div style="font-weight:800;font-size:1.2rem;color:var(--text)">Your Practical Subjects</div>'
-      +'<div style="color:var(--text-muted);font-size:.85rem;margin-top:3px;margin-bottom:12px">These subjects have a practical exam — handwritten practical files are available for them.</div>'
-      +'<div class="svc-plist">'+rows+'</div>'
-      +(subs.length?('<div style="text-align:center;margin-top:14px;font-weight:800;color:#b8941f">Total practical marks: '+d.total_marks+'</div>'):'')
-      +'<button class="btn btn-ghost" style="width:100%;margin-top:16px" onclick="document.getElementById(\'svc-ov\').remove()">Close</button></div>';
-  }catch(e){ var box=ov.querySelector('.svc-modal'); if(box) box.innerHTML='<div class="bar"></div><div style="padding:22px;color:var(--danger)">'+esc((e&&e.message)||'Failed')+'</div>'; }
+// Use stable NIOS codes for artwork. Marks and names always come from the active syllabus.
+function _svcPracticalIcon(code){
+  const science=['212','313'].includes(code), computer=['229','330','336'].includes(code);
+  const [ink,tint,shape] = code==='312'
+    ? ['#1266af','#e0f0ff','<ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(-45 12 12)"/><ellipse cx="12" cy="12" rx="10" ry="4" transform="rotate(45 12 12)"/><circle cx="12" cy="12" r="1.2"/>']
+    : science ? ['#007a6b','#d5f7ef','<path d="M9 3h6m-5 0v6l-6 10q-1 2 2 2h12q3 0 2-2L14 9V3M8 13q2-1 4 0t4 0"/><path d="M10 17h.1m3 1h.1"/>']
+    : code==='314' ? ['#48782b','#e8f5d8','<path d="M5 18C-1 2 16 9 20 3c3 16-8 19-15 15ZM3 21l12-11m-5 4v-3m-1 4h5"/>']
+    : computer ? ['#6c46bc','#eee7ff','<rect x="2" y="4" width="20" height="14" rx="2"/><path d="m10 8-3 3 3 3m4-6 3 3-3 3m-2 4v3m-4 0h8"/>']
+    : ['#006f65','#def6f0','<path d="M12 6Q8 3 2 5v14q6-2 10 1 4-3 10-1V5q-6-2-10 1v14"/>'];
+  return `<span class="pr36-art" aria-hidden="true" style="color:${ink};background:${tint}"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${shape}</svg></span>`;
 }
+
+async function openPracticalSubjects(opener=document.activeElement){
+  if(ROLE!=='student'||document.getElementById('svc-ov')) return;
+  const dialog=document.createElement('dialog'), session=_sessionEpoch, batch=_sBatchEpoch;
+  dialog.id='svc-ov';
+  dialog.className='svc36';
+  dialog.setAttribute('aria-labelledby','pr36-title');
+  dialog.innerHTML=`<header class="pr36-head">
+      <div><small>MVS Services</small><h2 id="pr36-title">Your practical subjects</h2></div>
+      <button type="button" aria-label="Close" autofocus><svg width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-linecap="round" stroke-width="2" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></svg></button>
+    </header>
+    <div class="pr36-main" aria-live="polite" aria-atomic="true"></div>
+    <footer><button type="button">Back to services</button></footer>`;
+  const content=dialog.querySelector('.pr36-main');
+  function finish(){
+    dialog.close();
+    dialog.remove();
+    if(opener?.isConnected) opener.focus({preventScroll:true});
+  }
+  dialog.querySelector('header button').onclick=dialog.querySelector('footer button').onclick=finish;
+  dialog.oncancel=e=>{e.preventDefault();finish()};
+  dialog.onclick=e=>{
+    if(e.target!==dialog) return;
+    const b=dialog.getBoundingClientRect();
+    if(e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom) finish();
+  };
+  document.body.append(dialog);
+  dialog.showModal();
+  const active=()=>dialog.isConnected && dialog.open && session===_sessionEpoch && batch===_sBatchEpoch;
+  const path='/api/student/services/practical-subjects';
+  async function read(){
+    content.innerHTML='<div class="pr36-status"><span class="spinner" aria-hidden="true"></span>Loading practical subjects…</div>';
+    try{
+      const data=await api(path);
+      if(!active()) return;
+      if(!Array.isArray(data?.subjects)) throw Error();
+      const rows=data.subjects;
+      if(!rows.length){
+        content.innerHTML='<div class="pr36-status">No practical subjects are listed for your enrolment.</div>';
+        return;
+      }
+      let total=0;
+      const list=rows.map(row=>{
+        const marks=Number(row.practical_max);
+        if(!Number.isFinite(marks)||marks<=0||!row.name) throw Error();
+        total+=marks;
+        const code=String(row.code||'');
+        return `<li>${_svcPracticalIcon(code)}<div><strong>${esc(String(row.name))}</strong>${code?' <small>Code '+esc(code)+'</small>':''}</div>
+          <span class="pr36-value"><b>${marks}</b> ${marks===1?'mark':'marks'}</span></li>`;
+      }).join('');
+      total=Number(total.toFixed(6));
+      if(data.total_marks!=null && Number(data.total_marks)!==total) throw Error();
+      content.innerHTML=`<p>Handwritten practical files are available for these subjects.</p>
+        <ul aria-label="Practical marks by subject">${list}</ul>
+        <div class="pr36-total"><div><strong>Total practical marks</strong><small>${rows.length} subject${rows.length===1?'':'s'}</small></div><b>${total}</b></div>`;
+    }catch(error){
+      if(!active()) return;
+      content.innerHTML='<div class="pr36-status">Could not load your practical subjects.<button type="button">Try again</button></div>';
+      content.querySelector('button').onclick=()=>{ dialog.querySelector('header button').focus(); _apiForget(path); read(); };
+    }
+  }
+  return read();
+}
+
 
 async function loadSProfile(){
   const el=document.getElementById('s-profile-content');
@@ -43003,7 +43663,7 @@ function _imgSrc(b64){
   const mime=b64.startsWith('/9j/')?'image/jpeg':(b64.startsWith('iVBOR')?'image/png':(b64.startsWith('UklGR')?'image/webp':'image/png'));
   return `data:${mime};base64,${b64}`;
 }
-function sDppDl(pid,kind){return sDppGoServer(pid,kind,'');}
+function sDppDl(pid,kind){return sDppHub(pid,kind);}
 function sDppViewPdf(pid){return sDppGo(pid,'view','q','');}
 function openSDppView(pid){return openSDppPanel(pid);}
 function _dppBandHTML(backFn,title,infoHtml,badge){
@@ -43013,40 +43673,48 @@ function _dppBandHTML(backFn,title,infoHtml,badge){
     <b>${esc(badge||'DPP')}</b></div>`;
 }
 function _dppQCards(qs,showModel,pid,lang){
-  const text=(e,h,fmt)=>{
-    e=String(e||'').trim();h=String(h||'').trim();
-    if(lang==='both'&&h&&e&&e!==h)return fmt(e)+`<div lang="hi" class="d23-hi">${fmt(h)}</div>`;
-    return fmt(lang==='hi'?h||e:e||h)
+  const rich=(en,hi)=>{
+    const [x,y]=_paperPair35(en,hi,lang);
+    return _examRich32(x)+(y?'<div class="d23-hi" lang="hi">'+_examRich32(y)+'</div>':'');
   };
-  const img=(src,label)=>src?`<img loading="lazy" alt="${label}" class="rt-qimg" src="${esc(_imgSrc(src))}">`:'';
+  const img=_diagram36;
   return qs.map((q,i)=>{
-    const n=+q.qno||i+1;
-    return `<article class="d23 d23-q"><div class="d23-meta"><b class="d23-num">Question ${n}</b>${pid?`<button type="button" class="d23-b light" onclick="sDppDoubtOpen(${+pid},${n},${n})">${ic('chat')} Ask a doubt</button>`:''}</div>
-    <div class="d23-qtext" id="dq-${+pid}-${n}">${text(q.q,q.q_hi,_fmtDppQ)}</div>
-    ${img(q.image,'Question diagram')+img(q.alt_image,'Additional diagram')}
-    ${showModel&&(q.model||q.model_hi||q.model_image)?`<section class="d23-solution"><b>Model answer</b><div id="da-${+pid}-${n}">${text(q.model,q.model_hi,_fmtRich)}</div>${img(q.model_image,'Answer diagram')}</section>`:''}
-    </article>`
+    const n=+q.qno||i+1, [a,b]=_paperPair35(q.q,q.q_hi,lang);
+    const x=_paperDppText35(a),y=_paperDppText35(b);
+    const tags=[...new Set([x.badge,y.badge].filter(Boolean))].map(_dppPyqPill).join('');
+    const together=x.opts.length===y.opts.length&&x.opts.every((o,j)=>o.k.toUpperCase()===y.opts[j].k.toUpperCase());
+    const choices=(list,other)=>!list.length?'':`<div class="dpp-opts${list.some(o=>o.t.length>90)?' wide':''}">${list.map((o,j)=>`<div class="dpp-opt"><span class="dpp-opt-k">${esc(o.k)}</span><span class="dpp-opt-t">${rich(o.t,other?.[j]?.t)}</span></div>`).join('')}</div>`;
+    return `<article class="d23 d23-q paper35-item">
+      <div class="p35-top"><b class="p35-n">Question <span>${String(n).padStart(2,'0')}</span></b>${tags}
+      ${pid?`<button type="button" class="d23-b light" onclick="sDppDoubtOpen(${+pid},${n},${n})">${ic('chat')} Ask a doubt</button>`:''}</div>
+      <div class="d23-qtext" id="dq-${+pid}-${n}">${rich(x.stem,y.stem)}
+      ${img(q.image,'Question diagram')+img(q.alt_image,'Additional diagram')}
+      ${choices(x.opts,together?y.opts:null)}${together?'':choices(y.opts)}</div>
+      ${showModel&&_paperHasSol35(q)?`<details open class="d23-solution"><summary>${ic('check')} Model answer</summary><div id="da-${+pid}-${n}">${_answer36.pair(q.model,q.model_hi,lang,q.q,q.q_hi)}</div>${img(q.model_image,'Answer diagram')}</details>`:''}
+    </article>`;
   }).join('');
 }
+
 function _dppLangSeg(meds,initial='en'){
   const opts={english:['en','English'],hindi:['hi','हिंदी'],both:['both','English + हिंदी']};
   if(!meds||meds.length<2)return '';
-  return `<select class="d23-language" aria-label="Question language" onchange="_dppSetLang(this.value)">${meds.filter(m=>opts[m]).map(m=>`<option value="${opts[m][0]}" ${opts[m][0]===initial?'selected':''}>${opts[m][1]}</option>`).join('')}</select>`
+  return `<select class="d23-language" aria-label="Question language" onchange="_dppSetLang(this.value,this)">${meds.filter(m=>opts[m]).map(m=>`<option value="${opts[m][0]}" ${opts[m][0]===initial?'selected':''}>${opts[m][1]}</option>`).join('')}</select>`
 }
-function _dppSetLang(l){
-  const p=window._dppPanel,wrap=document.getElementById('dpp-qs-wrap');if(!p||!wrap)return;
+function _dppSetLang(l,select){
+  const wrap=select?.closest('.page')?.querySelector('#dpp-qs-wrap')||document.getElementById('dpp-qs-wrap');
+  const p=window._dppPanel;if(!p||!wrap||!!p.pid!==(ROLE==='student'))return;
   p.lang=l;wrap.innerHTML=_dppQCards(p.qs,p.showModel,p.pid,l);_dppMathAll(p.pid,p.qs)
 }
-function d23RecordDownload(o,name){
+function d23RecordDownload(o,name,medium=''){
   if(ROLE!=='student'||!o?.dppId)return;
   const kind=o.dppKind==='s'?'s':'q';
   _dppTrack(o.dppId,'download');
-  try{_trackDownload('dpp',o.dppId,kind,kind==='s'?'DPP Solutions':'DPP Questions',name)}catch(e){}
+  try{_trackDownload('dpp',o.dppId,kind+(medium?'|'+medium:''),kind==='s'?'DPP Solutions':'DPP Questions',name)}catch(e){}
 }
 async function _dppPdfPanel(el,url,title,pid){
   const kind=/[?&]kind=s(?:&|$)/.test(url)?'s':'q';
   const holder=document.createElement('div');holder.className='d23-pdf';el.appendChild(holder);
-  return etEmbed22(holder,url,{title:title||'DPP',name:(title||'DPP')+'.pdf',subtitle:kind==='s'?'DPP · Solutions':'DPP · Question paper',dppId:pid||0,dppKind:kind});
+  return etEmbed22(holder,url,{title:title||'DPP',name:(title||'DPP').replace(/\.pdf$/i,'')+(kind==='s'?' - Solutions.pdf':' - Question paper.pdf'),subtitle:kind==='s'?'DPP · Solutions':'DPP · Question paper',dppId:pid||0,dppKind:kind});
 }
 async function openTDppPanel(pid,raw=String(pid),kind='q'){
   const el=document.getElementById('t-dpp-content');if(!el||ROLE!=='teacher')return;
@@ -43064,7 +43732,7 @@ async function openTDppPanel(pid,raw=String(pid),kind='q'){
   const download=(k,label)=>`<button class="d23-b" onclick="tDppHub(${pid},'${k}')">${ic('download')} ${label}</button>`;
   if(!created){
     const toggle=(k,label)=>`<button class="d23-b" aria-pressed="${kind===k}" onclick="openTDppPanel(${pid},'${ids}','${k}')">${label}</button>`;
-    el.innerHTML=back+`<div class="d23 d23-meta d23-tools"><div class="d23-flex">${toggle('q','Question paper')}${toggle('s','Solutions')}${download(kind,'Download')}</div>${controls}</div>`;
+    el.innerHTML=back+`<div class="d23 d23-meta d23-tools"><div class="d23-flex">${toggle('q','Question paper')}${p.has_solution===false?'':toggle('s','Solutions')}${download(kind,'Download')}</div>${controls}</div>`;
     const url=API+`/api/teacher/dpp-packs/${pid}/file?kind=${kind}`;
     _dppPdfPanel(el,url,p.title,0);el.scrollIntoView({block:'start'});return;
   }
@@ -43073,7 +43741,7 @@ async function openTDppPanel(pid,raw=String(pid),kind='q'){
     const d=await api(`/api/teacher/dpp-packs/${pid}/questions`);if(!valid())return;
     const qs=d.questions||[],meds=_dppMeds(p),lang=meds[0]==='hindi'?'hi':'en';
     window._dppPanel={pid:0,qs,showModel:true,lang,meds};
-    el.innerHTML=back+`<div class="d23 d23-meta d23-tools"><div class="d23-flex">${download('q','Question paper')}${d.has_solution?download('s','Solutions'):''}${_dppLangSeg(meds,lang)}</div>${controls}</div>
+    el.innerHTML=back+`<div class="d23 d23-meta d23-tools paper35-bar"><div class="d23-flex">${download('q','Question paper')}${d.has_solution?download('s','Solutions'):''}${_dppLangSeg(meds,lang)}</div>${controls}</div>
        <div id="dpp-qs-wrap">${_dppQCards(qs,true,0,lang)||'<div class="d23-note">No questions available.</div>'}</div>`;
     _dppMathAll(0,qs);el.scrollIntoView({block:'start'});
   }catch(e){if(valid())el.innerHTML=back+errHtml(e)+`<button class="d23-b" onclick="openTDppPanel(${pid},'${ids}')">Retry</button>`}
@@ -43471,9 +44139,16 @@ async function sDppCropOpen(pid){
   const watch=new MutationObserver(()=>{if(!valid()){watch.disconnect();controller.abort();}});
   watch.observe(document.getElementById('modal'),{attributes:true,attributeFilter:['class'],childList:true,subtree:true});
   try{
-    const [lib,response]=await Promise.all([_etPDFLibrary(controller.signal),fetch(API+`/api/student/dpp-packs/${pid}/file?kind=q`,{headers:{Authorization:'Bearer '+TOKEN},signal:controller.signal})]);
-    if(!response.ok)throw Error();
-    const pdf=await lib.getDocument({data:await response.arrayBuffer(),isEvalSupported:false}).promise;
+    const url=API+`/api/student/dpp-packs/${pid}/file?kind=q`;
+    const shared=document.querySelector('#dpp-exp-'+pid+' .d23-pdf .et22-reader')?._et35File?.(url);
+    const [lib,file]=await Promise.all([_etPDFLibrary(controller.signal),shared||_et35Transfer(url,controller.signal,valid,()=>{}).then(result=>result.raw)]);
+    if(!valid())return;
+    const bytes=await file.arrayBuffer();
+    if(!valid())return;
+    const job=lib.getDocument({data:bytes,isEvalSupported:false});
+    let pdf;
+    try{pdf=await _et35Within(job.promise,controller.signal,45000)}
+    catch(err){try{job.destroy().catch(()=>{})}catch(_){}throw err}
     if(!valid()){await pdf.destroy();return;}
     _crop={pid,pdf,page:Math.min(pdf.numPages,Math.max(1,Math.trunc(page))),total:pdf.numPages,rect:null,dataUrl:null,key};
     _cropPaint();
@@ -43626,7 +44301,7 @@ async function _fillSDppPanel(pid,el){
     const pk=_ds23Pack(pid);
     if(!pk)throw Error('This paper is no longer available.');
     const band=_dppBandHTML('sDppClosePanel()',pk.title||'DPP',
-      _ds23Meta([pk.subject,pk.class_name,pk.chapter,pk.part,pk.teacher&&'By '+pk.teacher]),'DPP');
+      _ds23Meta([pk.subject,d23Class(pk.class_name),pk.chapter,pk.part,pk.teacher&&'By '+pk.teacher]),'DPP');
     if(pk.source==='uploaded'||!pk.questions_n){
       el.innerHTML=band+_ds23Note(pk)+'<div class="ds23-switch"></div>'+_dppSubmitCardHTML(pid,pk.submitted,pk.can_resubmit);
       _dppWireStage(pid);
@@ -43640,9 +44315,9 @@ async function _fillSDppPanel(pid,el){
     const showModel=!!d.submitted;
     const current={...pk,submitted:showModel,can_resubmit:!!d.can_resubmit};
     window._dppPanel={pid,qs,showModel,lang,meds};
-    el.innerHTML=band+_ds23Note(current)+`<div class="ds23-tools"><div class="ds23-actions">
+    el.innerHTML=band+_ds23Note(current)+`<div class="ds23-tools paper35-bar"><div class="paper35-count"><b>${qs.length}</b> question${qs.length===1?'':'s'}</div><div class="ds23-actions">
       ${_ds23Button('Question paper',`sDppHub(${pid},'q')`,'download','ds23-soft')}
-      ${showModel?_ds23Button('Solutions',`sDppHub(${pid},'s')`,'download','ds23-soft'):''}</div>
+      ${showModel&&qs.some(_paperHasSol35)?_ds23Button('Solutions',`sDppHub(${pid},'s')`,'download','ds23-soft'):''}</div>
       ${_dppLangSeg(meds,lang)}</div><div id="dpp-qs-wrap">${_dppQCards(qs,showModel,pid,lang)}</div>`
       +_dppSubmitCardHTML(pid,showModel,current.can_resubmit);
     _dppWireStage(pid);
@@ -44051,87 +44726,23 @@ async function _trackPaperDl(id){
 }
 function _sExamMedList(id){
   var ex=((window._sExams||[]).find(function(e){return e.id===id;}))||{};
-  var m=String(ex.medium||'').toLowerCase();
-  var sl=_subjLang(ex.subject||ex.subject_name||ex.subject_title);
-  if(m.indexOf('hindi')>=0||sl==='hi') return ['hi'];
-  if(m.indexOf('english')>=0||sl==='en') return ['en'];
-  return ['en','hi'];
+  return _examMedList(ex);
 }
-var _S_MED_BTN={en:['A','English'],hi:['\u0905','\u0939\u093f\u0902\u0926\u0940']};
+var _S_MED_BTN={both:['Aअ','English + हिंदी'],en:['A','English'],hi:['\u0905','\u0939\u093f\u0902\u0926\u0940']};
 function downloadPaper(id){
   var meds=_sExamMedList(id);
   if(meds.length===1){ examPdfStudent(id,meds[0],false); return; }
   var b=meds.map(function(k){var x=_S_MED_BTN[k];return `<button class="pm-opt" onclick="closeModal();examPdfStudent(${id},'${k}',false)"><span class="pm-ic">${x[0]}</span><span class="pm-tx"><b>${x[1]}</b></span></button>`;}).join('');
-  showModal('Paper ka Medium?', `<div class="pm-grid" style="margin-top:4px">`+b+`</div>`,'');
+  showModal('Question paper · Language', `<div class="pm-grid print35" style="margin-top:4px">`+b+`</div>`,'');
 }
 function examSolPick(id){
   var meds=_sExamMedList(id);
   if(meds.length===1){ examPdfStudent(id,meds[0],true); return; }
   var b=meds.map(function(k){var x=_S_MED_BTN[k];return `<button class="pm-opt" onclick="closeModal();examPdfStudent(${id},'${k}',true)"><span class="pm-ic">${x[0]}</span><span class="pm-tx"><b>${x[1]}</b></span></button>`;}).join('');
-  showModal('Solutions ka Medium?', `<div class="pm-grid" style="margin-top:4px">`+b+`</div>`,'');
+  showModal('Solutions · Language', `<div class="pm-grid print35" style="margin-top:4px">`+b+`</div>`,'');
 }
 /* student paper/solutions PDF — built on-device from portal data (no answers unless window over) */
-async function examPdfStudent(id,medium,withSol){
-  var t=_pdfTarget();
-  try{ t.write('<!doctype html><html><head><meta charset="utf-8"><title>Preparing</title></head><body style="margin:0;font:16px -apple-system,Segoe UI,Roboto,sans-serif;color:#334;display:flex;align-items:center;justify-content:center;height:100vh"><div style="text-align:center"><div style="font-weight:800">Preparing your PDF...</div><div style="opacity:.6;margin-top:6px">This tab will open it automatically.</div></div></body></html>'); }catch(e){}
-  try{
-    toast('Preparing PDF\u2026');
-    const ex=await api('/api/student/exam/'+id);
-    // PDF TEST (Mission 75): teacher ne poora question-paper PDF upload kiya hai, structured
-    // questions nahi. Aise test me paper GENERATE mat karo (warna sirf placeholder "Attempt the
-    // full question paper..." wala BLANK paper aata tha) -> seedha wahi uploaded PDF kholo jo test
-    // ke andar bhi dikhti hai. (_m75View khud answer-lock 403 handle karta hai.)
-    if(ex.has_qpdf){
-      try{ t.close(); }catch(_){}
-      if(!withSol){await etPaper21(id);return;}
-      try{ _m75View(id, 'student', withSol?'a':'q'); }catch(e){ toast('Could not open the PDF',true); }
-      return;
-    }
-    const qs=ex.questions||[];
-    if(!qs.length){ toast('No questions found.',true); try{t.close();}catch(_){} return; }
-    if(withSol&&!ex.can_view_solution){ toast('Solutions will be available after the test window ends.',true); try{t.close();}catch(_){} return; }
 
-    const isM=(ex.test_type==='mcq');
-    let logo=null;
-    try{ if(ex.teacher_id){ const lr=await fetch(API+'/api/student/teacher/'+ex.teacher_id+'/photo',{headers:{'Authorization':'Bearer '+TOKEN}}); if(lr.ok){ const lb=await lr.blob(); logo=await new Promise(res=>{const fr=new FileReader();fr.onload=()=>res(fr.result);fr.onerror=()=>res(null);fr.readAsDataURL(lb);}); } } }catch(e){}
-    const qLbl=medium==='hi'?'\u092a\u094d\u0930\u0936\u094d\u0928':'Question';
-    const mkLbl=m=>medium==='hi'?('[ '+(m||1)+' \u0905\u0902\u0915 ]'):('[ '+(m||1)+' mark'+((m||1)>1?'s':'')+' ]');
-    const _one=(q,qi)=>{
-      const qno=q.q_no||qi+1;
-      const en=q.question_text||'', hi=q.question_text_hi||'';
-      const qMain=medium==='hi'?(hi.trim()?hi:en):en;
-      let h='';
-      // Part A / Part B figures ab _pdfQHTML handle karta hai
-      if(isM&&Array.isArray(q.options)&&q.options.length){
-        let ci=-1;
-        if(withSol&&q.correct_option!=null) ci=q.options.findIndex(o=>String(o).trim()===String(q.correct_option).trim());
-        h+='<div class="opts">'+q.options.map((o,oi)=>{
-          const oh=(medium==='hi'&&Array.isArray(q.options_hi)&&(q.options_hi[oi]||'').trim())?q.options_hi[oi]:null;
-          return '<div class="opt'+(withSol&&ci===oi?' correct':'')+'"><b>'+String.fromCharCode(65+oi)+'</b><span>'+_examRich32(oh||o)+'</span></div>';
-        }).join('')+'</div>';
-        if(withSol&&ci>=0&&q.options[ci]!=null){
-          const ansO=(medium==='hi'&&Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim())?q.options_hi[ci]:q.options[ci];
-          h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t"><b>('+String.fromCharCode(65+ci)+')</b> '+_examRich32(ansO)+'</div>';
-          if((q.explanation||'').trim()) h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(q.explanation)+'</div>';
-          h+='</div>';
-        }
-      }
-      if(withSol&&!isM&&(q.model_answer||'').trim()){
-        h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0939\u0932':'Solution')+'</div><div class="sol-t">'+_examRich32(q.model_answer)+'</div>'+(q.model_answer_image?'<img loading="lazy" class="qimg" src="'+q.model_answer_image+'">':'')+'</div>';
-      }
-      return '<div class="q"><div class="q-h"><b>'+qLbl+' '+qno+'</b><span class="q-m">'+mkLbl(q.max_marks)+'</span></div>'+_pdfQHTML(qMain,q.image_b64,q.alt_image_b64,'q-t')+h+'</div>';
-    };
-    // Build the paper in small chunks, yielding to the event loop so the page never freezes.
-    const parts=new Array(qs.length);
-    for(let qi=0;qi<qs.length;qi++){ parts[qi]=_one(qs[qi],qi); if((qi%8)===7) await new Promise(r=>setTimeout(r,0)); }
-    const html=buildPdfDoc(ex,parts.join(''),withSol,isM,medium==='hi'?'hi':'en',logo);
-    // Hand the finished doc to the tab via a Blob URL (no blocking document.write of a huge string).
-    let handed=false;
-    try{ const blob=new Blob([html],{type:'text/html'}); const url=URL.createObjectURL(blob); t.nav(url); handed=true; setTimeout(function(){ try{URL.revokeObjectURL(url);}catch(_){} },60000); }catch(e){ handed=false; }
-    if(!handed)t.write(html);
-    if(!withSol)_trackPaperDl(id);
-  }catch(e){ toast(e.message,true); try{t.close();}catch(_){} }
-}
 // One state for the student test overview, subject filters and actions.
 // A saved, expired attempt is actionable only when the server says so.
 function _testState33(e, now=etNow21()){
@@ -45866,135 +46477,58 @@ async function rsFbLang(m){
 /* ---- student solutions: view / download with medium selection ---- */
 function _solHub(id){
   showModal('Solutions',
-  `<div class="pm-grid">`
+  `<div class="pm-grid print35">`
   +`<button class="pm-opt" onclick="_solMedPick(${id},'view')"><span class="pm-ic">V</span><span class="pm-tx"><b>View Solutions</b><small>Read right here on the portal — choose a medium</small></span></button>`
-  +`<button class="pm-opt" onclick="_solMedPick(${id},'pdf')"><span class="pm-ic">D</span><span class="pm-tx"><b>Download PDF</b><small>Premium formatted solutions PDF</small></span></button>`
+  +`<button class="pm-opt" onclick="_solMedPick(${id},'pdf')"><span class="pm-ic">D</span><span class="pm-tx"><b>Download PDF</b><small>Print or save an A4 copy</small></span></button>`
   +`</div>`);
 }
 function _solMedPick(id,mode){
   showModal('Select Medium',
-  `<div class="pm-grid">`
+  `<div class="pm-grid print35">`
   +`<button class="pm-opt" onclick="${mode==='view'?`_solView(${id},'en')`:`_solPdf(${id},'en')`}"><span class="pm-ic">A</span><span class="pm-tx"><b>English</b><small>Solutions in English</small></span></button>`
   +`<button class="pm-opt" onclick="${mode==='view'?`_solView(${id},'hi')`:`_solPdf(${id},'hi')`}"><span class="pm-ic">अ</span><span class="pm-tx"><b>हिंदी</b><small>हल हिंदी में</small></span></button>`
   +`<button class="pm-opt" onclick="${mode==='view'?`_solView(${id},'both')`:`_solPdf(${id},'both')`}"><span class="pm-ic">Aअ</span><span class="pm-tx"><b>English + हिंदी</b><small>दोनों माध्यम</small></span></button>`
   +`</div>`);
 }
 async function _solData(id,med){
-  const _hasAns=function(rr){ return rr&&(rr.results||[]).some(function(x){ return x.model_answer||x.correct_answer||x.explanation; }); };
-  // The SOLUTION lives in the exam detail (model answers / correct options / explanations,
-  // revealed by the backend once the student submits an un-scheduled test, or the window ends).
-  // Build from there first; /result is only a fallback for older graded tests. This is why a
-  // non-graded subjective test used to open blank — /result had no answers in it.
-  let r=null;
-  try{
-    const d=await api('/api/student/exam/'+id);
-    const ex=d.exam||d; const qs=(d.questions||[]);
-    if(qs.length){
-      r={ id:id, title:ex.title, subject:ex.subject, test_type:ex.test_type,
-          total_marks:ex.total_marks, total_awarded:null, verdict:null, feedback:'',
-          _canSol:(ex.can_view_solution!=null?!!ex.can_view_solution:true),
-          results:qs.map(q=>({
-            q_no:q.q_no, max:q.max_marks, marks:null,
-            question:q.question_text||'', question_hi:q.question_text_hi||'',
-            model_answer:q.model_answer||'', model_answer_hi:q.model_answer_hi||'',
-            correct_answer:q.correct_option!=null?q.correct_option:'',
-            explanation:q.explanation||'', explanation_hi:q.explanation_hi||'', remark:''
-          })) };
-      if(!_hasAns(r)) r=null;   // questions present but answers still locked / not provided
-    }
-  }catch(e){}
-  // fallback: a graded result that actually carries answers (older MCQ flows)
-  if(!r){ try{ const rr=await api('/api/student/exam/'+id+'/result'); if(_hasAns(rr)) r=rr; }catch(e){} }
-  if(!r){ throw new Error('Solution unlocks after you submit the test (or after the test window ends). If you have already submitted, the teacher may not have added a written solution for this test yet.'); }
-  r.id=id; window._lastResult=r;
-  const sub=spDetectSubject((r.subject||'')+' '+(r.title||''));
-  const items=[];
-  for(const it of (r.results||[])){
-    const o={q_no:it.q_no,max:it.max,marks:it.marks};
-    o.q_en=it.question||''; o.q_hi=it.question_hi||'';
-    if(med!=='en'&&!o.q_hi&&o.q_en){ const t=await spTranslate(o.q_en,sub); if(t)o.q_hi=t; }
-    if(r.test_type==='mcq'){
-      o.a_en=it.correct_answer!=null?String(it.correct_answer):''; o.a_hi='';
-      o.x_en=it.explanation||''; o.x_hi=it.explanation_hi||'';
-      if(med!=='en'){
-        if(o.a_en&&/[A-Za-z]/.test(o.a_en)&&o.a_en.length<200){ const t=await spTranslate(o.a_en,sub); if(t)o.a_hi=t; }
-        if(o.x_en&&!o.x_hi){ const t=await spTranslate(o.x_en,sub); if(t)o.x_hi=t; }
-      }
-    } else {
-      o.a_en=it.model_answer||it.model||''; o.a_hi=it.model_answer_hi||it.model_hi||'';
-      if(med!=='en'&&o.a_en&&!o.a_hi){ const t=await spTranslate(o.a_en,sub); if(t)o.a_hi=t; }
-      o.rmk=it.remark||'';
-    }
-    items.push(o);
-  }
-  return {r,items};
+  const {exam,questions}=await _paperStudent35(id,true);
+  if(exam.has_qpdf)return {r:exam,items:[]};
+  const items=questions.map(q=>{
+    const ci=_paperAnswer35(q);
+    return {q_no:q.q_no,max:q.max_marks,
+      q_en:_paperText35(q.question_text),q_hi:_paperText35(q.question_text_hi),
+      a_en:_paperText35(exam.test_type==='mcq'?ci>=0?q.options[ci]:q.correct_option:q.model_answer),
+      a_hi:_paperText35(exam.test_type==='mcq'?q.options_hi?.[ci]:q.model_answer_hi),
+      x_en:q.explanation||'',x_hi:q.explanation_hi||'',rmk:q.remark||'',
+      image:q.image_b64,alt:q.alt_image_b64,model:q.model_answer_image};
+  });
+  return {r:exam,items};
 }
 async function _solView(id,med){
   closeModal();
-  const el=document.getElementById('s-tests-content'); softSpin(el);
+  const el=document.getElementById('s-tests-content'),current=_paperScope35();
+  softSpin(el);
+  const slot=document.createElement('i');slot.hidden=true;el.append(slot);
+  const back='<button type="button" class="btn btn-ghost btn-sm" onclick="loadSTests()">'+ic('back')+' Tests</button>';
   try{
-    const d=await _solData(id,med); const r=d.r, items=d.items;
-    // Never render a blank solutions page — if there is nothing to show, say so clearly.
-    if(!items.length){
-      const _ha=(r.total_awarded!=null);
-      el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" onclick="${_ha?`openExamResult(${id})`:`loadSTests()`}">${ic('back')} ${_ha?'Back to Result':'Back to Tests'}</button><div class="pl-title">${esc(r.title||'Test')} — Solutions</div></div>`
-        +`<div class="card"><div class="card-body"><div class="ws-empty"><div class="big">${ic('book')}</div><p><b>No written solution for this test yet</b></p><small>The teacher hasn't added a solution for this test. You can still download the question paper from the Tests page.</small></div></div></div>`;
-      return;
-    }
-    const rows=items.map(o=>{
-      const qMain=med==='hi'?(o.q_hi||o.q_en):o.q_en;
-      const qHi=(med==='both'&&o.q_hi)?`<div class="rs-qtext-hi">${_examRich32(o.q_hi)}</div>`:'';
-      let ans='';
-      if(r.test_type==='mcq'){
-        const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        ans=`<div class="rs-ans-row ok"><span class="rs-ans-ic">${ic('check')}</span><span><b>Correct answer:</b> ${_examRich32(aMain||'—')}</span></div>`;
-        const xMain=med==='hi'?(o.x_hi||o.x_en):o.x_en;
-        if(xMain)ans+=`<div class="rs-expl"><b>Explanation:</b> ${_examRich32(xMain)}</div>`;
-        if(med==='both'&&o.x_hi)ans+=`<div class="rs-expl">${_examRich32(o.x_hi)}</div>`;
-      } else {
-        const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        if(aMain)ans=`<div class="rs-expl"><b>Model answer:</b> ${_examRich32(aMain)}</div>`+(med==='both'&&o.a_hi?`<div class="rs-expl">${_examRich32(o.a_hi)}</div>`:'');
-        if(o.rmk)ans+=`<div class="rs-remark">${_examRich32(o.rmk)}</div>`;
-      }
-      return `<div class="rs-q"><div class="rs-qhead"><div class="rs-qtext"><b>Q${o.q_no}.</b> ${_examRich32(qMain)}${qHi}</div><div class="rs-marks">${o.max} marks</div></div>${ans}</div>`;
-    }).join('');
-    // Jis student ne test attempt it yet uska result hi nahi hota - uske
-    // liye "Back to Result" 404 ("No attempt found") de raha tha
-    const _hasAtt=(r.total_awarded!=null);
-    const _back=_hasAtt?`openExamResult(${id})`:`loadSTests()`;
-    el.innerHTML=`<div class="pl-head"><button class="btn btn-ghost btn-sm" onclick="${_back}">${ic('back')} ${_hasAtt?'Back to Result':'Back to Tests'}</button><div class="pl-title">${esc(r.title||'Test')} — Solutions</div></div><div class="rs-list">${rows}</div>`;
-    renderMath(el);
-  }catch(e){ el.innerHTML=errHtml(e); }
+    const {r,items}=await _solData(id,med);
+    if(!current()||!slot.isConnected)return;
+    if(r.has_qpdf){loadSTests();return _m75View(id,'student','a');}
+    const rich=(a,b)=>{
+      const [x,y]=_paperPair35(a,b,med);
+      return _examRich32(x)+(y?'<div lang="hi" class="rs-qtext-hi">'+_examRich32(y)+'</div>':'');
+    };
+    const rows=items.map(q=>`<div class="rs-q"><div class="rs-qhead"><div class="rs-qtext"><b>Q${esc(q.q_no)}.</b> ${rich(q.q_en,q.q_hi)}</div>
+      <div class="rs-marks">${esc(q.max??'')} ${+q.max===1?'mark':'marks'}</div></div>
+      ${_paperImage35(q.image)+_paperImage35(q.alt)}
+      ${q.a_en||q.a_hi?'<div class="rs-ans-row ok">'+ic('check')+'<div>'+rich(q.a_en,q.a_hi)+'</div></div>':''}
+      ${q.x_en||q.x_hi?'<div class="rs-expl">'+rich(q.x_en,q.x_hi)+'</div>':''}
+      ${_paperImage35(q.model,'Solution diagram')}
+      ${q.rmk?'<div class="rs-remark">'+_examRich32(q.rmk)+'</div>':''}</div>`).join('');
+    el.innerHTML=`<div class="pl-head">${back}<div class="pl-title">${esc(r.title)} · Solutions</div>
+      <button class="btn btn-ghost btn-sm" onclick="examPdfStudent(${+id},'${_paperMed35(med)}',true)">${ic('download')} Save PDF</button></div><div class="rs-list paper35-sol">${rows}</div>`;
+  }catch(e){if(current()&&slot.isConnected)el.innerHTML=back+errHtml(e);}
 }
-async function _solPdf(id,med){
-  closeModal();
-  toast('Preparing solutions PDF…');
-  try{
-    const d=await _solData(id,med); const r=d.r, items=d.items;
-    const isM=r.test_type==='mcq';
-    const ex={title:(r.title||'Test')+' — Solutions',subject:r.subject,chapter:'',test_type:r.test_type,duration_min:null,total_marks:r.total_marks};
-    const qLbl=med==='hi'?'प्रश्न':'Question';
-    const body=items.map(o=>{
-      const qMain=med==='hi'?(o.q_hi||o.q_en):o.q_en;
-      let h='';
-      if(med==='both'&&o.q_hi)h+='<div class="q-hi">'+_examRich32(o.q_hi)+'</div>';
-      if(isM){
-        const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        h+='<div class="sol"><div class="sol-l">'+(med==='hi'?'उत्तर':'Answer')+'</div><div class="sol-t">'+_examRich32(aMain||'—')+'</div>';
-        const xMain=med==='hi'?(o.x_hi||o.x_en):o.x_en;
-        if(xMain)h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(xMain)+'</div>';
-        if(med==='both'&&o.x_hi)h+='<div class="q-hi">'+_examRich32(o.x_hi)+'</div>';
-        h+='</div>';
-      } else {
-        const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        if(aMain){ h+='<div class="sol"><div class="sol-l">'+(med==='hi'?'हल':'Model Answer')+'</div><div class="sol-t">'+_examRich32(aMain)+'</div>'+(med==='both'&&o.a_hi?'<div class="q-hi">'+_examRich32(o.a_hi)+'</div>':'')+'</div>'; }
-      }
-      return '<div class="q"><div class="q-h"><b>'+qLbl+' '+o.q_no+'</b><span class="q-m">[ '+o.max+' '+(med==='hi'?'अंक':'marks')+' ]</span></div>'+_pdfQHTML(qMain,o.image_b64||null,o.alt_image_b64||null,'q-t')+h+'</div>';
-    }).join('');
-    _pdfTarget().write(buildPdfDoc(ex,body,true,isM,med==='hi'?'hi':'en',null));
-  }catch(e){ toast(e.message,true); }
-}
-
 
 // Doubts "new reply" badge: teacher ne jawab diya (d.answer) par student ne abhi tak dekha nahi.
 // Seen-set localStorage me (exam "NEW" pattern jaisa). Doubts section khulte hi sab seen.
@@ -46095,26 +46629,54 @@ function _etCareButtons(root,selector){
 function _etNoticePhotos(root){
   const urls=new Map(), epoch=_sessionEpoch;
   const token=root._noticeToken={};
-  const valid=()=>root._noticeToken===token && epoch===_sessionEpoch;
-  async function paint(node){
-    const src=node.dataset.nimg;
-    if(!src || !valid() || !node.isConnected) return;
-    try{
-      if(!urls.has(src)){
-        const uri=new URL(API+src,location.href);
-        if(uri.origin!==new URL(API||'/',location.href).origin) return;
-        urls.set(src,fetch(uri,{headers:{Authorization:'Bearer '+TOKEN}}).then(r=>r.ok?r.blob():null));
-      }
-      const blob=await urls.get(src);
-      if(!blob || !valid() || !root.contains(node)) return;
-      const img=document.createElement('img');
-      img.alt=''; img.decoding='async';
-      const url=URL.createObjectURL(blob);
-      img.onload=img.onerror=()=>URL.revokeObjectURL(url);
-      img.src=url; node.prepend(img);
-    }catch(_){}
+  const valid=node=>root._noticeToken===token && epoch===_sessionEpoch && root.contains(node) && node.isConnected;
+  async function read(node){
+    const src=node.dataset.cover36||node.dataset.nimg;
+    if(!src || !valid(node)) throw Error();
+    if(!urls.has(src)){
+      const uri=new URL(API+src,location.href);
+      if(uri.origin!==new URL(API||'/',location.href).origin)throw Error();
+      const controller=new AbortController();
+      const timeout=setTimeout(()=>controller.abort(),15000);
+      const request=fetch(uri,{headers:{Authorization:'Bearer '+TOKEN},signal:controller.signal})
+        .then(r=>{if(!r.ok)throw Error();return r.blob();})
+        .catch(e=>{if(urls.get(src)===request)urls.delete(src);throw e;})
+        .finally(()=>clearTimeout(timeout));
+      // Keep only the last few files so a long feed does not retain every blob.
+      if(urls.size>=12)urls.delete(urls.keys().next().value);
+      urls.set(src,request);
+    }
+    return urls.get(src);
   }
-  const all=root.querySelectorAll('[data-nimg]');
+  async function paint(node){
+    const cover=node.dataset.cover36;
+    const fallback=()=>{
+      if(!cover||!valid(node))return;
+      urls.delete(cover);
+      node.classList.add('en-unavailable36');
+      const vid=node.dataset.yt;
+      if(!vid||!/^[\w-]{11}$/.test(vid))return;
+      const alt=document.createElement('img');
+      alt.alt='';alt.referrerPolicy='no-referrer';alt.decoding='async';
+      alt.onerror=()=>alt.remove();
+      alt.onload=()=>{if(alt.naturalWidth<=120)alt.remove();};
+      alt.src='https://i.ytimg.com/vi/'+vid+'/mqdefault.jpg';
+      node.prepend(alt);
+    };
+    try{
+      const blob=await read(node);
+      if(!valid(node))return;
+      const img=document.createElement('img');
+      img.alt='';img.decoding='async';
+      const url=URL.createObjectURL(blob);
+      img.onload=()=>URL.revokeObjectURL(url);
+      img.onerror=()=>{URL.revokeObjectURL(url);img.remove();fallback();};
+      img.src=url;node.prepend(img);
+    }catch(_){fallback();}
+  }
+  const all=root.querySelectorAll('[data-nimg],[data-cover36]');
+  all.forEach(n=>{if(n.dataset.cover36)n._readCover=()=>read(n);});
+  root._noticeObserver?.disconnect();
   if(typeof IntersectionObserver!=='function'){all.forEach(paint);return;}
   const io=root._noticeObserver=new IntersectionObserver(records=>{
     for(const r of records) if(r.isIntersecting){io.unobserve(r.target);paint(r.target);}
@@ -47132,24 +47694,30 @@ const etStudentNotices=(()=>{
     const multi=urls.length>1||primaryRoute&&urls.length>0;
     const clickable=primaryRoute||urls.length===1||!!(item.staff&&item.fresh&&!urls.length&&!item.image);
     const showVideo=video&&first?.yt;
-    const media=showVideo?`<a class="en-thumb" ${destination(first)} tabindex="-1" aria-label="${esc(first.label+' · '+title)}">${first.vid?`<img src="https://i.ytimg.com/vi/${first.vid}/mqdefault.jpg" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="">`:''}<span>${ic('play')}</span></a>`:
+    const full=icon('<path d="M8 4H4v4m12-4h4v4M4 16v4h4m8 0h4v-4"/>');
+    const media=item.image?`<div class="en-poster36" data-cover36="${esc(attachment)}" data-yt="${showVideo?esc(first.vid||''):''}">
+        <span class="en-placeholder36" aria-hidden="true">${showVideo?ic('play'):ic('image')}</span>
+        ${showVideo?`<a class="en-watch36" ${destination(first)} tabindex="-1" aria-label="${esc(first.label+' · '+title)}"></a>`:''}
+        <button type="button" class="en-attach" aria-label="View attached image · ${esc(title)}" title="View full image" aria-haspopup="dialog">
+          <span>${full}</span>
+        </button>
+      </div>`:showVideo?`<a class="en-thumb" ${destination(first)} tabindex="-1" aria-label="${esc(first.label+' · '+title)}">${first.vid?`<img src="https://i.ytimg.com/vi/${first.vid}/mqdefault.jpg" loading="lazy" decoding="async" referrerpolicy="no-referrer" alt="">`:''}<span>${ic('play')}</span></a>`:
       `<div class="en-symbol" aria-hidden="true" ${item.photo?'data-nimg="'+esc(attachment)+'"':''}>${ic(glyph)}</div>`;
     const message=esc(item.message).replace(/⟦(\d+)⟧/g,(_,num)=>{
       const u=urls[+num];
       return u?`<a class="en-inline" ${destination(u)}>${esc(u.host)}${multi?' ('+(+num+1)+')':''}</a>`:'';
     });
     const more=message?`<p class="en-message" dir="auto">${message}</p>`:'';
-    const attach=item.image?`<button class="en-attach" type="button" data-nimg="${esc(attachment)}" aria-label="View attached image">${ic('image')}<span>View image</span></button>`:'';
     const time=date?`<time datetime="${date.toISOString()}" title="${dateFmt.format(date)} · ${timeFmt.format(date)} IST">${timeFmt.format(date)}</time>`:'';
     let action=primaryRoute?`<button type="button" class="en-action en-go">${go} ${forward}</button>`:urls.length===1?linkButton(item,first,0,false):'';
     if(item.staff&&fresh&&!action)action='<button type="button" class="en-action en-one">'+ic('check')+' Mark read</button>';
     const host=first&&!multi&&!showVideo?`<span class="en-domain" dir="ltr">${navIcon()}${esc(first.host)}</span>`:'';
-    return `<article class="en-item en-${tone}${fresh?' en-fresh':''}${clickable?' en-clickable':''}${showVideo?' en-video':''}${action?' en-actionable':''}" data-id="${idOf(n)}" data-key="${i}" data-kind="${kind}">
+    return `<article class="en-item en-${tone}${fresh?' en-fresh':''}${clickable?' en-clickable':''}${showVideo?' en-video':''}${item.image?' en-pictured':''}${action?' en-actionable':''}" data-id="${idOf(n)}" data-key="${i}" data-kind="${kind}">
       ${media}
       <div class="en-main">
         <div class="en-meta"><span class="en-tag">${esc(tag)}</span>${time}${fresh?'<span class="en-new">New</span>':''}</div>
         <h3 dir="auto">${esc(title)}</h3>
-        ${more}${host}${attach}
+        ${more}${host}
       </div>
       ${action?`<div class="en-controls">${action}</div>`:''}
       ${multi?`<div class="en-links">${urls.map((url,j)=>linkButton(item,url,j,true)).join('')}</div>`:''}
@@ -47194,7 +47762,7 @@ const etStudentNotices=(()=>{
     clearTimeout(btn._reset);
     btn._reset=setTimeout(()=>{btn.classList.remove('en-copied');btn.innerHTML=ic('copy');btn.title='Copy link';},1500);
   }
-  async function viewImage(item){
+  async function viewImage(item,btn){
     if(!item.image)return;
     const uri=new URL(API+item.attachment,location.href);
     if(uri.origin!==new URL(API||'/',location.href).origin)return;
@@ -47203,21 +47771,27 @@ const etStudentNotices=(()=>{
     const box=document.querySelector('#modal .en-image-view');
     const valid=()=>box?.isConnected&&box.closest('#modal.open')&&session===_sessionEpoch;
     const onKey=e=>{
+      if(e.key==='Tab'&&valid()){
+        const modal=box.closest('#modal'),start=modal.querySelector('.modal-close'),end=modal.querySelector('#modal-footer button');
+        if(e.shiftKey&&document.activeElement===start){e.preventDefault();end?.focus();}
+        else if(!e.shiftKey&&document.activeElement===end){e.preventDefault();start?.focus();}
+      }
       if(e.key==='Escape'&&valid()){e.preventDefault();closeModal();}
       if(!valid())document.removeEventListener('keydown',onKey);
     };
     document.addEventListener('keydown',onKey);
     if(box){
       const modal=box.closest('#modal');
+      const close=modal.querySelector('.modal-close');
+      close?.setAttribute('aria-label','Close image');
+      close?.focus({preventScroll:true});
       const clean=new MutationObserver(()=>{
         if(!valid()){document.removeEventListener('keydown',onKey);clean.disconnect();}
       });
       clean.observe(modal,{childList:true,subtree:true,attributes:true,attributeFilter:['class']});
     }
     try{
-      const response=await fetch(uri,{headers:{Authorization:'Bearer '+TOKEN}});
-      if(!response.ok)throw Error();
-      const blob=await response.blob();
+      const blob=await btn.closest('[data-cover36]')._readCover();
       if(!valid())return;
       const url=URL.createObjectURL(blob),img=document.createElement('img');
       img.alt=item.title;
@@ -47343,12 +47917,12 @@ const etStudentNotices=(()=>{
       const btn=e.target.closest('button');
       if(btn?.matches('.en-copy'))return copy(btn,item.urls[Number(btn.dataset.url)]?.href);
       if(staff){
-        if(btn?.matches('.en-attach')){staff.mark(item.n);return staff.picture(item);}
+        if(btn?.matches('.en-attach')){staff.mark(item.n);return staff.picture(item,btn);}
         if(btn?.matches('.en-one'))return staff.mark(item.n);
         if(btn?.matches('.en-go')){staff.mark(item.n);return staff.open(item.n);}
         if(!btn&&!link&&!item.urls.length&&!item.primaryRoute&&!item.image&&!window.getSelection()?.toString())return staff.mark(item.n);
       }
-      if(btn?.matches('.en-attach'))return viewImage(item);
+      if(btn?.matches('.en-attach'))return viewImage(item,btn);
       if(btn?.matches('.en-go'))return openSection(item);
       if(e.target.closest('.en-links')||window.getSelection()?.toString())return;
       node.querySelector('.en-go')?.click();
@@ -47445,16 +48019,14 @@ const etStaffInbox=(()=>{
     input.value=value;input.readOnly=true;input.setAttribute('aria-label','Link to copy');
     panel('Copy link').appendChild(input);input.select();
   }
-  async function picture(item){
+  async function picture(item,btn){
     if(!item.image)return;
     const uri=new URL(API+item.attachment,location.href);
     if(uri.origin!==new URL(API||'/',location.href).origin)return;
     const session=_sessionEpoch,box=panel('Attached image');
     box.textContent='Loading image…';
     try{
-      const response=await fetch(uri,{headers:{Authorization:'Bearer '+TOKEN}});
-      if(!response.ok)throw Error();
-      const blob=await response.blob();
+      const blob=await btn.closest('[data-cover36]')._readCover();
       if(session!==_sessionEpoch||!box.isConnected)return;
       const img=document.createElement('img'),url=URL.createObjectURL(blob);
       img.alt=item.title;img.onload=()=>URL.revokeObjectURL(url);
@@ -74206,7 +74778,7 @@ async function _dlShareBlob(d){
       return null;
     }
     var url=_dlUrlFor(d); if(!url) return null;
-    return await _dlPdfBlob(url);
+    return await _dlPdfBlob(url,d.kind==='dpp');
   }catch(e){ return null; }
 }
 async function dlShare(id){
@@ -74246,7 +74818,7 @@ async function dlRedownload(id){
   }
   var url=_dlUrlFor(d); if(!url) return;
   toast('Downloading…');
-  try{ var bl=await _dlPdfBlob(url); _dlSaveBlob(bl, d.filename); toast('Downloaded.'); }
+  try{ var bl=await _dlPdfBlob(url,d.kind==='dpp'); _dlSaveBlob(bl, d.filename); toast('Downloaded.'); }
   catch(e){ toast('Could not download. Try again.',true); }
 }
 async function dlRemove(id){
@@ -78183,15 +78755,7 @@ function etExpired21(ex,id,saved){
   const btn=el.querySelector('#et21-saved');
   if(btn)btn.onclick=()=>_plSubmitSend(id,{mcq_answers:saved,finalize_saved:true});
 }
-async function etPaper21(id){
-  const resp=await fetch(API+'/api/student/exam/'+id+'/pdf?kind=q',{headers:{Authorization:'Bearer '+TOKEN}});
-  if(!resp.ok)throw Error('The question paper could not be downloaded.');
-  const doc=await resp.blob();
-  if(!doc.size||!(await doc.slice(0,1024).text()).includes('%PDF-'))throw Error('The file is not a readable PDF.');
-  const a=document.createElement('a');a.href=URL.createObjectURL(doc);a.download='Question-Paper-'+id+'.pdf';
-  document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);
-  _trackPaperDl(id);
-}
+
 (function(){
   const st=document.createElement('style');
   st.textContent=`
