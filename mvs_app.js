@@ -272,7 +272,7 @@ const mvsTeam = (()=>{
       const data=r.ok&&file?await r.blob():await r.json().catch(()=>null);
       if(session!==_sessionEpoch)throw Error('Session changed.');
       if(!r.ok||!data){
-        if(r.status===401)_authFail();
+        if(r.status===401&&!_teacherSessionRevoked(r.status,data?.detail,session))_authFail();
         if(r.status===403&&!path.endsWith('/profile')&&!path.includes('/messages/')){
           // Clear the private view immediately if access was withdrawn while open.
           const page=view?.page;
@@ -2174,6 +2174,7 @@ const etTeacherGate=(()=>{
       go:'Sign in',wait:'Signing in…',help:'Need help signing in?',how:'Use your teacher ID. If you forgot your password or need an ID, contact your MVS coordinator.',
       show:'Show password',hide:'Hide password',night:'Dark mode',missingID:'Enter your user ID.',missingPw:'Enter your password.',
       wrong:'Check your user ID and password and try again.',roleError:'Use your teacher account to sign in here.',
+      ended:'You’ve been signed out. Sign in again or contact your coordinator if you need access.',
       locked:'This account is inactive. Please contact your coordinator.',limit:'Too many attempts. Please wait before trying again.',
       retry:'Could not sign in. Check your connection and try again.'},
     hi:{role:'शिक्षक पोर्टल',intro:'क्लास की योजना बनाएँ, असाइनमेंट जाँचें और विद्यार्थियों से जुड़े रहें।',
@@ -2182,6 +2183,7 @@ const etTeacherGate=(()=>{
       go:'लॉगिन करें',wait:'लॉगिन हो रहा है…',help:'लॉगिन में मदद चाहिए?',how:'अपनी शिक्षक आईडी से लॉगिन करें। आईडी नहीं मिली या पासवर्ड भूल गए हैं तो अपने MVS कोऑर्डिनेटर से संपर्क करें।',
       show:'पासवर्ड दिखाएँ',hide:'पासवर्ड छिपाएँ',night:'डार्क मोड',missingID:'यूज़र आईडी डालें।',missingPw:'पासवर्ड डालें।',
       wrong:'यूज़र आईडी और पासवर्ड जाँचकर फिर से कोशिश करें।',roleError:'यहाँ अपने शिक्षक खाते से लॉगिन करें।',
+      ended:'आप साइन आउट हो गए हैं। फिर से लॉगिन करें या एक्सेस के लिए अपने कोऑर्डिनेटर से संपर्क करें।',
       locked:'यह खाता निष्क्रिय है। कृपया अपने कोऑर्डिनेटर से संपर्क करें।',limit:'कई बार कोशिश हो चुकी है। कुछ देर बाद फिर कोशिश करें।',
       retry:'लॉगिन नहीं हुआ। इंटरनेट कनेक्शन जाँचकर फिर कोशिश करें।'}
   };
@@ -2650,23 +2652,38 @@ const a9Portal=(()=>{
  }
  function teacherList(host,ts){
     const grid=host.querySelector('.tcard-grid');if(!grid)return;
-    const input=document.createElement('input');input.type='search';input.id='a9-teacher-search';input.className='form-control';
-    input.placeholder='Find a teacher or subject';input.setAttribute('aria-label',input.placeholder);
-    const empty=document.createElement('p');empty.className='a9-nomatch';empty.textContent='No matching teachers. Try another name or subject.';empty.hidden=true;
-    grid.before(input,empty);
-    const cards=[...grid.querySelectorAll('.tcard2')];
+    const session=_sessionEpoch;
+    const saved=host._teacherSearch?.session===session?host._teacherSearch:{};
+    const filters=document.createElement('div');filters.className='ta30-tools';
+    filters.innerHTML=`<label>${ic('search')}<input type="search" class="form-control" id="a9-teacher-search" aria-label="Search teachers by name, ID, phone or subject" placeholder="Search name, ID, phone or subject"></label>
+      <div class="ta30-tabs" role="group" aria-label="Filter by portal access">${['All','Active','Disabled'].map((name,i)=>`<button type="button" data-index="${i}">${name} <span></span></button>`).join('')}</div>`;
+    const input=filters.querySelector('input'),buttons=Array.from(filters.querySelectorAll('button'));
+    const empty=document.createElement('p');empty.className='a9-nomatch';empty.hidden=true;
+    empty.textContent='No teachers match these filters.';
+    grid.before(filters,empty);
+    const cards=Array.from(grid.querySelectorAll('.tcard2'));
+    const keys=ts.map(t=>[t.name,t.user_id,t.phone,...(t.subjects||[]),...(t.categories||[]).flatMap(c=>[c.category,...(c.subjects||[])]),...(Array.isArray(t.subject_classes)?t.subject_classes.map(c=>c.subject):[])].join(' ').toLowerCase());
+    let status=saved.status||0;
+    input.value=saved.q||'';
     function filter(focus){
-       const search=input.value.trim().toLowerCase();
-       let visible=0;
+       const search=input.value.trim().toLowerCase(),counts=[0,0,0];
        cards.forEach((card,i)=>{
-         const record=ts[i],match=focus?Number(focus.id)===Number(record.profile_id):[record.name,...(record.subjects||[]),...(record.categories||[]).flatMap(c=>[c.category,...(c.subjects||[])]),...(Array.isArray(record.subject_classes)?record.subject_classes.map(c=>c.subject):[])].join(' ').toLowerCase().includes(search);
-         card.hidden=!match;if(match)visible++;
+         const state=ts[i].is_active?1:2;
+         const match=focus?Number(focus.id)===Number(ts[i].profile_id):keys[i].includes(search);
+         if(match){counts[0]++;counts[state]++}
+         card.hidden=!match||!!(status&&status!==state);
        });
-       empty.hidden=!!visible;
+       buttons.forEach((b,i)=>{b.setAttribute('aria-pressed',String(i===status));b.querySelector('span').textContent=counts[i]});
+       empty.hidden=!!counts[status];
+       host._teacherSearch={session,status,q:input.value};
     }
     input.oninput=()=>{seeking=null;filter()};
-    if(seeking){input.value=seeking.name;filter(seeking)}
-    host._a9filter=p=>{input.value=p.name;filter(p)};
+    buttons.forEach((b,i)=>b.onclick=()=>{seeking=null;status=i;filter()});
+    const focus=p=>{input.value=p.name||'';status=0;filter(p)};
+    host._a9filter=focus;
+    if(seeking)focus(seeking);else filter();
+    const update=()=>filter(seeking);
+    cards.forEach((card,i)=>_teacherAccess30.bind(card,ts[i],update,session));
  }
  function seekTeacher(p){seeking=p;by('a-teachers-content')?._a9filter?.(p)}
  function fitMenu(menu){
@@ -3093,7 +3110,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   if (window._payoutToken) opts.headers['X-Payout-Token'] = window._payoutToken;
   if (window._earnToken) opts.headers['X-Earnings-Token'] = window._earnToken;
   if (body) opts.body = JSON.stringify(body);
-  if(path==='/api/student/academic-calendar'||/^\/api\/admin\/(?:credentials|quick-search)\b/.test(path)) opts.cache='no-store';
+  if(path==='/api/admin/teachers'||path==='/api/teacher/profile?workspace=1'||path==='/api/student/academic-calendar'||/^\/api\/admin\/(?:credentials|quick-search)\b/.test(path)) opts.cache='no-store';
   const _ck=method+' '+path;
   // Use one budget for the entire GET, including redirects, retries, fallback
   // hosts and the response body. Writes are never replayed automatically.
@@ -3170,6 +3187,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
  const msg = (data && data.detail) ? data.detail : ('Error ' + res.status);
  // Single-session: ye ID kisi NAYE device pe login hui -> ye session supersede. Turant (bina
  // 2-strike wait) professional message + clean logout.
+ if(_teacherSessionRevoked(res.status,msg,epoch))throw new Error('Your session has ended.');
  if(res.status===401 && msg==='SESSION_SUPERSEDED'){ try{ _sessionKicked(); }catch(e){} }
  const err = new Error((typeof msg==='string')?msg:'Error '+res.status); err.status = res.status; err.data = data; err.detail = (data&&data.detail); throw err;
   }
@@ -3445,7 +3463,30 @@ function _teardownOverlays(){
     document.documentElement.style.overflow='';
   }catch(e){}
 }
-function _authReset(){
+// A definitive teacher revocation invalidates every in-flight action and closes
+// the workspace. Do not expire a newer sign-in in another tab or another role's cookie.
+function _teacherSessionRevoked(status,detail,epoch){
+  if(epoch!==_sessionEpoch || ROLE!=='teacher' || !TOKEN || status!==401 ||
+      !['SESSION_REVOKED','User nahi mila ya inactive hai','User not found or inactive'].includes(detail))return false;
+  for(const key of ['mvs_sess_teacher','mvs_sess']){
+    try{
+      const saved=JSON.parse(localStorage.getItem(key));
+      if(saved?.r==='teacher' && saved.t===TOKEN)localStorage.removeItem(key);
+    }catch(_){}
+  }
+  try{
+    _authReset(true);
+    NAME='';
+    goLogin('teacher');
+    etTeacherGate.active()?.reject('ended');
+  }catch(_){
+    TOKEN=null;ROLE=null;
+    document.body.hidden=true;
+    location.replace('/teacher');
+  }
+  return true;
+}
+function _authReset(revokedTeacher=false){
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
   etDelivery.reset();
@@ -3568,7 +3609,7 @@ function _authReset(){
       try{ delete a.dataset.logoTried; }catch(_){ a.dataset.logoTried=''; }
     });
   }catch(e){}
-  _clearSession(); TOKEN=null;ROLE=null; stopCountdown(); stopStudentHeartbeat(); stopAdminLivePoll(); stopNotifPolling(); var np=document.getElementById('notif-pop'); if(np)np.remove(); document.querySelectorAll('.app').forEach(a=>a.classList.remove('active')); var ls=document.getElementById('login-screen'); if(ls) ls.classList.remove('active'); document.getElementById('subject-screen').style.display='none'; var tss=document.getElementById('t-subject-screen'); if(tss)tss.style.display='none'; var ld=document.getElementById('landing'); if(ld) ld.style.display='none'; }
+  if(!revokedTeacher)_clearSession(); TOKEN=null;ROLE=null; stopCountdown(); stopStudentHeartbeat(); stopAdminLivePoll(); stopNotifPolling(); var np=document.getElementById('notif-pop'); if(np)np.remove(); document.querySelectorAll('.app').forEach(a=>a.classList.remove('active')); var ls=document.getElementById('login-screen'); if(ls) ls.classList.remove('active'); document.getElementById('subject-screen').style.display='none'; var tss=document.getElementById('t-subject-screen'); if(tss)tss.style.display='none'; var ld=document.getElementById('landing'); if(ld) ld.style.display='none'; }
 // goHome (Back / logout): usi role ke login par wapas — student -> root '/', teacher -> /teacher,
 // admin -> /admin. Role _authReset se pehle capture karte hain (wo ROLE null kar deta hai).
 function goHome(){ var p=CURRENT_PORTAL||ROLE||'student'; _authReset(); goLogin(p); }
@@ -3682,7 +3723,14 @@ function _plantAuthCookie(){
   const timer=ctl?setTimeout(()=>ctl.abort(),15000):null;
   const work=fetch(API+'/api/auth/session',{method:'POST',credentials:'include',signal:ctl?ctl.signal:undefined,
     headers:{'Authorization':'Bearer '+token}})
-    .then(r=>r.ok?r.json():null)
+    .then(async r=>{
+      if(r.ok)return r.json();
+      if(role==='teacher' && token===TOKEN && r.status===401){
+        const data=await r.json();
+        if(token===TOKEN)_teacherSessionRevoked(r.status,data?.detail,epoch);
+      }
+      return null;
+    })
     .then(j=>{
       if(!j||!j.access_token||j.role!==role||epoch!==_sessionEpoch||TOKEN!==token||ROLE!==role) return;
       TOKEN=j.access_token;
@@ -3740,6 +3788,7 @@ async function _restoreSession(){
   if(recovered && want==='student' && _etEl('login-screen').classList.contains('active')){
     _etEl('login-screen').classList.remove('active');
   }
+  const restoreEpoch=_sessionEpoch;
   let teacherBoot;
   TOKEN=s.t; ROLE=s.r; NAME=s.n||''; CURRENT_PORTAL=ROLE_PORTAL(ROLE);
   window._sessNonce=window._sessNonce||Date.now();  // v165: my-photo cache-buster restored sessions par bhi
@@ -3748,7 +3797,10 @@ async function _restoreSession(){
     // Production dashboards are expensive to compute. Validate with the lightweight
     // identity endpoint, or reuse the verified cookie recovery on these portals.
     if(ROLE==='student' && !recovered) api('/api/student/my-batches?compact=true').catch(()=>{});
-    if(ROLE==='teacher')teacherBoot=await api(ep);
+    if(ROLE==='teacher'){
+      teacherBoot=await _apiCore(ep);
+      if(restoreEpoch!==_sessionEpoch)return true;
+    }
     else if(!recovered || (ep!=='/api/auth/me' && ROLE!=='student')) await api(ep);
   }catch(e){
     // Sirf token GALAT/EXPIRE (401/403) par hi session clear karo. Network/transient error
@@ -3756,6 +3808,7 @@ async function _restoreSession(){
     // delete MAT karo — warna app close/background hote hi logout ho jaata tha. Token rakho,
     // portal optimistically kholo; net aate hi calls normal ho jaati hain, aur token sach me
     // invalid hua to baad ki calls 2-strike (_authFail) se handle hongi.
+    if(want==='teacher'&&restoreEpoch!==_sessionEpoch)return true;
     var _st=(e&&e.status)||0;
     if(_st===401 || _st===403){ resumingTeacher?.finish(); TOKEN=null; ROLE=null; try{ localStorage.removeItem('mvs_sess_'+want); }catch(_){} return false; }
   }
@@ -4326,7 +4379,20 @@ function _pingNow(force){
 let _auth401=0;
 function _authFail(){ _auth401++; if(_auth401>=2) _sessionExpired(); }
 // wapas tab pe aate hi turant ping — live list mein turant wapas aa jaao
-document.addEventListener('visibilitychange',()=>{ if(document.visibilityState==='visible') _pingNow(); });
+// A restored teacher tab must not wait for the normal navigation throttle.
+// Browsers may fire both events for a single back/forward cache restore.
+let _teacherWake=0;
+function _checkTeacherOnResume(){
+  if(ROLE!=='teacher'||!TOKEN||document.visibilityState!=='visible')return;
+  const now=Date.now();
+  if(now>=_teacherWake&&now-_teacherWake<500)return;
+  _teacherWake=now;
+  _pingNow(true);
+}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible')ROLE==='teacher'?_checkTeacherOnResume():_pingNow();
+});
+window.addEventListener('pageshow',event=>{if(event.persisted)_checkTeacherOnResume();});
 // Activity tracker: "live" tabhi jab banda actually active ho (tab visible + recent interaction).
 // Sirf tab khula chhod dena (background ya idle) live nahi maana jayega.
 window._lastAct=Date.now();
@@ -9021,7 +9087,7 @@ async function openTeacher(snapshot){
    window._sessionHasPhoto=!!p.has_photo;
    _tGender=p.gender||'';
    _tSuffix=_tGender==='male'?' Sir':_tGender==='female'?" Ma'am":'';
-   if(p.needs_subjects){loading.remove();showTeacherSubjectScreen();return;}
+   if(p.needs_subjects){startHeartbeat();loading.remove();showTeacherSubjectScreen();return;}
    const [menu,policy]=await Promise.all([workspace||api('/api/teacher/categories'),work_policy||api('/api/teacher/work-policy')]);
    if(!current())return;
    _apiRemember('GET /api/teacher/profile',p);
@@ -15063,8 +15129,8 @@ async function sDppBrowserPdf(pid,kind,med){
         const mdl=q.model||'', mdlHi=q.model_hi||'';
         if((mdl||'').trim() || (mdlHi||'').trim()||q.model_image){
           const solMain=isHi?((mdlHi||'').trim()?mdlHi:mdl):(isBoth||mdl.trim()?mdl:mdlHi);
-          h+='<div class="sol"><div class="sol-l">'+(isHi?'उत्तर':'Answer')+'</div><div class="sol-t">'+_fmtRich(solMain)+'</div>'
-            +((isBoth&&(mdlHi||'').trim())?'<div class="q-hi">'+_fmtRich(mdlHi)+'</div>':'')
+          h+='<div class="sol"><div class="sol-l">'+(isHi?'उत्तर':'Answer')+'</div><div class="sol-t">'+_examRich32(solMain)+'</div>'
+            +((isBoth&&(mdlHi||'').trim())?'<div class="q-hi">'+_examRich32(mdlHi)+'</div>':'')
             +(q.model_image?'<img loading="lazy" class="qimg" src="'+esc(_imgSrc(q.model_image))+'">':'')+'</div>';
         }
       }
@@ -15185,8 +15251,8 @@ async function dppBrowserPdf(pid,kind,med){
         const mdl=q.model||'', mdlHi=q.model_hi||'';
         if((mdl||'').trim() || (mdlHi||'').trim()){
           const solMain=isHi?((mdlHi||'').trim()?mdlHi:mdl):mdl;
-          h+='<div class="sol"><div class="sol-l">'+(isHi?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t">'+_fmtRich(solMain)+'</div>'
-            +((isBoth&&(mdlHi||'').trim())?'<div class="q-hi">'+_fmtRich(mdlHi)+'</div>':'')
+          h+='<div class="sol"><div class="sol-l">'+(isHi?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t">'+_examRich32(solMain)+'</div>'
+            +((isBoth&&(mdlHi||'').trim())?'<div class="q-hi">'+_examRich32(mdlHi)+'</div>':'')
             +(q.model_image?'<img loading="lazy" class="qimg" src="'+q.model_image+'">':'')+'</div>';
         }
       }
@@ -15522,7 +15588,8 @@ function buildPdfDoc(ex,body,withSol,isM,lang,logo,opts){
   +'.q-t{white-space:pre-wrap;overflow-x:auto}'
   +'.q-hi{white-space:pre-wrap;margin-top:5px;padding-top:5px;border-top:1px dotted #e8e3d3;color:#334155}'
   +'.qimg{max-width:100%;max-height:280px;border-radius:8px;margin-top:8px;border:1px solid #e8e3d3}'
-  +'.opts{margin:8px 0 0 2px;display:grid;grid-template-columns:1fr 1fr;gap:4px 16px}'
+  +'.opts{margin:8px 0 0 2px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 16px}.opt>span{min-width:0;overflow-wrap:anywhere}.sci31{white-space:nowrap;unicode-bidi:isolate;line-height:1.65}.sci31 sup,.sci31 sub{font-size:.76em;line-height:0}'
+  +'.paper32{white-space:pre-wrap;overflow-wrap:anywhere}.paper32 .katex{white-space:normal}.paper32 .katex .base{white-space:nowrap}.paper32 .rt-t{border-collapse:collapse}.paper32 .rt-t :is(td,th){border:1px solid #bfcbd2;padding:4px 6px}.paper32 .rt-tw{overflow:visible!important}'
   +'.opt{font-size:12px;display:flex;gap:7px;align-items:baseline}'
   +'.opt b{background:#f1f5fb;border:1px solid #e8e3d3;border-radius:6px;padding:0 6px;font-size:10.5px;color:#4a3c12;flex:0 0 auto}'
   +'.opt.correct{color:#047857;font-weight:700}'
@@ -15550,9 +15617,9 @@ function buildPdfDoc(ex,body,withSol,isM,lang,logo,opts){
   +'<scr'+'ipt src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/katex.min.js"></scr'+'ipt>'
   +'<scr'+'ipt src="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/contrib/mhchem.min.js"></scr'+'ipt>'
   +'<scr'+'ipt>window.addEventListener(\'load\',function(){'
-  +'document.querySelectorAll(\'.q-t,.q-hi,.opt span,.sol-t,.ins\').forEach(function(el){'
+  +'document.querySelectorAll(\'.q-t,.q-hi,.opt>span,.sol-t,.ins\').forEach(function(el){'
   +'var W=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,null),NL=[],nd;'
-  +'while(nd=W.nextNode())NL.push(nd);'
+  +'while(nd=W.nextNode())if(!nd.parentElement.closest(\'.sci31,.katex,.paper32\'))NL.push(nd);'
   +'NL.forEach(function(node){'
   +'var t=node.nodeValue;'
   +'t=t.split(/(\\$[^$]+\\$)/g).map(function(seg){'
@@ -15570,7 +15637,7 @@ function buildPdfDoc(ex,body,withSol,isM,lang,logo,opts){
   +'t.split(/(\\$[^$]+\\$)/g).forEach(function(p){'
   +'if(!p)return;'
   +'var m=p.match(/^\\$([\\s\\S]+)\\$$/);'
-  +'if(m){var bk=/\\\\begin\\{(array|matrix|aligned|cases)\\}/.test(m[1]);var sp=document.createElement(bk?\'div\':\'span\');if(bk)sp.className=\'math-block\';_kRender(sp,m[1],bk,p);frag.appendChild(sp);}'
+  +'if(m){var bk=/\\\\begin\\{(array|matrix|aligned|cases)\\}/.test(m[1]);var sp=document.createElement(bk?\'div\':\'span\');if(bk)sp.className=\'math-block\';try{window.katex.render(m[1],sp,{displayMode:bk,throwOnError:true,strict:"ignore"});}catch(_){sp.textContent=p;}frag.appendChild(sp);}'
   +'else frag.appendChild(document.createTextNode(p));'
   +'});'
   +'if(node.parentNode)node.parentNode.replaceChild(frag,node);'
@@ -15582,10 +15649,10 @@ function _pdfQHTML(text, img, altImg, cls){
   // Print/PDF view me OR wale question ke dono parts ka apna figure
   const im=src=>src?'<img loading="lazy" class="qimg" src="'+src+'">':'';
   const sp=_splitOr(text||'');
-  if(sp.b===null||!altImg) return '<div class="'+cls+'">'+_fmtRich(text||'')+'</div>'+im(img);
-  return '<div class="'+cls+'">'+_fmtRich(sp.a)+'</div>'+im(img)
+  if(sp.b===null||!altImg) return '<div class="'+cls+'">'+_examRich32(text||'')+'</div>'+im(img);
+  return '<div class="'+cls+'">'+_examRich32(sp.a)+'</div>'+im(img)
     +'<div class="q-or">'+(sp.tok||'OR')+'</div>'
-    +'<div class="'+cls+'">'+_fmtRich(sp.b)+'</div>'+im(altImg);
+    +'<div class="'+cls+'">'+_examRich32(sp.b)+'</div>'+im(altImg);
 }
 async function examPdfPremium(id,mode,medium,view){
   try{
@@ -15641,17 +15708,17 @@ async function examPdfPremium(id,mode,medium,view){
         else if(q.correct_option!=null)ci=q.options.findIndex(o=>String(o).trim()===String(q.correct_option).trim());
         h+='<div class="opts">'+q.options.map((o,oi)=>{
           const oh=(medium!=='en'&&Array.isArray(q.options_hi)&&(q.options_hi[oi]||'').trim())?q.options_hi[oi]:null;
-          const txt=medium==='hi'?(oh||o):(medium==='both'&&oh?(o+' / '+oh):o);
-          return '<div class="opt'+(withSol&&ci===oi?' correct':'')+'"><b>'+String.fromCharCode(65+oi)+'</b><span>'+_fmtRich(txt)+'</span></div>';
+          const txt=medium==='hi'?(oh||o):(medium==='both'&&oh&&String(oh).trim()!==String(o).trim()?(o+' / '+oh):o);
+          return '<div class="opt'+(withSol&&ci===oi?' correct':'')+'"><b>'+String.fromCharCode(65+oi)+'</b><span>'+_examRich32(txt)+'</span></div>';
         }).join('')+'</div>';
         if(withSol&&ci>=0&&q.options[ci]!=null){
           const ansO=medium==='hi'?((Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim())?q.options_hi[ci]:q.options[ci]):q.options[ci];
-          const ansBoth=medium==='both'&&Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim()?q.options_hi[ci]:null;
-          h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t"><b>('+String.fromCharCode(65+ci)+')</b> '+_fmtRich(ansO)+(ansBoth?' / '+_fmtRich(ansBoth):'')+'</div>';
+          const ansBoth=medium==='both'&&Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim()&&q.options_hi[ci].trim()!==String(ansO).trim()?q.options_hi[ci]:null;
+          h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t"><b>('+String.fromCharCode(65+ci)+')</b> '+_examRich32(ansO)+(ansBoth?' / '+_examRich32(ansBoth):'')+'</div>';
           const ex0=q.explanation||q.expl||'', exH=q.explanation_hi||q.expl_hi||'';
           if((ex0||'').trim()||(exH||'').trim()){
-            if(medium==='hi'&&(exH||'').trim()) h+='<div class="sol-t" style="margin-top:4px">'+_fmtRich(exH)+'</div>';
-            else{ if((ex0||'').trim())h+='<div class="sol-t" style="margin-top:4px">'+_fmtRich(ex0)+'</div>'; if(medium==='both'&&(exH||'').trim())h+='<div class="q-hi">'+_fmtRich(exH)+'</div>'; }
+            if(medium==='hi'&&(exH||'').trim()) h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(exH)+'</div>';
+            else{ if((ex0||'').trim())h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(ex0)+'</div>'; if(medium==='both'&&(exH||'').trim())h+='<div class="q-hi">'+_examRich32(exH)+'</div>'; }
           }
           h+='</div>';
         }
@@ -15659,8 +15726,8 @@ async function examPdfPremium(id,mode,medium,view){
       const mdl=q.model_answer||q.model||q.answer||'', mdlHi=q.model_answer_hi||q.model_hi||q.answer_hi||'';
       if(!isM&&withSol&&((mdl||'').trim()||(mdlHi||'').trim())){
         const solMain=medium==='hi'?((mdlHi||'').trim()?mdlHi:mdl):mdl;
-        h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0939\u0932':'Solution')+'</div><div class="sol-t">'+_fmtRich(solMain)+'</div>'
-          +(medium==='both'&&(mdlHi||'').trim()?'<div class="q-hi">'+_fmtRich(mdlHi)+'</div>':'')
+        h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0939\u0932':'Solution')+'</div><div class="sol-t">'+_examRich32(solMain)+'</div>'
+          +(medium==='both'&&(mdlHi||'').trim()?'<div class="q-hi">'+_examRich32(mdlHi)+'</div>':'')
           +(q.model_answer_image?'<img loading="lazy" class="qimg" src="'+q.model_answer_image+'">':'')+'</div>';
       }
       const qMain=medium==='hi'?(hi.trim()?hi:en):en;
@@ -16469,12 +16536,67 @@ function _texPlain(t){
 // math (Unicode ² θ √ × →), chemistry equations, physics numericals — sab
 // automatically proper LaTeX/KaTeX ban jaata hai. Ek hi system: question, model
 // answer, explanation, options, MCQ test, Mission 75, DPP aur PDFs — sab yahi use karte hain.
+// Short, unambiguous scientific notation stays in the surrounding typeface.
+// Build only from the base and script characters. Never use display HTML as an answer.
+const _notation31=(()=>{
+  const hi='⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿˣⁱ⁼',lo='₀₁₂₃₄₅₆₇₈₉₊₋₍₎ₙₓᵢ₌',normal='0123456789+−()nxi=';
+  const marked=/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿˣⁱ⁼₀-₉₊₋₍₎ₙₓᵢ₌]|[\^_]\s*(?:[+−-]?\d|[({]|[+−-](?!\w))/;
+  // Keep a whole orbital, charge or power together, even on narrow lines.
+  const script=/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿˣⁱ⁼]+|[₀-₉₊₋₍₎ₙₓᵢ₌]+|([\^_])[ \t]*(?:\{([+−-]?\d{1,12}[+−-]?|[+−-]|[nxi])\}|\(([+−-]?\d{1,12})\)|([+−-]?\d{1,12}(?!\d|\.\d)|[+−-](?!\w)))/g;
+  const piece=new RegExp('(?<![\\w\\\\])([A-Za-zα-ωΑ-Ω0-9]{1,24})((?:'+script.source+')[A-Za-zα-ωΑ-Ω0-9]{0,24})+','g');
+  function wrap(token){
+    if(/^[a-zA-Z]{3,}_/.test(token))return null;
+    // Only matched tokens enter here. Escape the ordinary parts as well.
+    let out='',last=0,m;
+    script.lastIndex=0;
+    while((m=script.exec(token))){
+      const upper=m[1]?m[1]==='^':hi.includes(m[0][0]);
+      const tag=upper?'sup':'sub',alphabet=upper?hi:lo;
+      const digits=m[1]?(m[2]||m[3]||m[4]).replace(/-/g,'−'):
+        Array.from(m[0],c=>normal[alphabet.indexOf(c)]).join('');
+      out+=esc(token.slice(last,m.index))+'<'+tag+'>'+esc(digits)+'</'+tag+'>';
+      last=script.lastIndex;
+    }
+    return last?'<span class="sci31" dir="ltr">'+out+esc(token.slice(last))+'</span>':null;
+  }
+  function plain(source,place){
+    if(!marked.test(source))return source;
+    return source.replace(piece,(word,base,tail,...args)=>{
+      const offset=args[args.length-2];
+      if(word.length>120||/[⁰¹²³⁴⁵⁶⁷⁸⁹₀-₉_^]/.test(source.charAt(offset+word.length)))return word;
+      // Avoid turning variable names and isolated fragments of a TeX command into math.
+      if(offset&&/[\\{_^]/.test(source[offset-1]))return word;
+      const html=wrap(word);
+      return html?place(html):word;
+    });
+  }
+  function fallback(tex){
+    const text=tex.replace(/\\(?:mathrm|text|textrm|mathit)\{([a-zA-ZµΩ ]{1,18})\}/g,'$1')
+      .replace(/\\[,;: ]/g,' ').replace(/\\(?:times|cdot)\b/g,m=>m==='\\times'?'×':'·')
+      .replace(/\^\\circ\b/g,'°').replace(/\\ce\{((?:[A-Z][a-z]?\d*){1,16})([+-]?)\}/g,(_,atoms,charge)=>atoms.replace(/\d+/g,'_{$&}')+(charge?'^{'+charge+'}':''));
+    if(/[\\\u0001\u0002]/.test(text))return '';
+    const parts=[];
+    const safe=plain(text,h=>'\u0001'+(parts.push(h)-1)+'\u0002');
+    if(/[{}_^]/.test(safe))return '';
+    return parts.length||text!==tex?esc(safe).replace(/\u0001(\d+)\u0002/g,(_,n)=>parts[n]):'';
+  }
+  function formulaOnly(value){
+    const src=String(value||'').trim();
+    if(/^\$[^$]+\$$/.test(src)&&!src.includes('\\text'))return true;
+    if(/^(?:[a-zA-Z]|[A-Za-z]{1,3}\d+[A-Za-z\d]*|\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?|[A-Z][a-z]?\d*(?:[A-Z][a-z]?\d*)+|[+−-]?\s*[₹£$€]?\s*[\d,.\/: -]+%?(?:\s*(?:Dr|Cr)\.?)?)$/.test(src))return true;
+    if(/^=(?:[A-Za-z.]+\(|\$?[a-zA-Z]+\$?\d+)/.test(src)||/^`[^`]*`$/.test(src))return true;
+    const rest=plain(src,()=> ' ').trim();
+    return /^(?:[0-9.+−×*/()\[\]\s-]*)(?:M|mM|mol|mol\/L|g|kg|m|cm|mm|K|°C|s|N|Pa|J|Ω|A|W|V|Hz)?$/.test(rest);
+  }
+  return {plain,fallback,marked,formulaOnly};
+})();
+
 const _UNI_SUP={'⁰':'0','¹':'1','²':'2','³':'3','⁴':'4','⁵':'5','⁶':'6','⁷':'7','⁸':'8','⁹':'9','ⁿ':'n','⁺':'+','⁻':'-','ˣ':'x'};
 const _UNI_SUB={'₀':'0','₁':'1','₂':'2','₃':'3','₄':'4','₅':'5','₆':'6','₇':'7','₈':'8','₉':'9','₊':'+','₋':'-','ₓ':'x'};
 const _UNI_GR={'α':'alpha','β':'beta','γ':'gamma','δ':'delta','ε':'epsilon','ζ':'zeta','η':'eta','θ':'theta','ι':'iota','κ':'kappa','λ':'lambda','μ':'mu','ν':'nu','ξ':'xi','π':'pi','ρ':'rho','σ':'sigma','τ':'tau','υ':'upsilon','φ':'phi','χ':'chi','ψ':'psi','ω':'omega','Δ':'Delta','Σ':'Sigma','Π':'Pi','Ω':'Omega','Φ':'Phi','Λ':'Lambda','Θ':'Theta','Ψ':'Psi','Γ':'Gamma','Ξ':'Xi'};
 const _UNI_OP={'×':'\\times','÷':'\\div','±':'\\pm','∓':'\\mp','≠':'\\neq','≤':'\\leq','≥':'\\geq','≈':'\\approx','∞':'\\infty','∝':'\\propto','∫':'\\int','∑':'\\sum','∏':'\\prod','∂':'\\partial','∇':'\\nabla','∈':'\\in','∉':'\\notin','⊂':'\\subset','∪':'\\cup','∩':'\\cap','∀':'\\forall','∃':'\\exists','∠':'\\angle','⊥':'\\perp','∥':'\\parallel','≅':'\\cong','∼':'\\sim','△':'\\triangle','∴':'\\therefore','∵':'\\because','·':'\\cdot','∘':'\\circ','†':'\\dagger','−':'-'};
 const _UNI_AR={'→':'\\to','⟶':'\\longrightarrow','←':'\\leftarrow','⟵':'\\longleftarrow','↔':'\\leftrightarrow','⇒':'\\Rightarrow','⇐':'\\Leftarrow','⇔':'\\Leftrightarrow','↑':'\\uparrow','↓':'\\downarrow','↦':'\\mapsto','⇌':'\\rightleftharpoons','⇋':'\\rightleftharpoons'};
-function _uniTex(t){
+function _uniTex(t,exam=false){
   let s=String(t||'');
   // \ce{...} mhchem blocks protect (H2O plain digits hi chahiye)
   const CE=[];
@@ -16492,6 +16614,7 @@ function _uniTex(t){
   s=s.replace(/√\s*\[([^\[\]]*)\]\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)/g,'\\sqrt[$1]{$2}');
   s=s.replace(/√\s*([0-9A-Za-z.]+)/g,'\\sqrt{$1}');
   // existing LaTeX commands ko tode bina digit/frac fixes
+  if(!exam){
   const parts=s.split(/(\\[a-zA-Z]+)/);
   for(let i=0;i<parts.length;i++){
     if(parts[i].startsWith('\\')) continue;
@@ -16510,6 +16633,7 @@ function _uniTex(t){
     parts[i]=p;
   }
   s=parts.join('');
+  }
   // bare function names → commands ("using" ke andar ka "sin" NAHI)
   s=s.replace(/(?<![\\A-Za-z])(cosec|sinh|cosh|tanh|sin|cos|tan|cot|sec|csc|log|ln|lim|max|min|arg|deg|det|dim|gcd|hom|ker|sup|inf|exp|mod)(?![A-Za-z])/g,'\\$1');
   s=s.replace(/(?<!\\)%/g,'\\%');
@@ -16685,7 +16809,7 @@ function _kRender(el,tex,disp,raw){
   }
   el.textContent=_texPlain(tex)||raw||tex;
 }
-function _fmtMath(tex,disp){
+function _fmtMath(tex,disp,exam=false){
   const t=String(tex||'').trim();
   if(!t) return '';
   // v108 premium sizing: inline fractions/roots/integrals textstyle me bahut
@@ -16708,7 +16832,9 @@ function _fmtMath(tex,disp){
       }catch(e){}
     }
   }
-  const plain=_texPlain(t)||t;
+  const native=_notation31.fallback(t);
+  if(native) return disp?'<div class="math-block rt-msrc">'+native+'</div>':'<span class="rt-msrc">'+native+'</span>';
+  const plain=(exam?_examFallback32(t):_texPlain(t))||t;
   return disp?'<div class="math-block rt-msrc">'+esc(plain)+'</div>':'<span class="rt-m rt-msrc">'+esc(plain)+'</span>';
 }
 function _fmtTable(rows){
@@ -17087,7 +17213,10 @@ const _autoFmtBusy={};
 async function _autoFmtField(t, viaPaste){
   if(!t||!t.id||_autoFmtBusy[t.id]) return;
   const before=t.value||'';
+  const assessment=/^(exo|oxh|exq|exe|exa)-(\d+)/.exec(t.id);
+  if(assessment&&(!viaPaste||assessment[1]==='exo'||assessment[1]==='oxh'||_examQs[+assessment[2]]?._sheet32))return;
   if(!before.trim()||_spHasTable(before)) return;
+  if(/^(?:exo|oxh)-\d+-\d+$/.test(t.id)&&/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿ₀-₉₊₋]|[\^_]\s*(?:\{|[−+\-]?\d)/.test(before))return;
   let healed=_mathHeal(before);
   if(!/\$|\\[a-zA-Z]+/.test(healed)){
     try{ const sf=(spFormatMatch(healed,null)||spSmartFormat(healed)); if(sf) healed=sf; }catch(e){}
@@ -17119,15 +17248,28 @@ async function _autoFmtField(t, viaPaste){
 function _spPaste(e,t){
   const cd=e.clipboardData;
   const smart=/^mcq-sp-(\d+)$/.exec(t.id), field=/^(exq|exa|exe)-(\d+)$/.exec(t.id);
-  if(!cd||(!smart&&!field)||!t.closest('#ex-qs'))return false;
+  const option=/^(?:exo|oxh)-\d+-\d+$/.test(t.id);
+  if(!cd||(!smart&&!field&&!option)||!t.closest('#ex-qs'))return false;
   const plain=cd.getData('text/plain')||'', html=cd.getData('text/html')||'';
-  let text=_spReadable(plain);
-  if(html&&(!plain||/<(?:table|math|mjx-container|sup|sub|ol)\b/i.test(html))){
+  const scriptMarkup=/<(?:sup|sub|math|mjx-container)\b|vertical-align\s*:\s*(?:super|sub)\b/i.test(html);
+  if(option&&!scriptMarkup)return false;
+  let text=_spReadable(plain),keptScripts=false;
+  if(html&&(scriptMarkup||!plain||/<(?:table|ol)\b/i.test(html))){
     try{
-      const rich=_spReadable(spFromClipboardHTML(html,true));
+      const rich=_spReadable(spFromClipboardHTML(html,true,option));
       // Some spreadsheets and editors offer only the selected table as HTML.
-      if(rich&&(!(smart&&text)||_parseMCQBlock(rich)||!_parseMCQBlock(text)))text=rich;
+      if(rich&&(!(smart&&text)||_parseMCQBlock(rich)||!_parseMCQBlock(text))){
+        text=rich;
+        keptScripts=scriptMarkup;
+      }
     }catch(_){}
+  }
+  if(option){
+    if(!keptScripts)return false;
+    e.preventDefault();
+    t.setRangeText(t.tagName==='TEXTAREA'?text:text.replace(/\s*\n\s*/g,' '),t.selectionStart,t.selectionEnd,'end');
+    t.dispatchEvent(new Event('input',{bubbles:true}));
+    return true;
   }
   const sp=smart?t:field[1]==='exq'&&document.getElementById('mcq-sp-'+field[2]);
   if(!text){
@@ -17141,7 +17283,7 @@ function _spPaste(e,t){
   const emptyQuestion=field?.[1]==='exq'&&!t.value.trim();
   const split=sp&&emptyQuestion&&!sp.value.trim()&&(answer||_parseMCQBlock(text));
   const model=answer&&emptyQuestion&&_examType!=='mcq'&&document.getElementById('exa-'+field[2]);
-  if(!smart&&!split&&!model&&!_spHasTable(text)&&!Array.from(cd.items||[]).some(it=>it.type.startsWith('image/')))return false;
+  if(!smart&&!split&&!model&&!keptScripts&&!_spHasTable(text)&&!Array.from(cd.items||[]).some(it=>it.type.startsWith('image/')))return false;
   e.preventDefault();
   if(model&&answer.index>0){
     if(model.value.trim()){
@@ -17328,22 +17470,124 @@ function _fmtRich(t){
   try{ return _fmtRichCore(_raw); }
   catch(e){ try{ return esc(_raw).replace(/\n/g,'<br>'); }catch(_e){ return ''; } }
 }
-function _fmtRichCore(t){
+// R12.32 - assessment content is source text. Never infer chemistry from
+// spreadsheet references, turn a minus into a list, or translate a unit.
+function _examRich32(value){
+  const src=String(value??'').replace(/\r\n?/g,'\n');
+  if(!src)return '';
+  let html;
+  try{html=src.length<=60000?_fmtRichCore(src,true):esc(src);}
+  catch(e){html=esc(src);}
+  return '<span class="paper32" dir="auto">'+html+'</span>';
+}
+function _examMath32(text,stash,put){
+  const inline=h=>put(h,false);
+  const literal=s=>inline(esc(s));
+  // Keep cell ranges, programming syntax, blank lines and mixed scripts intact.
+  let s=text.replace(/`([^`\n]{1,1800})`/g,(_,code)=>inline('<code class="rt-code">'+esc(code)+'</code>'));
+  const promote=t=>/\\(?:begin|boxed)\b/.test(t)||t.length>36&&/\\(?:[dt]?frac|int|lim|sum)\b/.test(t);
+  function math(t,block=false){
+    if(!t.trim())return literal(t);
+    return stash(t,block||promote(t));
+  }
+  s=s.replace(/\\\[((?:[^\u0001\u0002])*?)\\\]|\$\$([^$]+?)\$\$|\\\(([^\u0001\u0002\n]*?)\\\)/g,
+    (_,a,b,c)=>math(a??b??c,c==null));
+  // Preserve money and spreadsheet references ($100, $A$1) next to LaTeX.
+  s=s.replace(/\\\$/g,()=>literal('$')).replace(/(?:\$[a-zA-Z]{1,3}\$?\d+|\b[a-zA-Z]{1,3}\$\d+)\b(?!\$)/g,literal)
+    .replace(/\$([^\n$\u0001\u0002]+?)\$(?!\d)/g,(m,t)=>math(t))
+    .replace(/\$/g,()=>literal('$'));
+  s=s.replace(/\\begin\{(array|[VvpbB]?matrix|aligned|cases|tabular)\}([^\u0001\u0002]*?)\\end\{\1\}/g,(m,env,body)=>{
+    if(env==='array'||env==='tabular'){
+      const table=_arrayToHtmlTable(body.replace(/^\s*\{[^{}]*\}/,''));
+      if(table)return put(table,true);
+    }
+    return math(m,true);
+  });
+  // Numeric scripts from legacy paste and old text-only exports. Accept
+  // only these two exact tags and emit our own escaped, attribute-free markup.
+  s=s.replace(/<(sup|sub)>([a-zA-Z0-9+−(). -]{1,32})<\/\1>/gi,
+    (_,kind,run)=>{const tag=kind.toLowerCase();return inline('<span class="sci31" dir="ltr"><'+tag+'>'+esc(run.replace(/-/g,'−'))+'</'+tag+'></span>')})
+    .replace(/\^(?:\{\\circ\}|\\circ\b)/g,'°');
+  // Only explicit commands or well-defined notation are interpreted.
+  // Protect whole commands first, so powers inside nested roots remain together.
+  s=s.split('\n').map(line=>{
+    if(/^\s*(?:=\s*(?:[A-Za-z]{1,4}\d+|[A-Za-z.]+\()|(?:if|while|for|print|printf|scanf|input)\s*\(|(?:SELECT|INSERT|UPDATE)\s+.+\s+(?:FROM|INTO|SET)\s+|#include\b|<\w+[^>]*>)/i.test(line)&&!line.includes('\u0001'))return inline('<code class="rt-code">'+esc(line)+'</code>');
+    if(!/[\u0001\u0002|₹\u0900-\u097F]/.test(line)&&line.length<600&&/\\(?:frac|[dt]frac|sqrt|lim|sum|int|binom|prod|sin|cos|tan|log|left|vec|hat|ce|overline|mathrm|alpha|theta|pi|infty)\b/.test(line)&&
+       !/[a-zA-Z]{3,}/.test(line.replace(/\\[a-zA-Z]+/g,'').replace(/\{[a-zA-Z ]+\}/g,'')))return math(line);
+    if(/^[+−-]?\d{1,8}\/\d{1,8}$/.test(line.trim())){
+      const [a,b]=line.trim().split('/');
+      return math(a.replace(/^\+|^−|^-/,'')===a?'\\frac{'+a+'}{'+b+'}':a[0]+'\\frac{'+a.slice(1)+'}{'+b+'}');
+    }
+    return line;
+  }).join('\n');
+  // Consume balanced arguments in one pass, without greedy cross-cell matches.
+  const cmd=/\\(?:[dt]?frac|binom|sqrt|text|mathrm|mathit|mathbf|mathbb|vec|hat|overline|bar|dot|ddot|boxed|tilde|ce)\b/g;
+  let pos=0,tmp='',m;
+  while((m=cmd.exec(s))){
+    let n=cmd.lastIndex,ok=true;
+    const count=/frac|binom/.test(m[0])?2:1;
+    for(let k=0;k<count;k++){
+      while(/[ \t]/.test(s.charAt(n)))n++;
+      if(s[n]!=='{'){ok=false;break;}
+      let depth=0;
+      do{
+        if(s[n]==='{')depth++;
+        if(s[n]==='}')depth--;
+        n++;
+      }while(depth&&n<s.length&&n-m.index<1500&&!/[\u0001\u0002\n]/.test(s[n]));
+      if(depth){ok=false;break;}
+    }
+    if(!ok)continue;
+    tmp+=s.slice(pos,m.index)+math(s.slice(m.index,n));cmd.lastIndex=n;pos=n;
+  }
+  s=tmp+s.slice(pos);
+  s=s.replace(/\bsqrt\(([^()\u0001\u0002\n]{1,120})\)/g,(_,rad)=>math('\\sqrt{'+rad+'}'))
+   .replace(/\\(?:times|cdot|div|pm|mp|approx|neq|leq?|geq?|implies|Rightarrow|rightarrow|infty|alpha|beta|gamma|delta|eta|theta|lambda|mu|pi|sigma|phi|omega|Delta|Omega|degree|therefore|because|angle|perp|circ|%)(?![a-zA-Z])/g,m=>math(m))
+   .replace(/\b([A-Za-z0-9]{1,20})\s*([\^_])\{([a-zA-Z0-9.+−=() \/-]{1,32})\}/g,(raw,base,op,arg,offset,src)=>{
+     if(/^[+\-−]?\d+$/.test(arg)||/[\^_]/.test(src[offset+raw.length]||''))return raw;
+     const tag=op==='^'?'sup':'sub';
+     return inline('<span class="sci31" dir="ltr">'+esc(base)+'<'+tag+'>'+esc(arg)+'</'+tag+'></span>');
+   });
+  s=_notation31.plain(s,inline);
+  // Isolated Unicode scripts after a closing bracket, calculus operator, etc.
+  s=s.replace(/([)\]∫∑∏∞])([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻ⁿˣⁱ₀-₉₊₋ₙₓᵢ]+|\^[+−-]?\d{1,10})/g,(_,base,run)=>
+    _notation31.plain('X'+run,h=>inline(h.replace('>X<','>'+base+'<'))))
+    .replace(/\b([A-Za-z])\^([a-zA-Z])\b/g,(_,base,power)=>inline('<span class="sci31">'+base+'<sup>'+power+'</sup></span>'));
+  return s;
+}
+// Plain-text fallback for the first paint, including when the math library
+// cannot load. Retain any unknown commands and grouping rather than erasing them.
+function _examFallback32(t){
+  const names={times:'×',cdot:'·',div:'÷',pm:'±',mp:'∓',pi:'π',theta:'θ',lambda:'λ',alpha:'α',beta:'β',gamma:'γ',phi:'φ',mu:'μ',Delta:'Δ',delta:'δ',Omega:'Ω',omega:'ω',int:'∫',sum:'∑',prod:'∏',partial:'∂',sqrt:'√',infty:'∞',leq:'≤',geq:'≥',le:'≤',ge:'≥',ne:'≠',neq:'≠',approx:'≈',equiv:'≡',to:'→',rightarrow:'→',leftarrow:'←',Rightarrow:'⇒',cup:'∪',cap:'∩',in:'∈',sin:'sin',cos:'cos',tan:'tan',lim:'lim',log:'log',ln:'ln',circ:'°',degree:'°',angle:'∠',perp:'⊥',because:'∵',therefore:'∴'};
+  let x=t.replace(/\\(?:left|right|displaystyle)\b/g,'').replace(/\\[,;: ]/g,' ').replace(/\\%/g,'%')
+    .replace(/\\(?:mathrm|text|mathit|textrm|mathbf)\{([^{}]*)\}/g,'$1');
+  for(let i=0;i<5;i++){
+    const prev=x;
+    x=x.replace(/\\(?:[dt]?frac)\{([^{}]*)\}\{([^{}]*)\}/g,'($1)/($2)')
+       .replace(/\\sqrt\{([^{}]*)\}/g,'√($1)').replace(/([\^_])\{([a-zA-Z0-9+−-]+)\}/g,'$1$2');
+    if(prev===x)break;
+  }
+  return x.replace(/\\([A-Za-z]+)/g,(m,key)=>Object.prototype.hasOwnProperty.call(names,key)?names[key]:m);
+}
+
+function _fmtRichCore(t,exam=false){
   let s=String(t==null?'':t).replace(/\r\n?/g,'\n');
   // mobile/AI paste cleanup: thin/narrow spaces (KaTeX me black box ban jaate hain) -> normal space,
   // zero-width chars hatao, Unicode line separators (U+2028/2029 — mobile clipboard) -> \n
   s=s.replace(/[\u00A0\u1680\u2000-\u200A\u202F\u205F\u3000]/g,' ')
-     .replace(/[\u200B\u200C\u200D\uFEFF]/g,'')
+     .replace(exam?/[\u0001-\u0004\u200B\uFEFF]/g:/[\u200B\u200C\u200D\uFEFF]/g,'')
      .replace(/[\u2028\u2029\u0085]/g,'\n');
   // Hindi ordinal join: options like "12th century" translate to "12वीं शताब्दी" but a stray
   // space ("12 वीं शताब्दी") makes the number break onto its own line. Remove the space between
   // a number and a Hindi ordinal suffix so "12वीं" stays together on one line.
   s=s.replace(/(\d)[ \t\u00A0]+(?=(?:वीं|वाँ|वां|वें|वीँ))/g,'$1');
-  s=_mathHeal(s);  // v116: render-time repair (purana content bhi auto-theek)
+  if(!exam)s=_mathHeal(s);  // v116: render-time repair (purana content bhi auto-theek)
   // ---- 1) math stash (placeholders) — escape se PEHLE ----
   const M=[];
-  const stash=(tex,disp)=>{ M.push({tex:_uniTex(tex),disp:!!disp}); return '\u0001'+(M.length-1)+'\u0002'; };
-  const stashHtml=(h)=>{ M.push({html:h,disp:true}); return '\u0001'+(M.length-1)+'\u0002'; };
+  const stash=(tex,disp)=>{ M.push({tex:_uniTex(tex,exam),disp:!!disp}); return '\u0001'+(M.length-1)+'\u0002'; };
+  const stashHtml=(h,disp=true)=>{ M.push({html:h,disp}); return '\u0001'+(M.length-1)+'\u0002'; };
+  if(exam)s=_examMath32(s,stash,stashHtml);
+  else{
   // v160: LaTeX array/tabular (match / difference tables) -> robust HTML table, KaTeX se
   // PEHLE (color \cellcolor/\rowcolor aur complex content pe KaTeX toot ke raw/mangled
   // dikhata tha). Sirf array wale content pe asar; baaki sab bilkul same.
@@ -17384,16 +17628,17 @@ function _fmtRichCore(t){
     if(words>=6||(words>=5&&specials===0)) return gg;
     return stash(gg,_promoteDisp(gg));
   });
-  // bare math fragments (bina $ ke): 0^\circ, x^2, T^{2}
-  s=s.replace(/([0-9A-Za-z)\u0900-\u097F])\s*\^\s*(\\[A-Za-z]+|\{[^{}\n]*\}|[A-Za-z0-9.]+)/g,(m,b,e)=>stash(b+'^{'+e+'}',false));
   // lone LaTeX commands bina $ ke
   s=s.replace(/\\(frac|dfrac|tfrac)\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,(m)=>stash(m,false));
   s=s.replace(/\\(sqrt)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,(m)=>stash(m,false));
   s=s.replace(/\\text\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,(m)=>stash(m,false));
-  s=s.replace(/\\(times|div|cdot|circ|pm|mp|approx|neq|leq|le|geq|ge|implies|Rightarrow|rightarrow|infty|alpha|beta|gamma|delta|eta|theta|lambda|mu|pi|sigma|phi|omega|degree|therefore|because|%)(?![a-zA-Z])/g,(m)=>stash(m,false));
   s=s.replace(/\\(ce|boxed|mathbb|mathbf|mathrm|vec|hat|overline|bar|dot|ddot|tilde)\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,(m)=>stash(m,false));
   s=s.replace(/\\(binom)\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*\{((?:[^{}]|\{[^{}]*\})*)\}/g,(m)=>stash(m,false));
   s=s.replace(/\\(lim|int|sum|prod)(?:_\{[^{}]*\})?(?:\^\{[^{}]*\})?(?![a-zA-Z])/g,(m)=>stash(m,false));
+  s=_notation31.plain(s,h=>stashHtml(h,false));
+  // bare math fragments (bina $ ke): 0^\circ, x^2, T^{2}
+  s=s.replace(/([0-9A-Za-z)\u0900-\u097F])\s*\^\s*(\\[A-Za-z]+|\{[^{}\n]*\}|[A-Za-z0-9.]+)/g,(m,b,e)=>stash(b+'^{'+e+'}',false));
+  s=s.replace(/\\(times|div|cdot|circ|pm|mp|approx|neq|leq|le|geq|ge|implies|Rightarrow|rightarrow|infty|alpha|beta|gamma|delta|eta|theta|lambda|mu|pi|sigma|phi|omega|degree|therefore|because|%)(?![a-zA-Z])/g,(m)=>stash(m,false));
   // v108 paste junk: odd backtick / leftover $$ / lone $ / code-wrapped decoration
   s=s.split('\n').map(ln=>{
     const n=(ln.match(/`/g)||[]).length;
@@ -17404,6 +17649,7 @@ function _fmtRichCore(t){
   // v108: bina-delimiter plain-text math/chem segments (Unicode paste) bhi stash karo
   s=_stashPlain(s, stash);
   s=_structHeal(s);  // v116: mid-line Step/Formula/Answer tokens apni line pe
+  }
   // ---- 2) HTML escape ----
   s=esc(s);
   // ---- 3) OR marker (purana behavior) ----
@@ -17419,7 +17665,7 @@ function _fmtRichCore(t){
   const closeList=()=>{ if(list){ out.push(list==='ul'?'</ul>':'</ol>'); list=null; } };
   for(let i=0;i<L.length;i++){
     const ln=L[i];
-    if(/^\s*\|.*\|\s*$/.test(ln)){
+    if(/^\s*\|.*\|\s*$/.test(ln)&&(!exam||(/^\s*\|.+\|.*\|\s*$/.test(ln)&&/^\s*\|.+\|.*\|\s*$/.test(L[i+1]||"")))){
       closeList();
       const rows=[];
       while(i<L.length&&/^\s*\|.*\|\s*$/.test(L[i])){ rows.push(L[i]); i++; }
@@ -17428,12 +17674,12 @@ function _fmtRichCore(t){
     const h=ln.match(/^\s*(#{1,4})\s+(.+)$/);
     if(h){ closeList(); out.push('<div class="rt-h rt-h'+h[1].length+'">'+h[2]+'</div>'); continue; }
     const ul=ln.match(/^\s*(?:[-–•*○◦▪·])\s+(.+)$/);
-    if(ul){ if(list!=='ul'){ closeList(); out.push('<ul class="rt-ul">'); list='ul'; } out.push('<li>'+ul[1]+'</li>'); continue; }
+    if(ul&&!(exam&&/^\s*[-–·*]\s+(?:[\d₹$£€(−]|[a-zA-Z]\b|\u0001)/.test(ln))){ if(list!=='ul'){ closeList(); out.push('<ul class="rt-ul">'); list='ul'; } out.push('<li>'+ul[1]+'</li>'); continue; }
     const ol=ln.match(/^\s*(\d+)[.)]\s+(.+)$/);
-    if(ol){ if(list!=='ol'){ closeList(); const on=+ol[1]; out.push('<ol class="rt-ol"'+(on>1?' start="'+on+'"':'')+'>'); list='ol'; } out.push('<li>'+ol[2]+'</li>'); continue; }
+    if(ol&&(!exam||L.length>1)){ if(list!=='ol'){ closeList(); const on=+ol[1]; out.push('<ol class="rt-ol"'+(on>1?' start="'+on+'"':'')+'>'); list='ol'; } out.push('<li>'+ol[2]+'</li>'); continue; }
     const bq=ln.match(/^\s*&gt;\s?(.*)$/);
-    if(bq){ closeList(); out.push('<div class="rt-bq">'+bq[1]+'</div>'); continue; }
-    if(/^\s*(?:[-–—=_*•·─]{3,}|\.{4,})\s*$/.test(ln)){ closeList(); continue; }
+    if(bq&&(!exam||/^\s*&gt;\s+[a-zA-Z]{2,}\b/.test(ln))){ closeList(); out.push('<div class="rt-bq">'+bq[1]+'</div>'); continue; }
+    if(!exam&&/^\s*(?:[-–—=_*•·─]{3,}|\.{4,})\s*$/.test(ln)){ closeList(); continue; }
     closeList();
     out.push(ln);
   }
@@ -17467,13 +17713,13 @@ function _fmtRichCore(t){
   }
   // ---- 5) inline markdown ----
   s=s.replace(/\*\*([^\n*]+?)\*\*/g,'<b>$1</b>');
-  s=s.replace(/__([^\n_]+?)__/g,'<u>$1</u>');
-  s=s.replace(/(^|[^*\w])\*([^\n*]+?)\*(?!\*)/g,'$1<i>$2</i>');
+  if(!exam||!/__\s|\s__/.test(s))s=s.replace(/__([^\n_]+?)__/g,'<u>$1</u>');
+  if(!exam||!/[\d)]\s*\*/.test(s))s=s.replace(/(^|[^*\w])\*([^\n*]+?)\*(?!\*)/g,'$1<i>$2</i>');
   s=s.replace(/~~([^\n~]+?)~~/g,'<s>$1</s>');
   s=s.replace(/`([^`\n]+?)`/g,'<code class="rt-code">$1</code>');
   // ---- 6) math placeholders wapas (rendered) ----
   s=s.replace(/\u0001(\d+)\u0002/g,(m,i)=>{
-    const it=M[+i]; return it?(it.html!=null?it.html:_fmtMath(it.tex,it.disp)):'';
+    const it=M[+i]; return it?(it.html!=null?it.html:_fmtMath(it.tex,it.disp,exam)):'';
   });
   s=s.replace(/[\u0001\u0002]/g,'');
   return s;
@@ -17538,7 +17784,7 @@ function renderMath(el){
   try{
     const walker=document.createTreeWalker(el,NodeFilter.SHOW_TEXT,null);
     const nodes=[]; let n;
-    while(n=walker.nextNode()){ if(n.nodeValue&&n.nodeValue.length<=4000&&/[$\\]|[_^][A-Za-z0-9{]|\)\s*\/\s*\(/.test(n.nodeValue)&&!(n.parentNode&&n.parentNode.closest&&n.parentNode.closest('.katex'))) nodes.push(n); }
+    while(n=walker.nextNode()){ if(n.nodeValue&&n.nodeValue.length<=4000&&/[$\\]|[_^][A-Za-z0-9{]|\)\s*\/\s*\(/.test(n.nodeValue)&&!(n.parentNode&&n.parentNode.closest&&n.parentNode.closest('.katex,.sci31,.paper32'))) nodes.push(n); }
     nodes.forEach(node=>{
       const parts=spBareMath(node.nodeValue).split(/([$][$][^$]*[$][$]|[$][^$]+[$])/g);
       if(parts.length<=1) return;
@@ -17571,22 +17817,33 @@ function examPrev(inp,prevId){
   p._pvT=setTimeout(function(){ _examPrevNow(inp,prevId); }, 180);
 }
 function _examPrevNow(inp,prevId){
+  if(inp.nodeType===1&&!inp.isConnected) return;
   const p=document.getElementById(prevId); if(!p) return;
   const v=inp.value||'';
-  p.innerHTML=_fmtRich(v);
+  p.innerHTML=_examRich32(v);
   if(typeof _hasMathSig==='function' && !_hasMathSig(v)){ p.dataset.kx='0'; return; }  // plain text -> skip KaTeX
   renderMath(p);
   if(p.querySelector('.rt-msrc')&&!window.katex){ const n=+(p.dataset.kx||0)+1; p.dataset.kx=n; if(n<10) setTimeout(()=>_examPrevNow(inp,prevId),600); }
   else p.dataset.kx='0';
 }
-// v124: option boxes ka live rendered preview — question/answer jaisa hi.
-// Sirf tab dikhao jab maths/symbol signals hon; plain text options pe extra box nahi.
+// Use the student formatter for every filled choice of a scientific question.
+// Skip plain-text groups. When the last formula goes away, collapse the group.
 function examOptPrev(inp,prevId){
-  const p=document.getElementById(prevId); if(!p) return;
-  const v=(inp&&inp.value)||'';
-  if(!/[$\\]|[_^][{0-9A-Za-z]|[°′″±×÷√∫πθ≤≥≠≈∞→∠∴∵½⅓¼¾]|[α-ωΑ-Ω]|\b(?:frac|sqrt|theta|alpha|beta|gamma|delta|lambda|pi|circ|times|div|pm|leq|geq|neq|infty|angle|triangle|therefore|prime)\b/i.test(v)){ p.style.display='none'; p.innerHTML=''; return; }
-  p.style.display='';
-  examPrev(inp,prevId);
+  const p=document.getElementById(prevId); if(!p||!inp)return;
+  const group=p.closest('.ex-opts');
+  const fields=group?Array.from(group.querySelectorAll('.form-control')):[inp];
+  const show=fields.some(f=>_hasMathSig(f.value)||/[\n₹$£€%∑₀-₉=∩∪|]|\d\/\d|^\s*[<>−-]/.test(f.value));
+  const changed=group&&group.dataset.hasFormula!==(show?'1':'0');
+  if(group)group.dataset.hasFormula=show?'1':'0';
+  for(const f of changed?fields:[inp]){
+    const pv=f===inp?p:f.parentElement.querySelector('.ex-prev-o');
+    if(!pv)continue;
+    clearTimeout(pv._pvT);
+    if(!show||!f.value.trim()){pv.style.display='none';pv.innerHTML='';continue;}
+    pv.dataset.choice=String.fromCharCode(65+Number(pv.id.split('-').pop()));
+    pv.style.display='';
+    examPrev(f,pv.id);
+  }
 }
 function _setExamImg(i,d){ _examQs[i].image_b64=d; _syncImgSec(i); }
 async function _examReadImg(f){
@@ -17709,6 +17966,8 @@ body #modal .modal.ee12 .ex-prev .rt-t th{background:var(--mint);color:var(--sea
 body #modal .modal.ee12 .ex-opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:9px;margin:2px 0}
 body #modal .modal.ee12 .ex-opt{min-width:0;align-content:start;gap:7px}
 body #modal .modal.ee12 .ex-opt .form-control{flex:1}
+body #modal .modal.ee12 .ex-opt .ex-prev.ex-prev-o:not(:empty){flex:1 0 100%;min-width:0;width:100%;margin:0;box-sizing:border-box;padding:7px 11px;line-height:1.6;font-size:16px;overflow-x:auto}
+body #modal .modal.ee12 .ex-opt .ex-prev-o:not(:empty)::before{display:inline-block;content:'Student view · ' attr(data-choice);font-size:11px;font-weight:700;color:var(--sea);background:var(--mint);border-radius:6px;padding:3px 7px;margin-right:10px;vertical-align:middle}
 body #modal .modal.ee12 .ex-opt:has(:checked) .form-control{border-color:var(--ring)!important;background:var(--mint)!important}
 body #modal .modal.ee12 .ex-opt-letter{background:var(--cta)}
 body #modal .modal.ee12 .ex-sec-o:has(input[type=radio]) .ex-sec-lbl::after{content:'Select the correct answer';font-size:12px;letter-spacing:0;font-weight:450;color:var(--mute);margin-left:8px;display:inline-block}
@@ -17913,12 +18172,12 @@ body #modal .modal.ee12 .ee-upload button[hidden]{display:none!important}
     const excel=body.querySelector('.ex-bulk'), tools=body.querySelector('.ex-tools');
     if(excel){
       excel.querySelector('.ex-bulk-h').textContent='Import questions from Excel';
-      excel.querySelector('.ex-bulk-p').textContent='Use one row per question. Include '+(mcq?'four options and a correct answer':'a model answer')+'. Hindi text and embedded images are optional. Review the imported questions here before saving.';
+      excel.querySelector('.ex-bulk-p').textContent='One question per row · '+(mcq?'Four choices and a key (A–D)':'Include a model answer')+' · Use Text cells for fractions, codes and literal formulas.';
       disclosure(excel,'Import Excel','grid');
       const label=excel.querySelector('label');label.tabIndex=0;
       label.onkeydown=e=>{if(['Enter',' '].includes(e.key)){e.preventDefault();label.click();}};
     }
-    tools.querySelector('.ex-tools-lbl').textContent='Maths & chemistry';
+    tools.querySelector('.ex-tools-lbl').textContent='Formulas & symbols';
     disclosure(tools,'Tools','edit');
     const list=get('ex-qs'),draft=get('qdraft-banner'),alert=body.querySelector('.alert:not(#qdraft-banner)');
     if(alert)main.append(alert);
@@ -18172,7 +18431,39 @@ function _bulkImgHelpAOA(){
     ['Note: .csv files cannot carry images — use .xlsx for picture support.'],
   ];
 }
+function _examTemplate32(head,r1,r2){
+  // Style blank cells, too. Otherwise Excel silently converts 1/2 to a date,
+  // =SUM(...) to a result and leading-zero subject codes to numbers.
+  const ws=XLSX.utils.aoa_to_sheet([head,r1,r2]);
+  const addr=XLSX.utils.encode_cell;
+  head.forEach((h,c)=>{
+    if(!/^(question|option|model|explanation|correct)/i.test(h)||/image/i.test(h))return;
+    for(let r=1;r<=250;r++){
+      const k=addr({r,c});
+      if(!ws[k])ws[k]={t:'s',v:''};
+      ws[k].z='@';
+    }
+  });
+  ws['!ref']='A1:'+addr({r:250,c:head.length-1});
+  ws['!rows']=[{hpt:24},{hpt:28},{hpt:28}];
+  return ws;
+}
 function _bulkAddHelpSheet(wb){
+  const tips=XLSX.utils.aoa_to_sheet([
+    ['Writing questions','Input examples','What to check'],
+    ['All subjects','One question per row on the first sheet','Replace both sample questions. The first 250 rows use Text for question and answer fields.'],
+    ['MCQ','A, B, C or D','Use the letter of the correct option. Give each choice a distinct value in both languages.'],
+    ['Physics','6.67 × 10⁻¹¹ N m² kg⁻²','You can also enter 10^-11. Keep units and case exactly as intended.'],
+    ['Mathematics','1/2    |x|    x^{n+1}    $\\frac{a}{b}$','Use Text before typing. For advanced equations, wrap LaTeX in $ signs.'],
+    ['Chemistry','sp³d²    H₂SO₄    10⁻⁵ M','Use superscripts for powers, subscripts for atom counts.'],
+    ['Accountancy','₹1,25,000.50    - ₹300    (₹500)','Use a line break within a cell for each new line.'],
+    ['Economics','12.5%    ΔQ/ΔP    ₹4,500','Check the displayed amount or rate before importing.'],
+    ['Data Entry','=SUM($A$1:A5)    0012','Use Text to show the formula. For the result, recalculate and save the workbook in Excel.'],
+    ['Languages','English · हिन्दी · اردو','Enter translations in the matching columns. Keep each translated option in its original position.'],
+    ['Review','Check each row in the import preview','Save as XLSX to keep pictures and cell formats. Use UTF-8 for text-only CSV.']
+  ]);
+  tips['!cols']=[{wch:22},{wch:48},{wch:103}];
+  XLSX.utils.book_append_sheet(wb,tips,'Formatting');
   try{ var hs=XLSX.utils.aoa_to_sheet(_bulkImgHelpAOA()); hs['!cols']=[{wch:70}]; XLSX.utils.book_append_sheet(wb,hs,'How to add images'); }catch(e){}
 }
 // Subject -> template/paper language. English subject = 'en', Hindi/Sanskrit/Urdu etc. = 'hi',
@@ -18230,68 +18521,190 @@ function _mcqBulkTemplate(){
       r2=['2','SI unit of force is?','','Joule','','Newton','','Watt','','Pascal','','B','1',''];
       fname='MVS_MCQ_Bilingual_Template.xlsx';
     }
-    var ws=XLSX.utils.aoa_to_sheet([head,r1,r2]);
-    ws['!cols']=head.map(function(h){return {wch:Math.max(13,h.length+1)};});
+    if(lang!=='hi')head.push('Explanation (English)');
+    if(lang!=='en')head.push('Explanation (Hindi)');
+    var ws=_examTemplate32(head,r1,r2);
+    ws['!cols']=head.map(h=>({wch:/^(Question|Explanation)/.test(h)?42:/^Option/.test(h)?22:Math.max(12,h.length+3)}));
     var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'MCQ Questions');
     _bulkAddHelpSheet(wb);
     XLSX.writeFile(wb,fname);
     toast('Template downloaded'+(lang==='hi'?' (Hindi)':(lang==='en'?' (English)':'')));
   }catch(e){ toast('Could not generate template',true); }
 }
-function _mcqParseRows(rows){
-  var ok=[], bad=[]; var LI={A:0,B:1,C:2,D:3,'1':0,'2':1,'3':2,'4':3};
-  (rows||[]).forEach(function(row,idx){
-    var rn=idx+2;
-    var qEn=_pickCol(row,['Question (English)','Question English','Question','Q']);
-    var qHi=_pickCol(row,['Question (Hindi)','Question Hindi','Hindi Question']);
-    var oa=_pickCol(row,['Option A (English)','Option A','A']);
-    var ob=_pickCol(row,['Option B (English)','Option B','B']);
-    var oc=_pickCol(row,['Option C (English)','Option C','C']);
-    var od=_pickCol(row,['Option D (English)','Option D','D']);
-    var oah=_pickCol(row,['Option A (Hindi)']); var obh=_pickCol(row,['Option B (Hindi)']);
-    var och=_pickCol(row,['Option C (Hindi)']); var odh=_pickCol(row,['Option D (Hindi)']);
-    var corr=(_pickCol(row,['Correct Answer','Correct Option','Correct','Answer'])||'').trim().toUpperCase().charAt(0);
-    var marks=parseInt(_pickCol(row,['Marks','Mark']),10)||1;
-    // LANGUAGE-FLEXIBLE: English YA Hindi, kisi ek bhasha me pura ho to valid.
-    var enOpts=[oa,ob,oc,od], hiOpts=[oah,obh,och,odh];
-    var hasEn=enOpts.every(function(o){return !!o;});
-    var hasHiOpts=hiOpts.every(function(o){return !!o;});
-    if(!qEn && !qHi){ if(enOpts.some(Boolean)||hiOpts.some(Boolean)) bad.push({row:rn,reason:'missing question'}); return; }
-    if(!hasEn && !hasHiOpts){ bad.push({row:rn,reason:'all 4 options required (English ya Hindi)'}); return; }
-    if(!(corr in LI)){ bad.push({row:rn,reason:'Correct Answer must be A / B / C / D'}); return; }
-    var primOpts, primQ, secOpts, secQ;
-    if(hasEn){ primOpts=enOpts; primQ=qEn||qHi; secOpts=(hasHiOpts?hiOpts:null); secQ=((hasHiOpts||qHi)?(qHi||null):null); }
-    else { primOpts=hiOpts; primQ=qHi||qEn; secOpts=hiOpts; secQ=qHi; }   // Hindi-only -> dono slots Hindi
-    ok.push({question_text:primQ,max_marks:marks,options:primOpts,correct_option:primOpts[LI[corr]],
-             question_text_hi:secQ,options_hi:secOpts,
-             explanation:null,explanation_hi:null});
-  });
-  return {ok:ok,bad:bad};
-}
-async function _mcqBulkPick(){
-  _mcqBulkCss();
-  var fi=document.getElementById('ex-bulk-file'); var out=document.getElementById('ex-bulk-out'); var imp=document.getElementById('ex-bulk-import');
-  if(!fi.files.length){ if(out)out.innerHTML=''; if(imp)imp.style.display='none'; return; }
-  var f=fi.files[0];
-  try{
-    if(out) out.innerHTML='<div class="alert alert-info" style="font-size:.82rem">Reading file…</div>';
-    var parsed;
-    if(/\.xlsx$/i.test(f.name)){
-      parsed=await _bulkParseServer(f,'mcq');          // images bhi aati hain
-    } else {
-      var data=await f.arrayBuffer(); var wb=XLSX.read(data,{type:'array'});
-      var rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
-      parsed=_mcqParseRows(rows);                        // CSV/.xls -> text only
+  function _examCsv32(data){
+    const bytes=new Uint8Array(data);let t;
+    try{t=new TextDecoder(bytes[0]===255&&bytes[1]===254?'utf-16le':bytes[0]===254&&bytes[1]===255?'utf-16be':'utf-8',{fatal:true}).decode(bytes)}
+    catch{throw Error('Save this CSV as UTF-8 or use an XLSX workbook.')}
+    if(t.includes('\0'))throw Error('This file does not look like a CSV.');
+    const head=t.split(/[\r\n]/,1)[0],sep=[',','\t',';'].sort((a,b)=>head.split(b).length-head.split(a).length)[0];
+    const rows=[];let line=[],field='',quoted=false;
+    for(let i=0;i<t.length;i++){
+      const v=t[i];
+      if(v==='"'&&(quoted||field==='')){
+        if(quoted&&t[i+1]==='"'){field+='"';i++}else quoted=!quoted;
+      }else if(!quoted&&(v===sep||v==='\n'||v==='\r')){
+        line.push(field);field='';
+        if(v!==sep){rows.push(line);line=[];if(v==='\r'&&t[i+1]==='\n')i++}
+      }else field+=v;
     }
-    window._mcqBulk=parsed.ok||[];
-    if(!(parsed.ok&&parsed.ok.length)){ if(out)out.innerHTML='<div class="alert alert-danger" style="font-size:.82rem">No valid questions found. Use the template: each row needs a Question, all 4 options and a Correct Answer (A/B/C/D).</div>'; if(imp)imp.style.display='none'; return; }
-    var hi=parsed.ok.filter(function(q){return q.question_text_hi;}).length;
-    var im=(parsed.img_count!=null)?parsed.img_count:parsed.ok.filter(function(q){return q.image_b64||q.alt_image_b64;}).length;
-    var badHtml=(parsed.bad&&parsed.bad.length)?('<div style="font-size:.73rem;color:#b45309;max-height:110px;overflow:auto;margin-top:4px">'+parsed.bad.map(function(b){return 'Row '+b.row+': '+esc(b.reason);}).join('<br>')+'</div>'):'';
-    if(out) out.innerHTML='<div class="alert alert-success" style="font-size:.82rem"><b>'+parsed.ok.length+'</b> questions ready'+(hi?(' &middot; '+hi+' with Hindi (Bilingual)'):'')+(im?(' &middot; '+im+' with image'+(im>1?'s':'')):'')+((parsed.bad&&parsed.bad.length)?(' &middot; '+parsed.bad.length+' rows skipped'):'')+'. Load them below to review &amp; edit, then press Create Test.</div>'+badHtml;
-    if(imp){ imp.style.display=''; imp.disabled=false; imp.textContent='Load into editor'; }
-  }catch(e){ if(out)out.innerHTML='<div class="alert alert-danger" style="font-size:.82rem">File read error: '+esc(e.message)+'</div>'; if(imp)imp.style.display='none'; }
+    if(quoted)throw Error('An unclosed quote was found in the CSV.');
+    if(line.length||field!=='')rows.push([...line,field]);
+    return rows;
+  }
+
+// A non-XLSX upload follows the same row validation as the server.
+const _sheetHeader32=v=>String(v??'').toLowerCase().replace(/[^a-z0-9]/g,'');
+function _sheetGrid32(grid){
+  const rows=[], norm=_sheetHeader32;
+  const start=grid.findIndex(r=>r.some(h=>['q','question','questionenglish','questionhindi','hindiquestion'].includes(norm(h)))&&r.filter(Boolean).length>1);
+  if(start<0)throw Error('Missing Question column. Use the template on the first sheet.');
+  const heads=grid[start].map(norm),used=heads.filter(Boolean);
+  if(new Set(used).size!==used.length)throw Error('Repeated header on row '+(start+1)+'. Use one column per field.');
+  grid.slice(start+1).forEach((r,i)=>{
+    const row=Object.create(null);
+    row.__sheetRow=start+i+2;
+    if(r.slice(heads.length).some(v=>String(v??'').trim()))row.__extra=true;
+    heads.forEach((h,j)=>{if(h)row[h]=r[j]});
+    rows.push(row);
+  });
+  return rows;
 }
+function _sheetKey32(key,choices,hi){
+  const ix=s=>'ABCD'.indexOf(s.toUpperCase())>=0?'ABCD'.indexOf(s.toUpperCase()):Number(s)-1;
+  const hits=choices.map((v,j)=>key&&(v===key||hi[j]===key)?j:-1).filter(j=>j>=0);
+  if(/^[A-D1-4]$/i.test(key)){
+    const index=ix(key);
+    return /\d/.test(key)&&hits.some(j=>j!==index)?-1:index;
+  }
+  if(hits.length)return hits.length===1?hits[0]:-1;
+  const m=key.match(/^\(?([A-D1-4])(?:[)\]:]\s*|\.(?:\s+|$)|\s*-\s+|\s+)([\s\S]*)$/i)||key.match(/^\(?([A-D])\.\s*([\s\S]*)$/i);
+  if(!m)return -1;
+  const i=ix(m[1]);
+  return !m[2]||[choices[i],hi[i]].includes(m[2].trim())?i:-1;
+}
+function _sheetRepeat32(choices){
+  const clean=choices.map(v=>String(v??'').normalize('NFC').trim().replace(/\s+/g,' ')
+    .replace(/[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+|[₀-₉₊₋]+/g,run=>{
+      const hi='⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻',set=hi.includes(run[0])?hi:'₀₁₂₃₄₅₆₇₈₉₊₋';
+      return (set===hi?'^':'_')+[...run].map(x=>'0123456789+-'[set.indexOf(x)]).join('');
+    }).replace(/([\^_])(?:\{([+−-]?\d+)\}|\(([+−-]?\d+)\)|([+−-]?\d+))/g,(_,m,a,b,c)=>m+(a||b||c).replace('−','-'))
+  ).filter(Boolean);
+  return clean.length!==new Set(clean).size;
+}
+function _sheetRows32(rows,mcq){
+  const ok=[],bad=[];
+  (rows||[]).forEach((item,idx)=>{
+    const row=item.__sheetRow||idx+2,fail=reason=>bad.push({row,reason});
+    if(item.__extra)return fail('Too many columns. Enclose text containing commas in double quotes.');
+    const map=Object.create(null);
+    for(const [k,v] of Object.entries(item))map[_sheetHeader32(k)]=String(v??'').replace(/\r\n?/g,'\n').trim();
+    const get=(...names)=>names.map(n=>map[n]).find(Boolean)||'';
+    const en=get('questionenglish','question','q'),hi=get('questionhindi','hindiquestion');
+    const marks=get('marks','mark','maxmarks')||'1';
+    const q={question_text:en||hi,question_text_hi:hi||null,max_marks:Number(marks),image_b64:null,alt_image_b64:null};
+    if(!q.question_text){
+      if(Object.keys(map).some(k=>/^(?:[abcd]|(?:answer|option|model|correct).*)$/.test(k)&&map[k]))fail('Missing question text.');
+      return;
+    }
+    if(!/^\+?\d{1,9}(?:\.0+)?$/.test(marks)||q.max_marks<1)return fail('Marks must be a positive whole number, or leave blank for 1.');
+    if(mcq){
+      const l=[...'abcd'],a=l.map(x=>get('option'+x+'english','option'+x,x)),h=l.map(x=>get('option'+x+'hindi'));
+      if(!a.every(Boolean)&&!h.every(Boolean))return fail('Fill all four options in English or Hindi.');
+      const opts=a.map((v,j)=>v||h[j]);
+      if(_sheetRepeat32(opts)||_sheetRepeat32(h.map((v,j)=>v||opts[j])))return fail('Repeated options. Check powers and units in both languages.');
+      const index=_sheetKey32(get('correctanswer','correctoption','correct','answer'),opts,h);
+      if(index<0)return fail('Missing or ambiguous correct answer. Use A, B, C or D.');
+      if(Array.from(opts[index]).length>255)return fail('Correct option exceeds 255 characters. Move details to Explanation.');
+      const xhi=get('explanationhindi','solutionhindi','hindiexplanation')||null;
+      Object.assign(q,{options:opts,options_hi:h.some(Boolean)?h:null,correct_option:opts[index],explanation_hi:xhi,
+        explanation:get('explanationenglish','explanation','solutionenglish','solution')||xhi});
+    }else{
+      const ans=get('modelanswerenglish','modelanswer','answerenglish','answer','model'),ansHi=get('modelanswerhindi','answerhindi','hindianswer');
+      if(!ans&&!ansHi)return fail('Missing model answer.');
+      Object.assign(q,{model_answer:ans||ansHi,model_answer_hi:ansHi||null,model_answer_image:null});
+    }
+    ok.push(q);
+  });
+  return {ok,bad};
+}
+function _mcqParseRows(rows){return _sheetRows32(rows,true)}
+function _subjParseRows(rows){return _sheetRows32(rows,false)}
+function _mcqBulkPick(){return _pickSheet32(true)}
+function _subjBulkPick(){return _pickSheet32(false)}
+async function _pickSheet32(mcq){
+  _mcqBulkCss();
+  const base=mcq?'ex-bulk':'ex-subjbulk',store=mcq?'_mcqBulk':'_subjBulk';
+  const el=suffix=>document.getElementById(base+'-'+suffix),fi=el('file'),out=el('out'),load=el('import');
+  if(!fi||!out||!load)return;
+  const f=fi.files[0],job=fi._job32={},valid=()=>fi.isConnected&&fi._job32===job;
+  load.disabled=true;load.style.display='none';out.replaceChildren();window[store]=[];
+  if(!f)return;
+  fi.value='';
+  out.setAttribute('role','status');
+  out.textContent='Checking '+f.name+'…';
+  try{
+    if(!/\.(?:xlsx|xls|csv)$/i.test(f.name))throw Error('Choose an XLSX, XLS or CSV file.');
+    let result;
+    if(/\.xlsx$/i.test(f.name))result=await _bulkParseServer(f,mcq?'mcq':'subjective');
+    else{
+      if(f.size>20*1024*1024)throw Error('Split files over 20 MB into smaller sheets.');
+      const data=await f.arrayBuffer();
+      if(!valid())return;
+      let grid;
+      if(/\.csv$/i.test(f.name))grid=_examCsv32(data);
+      else{
+        if(typeof XLSX==='undefined')throw Error('The XLS reader is unavailable. Save as XLSX and choose it again.');
+        const wb=XLSX.read(data,{type:'array',sheets:0,cellText:true});
+        const ws=wb.Sheets[wb.SheetNames[0]];
+        for(const [k,cell] of Object.entries(ws)){
+          if(k[0]!=='!'&&(cell.t==='e'||(cell.f&&cell.v==null)))throw Error('Check the Excel value at '+k+' and save as XLSX.');
+        }
+        grid=XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:'',blankrows:true});
+      }
+      result=_sheetRows32(_sheetGrid32(grid),mcq);
+    }
+    if(!valid())return;
+    const ok=result.ok||[],bad=result.bad||[],n=ok.length;
+    if(!n&&!bad.length)throw Error('No questions found on the first sheet. Check the template headings.');
+    const hi=ok.filter(q=>q.question_text_hi||q.model_answer_hi||q.options_hi||q.explanation_hi).length;
+    out.removeAttribute('role');
+    out.innerHTML=`<section class="sheet32">
+      <header><strong>${esc(f.name)}</strong><span role="status">${n} ready${hi?' · '+hi+' with Hindi':''}${result.img_count?' · '+result.img_count+' with images':''}</span></header>
+      ${bad.length?'<details open class="issues32"><summary>'+bad.length+' row'+(bad.length===1?'':'s')+' to correct</summary><div>'+bad.map(b=>'<p><b>Row '+esc(String(b.row))+'</b> '+esc(String(b.reason))+'</p>').join('')+'</div></details>':''}
+      ${n?'<div class="sample32"></div>':''}</section>`;
+    if(!n)return;
+    const sample=out.querySelector('.sample32');
+    function show(i){
+      const q=ok[i],opts=q.options||[],rich=_examRich32;
+      const pair=(a,b)=>rich(a)+(b&&b!==a?'<div lang="hi">'+rich(b)+'</div>':'');
+      sample.innerHTML=`<div class="pager32"><b>Preview · ${i+1} of ${n}</b><small>${q.max_marks} mark${q.max_marks===1?'':'s'}</small>
+        <button type="button" aria-label="Previous question" ${!i?'disabled':''}>‹</button><button type="button" aria-label="Next question" ${i===n-1?'disabled':''}>›</button></div>
+        <div class="q32">${pair(q.question_text,q.question_text_hi)}${q.image_b64?' <small>Question image attached</small>':''}</div>
+        ${mcq?'<div class="opts32">'+opts.map((o,j)=>'<div class="'+(o===q.correct_option?'key32':'')+'"><b>'+('ABCD'[j])+'</b><div>'+pair(o,q.options_hi?.[j])+'</div>'+(o===q.correct_option?'<span aria-label="Correct answer">✓</span>':'')+'</div>').join('')+'</div>':''}
+        ${q.model_answer||q.explanation||q.model_answer_image?'<details><summary>'+(mcq?'Explanation':'Model answer')+'</summary>'+pair(q.model_answer||q.explanation,q.model_answer_hi||q.explanation_hi)+(q.model_answer_image?' <small>Answer image attached</small>':'')+'</details>':''}`;
+      renderMath(sample);
+      const [prev,next]=sample.querySelectorAll('button');
+      prev.onclick=()=>{if(i)show(i-1)};
+      next.onclick=()=>{if(i<n-1)show(i+1)};
+    }
+    show(0);
+    window[store]=ok;
+    load.textContent='Load '+n+(bad.length?' valid only':n===1?' question':' questions');
+    load.disabled=false;load.style.display='inline-flex';
+    if(bad.length){
+      const confirm=document.createElement('label');
+      confirm.className='skip32';confirm.innerHTML='<input type="checkbox"> Skip the flagged rows and load only the '+n+' valid '+(n===1?'question':'questions');
+      out.querySelector('section').append(confirm);
+      load.disabled=true;
+      confirm.firstElementChild.onchange=e=>{if(valid())load.disabled=!e.target.checked};
+    }
+  }catch(e){
+    if(!valid())return;
+    window[store]=[];load.disabled=true;load.style.display='none';
+    out.innerHTML='<div class="alert alert-danger">'+esc(String(e.message||'Could not read this file.'))+'</div>';
+  }
+}
+
 // .xlsx ko SERVER pe parse karo (openpyxl) — kyunki SheetJS embedded images nahi padh sakta.
 // Server text + pictures (anchor row/col se) wapas deta hai image_b64 data-URL ke saath.
 function _bulkParseServer(file, kind){
@@ -18304,6 +18717,8 @@ function _bulkParseServer(file, kind){
       else { var d=null; try{d=JSON.parse(xhr.responseText);}catch(x){} rej(new Error((d&&d.detail)||('HTTP '+xhr.status))); }
     };
     xhr.onerror=function(){ rej(new Error('Network error')); };
+    xhr.timeout=90000;
+    xhr.ontimeout=()=>rej(new Error('The sheet took too long to read. Try a smaller file.'));
     xhr.send(fd);
   });
 }
@@ -18323,18 +18738,22 @@ function _mcqXhrPost(url,bodyObj,onprog){
 // starter. Auto-switches medium to Bilingual when Hindi is present.
 function _examLoadBulk(mapped, hasHi){
   if(!mapped||!mapped.length){ toast('No questions to load',true); return; }
+  hasHi=hasHi||mapped.some(q=>q.expl_hi||q.model_hi||(q.opts_hi||[]).some(Boolean));
   if(hasHi){ _examMedium='Bilingual'; var ms=document.getElementById('ex-medium'); if(ms) ms.value='Bilingual'; }
   var hasReal=(_examQs||[]).some(function(q){
-    return (q.q||'').trim() || (q.model||'').trim() || (q.opts&&q.opts.some(function(o){return (o||'').trim();}));
+    return q.image_b64||q.alt_image_b64||q.model_answer_image||[q.q,q.q_hi,q.model,q.model_hi,q.expl,q.expl_hi,...(q.opts||[]),...(q.opts_hi||[])].some(o=>String(o||'').trim());
   });
+  const first=hasReal?_examQs.length:0;
+  mapped.forEach(q=>q._sheet32=true);
   _examQs = hasReal ? _examQs.concat(mapped) : mapped;
   renderExamQs();
   // Collapse both bulk boxes — the editor is now the focus.
   ['ex-bulk-out','ex-subjbulk-out'].forEach(function(id){ var e=document.getElementById(id); if(e)e.innerHTML=''; });
   ['ex-bulk-import','ex-subjbulk-import'].forEach(function(id){ var e=document.getElementById(id); if(e)e.style.display='none'; });
-  ['ex-bulk-file','ex-subjbulk-file'].forEach(function(id){ var e=document.getElementById(id); if(e)e.value=''; });
+  ['ex-bulk-file','ex-subjbulk-file'].forEach(function(id){const e=document.getElementById(id);if(e){e.value='';e._job32=null;}});
+  window._mcqBulk=[];window._subjBulk=[];
   // Jump to the first loaded card so the teacher sees the previews right away.
-  try{ var el=document.getElementById('ex-qs'); if(el&&el.firstElementChild&&el.firstElementChild.scrollIntoView) el.firstElementChild.scrollIntoView({behavior:'smooth',block:'start'}); }catch(e){}
+  try{ var el=document.getElementById('ex-qs'); if(el?.children[first]) el.children[first].scrollIntoView({behavior:'smooth',block:'start'}); }catch(e){}
   try{ _saveQDraft&&_saveQDraft(); }catch(e){}
   toast(mapped.length+' questions loaded — review & edit below, then press Create Test ✅');
 }
@@ -18347,9 +18766,10 @@ function _mcqBulkImport(){
     var ohi=(q.options_hi||[]).map(function(o){return o?String(o):'';}).slice(0,4); while(ohi.length<4) ohi.push('');
     var ci=opts.findIndex(function(o){ return o&&q.correct_option&&String(o).trim()===String(q.correct_option).trim(); });
     return {q:(q.question_text||''), q_hi:(q.question_text_hi||''), opts:opts, opts_hi:ohi,
-            correct:(ci>=0?ci:0), marks:(q.max_marks||1), expl:(q.explanation||''), expl_hi:(q.explanation_hi||''),
+            correct:ci, marks:(q.max_marks||1), expl:(q.explanation||''), expl_hi:(q.explanation_hi||''),
             image_b64:(q.image_b64||null), alt_image_b64:(q.alt_image_b64||null), _ipart:'a', _tab:'en'};
   });
+  if(mapped.some(q=>q.correct<0)){toast('Check the correct answer in your sheet.',true);return;}
   _examLoadBulk(mapped, qs.some(function(q){return q.question_text_hi;}));
 }
 
@@ -18377,57 +18797,13 @@ function _subjBulkTemplate(){
       cols=[{wch:7},{wch:46},{wch:46},{wch:56},{wch:56},{wch:7},{wch:26},{wch:26}];
       fname='MVS_Mission75_Bilingual_Template.xlsx';
     }
-    var ws=XLSX.utils.aoa_to_sheet([head,r1,r2]);
+    var ws=_examTemplate32(head,r1,r2);
     ws['!cols']=cols;
     var wb=XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb,ws,'Mission 75 Questions');
     _bulkAddHelpSheet(wb);
     XLSX.writeFile(wb,fname);
     toast('Template downloaded'+(lang==='hi'?' (Hindi)':(lang==='en'?' (English)':'')));
   }catch(e){ toast('Could not generate template',true); }
-}
-function _subjParseRows(rows){
-  var ok=[], bad=[];
-  (rows||[]).forEach(function(row,idx){
-    var rn=idx+2;
-    var qEn=_pickCol(row,['Question (English)','Question English','Question','Q']);
-    var qHi=_pickCol(row,['Question (Hindi)','Question Hindi','Hindi Question']);
-    var aEn=_pickCol(row,['Model Answer (English)','Model Answer English','Model Answer','Answer (English)','Answer English','Answer','Model']);
-    var aHi=_pickCol(row,['Model Answer (Hindi)','Model Answer Hindi','Answer (Hindi)','Answer Hindi','Hindi Answer']);
-    var marks=parseInt(_pickCol(row,['Marks','Mark','Max Marks']),10)||1;
-    qEn=(qEn||'').trim(); qHi=(qHi||'').trim(); aEn=(aEn||'').trim(); aHi=(aHi||'').trim();
-    // LANGUAGE-FLEXIBLE: question + model answer kisi ek bhasha me ho
-    if(!qEn && !qHi){ if(aEn||aHi) bad.push({row:rn,reason:'missing question'}); return; }
-    if(!aEn && !aHi){ bad.push({row:rn,reason:'model answer required (English ya Hindi)'}); return; }
-    var primQ=qEn||qHi, secQ=(qHi||null), primA=aEn||aHi, secA=(aHi||null);
-    ok.push({question_text:primQ,max_marks:marks,model_answer:primA,
-             image_b64:null,alt_image_b64:null,model_answer_image:null,
-             question_text_hi:secQ,model_answer_hi:secA});
-  });
-  return {ok:ok,bad:bad};
-}
-async function _subjBulkPick(){
-  _mcqBulkCss();
-  var fi=document.getElementById('ex-subjbulk-file'); var out=document.getElementById('ex-subjbulk-out'); var imp=document.getElementById('ex-subjbulk-import');
-  if(!fi||!fi.files.length){ if(out)out.innerHTML=''; if(imp)imp.style.display='none'; return; }
-  var f=fi.files[0];
-  try{
-    if(out) out.innerHTML='<div class="alert alert-info" style="font-size:.82rem">Reading file…</div>';
-    var parsed;
-    if(/\.xlsx$/i.test(f.name)){
-      parsed=await _bulkParseServer(f,'subjective');     // images bhi aati hain
-    } else {
-      var data=await f.arrayBuffer(); var wb=XLSX.read(data,{type:'array'});
-      var rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]]);
-      parsed=_subjParseRows(rows);                         // CSV/.xls -> text only
-    }
-    window._subjBulk=parsed.ok||[];
-    if(!(parsed.ok&&parsed.ok.length)){ if(out)out.innerHTML='<div class="alert alert-danger" style="font-size:.82rem">No valid questions found. Use the template: each row needs a Question (English) and a Model Answer (English). Hindi columns are optional.</div>'; if(imp)imp.style.display='none'; return; }
-    var hi=parsed.ok.filter(function(q){return q.question_text_hi;}).length;
-    var im=(parsed.img_count!=null)?parsed.img_count:parsed.ok.filter(function(q){return q.image_b64||q.model_answer_image||q.alt_image_b64;}).length;
-    var badHtml=(parsed.bad&&parsed.bad.length)?('<div style="font-size:.73rem;color:#b45309;max-height:110px;overflow:auto;margin-top:4px">'+parsed.bad.map(function(b){return 'Row '+b.row+': '+esc(b.reason);}).join('<br>')+'</div>'):'';
-    if(out) out.innerHTML='<div class="alert alert-success" style="font-size:.82rem"><b>'+parsed.ok.length+'</b> questions ready'+(hi?(' &middot; '+hi+' with Hindi (Bilingual)'):'')+(im?(' &middot; '+im+' with image'+(im>1?'s':'')):'')+((parsed.bad&&parsed.bad.length)?(' &middot; '+parsed.bad.length+' rows skipped'):'')+'. Load them below to review &amp; edit, then press Create Test.</div>'+badHtml;
-    if(imp){ imp.style.display=''; imp.disabled=false; imp.textContent='Load into editor'; }
-  }catch(e){ if(out)out.innerHTML='<div class="alert alert-danger" style="font-size:.82rem">File read error: '+esc(e.message)+'</div>'; if(imp)imp.style.display='none'; }
 }
 // LOAD (not create): parsed Mission 75 rows -> editor cards for review/edit. Teacher
 // presses "Create Test" after checking. Handles every question type (MCQ-as-text,
@@ -18558,15 +18934,13 @@ function _qCount(qs){
 }
 // CHEAP change-detect: poora JSON stringify kiye bina batao ki kuch badla ya nahi. 48 questions
 // (base64 images ke saath) ko har baar stringify karna main-thread ko freeze kar deta tha —
-// isliye pehle ek chhoti signature (sirf lengths + flags) banate hain.
+// isliye pehle ek chhoti signature (lengths, option text + flags) banate hain.
 var _qDraftSig='';
 function _qDraftSignature(){
   try{
     var q=_examQs||[]; var s=(_examType||'')+'|'+(window._dppMode?'d':'t')+'|'+q.length+'|';
     for(var i=0;i<q.length;i++){ var x=q[i]||{};
-      s+=(x.q||'').length+','+(x.q_hi||'').length+','+(x.model||'').length+','+(x.model_hi||'').length+','
-        +(x.expl||'').length+','+(x.expl_hi||'').length+','+((x.opts||[]).join('\u0001')).length+','
-        +((x.opts_hi||[]).join('\u0001')).length+','
+      s+=JSON.stringify([x.q,x.q_hi,x.model,x.model_hi,x.expl,x.expl_hi,x.opts,x.opts_hi])+','
         +(x.image_b64?'I':'')+(x.alt_image_b64?'A':'')+(x.model_answer_image?'M':'')+(x.correct||0)+(x.marks||'')+';';
     }
     s+='|'+val('ex-sub')+'\u0001'+val('ex-cls-test')+'\u0001'+val('ex-dur')+'\u0001'+val('ex-medium')
@@ -18833,7 +19207,7 @@ function renderExamQs(){
 }
 // Does this text contain any maths / symbol signals? If not, we skip the expensive KaTeX pass.
 function _hasMathSig(v){
-  return /[$\\]|[_^][{0-9A-Za-z]|[°′″±×÷√∫πθ≤≥≠≈∞→∠∴∵½⅓¼¾]|[α-ωΑ-Ω]|\b(?:frac|sqrt|theta|alpha|beta|gamma|delta|lambda|pi|circ|times|div|pm|leq|geq|neq|infty|angle|triangle|therefore|prime|begin|matrix|array)\b/i.test(String(v||''));
+  return /<(?:sup|sub)>/i.test(String(v||'')) || _notation31.marked.test(String(v||'')) || /^[+−-]?\d{1,8}\/\d{1,8}$/.test(String(v||'').trim()) || /[$\\]|[_^][{0-9A-Za-z]|[°′″±×÷√∫πθ≤≥≠≈∞→∠∴∵½⅓¼¾]|[α-ωΑ-Ω]|\b(?:frac|sqrt|theta|alpha|beta|gamma|delta|lambda|pi|circ|times|div|pm|leq|geq|neq|infty|angle|triangle|therefore|prime|begin|matrix|array)\b/i.test(String(v||''));
 }
 // Fill ONE preview box: _fmtRich for formatting, and KaTeX ONLY when the text actually has
 // maths. Mission-75 answers are long Hindi paragraphs with no maths -> they skip KaTeX entirely,
@@ -18841,7 +19215,7 @@ function _hasMathSig(v){
 function _examPv(id, text){
   var p=document.getElementById(id); if(!p) return;
   var t=String(text||'');
-  p.innerHTML=_fmtRich(t);
+  p.innerHTML=_examRich32(t);
   if(_hasMathSig(t)){ try{ renderMath(p); }catch(e){} }
 }
 // Previews (rich + KaTeX) for one card — called for a single card on partial updates.
@@ -18889,9 +19263,9 @@ function _examCardInner(i){
       let opts;
       if(isHi){
         const oh=q.opts_hi||['','','',''];
-        opts=oh.map((o,j)=>`<div class="ex-opt"><span class="ex-opt-letter">${String.fromCharCode(65+j)}</span><input class="form-control" id="oxh-${i}-${j}" placeholder="\u0935\u093f\u0915\u0932\u094d\u092a ${j+1} (\u0939\u093f\u0902\u0926\u0940)" value="${esc(o||'')}" onfocus="_lastField=this" oninput="_examQs[${i}].opts_hi[${j}]=this.value;examOptPrev(this,'pv-oh-${i}-${j}')"><div class="ex-prev ex-prev-o" id="pv-oh-${i}-${j}" style="display:none"></div></div>`).join('');
+        opts=oh.map((o,j)=>`<div class="ex-opt"><span class="ex-opt-letter">${String.fromCharCode(65+j)}</span><textarea dir="auto" rows="${Math.min(6,String(o||'').split('\n').length)}" class="form-control" id="oxh-${i}-${j}" placeholder="\u0935\u093f\u0915\u0932\u094d\u092a ${j+1} (\u0939\u093f\u0902\u0926\u0940)" onfocus="_lastField=this" oninput="_examQs[${i}].opts_hi[${j}]=this.value;examOptPrev(this,'pv-oh-${i}-${j}')">${esc(o||'')}</textarea><div class="ex-prev ex-prev-o" id="pv-oh-${i}-${j}" style="display:none"></div></div>`).join('');
       } else {
-        opts=q.opts.map((o,j)=>`<div class="ex-opt"><input type="radio" name="exc-${i}" ${q.correct===j?'checked':''} onclick="_examQs[${i}].correct=${j}" title="Mark as the correct answer"><input class="form-control" id="exo-${i}-${j}" placeholder="Option ${j+1}" value="${esc(o)}" onfocus="_lastField=this" oninput="_examQs[${i}].opts[${j}]=this.value;examOptPrev(this,'pv-o-${i}-${j}')"><div class="ex-prev ex-prev-o" id="pv-o-${i}-${j}" style="display:none"></div></div>`).join('');
+        opts=q.opts.map((o,j)=>`<div class="ex-opt"><input type="radio" name="exc-${i}" ${q.correct===j?'checked':''} onclick="_examQs[${i}].correct=${j}" title="Mark as the correct answer" aria-label="Mark option ${String.fromCharCode(65+j)} correct"><textarea dir="auto" rows="${Math.min(6,String(o||'').split('\n').length)}" class="form-control" id="exo-${i}-${j}" placeholder="Option ${j+1}" onfocus="_lastField=this" oninput="_examQs[${i}].opts[${j}]=this.value;examOptPrev(this,'pv-o-${i}-${j}')">${esc(o)}</textarea><div class="ex-prev ex-prev-o" id="pv-o-${i}-${j}" style="display:none"></div></div>`).join('');
       }
       const marks=isHi?'':`<div class="ex-marks"><label>Marks</label><input type="number" class="form-control" style="width:80px" value="${q.marks}" oninput="_examQs[${i}].marks=this.value"></div>`;
       const eval_=isHi?(q.expl_hi||''):(q.expl||'');
@@ -19060,7 +19434,7 @@ async function spTranslateArrayTexts(block, subject){
 async function spTranslate(text,subject){
   text=(text==null?'':String(text)).trim();
   if(!text)return text;
-  if(!/[A-Za-z]/.test(text))return text;   // already Hindi / numeric only
+  if(!/[A-Za-z]/.test(text)||_notation31.formulaOnly(text))return text;   // Keep standalone formulas and units unchanged.
   if(text.indexOf('\\begin{array}')>=0){
     const blocks=text.match(spTRMATH)||[];
     for(const b of blocks){
@@ -19392,10 +19766,14 @@ function _examFormQs(qs,isM){
       if(q.correct_index!=null)ci=q.correct_index;
       else if(q.correct!=null)ci=q.correct;
       else if(q.correct_option!=null&&Array.isArray(q.options))ci=q.options.findIndex(o=>String(o).trim()===String(q.correct_option).trim());
+      if(ci<0&&q.correct_option!=null&&Array.isArray(q.options)){
+        const match=q.options.map((o,i)=>String(o).trim().toLowerCase()===String(q.correct_option).trim().toLowerCase()?i:-1).filter(i=>i>=0);
+        if(match.length===1)ci=match[0];
+      }
       return {q:q.question_text||'',q_hi:q.question_text_hi||q.question_hi||'',
         opts:(Array.isArray(q.options)&&q.options.length?q.options.slice():['','','','']),
         opts_hi:(Array.isArray(q.options_hi)?q.options_hi.slice():[]),
-        correct:ci>=0?ci:0,marks:q.max_marks||1,
+        correct:ci,marks:q.max_marks||1,
         expl:q.explanation||q.expl||'',expl_hi:q.explanation_hi||q.expl_hi||'',
         image_b64:q.image_b64||null,alt_image_b64:q.alt_image_b64||null,_ipart:'a',_tab:'en'};
     }
@@ -21789,7 +22167,7 @@ function spMathToTex(m){
   return spSanitizeMath(t);
 }
 /* ---- clipboard HTML -> text with $..$ LaTeX (MathJax v2/v3 + KaTeX + MathML safe) ---- */
-function spFromClipboardHTML(html,structured=false){
+function spFromClipboardHTML(html,structured=false,singleCell=false){
   const doc=document.implementation.createHTMLDocument('');
   const tpl=doc.createElement('template'); tpl.innerHTML=html;
   doc.body.append(tpl.content);
@@ -21826,8 +22204,23 @@ function spFromClipboardHTML(html,structured=false){
     T(m,' $'+spMathToTex(m).replace(/\s+/g,' ').trim()+'$ ');
   });
   if(structured){
-    doc.querySelectorAll('sub,sup').forEach(el=>T(el,(el.tagName==='SUP'?'^':'_')+'{'+el.textContent+'}'));
+    const plainDigits='0123456789+-−=()';
+    doc.querySelectorAll('sub,sup,span[style]').forEach(el=>{
+      const style=el.style.verticalAlign;
+      const sup=el.tagName==='SUP'||style==='super';
+      if(!sup&&el.tagName!=='SUB'&&style!=='sub')return;
+      const digits=sup?'⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾':'₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎';
+      const value=el.textContent.trim();
+      if(!value)return;
+      if([...value].every(c=>plainDigits.includes(c)||digits.includes(c))){
+        T(el,el.textContent.replace(/[0-9+\-−=()]/g,c=>digits[plainDigits.indexOf(c)]));
+      }else T(el,(sup?'^':'_')+'{'+value+'}');
+    });
     doc.querySelectorAll('table').forEach(table=>{
+      if(singleCell&&table.rows.length===1&&table.rows[0].cells.length===1){
+        T(table,table.rows[0].cells[0].textContent);
+        return;
+      }
       const rows=Array.from(table.rows,tr=>_spRow(Array.from(tr.cells,cell=>cell.textContent)));
       if(rows.length) T(table,'\n'+rows.join('\n')+'\n');
     });
@@ -22467,10 +22860,15 @@ async function submitExam(){
   if(!_examQs.length){ toast('Add at least one question',true); return; }
   const biling=(_examMedium==='Bilingual');
   for(let i=0;i<_examQs.length;i++){ const q=_examQs[i];
-    if(!(q.q||'').trim()){ toast('Question '+(i+1)+': please fill the English question'+(biling?' (Hindi can stay blank \u2014 it auto-translates)':''),true); return; }
+    if(!(q.q||'').trim()&&!q.image_b64){ toast('Question '+(i+1)+': add question text or an image'+(biling?' (Hindi can stay blank \u2014 it auto-translates)':''),true); return; }
     if(_examType==='mcq'){ if(q.opts.some(o=>!(o||'').trim())){ toast('Question '+(i+1)+': fill all English options',true); return; }
-      if(!q.opts[q.correct]){ toast('Select the correct answer for question '+(i+1)+'.',true); return; } }
-    else { if(!(q.model||'').trim()){ toast('Question '+(i+1)+': add the English model answer',true); return; } } }
+      if(!q.opts[q.correct]){ toast('Select the correct answer for question '+(i+1)+'.',true); return; }
+      if(Array.from(q.opts[q.correct].trim()).length>255){toast('Question '+(i+1)+': keep the correct option within 255 characters.',true);return;}
+      if(_sheetRepeat32(q.opts)||(biling&&_sheetRepeat32(q.opts.map((o,j)=>(q.opts_hi?.[j]||'').trim()||o)))){
+        toast('Question '+(i+1)+': check repeated choices in the selected languages.',true);return;
+      }
+    }
+    else { if(!(q.model||'').trim()&&!q.model_answer_image){ toast('Question '+(i+1)+': add a model answer or image',true); return; } } }
   const hiFilled=(arr)=>arr.some(o=>(o||'').trim());
   const questions=_examQs.map(q=>{
     if(_examType==='mcq'){
@@ -24209,18 +24607,25 @@ function _mcqReviewHtml(q, sel, selfView, med){
   // med na ho (legacy caller, e.g. student result) to purana behavior: Hindi ho to Hindi.
   var opts=(q&&q.options)||[]; if(!opts.length) return '';
   var optsHi=(Array.isArray(q.options_hi)?q.options_hi:[]);
-  var selN=(sel==null?'':String(sel).trim().toLowerCase());
-  var corN=String((q&&q.correct_option)||'').trim().toLowerCase();
+  function resolve(value){
+    const v=String(value??'').trim();
+    if(!v)return '';
+    const choices=opts.map(x=>String(x).trim());
+    if(choices.includes(v))return v;
+    const match=choices.filter(x=>x.toLowerCase()===v.toLowerCase());
+    return match.length===1?match[0]:v;
+  }
+  var selN=resolve(sel),corN=resolve(q.correct_option);
   var answered=(selN!=='');
   var who=selfView?'You':'Student';
   var html='<div class="gmo-list">'+opts.map(function(o,oi){
     var en=String(o), hiv=(optsHi[oi]&&String(optsHi[oi]).trim())?String(optsHi[oi]):'';
     var dispHtml;   // grading HAMESHA English option value (o) pe hoti hai; ye sirf dikhne ke liye
-    if(med==='en') dispHtml=_fmtRich(en);
-    else if(med==='hi') dispHtml=_fmtRich(hiv||en);
-    else if(med==='hg') dispHtml=(hiv&&hiv!==en.trim())?(_fmtRich(en)+'<span class="gmo-hi"> · '+_fmtRich(hiv)+'</span>'):_fmtRich(en);
-    else dispHtml=_fmtRich(hiv||en);   // legacy
-    var oN=String(o).trim().toLowerCase();
+    if(med==='en') dispHtml=_examRich32(en);
+    else if(med==='hi') dispHtml=_examRich32(hiv||en);
+    else if(med==='hg') dispHtml=(hiv&&hiv!==en.trim())?(_examRich32(en)+'<span class="gmo-hi"> · '+_examRich32(hiv)+'</span>'):_examRich32(en);
+    else dispHtml=_examRich32(hiv||en);   // legacy
+    var oN=String(o).trim();
     var isSel=(answered&&oN===selN);
     var isCor=(corN!==''&&oN===corN);
     var cls='gmo', badge='';
@@ -24235,9 +24640,9 @@ function _mcqReviewHtml(q, sel, selfView, med){
 // question text selected medium me (teacher grading view ke liye)
 function _gmQText(q, med){
   var en=(q&&q.question_text)||'', hi=((q&&q.question_text_hi)||'').trim();
-  if(med==='hi') return _fmtRich(hi||en);
-  if(med==='hg' && hi && hi!==en.trim()) return _fmtRich(en)+'<div class="gm-qhi">'+_fmtRich(hi)+'</div>';
-  return _fmtRich(en);
+  if(med==='hi') return _examRich32(hi||en);
+  if(med==='hg' && hi && hi!==en.trim()) return _examRich32(en)+'<div class="gm-qhi">'+_examRich32(hi)+'</div>';
+  return _examRich32(en);
 }
 function _gmHasHi(qs){
   return (qs||[]).some(function(q){
@@ -35838,6 +36243,99 @@ async function toggleTeacherStudents(pid,current,btn){
     loadATeachers();
   }catch(e){ toast(e.message||'Could not update',true); if(btn) btn.disabled=false; }
 }
+// Access is a separate account operation. Never replay a toggle from the profile form.
+const _teacherAccess30=(()=>{
+  const pending=new Set();
+  const lock=opened=>_S+'<rect x="4" y="10" width="16" height="11" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0'+(opened?'':'v3')+'M12 14v3"/></svg>';
+  function bind(card,t,update,session){
+    const id=+t.profile_id,key=session+'-'+id;
+    const host=card.closest('#a-teachers-content');
+    const active=()=>_sessionEpoch===session&&ROLE==='admin'&&adminAllowed('teachers');
+    const bar=card.querySelector('.ta30-bar'),btn=bar.querySelector('button'),info=bar.querySelector('span');
+    const notify=card.querySelector('.ta30-notify');
+    const name=t.name||t.user_id;
+    const action=()=>t.is_active?'Disable access':'Enable access';
+    function paint(){
+      const on=!!t.is_active;
+      const valid=Number.isSafeInteger(t.access_version)&&t.access_version>=0&&Number.isSafeInteger(id)&&id>0;
+      card.classList.toggle('ta30-off',!on);
+      info.innerHTML=ic('shield')+'Portal access <b>'+(on?'Active':'Disabled')+'</b>';
+      btn.disabled=pending.has(key)||!valid||!active();
+      btn.innerHTML=lock(!on)+(pending.has(key)?'Updating…':action());
+      btn.title=valid?action()+' for '+name:'Reload after updating the server';
+      btn.setAttribute('aria-label',btn.title);
+      notify.disabled=!on;
+      notify.title=on?'Notify '+name:'Portal access is disabled';
+    }
+    notify.onclick=()=>{if(t.is_active)openNotifyTeacher(id,name)};
+    card.querySelector('.ta30-edit').onclick=()=>openEditTeacher(id,t);
+    card.querySelector('.ta30-pass').onclick=()=>openResetPassword('teacher',id,name);
+    card.querySelector('.ta30-cats').onclick=()=>openTeacherCategories(id,name);
+    card.querySelector('.ta30-trash').onclick=()=>deleteTeacher(id,name);
+    const ph=card.querySelector('.tcard2-photo');
+    ph.onclick=()=>viewPhoto(ph.id,name,id);
+    btn.onclick=()=>{
+      if(!active()||btn.disabled||pending.has(key))return;
+      const enable=!t.is_active,verb=action(),version=t.access_version;
+      const message=enable?'This teacher can sign in again with their credentials. Previous sessions will stay signed out.':'Sign out this teacher on all devices and block new sign-ins. You can enable access again at any time.';
+      const notice=document.getElementById('toast');
+      if(notice)notice.style.display='none';
+      showModal(enable?'Enable teacher access?':'Disable teacher access?',
+        `<div class="ta30-confirm">
+          <div class="ta30-person"><span>${esc(initials(name||'T'))}</span><div><strong>${esc(name)}</strong><small>Teacher ID · ${esc(t.user_id)}</small></div></div>
+          <p>${message}</p>
+          <div class="ta30-keep">${ic('shield')}<span>Classes, materials, attendance and payout records stay saved.</span></div>
+          <div role="alert" hidden></div>
+        </div>`,
+        `<button type="button" class="btn btn-ghost" id="ta30-cancel">Cancel</button>
+         <button type="button" class="btn ${enable?'btn-primary':'btn-danger'}" id="ta30-save">${lock(enable)}${verb}</button>`);
+      const owns=_a9ModalRequest(),cancel=document.getElementById('ta30-cancel'),save=document.getElementById('ta30-save'),error=document.querySelector('.ta30-confirm [role=alert]');
+      cancel.onclick=closeModal;
+      cancel.focus({preventScroll:true});
+      save.onclick=async()=>{
+        if(!active()||!owns()||save.disabled||pending.has(key))return;
+        pending.add(key);
+        save.disabled=cancel.disabled=true;
+        save.textContent='Updating…';paint();
+        try{
+          const data=await api('/api/admin/teachers/'+id+'/access','PATCH',{is_active:enable,expected_version:version});
+          if(!active())return;
+          if(data?.profile_id!==id||data.is_active!==enable||!Number.isSafeInteger(data.access_version)||data.access_version<version)
+            throw new Error('The server did not confirm this change.');
+          pending.delete(key);
+          t.is_active=enable;t.access_version=data.access_version;
+          if(card.isConnected){
+            // Discard roster reads that started before this write was confirmed.
+            host._a9next++;paint();update();
+          }else loadATeachers();
+          if(owns()){
+            closeModal();
+            if(card.hidden)host.querySelector('.ta30-tabs [aria-pressed="true"]')?.focus({preventScroll:true});
+          }
+          toast(name+' · Portal access '+(enable?'enabled':'disabled'));
+        }catch(e){
+          if(!active())return;
+          const message=e.status===409?'This account changed. Check its current status before continuing.':
+            e.status===403?'You need permission to manage teachers.':e.status===404?'This teacher is no longer available.':'Could not confirm the change. Check the refreshed teacher list before trying again.';
+          if(owns()){
+            error.hidden=false;error.textContent=message;
+            cancel.disabled=false;cancel.textContent='Close';
+            save.hidden=true;save.style.display='none';
+            cancel.focus({preventScroll:true});
+          }else toast(message,true);
+          _apiForget('/api/admin/teachers');
+          loadATeachers();
+        }finally{
+          pending.delete(key);
+          if(active()&&card.isConnected)paint();
+        }
+      };
+    };
+    paint();
+  }
+  return {bind};
+})();
+(()=>{const css=document.createElement('style');css.id='ta30';css.textContent="#a-teachers-content .ta30-tools{display:flex;align-items:center;gap:12px;flex-wrap:wrap;justify-content:space-between;margin:0 0 18px}\n#a-teachers-content .ta30-tools label{display:flex;align-items:center;position:relative;flex:1 1 310px;min-width:0;max-width:480px;margin:0}\n#a-teachers-content .ta30-tools label svg{position:absolute;left:14px;color:var(--text-muted);width:18px;height:18px;pointer-events:none}\nbody.et-admin9 #admin-app #a-teachers-content .ta30-tools #a9-teacher-search{width:100%;padding-left:42px;margin:0;background:var(--card)}\n.ta30-tabs{display:flex;gap:4px;padding:4px;border-radius:14px;border:1px solid var(--border);background:var(--card)}\n.ta30-tabs button{display:inline-flex;align-items:center;justify-content:center;gap:6px;white-space:nowrap;padding:8px 12px;min-height:36px;background:none;color:var(--text-muted);border:0;border-radius:10px;cursor:pointer;font:inherit;font-weight:700;font-size:.83rem}\n.ta30-tabs button[aria-pressed=true]{color:white;background:#5044cb;box-shadow:0 2px 5px #382da727}\n.ta30-tabs button span{font-size:.75rem;line-height:1.45;padding:0 6px;border-radius:10px;background:var(--bg);font-variant-numeric:tabular-nums}\n.ta30-tabs [aria-pressed=true] span{background:#ffffff30}\n#a-teachers-content .tcard2{min-width:0;container-type:inline-size}\n#a-teachers-content .tcard2-head>div:last-child,.ta30-person>div{min-width:0;overflow-wrap:anywhere}\n#a-teachers-content .tcard2-photo,.ta30-person>span{flex-shrink:0}\n#a-teachers-content .tcard2-name{line-height:1.34}\n.ta30-bar{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin:15px 0 2px;border-radius:13px;border:1px solid var(--border);padding:8px 9px 8px 12px;background:var(--bg)}\n.ta30-bar span{display:grid;grid-template-columns:20px auto;column-gap:7px;align-items:center;font-size:.74rem;font-weight:600;color:var(--text-muted);line-height:1.5}\n.ta30-bar span svg{grid-row:1/3;width:19px;height:19px}\n.ta30-bar span b,.ta30-bar span svg{color:#087656}\n.ta30-bar span b{font-size:.83rem}\n.ta30-off .ta30-bar{background:#fff3f5;border-color:#f4cbd4}\n.ta30-off .ta30-bar span b,.ta30-off .ta30-bar span svg{color:#ad1f41}\n#a-teachers-content .ta30-bar button{display:inline-flex;gap:6px;align-items:center;justify-content:center;background:var(--card);border:1px solid var(--border);color:#b12047;padding:8px 11px;min-height:38px;cursor:pointer;font:inherit;font-weight:750;font-size:.79rem;border-radius:10px;transition:background .15s}\n#a-teachers-content .ta30-bar button svg{width:16px;height:16px}\n#a-teachers-content .ta30-off .ta30-bar button{color:var(--primary)}\n#a-teachers-content .ta30-bar button:hover:not(:disabled){background:#b12047;color:white;border-color:transparent}\n#a-teachers-content .ta30-off .ta30-bar button:hover:not(:disabled){background:#5044cb;color:white}\n#a-teachers-content :is(.ta30-bar,.tcard2-actions) button:disabled{opacity:.55;cursor:default}\n#a-teachers-content .ta30-trash{min-width:42px}\n#a-teachers-content .ta30-tabs button:focus-visible,#a-teachers-content .ta30-bar button:focus-visible{outline:3px solid var(--primary);outline-offset:2px}\n.ta30-person{display:flex;align-items:center;gap:13px;padding:14px;border:1px solid var(--border);border-radius:14px;background:var(--bg)}\n.ta30-person>span{display:grid;place-items:center;width:46px;height:46px;background:#5044cb;color:white;border-radius:50%;font-size:1rem;font-weight:800}\n.ta30-person strong,.ta30-person small{display:block}\n.ta30-person strong{font-size:1.07rem}\n.ta30-person small{font-size:.83rem;margin-top:4px;color:var(--text-muted)}\n.ta30-confirm p{line-height:1.65;font-size:.97rem;margin:18px 0}\n.ta30-keep{display:flex;align-items:flex-start;gap:9px;font-size:.86rem;line-height:1.55;color:var(--text-muted)}\n.ta30-keep svg{width:18px;height:18px;flex-shrink:0;color:var(--primary);margin-top:2px}\n.ta30-confirm [role=alert]{margin-top:14px;color:#b12047;font-weight:650}\nbody.et-admin9 #modal-footer #ta30-save.btn-danger{color:white;background:#b12047;border-color:#b12047}\n.dark .ta30-bar span b,.dark .ta30-bar span svg{color:#61e0b9}\n.dark .ta30-off .ta30-bar{background:#421f32;border-color:#70354c}\n.dark .ta30-off .ta30-bar span b,.dark .ta30-off .ta30-bar span svg,.dark #a-teachers-content .ta30-bar button,.dark .ta30-confirm [role=alert]{color:#ffadc1}\n.dark #a-teachers-content .ta30-off .ta30-bar button{color:#c9c2ff}\n@container (max-width:310px){#a-teachers-content .ta30-bar button{font-size:.76rem;padding:7px 8px}.ta30-bar span{display:block}.ta30-bar span b{display:block}.ta30-bar span svg{display:none}.ta30-bar{padding:8px}}\n@container (max-width:234px){#a-teachers-content .ta30-bar button{width:100%}}\n@media(max-width:700px){\n #a-teachers-content .ta30-tools label{max-width:none}\n .ta30-tabs{flex:1 1 100%;gap:1px;padding:3px}\n .ta30-tabs button{flex:auto;min-height:40px;gap:4px;padding:7px 4px;font-size:.77rem}\n .ta30-tabs button span{font-size:.7rem;padding:0 4px}\n #a-teachers-content .ta30-bar button{min-height:42px}\n}\n";document.head.appendChild(css)})();
 async function loadATeachers(){
   const el=document.getElementById('a-teachers-content');
   const session=_sessionEpoch,request=el._a9next=(el._a9next||0)+1;
@@ -35864,10 +36362,11 @@ async function loadATeachers(){
      ? `<button type="button" onclick="_tSubjToggle('${_sbid}',this)" style="width:100%;display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px;padding:10px 13px;border:1px solid var(--border);border-radius:11px;background:var(--bg);font-weight:700;font-size:.85rem;cursor:pointer;color:var(--text)"><span style="display:flex;align-items:center;gap:8px">${ic('grid')} Subjects (${_nsub})</span><span class="tsubj-chev" style="opacity:.55;transition:transform .18s">▾</span></button><div id="${_sbid}" style="display:none;margin-top:8px">${cls10}${cls12}${other}${catBlocks}</div>`
      : none;
    const ph=`tphoto-${t.profile_id}`;
-   html+=`<div class="tcard2"><div class="tcard2-head"><div class="tcard2-photo${t.has_photo?' clickable':''}" id="${ph}" onclick="viewPhoto('${ph}','${esc((t.name||'').replace(/'/g,''))}',${t.profile_id})" title="${t.has_photo?'View photo':'Upload photo'}">${esc(initials(t.name||'T'))}</div><div style="flex:1"><div class="tcard2-name">${esc(t.name)}</div><div class="tcard2-sub"><code>${esc(t.user_id)}</code> · ${esc(t.phone||'no phone')}</div><span class="tag ${t.is_active?'tag-done':'tag-low'}" style="margin-top:6px">${t.is_active?'Active':'Inactive'}</span></div></div>
+   html+=`<div class="tcard2"><div class="tcard2-head"><div class="tcard2-photo${t.has_photo?' clickable':''}" id="${ph}" title="${t.has_photo?'View photo':'Upload photo'}">${esc(initials(t.name||'T'))}</div><div style="flex:1"><div class="tcard2-name">${esc(t.name)}</div><div class="tcard2-sub"><code>${esc(t.user_id)}</code> · ${esc(t.phone||'no phone')}</div></div></div>
+     <div class="ta30-bar"><span></span><button type="button" disabled></button></div>
      ${subjSection}
      ${_a11TeacherStats.card(t)}
-     <div class="tcard2-actions"><button class="btn btn-ghost btn-sm" onclick="etFaculty.edit(${+t.profile_id})">${ic('book')} Qualifications</button><button class="btn btn-primary btn-sm" onclick="openNotifyTeacher(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('bell')} Notify</button><button class="btn btn-ghost btn-sm" onclick='openEditTeacher(${t.profile_id},${JSON.stringify({name:t.name,phone:t.phone,subjects:t.subjects||[],subject_classes:t.subject_classes||[],is_active:t.is_active}).replace(/'/g,"&#39;")})'>${ic('edit')} Edit</button><button class="btn btn-ghost btn-sm" onclick="openTeacherPhoto(${t.profile_id})">${ic('upload')} Photo</button><button class="btn btn-ghost btn-sm" onclick="openResetPassword('teacher',${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('shield')} Password</button><button class="btn btn-ghost btn-sm" onclick="openTeacherCategories(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('grid')} Categories</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherStudents(${t.profile_id},${t.can_see_students?1:0},this)" style="${t.can_see_students?'color:#059669;font-weight:800':'color:#b07f1e'}">${ic('users')} Students: ${t.can_see_students?'ON':'OFF'}</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherUrgent(${t.profile_id},${t.urgent_enabled===false?0:1},this)" style="${t.urgent_enabled===false?'color:#b07f1e':'color:#059669;font-weight:800'}">${ic('alert')} Urgent: ${t.urgent_enabled===false?'OFF':'ON'}</button><button class="btn btn-danger btn-sm" onclick="deleteTeacher(${t.profile_id},'${esc((t.name||'').replace(/'/g,''))}')">${ic('trash')}</button></div></div>`;
+     <div class="tcard2-actions"><button class="btn btn-ghost btn-sm" onclick="etFaculty.edit(${+t.profile_id})">${ic('book')} Qualifications</button><button class="btn btn-primary btn-sm ta30-notify" type="button">${ic('bell')} Notify</button><button class="btn btn-ghost btn-sm ta30-edit" type="button">${ic('edit')} Edit</button><button class="btn btn-ghost btn-sm" onclick="openTeacherPhoto(${t.profile_id})">${ic('upload')} Photo</button><button class="btn btn-ghost btn-sm ta30-pass" type="button">${ic('shield')} Password</button><button class="btn btn-ghost btn-sm ta30-cats" type="button">${ic('grid')} Categories</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherStudents(${t.profile_id},${t.can_see_students?1:0},this)" style="${t.can_see_students?'color:#059669;font-weight:800':'color:#b07f1e'}">${ic('users')} Students: ${t.can_see_students?'ON':'OFF'}</button><button class="btn btn-ghost btn-sm" onclick="toggleTeacherUrgent(${t.profile_id},${t.urgent_enabled===false?0:1},this)" style="${t.urgent_enabled===false?'color:#b07f1e':'color:#059669;font-weight:800'}">${ic('alert')} Urgent: ${t.urgent_enabled===false?'OFF':'ON'}</button><button class="btn btn-danger btn-sm ta30-trash" type="button" aria-label="Permanently delete teacher" title="Permanently delete teacher">${ic('trash')}</button></div></div>`;
  });
  html+=`</div>`;
  el.innerHTML=html;
@@ -35996,7 +36495,6 @@ async function openEditTeacher(pid,data){
      ${warn}
      <div class="form-group"><label>Class 10 Subjects <span style="font-size:.72rem;color:var(--text-muted);font-weight:600">(tap to select)</span></label><div id="et-s10">${subjectCheckboxes('et-s10','10',sel10)}</div></div>
      <div class="form-group"><label>Class 12 Subjects <span style="font-size:.72rem;color:var(--text-muted);font-weight:600">(tap to select)</span></label><div id="et-s12">${subjectCheckboxes('et-s12','12',sel12)}</div></div>
-     <div class="form-group"><label>Status</label><select class="form-control" id="et-active"><option value="1"${data.is_active?' selected':''}>Active</option><option value="0"${!data.is_active?' selected':''}>Inactive</option></select></div>
      <div class="form-group"><label>Board / Workspace &amp; Sections <span style="font-size:.72rem;color:var(--text-muted);font-weight:600">(pick a board to change the teacher's sections)</span></label><select class="form-control" id="et-board" onchange="etBoardChange(this.value)"><option value="">— Keep current —</option><option value="nios">NIOS Board</option><option value="bosse">BOSSE Board (Board Updates)</option><option value="ug-pg">UG / PG (College)</option></select></div>
      <div class="form-group" id="et-sections-wrap" style="display:none"><div class="at-sec-grid" id="et-sections"></div></div>
      <div id="et-status"></div>`,
@@ -36019,7 +36517,7 @@ async function saveEditTeacher(pid){
   const board=val('et-board');
   // subjects sirf tab required jab board NIOS/keep-current ho (BOSSE/UG-PG me subject optional)
   if(!sc.length && (board==='' || board==='nios')){ toast('Please select at least one subject.',true); return; }
-  const payload={name:val('et-name'),phone:val('et-phone'),is_active:val('et-active')==='1'};
+  const payload={name:val('et-name'),phone:val('et-phone')};
   if(document.getElementById('etf-qualification')) payload.qualification=val('etf-qualification');
   if(sc.length) payload.subject_classes=sc;
   if(board){ payload.board=board; payload.features=[...document.querySelectorAll('#et-sections .at-sec-cb:checked')].map(c=>c.value); }
@@ -42638,13 +43136,13 @@ function _fmtDppQ(raw){
   }
   var sp=_dppSplitOptions(raw);
   if(sp){
-    var bodyHtml=sp.body.trim()?_fmtRich(sp.body):'';
+    var bodyHtml=sp.body.trim()?_examRich32(sp.body):'';
     var optsHtml='<div class="dpp-opts">'+sp.options.map(function(o){
-      return '<div class="dpp-opt"><span class="dpp-opt-k">'+esc(String(o.k).toUpperCase())+'</span><span class="dpp-opt-t">'+_fmtRich(o.t)+'</span></div>';
+      return '<div class="dpp-opt"><span class="dpp-opt-k">'+esc(String(o.k).toUpperCase())+'</span><span class="dpp-opt-t">'+_examRich32(o.t)+'</span></div>';
     }).join('')+'</div>';
     return pill+bodyHtml+optsHtml;
   }
-  return pill+_fmtRich(raw);
+  return pill+_examRich32(raw);
 }
 
 function _dppMathAll(pid,qs){
@@ -43605,17 +44103,17 @@ async function examPdfStudent(id,medium,withSol){
         if(withSol&&q.correct_option!=null) ci=q.options.findIndex(o=>String(o).trim()===String(q.correct_option).trim());
         h+='<div class="opts">'+q.options.map((o,oi)=>{
           const oh=(medium==='hi'&&Array.isArray(q.options_hi)&&(q.options_hi[oi]||'').trim())?q.options_hi[oi]:null;
-          return '<div class="opt'+(withSol&&ci===oi?' correct':'')+'"><b>'+String.fromCharCode(65+oi)+'</b><span>'+_fmtRich(oh||o)+'</span></div>';
+          return '<div class="opt'+(withSol&&ci===oi?' correct':'')+'"><b>'+String.fromCharCode(65+oi)+'</b><span>'+_examRich32(oh||o)+'</span></div>';
         }).join('')+'</div>';
         if(withSol&&ci>=0&&q.options[ci]!=null){
           const ansO=(medium==='hi'&&Array.isArray(q.options_hi)&&(q.options_hi[ci]||'').trim())?q.options_hi[ci]:q.options[ci];
-          h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t"><b>('+String.fromCharCode(65+ci)+')</b> '+_fmtRich(ansO)+'</div>';
-          if((q.explanation||'').trim()) h+='<div class="sol-t" style="margin-top:4px">'+_fmtRich(q.explanation)+'</div>';
+          h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0909\u0924\u094d\u0924\u0930':'Answer')+'</div><div class="sol-t"><b>('+String.fromCharCode(65+ci)+')</b> '+_examRich32(ansO)+'</div>';
+          if((q.explanation||'').trim()) h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(q.explanation)+'</div>';
           h+='</div>';
         }
       }
       if(withSol&&!isM&&(q.model_answer||'').trim()){
-        h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0939\u0932':'Solution')+'</div><div class="sol-t">'+_fmtRich(q.model_answer)+'</div>'+(q.model_answer_image?'<img loading="lazy" class="qimg" src="'+q.model_answer_image+'">':'')+'</div>';
+        h+='<div class="sol"><div class="sol-l">'+(medium==='hi'?'\u0939\u0932':'Solution')+'</div><div class="sol-t">'+_examRich32(q.model_answer)+'</div>'+(q.model_answer_image?'<img loading="lazy" class="qimg" src="'+q.model_answer_image+'">':'')+'</div>';
       }
       return '<div class="q"><div class="q-h"><b>'+qLbl+' '+qno+'</b><span class="q-m">'+mkLbl(q.max_marks)+'</span></div>'+_pdfQHTML(qMain,q.image_b64,q.alt_image_b64,'q-t')+h+'</div>';
     };
@@ -44213,7 +44711,7 @@ function _expiredView(el,ex,id){
     // question text + uske figures (OR wale question me dono parts ke)
     const body=_qBodyHTML(q.question_text||'', q.image_b64||null, q.alt_image_b64||null);
     const opts=(isM&&Array.isArray(q.options)&&q.options.length)
-      ? `<div class="exp-opts">${q.options.map((o,oi)=>`<div class="exp-opt"><b>(${String.fromCharCode(65+oi)})</b> <span>${_fmtRich(o)}</span></div>`).join('')}</div>`
+      ? `<div class="exp-opts">${q.options.map((o,oi)=>`<div class="exp-opt"><b>(${String.fromCharCode(65+oi)})</b> <span>${_examRich32(o)}</span></div>`).join('')}</div>`
       : '';
     return `<div class="exp-q"><div class="pl-qtop"><div class="exp-qt"><b>Q${no}.</b> ${body}</div><span class="pl-marks">${q.max_marks} marks</span></div>${opts}</div>`;
   }).join('');
@@ -44237,6 +44735,10 @@ function _plMediumScreen(id){
 async function _plSetMed(m,id){ _plMed=m; await _plRender(id); const el=document.getElementById('s-tests-content'); el.scrollIntoView(); window.scrollTo(0,0); }
 // Render the supplied paper first. Missing Hindi text is filled progressively,
 // without replacing radios, resetting the timer or blocking the first question.
+function _examSafeTranslation32(source,translated){
+  const tokens=s=>String(s).match(/\$[^$\n]+\$|\\[a-zA-Z]+|\$?[a-zA-Z]{1,3}\$?\d+|[a-zA-Z]+[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₊₋]+|\d+(?:[.,]\d+)*(?:[eE][+-]?\d+)?|[₹$€£%°+−×÷±≤≥≠≈√∫∑μπΩ²³¹⁰⁴-⁹⁺⁻₀-₉₊₋α-ωΑ-Ω^_=<>*/{}:|]|(?<![a-zA-Z])(?:[kMcmunpµμGT]?(?:g|kg|s|mol|m|Pa|Hz|K|V|W|J|N|C|A|T|eV|H|F|L|M|Ω)|Dr\.?|Cr\.?|INR|Rs\.?|[A-Z]{2,5})(?![a-zA-Z])|-(?=\s*\d)/g)||[];
+  return !!String(translated??'').trim()&&JSON.stringify(tokens(source))===JSON.stringify(tokens(translated));
+}
 async function _plEnsureHi(ex,frame){
   const sub=spDetectSubject((ex.subject||'')+' '+(ex.title||''));
   const current=()=>frame.isConnected && ex===window._curExam && ex._valid() && !window._plSubmitting;
@@ -44248,8 +44750,8 @@ async function _plEnsureHi(ex,frame){
       if(!text || !String(text).trim()) return;
       jobs.push(async()=>{
         const tr=await spTranslate(String(text),sub);
-        if(!tr || !current()) return;
-        put(tr);
+        if(!tr || !current() || !_examSafeTranslation32(text,tr)) return;
+        if(put(tr)===false)return;
         const node=row.querySelector(selector);
         if(node){ node.innerHTML=html(); renderMath(node); }
       });
@@ -44259,8 +44761,13 @@ async function _plEnsureHi(ex,frame){
     }
     q._hiO=q._hiO||[];
     if(Array.isArray(q.options)) q.options.forEach((o,j)=>{
-      if(!(q.options_hi||[])[j]&&!q._hiO[j]){
-        work(o,t=>q._hiO[j]=t,'.pl-opt:nth-child('+(j+1)+') span',()=>_fmtRich(_plOptText(q,j)));
+      // Pure formula choices carry no language. Keep their exponents and units intact.
+      if(!(q.options_hi||[])[j]&&!q._hiO[j]&&!_notation31.formulaOnly(o)){
+        work(o,t=>{
+          const values=q.options.map((v,k)=>j===k?t:(q.options_hi?.[k]||q._hiO[k]||v));
+          if(_sheetRepeat32(values))return false;
+          q._hiO[j]=t;
+        },'.pl-opt:nth-child('+(j+1)+') > .pl-opt-content',()=>_examRich32(_plOptText(q,j)));
       }
     });
   }
@@ -44287,10 +44794,10 @@ function _qBodyHTML(text, img, altImg){
   // OR wale question me: Part A -> uska figure -> OR -> Part B -> uska figure
   const im=src=>src?`<img loading="lazy" class="pl-qimg" src="${src}">`:'';
   const sp=_splitOr(text);
-  if(sp.b===null||!altImg) return `<div class="pl-qtext">${_fmtRich(text)}</div>${im(img)}`;
-  return `<div class="pl-qtext">${_fmtRich(sp.a)}</div>${im(img)}`
+  if(sp.b===null||!altImg) return `<div class="pl-qtext">${_examRich32(text)}</div>${im(img)}`;
+  return `<div class="pl-qtext">${_examRich32(sp.a)}</div>${im(img)}`
     +`<div class="pl-qtext"><span class="rt-or">OR</span></div>`
-    +`<div class="pl-qtext">${_fmtRich(sp.b)}</div>${im(altImg)}`;
+    +`<div class="pl-qtext">${_examRich32(sp.b)}</div>${im(altImg)}`;
 }
 async function _plRender(id){
   const ex=window._curExam, el=document.getElementById('s-tests-content');
@@ -44302,7 +44809,7 @@ async function _plRender(id){
     const qBody=_qBodyHTML(_plQText(q), q.image_b64, q.alt_image_b64);
     const qtext=`<div class="pl-qtop"><div class="pl-qtext-wrap">${qBody}</div><span class="pl-marks">${q.max_marks} mark${Number(q.max_marks)===1?'':'s'}</span></div>`;
     if(isM){
-      const opts=(q.options||[]).map((o,idx)=>`<label class="pl-opt"><input type="radio" name="pl-${q.q_no}" value="${esc(o)}" ${_plAns[q.q_no]===o?'checked':''} onchange="_plPal(this,${q.q_no})"><span>${_fmtRich(_plOptText(q,idx))}</span></label>`).join('');
+      const opts=(q.options||[]).map((o,idx)=>`<label class="pl-opt" data-letter="${String.fromCharCode(65+idx)}"><input type="radio" name="pl-${q.q_no}" value="${esc(o)}" ${_plAns[q.q_no]===o?'checked':''} onchange="_plPal(this,${q.q_no})"><span class="pl-opt-content">${_examRich32(_plOptText(q,idx))}</span></label>`).join('');
       return `<div class="pl-q" id="plq-${q.q_no}" data-qn="${q.q_no}"><div class="pl-qnum">${q.q_no}</div><div class="pl-qbody">${qtext}<div class="pl-opts">${opts}</div></div></div>`;
     }
     return `<div class="pl-q" id="plq-${q.q_no}" data-qn="${q.q_no}"><div class="pl-qnum">${q.q_no}</div><div class="pl-qbody">${qtext}</div></div>`;
@@ -44848,9 +45355,9 @@ async function openExamResult(id){
     const _pairLangs=(vlang==='hg'||vlang==='both');   // dono dikhao (English + Hindi)
     const _optMed=(vlang==='both')?'hg':vlang;         // _mcqReviewHtml me 'both' = 'hg' (dono)
     const _qTxtHtml=(it)=>{ const en=it.question||'', hi=(it.question_hi||'').trim();
-      if(vlang==='hi') return _fmtRich(hi||en);
-      if(_pairLangs) return _fmtRich(en)+((hi&&hi!==String(en).trim())?`<div class="rs-qtext-hi">${_fmtRich(hi)}</div>`:'');
-      return _fmtRich(en); };
+      if(vlang==='hi') return _examRich32(hi||en);
+      if(_pairLangs) return _examRich32(en)+((hi&&hi!==String(en).trim())?`<div class="rs-qtext-hi">${_examRich32(hi)}</div>`:'');
+      return _examRich32(en); };
     const isMcq=r.test_type==='mcq';
     try{ if(isMcq) _gmMcqCss(); }catch(e){}
     if(r.is_pdf&&!isMcq)gradeStyle22();
@@ -44868,8 +45375,8 @@ async function openExamResult(id){
         // Options student ki chosen language me hi dikhte hain (_optMed). Options na ho (purana data) to fallback text.
         const review=(Array.isArray(it.options)&&it.options.length)
           ? _mcqReviewHtml({options:it.options, options_hi:it.options_hi, correct_option:it.correct_answer}, it.your_answer, true, _optMed)
-          : `<div class="rs-ans-row ${ok?'ok':'bad'}"><span class="rs-ans-ic">${ok?ic('check'):'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'}</span><span><b>Your answer:</b> ${_fmtRich(String(your))}</span></div>${ok?'':`<div class="rs-ans-row ok"><span class="rs-ans-ic">${ic('check')}</span><span><b>Correct answer:</b> ${_fmtRich(String(it.correct_answer||''))}</span></div>`}`;
-        return `<div class="rs-q ${ok?'rs-ok':'rs-bad'}"><div class="rs-qhead"><div class="rs-qtext"><b>Q${it.q_no}.</b> ${_qTxtHtml(it)}</div><div class="rs-marks">${it.marks}/${it.max}</div></div>${review}${ex_?`<div class="rs-expl"><b>Explanation:</b> ${_fmtRich(ex_)}</div>`:''}</div>`;
+          : `<div class="rs-ans-row ${ok?'ok':'bad'}"><span class="rs-ans-ic">${ok?ic('check'):'<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>'}</span><span><b>Your answer:</b> ${_examRich32(String(your))}</span></div>${ok?'':`<div class="rs-ans-row ok"><span class="rs-ans-ic">${ic('check')}</span><span><b>Correct answer:</b> ${_examRich32(String(it.correct_answer||''))}</span></div>`}`;
+        return `<div class="rs-q ${ok?'rs-ok':'rs-bad'}"><div class="rs-qhead"><div class="rs-qtext"><b>Q${it.q_no}.</b> ${_qTxtHtml(it)}</div><div class="rs-marks">${it.marks}/${it.max}</div></div>${review}${ex_?`<div class="rs-expl"><b>Explanation:</b> ${_examRich32(ex_)}</div>`:''}</div>`;
       }
       return `<div class="rs-q"><div class="rs-qhead"><div class="rs-qtext"><b>Q${it.q_no}.</b> ${_qTxtHtml(it)}</div><div class="rs-marks">${it.marks}/${it.max}</div></div>${it.remark?`<div class="rs-remark">${esc(it.remark)}</div>`:''}</div>`;
     }).join('');
@@ -44969,20 +45476,20 @@ async function _solView(id,med){
     }
     const rows=items.map(o=>{
       const qMain=med==='hi'?(o.q_hi||o.q_en):o.q_en;
-      const qHi=(med==='both'&&o.q_hi)?`<div class="rs-qtext-hi">${_fmtRich(o.q_hi)}</div>`:'';
+      const qHi=(med==='both'&&o.q_hi)?`<div class="rs-qtext-hi">${_examRich32(o.q_hi)}</div>`:'';
       let ans='';
       if(r.test_type==='mcq'){
         const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        ans=`<div class="rs-ans-row ok"><span class="rs-ans-ic">${ic('check')}</span><span><b>Correct answer:</b> ${_fmtRich(aMain||'—')}</span></div>`;
+        ans=`<div class="rs-ans-row ok"><span class="rs-ans-ic">${ic('check')}</span><span><b>Correct answer:</b> ${_examRich32(aMain||'—')}</span></div>`;
         const xMain=med==='hi'?(o.x_hi||o.x_en):o.x_en;
-        if(xMain)ans+=`<div class="rs-expl"><b>Explanation:</b> ${_fmtRich(xMain)}</div>`;
-        if(med==='both'&&o.x_hi)ans+=`<div class="rs-expl">${_fmtRich(o.x_hi)}</div>`;
+        if(xMain)ans+=`<div class="rs-expl"><b>Explanation:</b> ${_examRich32(xMain)}</div>`;
+        if(med==='both'&&o.x_hi)ans+=`<div class="rs-expl">${_examRich32(o.x_hi)}</div>`;
       } else {
         const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        if(aMain)ans=`<div class="rs-expl"><b>Model answer:</b> ${_fmtRich(aMain)}</div>`+(med==='both'&&o.a_hi?`<div class="rs-expl">${_fmtRich(o.a_hi)}</div>`:'');
-        if(o.rmk)ans+=`<div class="rs-remark">${_fmtRich(o.rmk)}</div>`;
+        if(aMain)ans=`<div class="rs-expl"><b>Model answer:</b> ${_examRich32(aMain)}</div>`+(med==='both'&&o.a_hi?`<div class="rs-expl">${_examRich32(o.a_hi)}</div>`:'');
+        if(o.rmk)ans+=`<div class="rs-remark">${_examRich32(o.rmk)}</div>`;
       }
-      return `<div class="rs-q"><div class="rs-qhead"><div class="rs-qtext"><b>Q${o.q_no}.</b> ${_fmtRich(qMain)}${qHi}</div><div class="rs-marks">${o.max} marks</div></div>${ans}</div>`;
+      return `<div class="rs-q"><div class="rs-qhead"><div class="rs-qtext"><b>Q${o.q_no}.</b> ${_examRich32(qMain)}${qHi}</div><div class="rs-marks">${o.max} marks</div></div>${ans}</div>`;
     }).join('');
     // Jis student ne test attempt it yet uska result hi nahi hota - uske
     // liye "Back to Result" 404 ("No attempt found") de raha tha
@@ -45003,17 +45510,17 @@ async function _solPdf(id,med){
     const body=items.map(o=>{
       const qMain=med==='hi'?(o.q_hi||o.q_en):o.q_en;
       let h='';
-      if(med==='both'&&o.q_hi)h+='<div class="q-hi">'+escH(o.q_hi)+'</div>';
+      if(med==='both'&&o.q_hi)h+='<div class="q-hi">'+_examRich32(o.q_hi)+'</div>';
       if(isM){
         const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        h+='<div class="sol"><div class="sol-l">'+(med==='hi'?'उत्तर':'Answer')+'</div><div class="sol-t">'+_fmtRich(aMain||'—')+'</div>';
+        h+='<div class="sol"><div class="sol-l">'+(med==='hi'?'उत्तर':'Answer')+'</div><div class="sol-t">'+_examRich32(aMain||'—')+'</div>';
         const xMain=med==='hi'?(o.x_hi||o.x_en):o.x_en;
-        if(xMain)h+='<div class="sol-t" style="margin-top:4px">'+_fmtRich(xMain)+'</div>';
-        if(med==='both'&&o.x_hi)h+='<div class="q-hi">'+_fmtRich(o.x_hi)+'</div>';
+        if(xMain)h+='<div class="sol-t" style="margin-top:4px">'+_examRich32(xMain)+'</div>';
+        if(med==='both'&&o.x_hi)h+='<div class="q-hi">'+_examRich32(o.x_hi)+'</div>';
         h+='</div>';
       } else {
         const aMain=med==='hi'?(o.a_hi||o.a_en):o.a_en;
-        if(aMain){ h+='<div class="sol"><div class="sol-l">'+(med==='hi'?'हल':'Model Answer')+'</div><div class="sol-t">'+_fmtRich(aMain)+'</div>'+(med==='both'&&o.a_hi?'<div class="q-hi">'+_fmtRich(o.a_hi)+'</div>':'')+'</div>'; }
+        if(aMain){ h+='<div class="sol"><div class="sol-l">'+(med==='hi'?'हल':'Model Answer')+'</div><div class="sol-t">'+_examRich32(aMain)+'</div>'+(med==='both'&&o.a_hi?'<div class="q-hi">'+_examRich32(o.a_hi)+'</div>':'')+'</div>'; }
       }
       return '<div class="q"><div class="q-h"><b>'+qLbl+' '+o.q_no+'</b><span class="q-m">[ '+o.max+' '+(med==='hi'?'अंक':'marks')+' ]</span></div>'+_pdfQHTML(qMain,o.image_b64||null,o.alt_image_b64||null,'q-t')+h+'</div>';
     }).join('');

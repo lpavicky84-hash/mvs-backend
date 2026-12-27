@@ -126,6 +126,20 @@ def issue_session_token(db, user, request=None):
     # get_current_user checks the account and version on authenticated calls.
     if _role_val(user) == "admin":
         return token
+    if _role_val(user) == "teacher":
+        # A disable or reset can land while the password is being verified.
+        # Record this login only for the active account/version just checked.
+        # The conditional write also serializes with a concurrent disable.
+        from models import User, UserRole
+        changed = (db.query(User).filter(User.id == user.id, User.role == UserRole.teacher,
+                                         User.is_active.is_(True), User.token_version == user.token_version)
+                   .update({User.active_session_token: sid, User.active_sessions: None},
+                           synchronize_session=False))
+        if not changed:
+            db.rollback()
+            raise HTTPException(status_code=403, detail="Account access changed. Please sign in again or contact your admin.")
+        db.commit()
+        return token
     try:
         if _role_val(user) == "student":
             slot = "m" if _ua_is_mobile(request) else "d"
@@ -210,19 +224,17 @@ def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: 
             except Exception:
                 pass
             user = db.query(User).filter(User.id == int(user_id)).first()
+    if user and _role_val(user) == "teacher" and not user.is_active:
+        raise HTTPException(status_code=401, detail="SESSION_REVOKED")
     if not user or not user.is_active:
         raise HTTPException(status_code=401, detail="User nahi mila ya inactive hai")
     # "LOGOUT ALL DEVICES" — token ki tv (token_version) user ke current token_version se match honi
     # chahiye. Backward-safe: dono default 0, aur sirf bump (logout-all) ke BAAD purane tokens (jinki
     # tv chhoti/missing hai) reject hote hain -> har device se instant logout. Sabhi roles par.
-    try:
-        _uv = int(getattr(user, "token_version", 0) or 0)
-        if _uv > 0 and int(payload.get("tv", 0) or 0) != _uv:
-            raise HTTPException(status_code=401, detail="SESSION_REVOKED")
-    except HTTPException:
-        raise
-    except Exception:
-        pass
+    # Match /auth/session, including legacy tokens without tv. A malformed
+    # version must never fall through as authenticated.
+    if str(payload.get("tv", 0) or 0) != str(user.token_version or 0):
+        raise HTTPException(status_code=401, detail="SESSION_REVOKED")
     # SESSION ENFORCEMENT — sirf STUDENTS par (Class Manager). Baaki sabhi roles
     # (teacher/admin/production/editor/youtuber/graphics) par KOI enforcement nahi ->
     # ek saath multiple device par login allowed (team ki problem fix).

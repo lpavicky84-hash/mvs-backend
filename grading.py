@@ -95,13 +95,30 @@ def _split_image(image_b64, fallback_mime="image/jpeg"):
     return (image_b64 or "").strip(), fallback_mime
 
 
+def _choice_matches(question, selected, correct):
+    """Prefer exact option text. Only allow an unambiguous legacy case variant."""
+    from unicodedata import normalize
+    def clean(value):
+        return normalize("NFC", str(value).strip()) if value is not None else ""
+    val, key = clean(selected), clean(correct)
+    if not val or not key:
+        return False
+    if val == key:
+        return True
+    if val.lower() != key.lower():
+        return False
+    variants = {clean(o) for o in (getattr(question, "options", None) or [])
+                if clean(o).lower() == key.lower()}
+    return len(variants) <= 1
+
+
 def grade_mcq(questions, mcq_answers):
     ans = mcq_answers or {}
     results, total = [], 0.0
     for q in questions:
         sel = ans.get(str(q.q_no), ans.get(q.q_no))
         correct = (q.correct_option or "").strip()
-        ok = sel is not None and str(sel).strip().lower() == correct.lower()
+        ok = _choice_matches(q, sel, correct)
         awarded = float(q.max_marks) if ok else 0.0
         total += awarded
         results.append({
@@ -150,7 +167,7 @@ def score_objective(questions, mcq_answers, exam_mode="NORMAL",
         sel = ans.get(str(q.q_no), ans.get(q.q_no))
         answered = sel is not None and str(sel).strip() != ""
         correct = (q.correct_option or "").strip()
-        is_correct = answered and str(sel).strip().lower() == correct.lower()
+        is_correct = _choice_matches(q, sel, correct)
         qmax = _f(getattr(q, "max_marks", 0), 0.0)
         if comp:
             per_max = mc

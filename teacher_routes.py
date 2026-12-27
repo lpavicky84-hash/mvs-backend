@@ -1187,6 +1187,203 @@ def _bp_images_by_row(ws):
     return out
 
 
+# Excel can store powers as font runs rather than Unicode characters. Flatten
+# only after preserving their meaning, including minus signs and ion charges.
+_BP_SCRIPTS = {
+    "superscript": ("^", str.maketrans("0123456789+-−=()n", "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿ")),
+    "subscript": ("_", str.maketrans("0123456789+-−=()x", "₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎ₓ")),
+}
+
+
+def _bp_cell_text(value):
+    # openpyxl CellRichText is a list of strings and TextBlocks.
+    if not isinstance(value, list):
+        return value
+    from itertools import groupby
+    parts = []
+    for style, runs in groupby(value, lambda r: getattr(getattr(r, "font", None), "vertAlign", None)):
+        text = "".join(map(str, runs))
+        if style in _BP_SCRIPTS and text.strip():
+            marker, digits = _BP_SCRIPTS[style]
+            label = text.strip().replace("–", "−").replace("‐", "−")
+            text = text.replace("–", "−").replace("‐", "−")
+            if all(ord(c) in digits for c in label):
+                text = text.translate(digits)
+            elif not all(c in "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁼⁽⁾ⁿ₀₁₂₃₄₅₆₇₈₉₊₋₌₍₎ₓ" for c in label):
+                text = text.replace(label, marker + "{" + label + "}", 1)
+        parts.append(text)
+    return "".join(parts)
+
+
+# Only convert Excel's typed cells. Never evaluate formulas or interpret a
+# teacher's text as a number. Preserve displayed units / precision in answers.
+def _bp_datetime(value, fmt):
+    from datetime import time
+    if isinstance(value, timedelta):
+        seconds = round(value.total_seconds())
+        h, rem = divmod(abs(seconds), 3600)
+        return ("-" if seconds < 0 else "") + f"{h}:{rem // 60:02}:{rem % 60:02}"
+    fmt = re.sub(r"\[\$[^\]]*\]", "", fmt.split(";")[0])
+    if not re.search(r"[dmyhs]", fmt, re.I):
+        return value.isoformat()
+    date_part = value if isinstance(value, date) else date(1900, 1, 1)
+    clock = value if isinstance(value, (time, datetime)) else time()
+    ampm = re.search("am/pm|a/p", fmt, re.I)
+    def token(m):
+        text = m[0].lower()
+        n = len(text)
+        if text.startswith('"'):
+            return m[0][1:-1]
+        if text.startswith("\\"):
+            return m[0][1:]
+        if text.startswith("."):
+            return "." + f"{clock.microsecond:06d}"[:n-1]
+        if text in ("am/pm", "a/p"):
+            return ("AM" if clock.hour < 12 else "PM")[:1 if n == 3 else 2]
+        if text[0] == "y":
+            return date_part.strftime("%Y" if n > 2 else "%y")
+        if text[0] == "d":
+            return date_part.strftime("%A" if n >= 4 else "%a") if n > 2 else str(date_part.day).zfill(n)
+        if text[0] == "h":
+            return str((clock.hour % 12 or 12) if ampm else clock.hour).zfill(n)
+        if text[0] == "s":
+            return str(clock.second).zfill(n)
+        if re.search("h+[^ymd]*$", fmt[:m.start()], re.I) or re.match(":?s", fmt[m.end():], re.I):
+            return str(clock.minute).zfill(n)
+        if n == 5:
+            return date_part.strftime("%B")[:1]
+        return date_part.strftime("%B" if n >= 4 else "%b") if n > 2 else str(date_part.month).zfill(n)
+    return re.sub(r'"[^"]*"|\\.|am/pm|a/p|y+|m+|d+|h+|s+|(?<=s)\.0{1,6}', token, fmt, flags=re.I)
+
+
+def _bp_number(value, fmt):
+    from decimal import Decimal, ROUND_HALF_UP, localcontext
+    if fmt.lower() in ("", "general", "@"):
+        return str(value)[:-2] if str(value).endswith(".0") else str(value)
+    # Some openpyxl releases omit the three section separators in
+    # their definition of the built-in accounting format (format 44).
+    if fmt.startswith('_("$"*') and ";" not in fmt:
+        from openpyxl.styles.numbers import BUILTIN_FORMATS
+        if fmt == BUILTIN_FORMATS.get(44):
+            fmt = r'_("$"* #,##0.00_);_("$"* \(#,##0.00\);_("$"* "-"??_);_(@_)'
+    sections = re.split(r'(?<!\\);(?=(?:[^"]*"[^"]*")*[^"]*$)', fmt)
+    index = 2 if value == 0 and len(sections) > 2 else int(value < 0 and len(sections) > 1)
+    section = re.sub(r"[_*].", "", sections[index])  # accounting padding
+    section = re.sub(r"\[\$([^]\-]*)[^]]*\]", r"\1", section)
+    section = re.sub(r"\[(?:black|blue|cyan|green|magenta|red|white|yellow|color\s*\d+)\]", "", section, flags=re.I)
+    def literal(t):
+        return re.sub(r'"([^"]*)"|\\(.)', lambda m: m[1] if m[1] is not None else m[2], t)
+    # Mask quoted strings while finding the numeric field; "m/s2" and
+    # escaped percent signs are units, not additional numeric placeholders.
+    mask = re.sub(r'"[^"]*"|\\.', lambda m: " " * len(m[0]), section)
+    fields = list(re.finditer(r"(?:#\s+)?[0#?,]+(?:/[?0-9]+|(?:\.[0#?]+)?(?:[Ee][+-]0+)?)", mask))
+    if not fields and index == 2 and literal(section).strip():
+        return literal(section).strip()
+    if len(fields) != 1 or "[" in mask:
+        raise ValueError("unsupported Excel format")
+    m = fields[0]
+    prefix, suffix = literal(section[:m.start()]), literal(section[m.end():])
+    code = m[0].upper()
+    sign = "-" if value < 0 and index == 0 else ""
+    with localcontext() as ctx:
+        ctx.prec, ctx.rounding = 350, ROUND_HALF_UP
+        x = abs(Decimal(str(value))) * 100 ** mask.count("%")
+        if "/" in code:
+            from fractions import Fraction
+            den = code.split("/")[1]
+            if not 1 <= len(den) <= 6:
+                raise ValueError("fraction format")
+            if "?" in den:
+                f = Fraction(x).limit_denominator(10 ** len(den) - 1)
+                num, den = f.numerator, f.denominator
+            else:
+                den = int(den)
+                num = round(x * den)
+            whole, num = divmod(num, den) if " " in code else (0, num)
+            out = (str(whole) + " " if whole and num else "") + (f"{num}/{den}" if num else str(whole))
+        elif "E" in code:
+            base, exp = code.split("E")
+            step = len(base.split(".")[0])
+            power = (x.adjusted() // step) * step if x else 0
+            places = len(base.partition(".")[2])
+            mantissa = f"{x.scaleb(-power):.{places}f}"
+            if Decimal(mantissa) >= 10 ** step:
+                mantissa, power = f"{1:.{places}f}", power + step
+            out = mantissa + "E" + ("-" if power < 0 else exp[0].replace("-", "")) + str(abs(power)).zfill(len(exp)-1)
+        elif index == 2 and not code.strip("?"):
+            out = ""
+        else:
+            if code.endswith(","):
+                x /= 1000 ** (len(code) - len(code.rstrip(",")))
+                code = code.rstrip(",")
+            left, _, right = code.partition(".")
+            whole, _, frac = f"{x:.{len(right)}f}".partition(".")
+            whole = whole.zfill(left.count("0"))
+            if "," in left:
+                width = 2 if re.search(r",[#0]{2},[#0]{3}$", left) else 3
+                groups = [whole[-3:]]
+                whole = whole[:-3]
+                while whole:
+                    groups.append(whole[-width:])
+                    whole = whole[:-width]
+                whole = ",".join(reversed(groups))
+            frac = frac.rstrip("0").ljust(right.count("0"), "0")
+            out = whole + ("." + frac if frac else "")
+    return (sign + prefix + out + suffix).strip()
+
+
+def _bp_display(cell):
+    from datetime import time
+    v = cell.value
+    if cell.data_type == "e":
+        raise ValueError("Excel error")
+    if isinstance(v, bool):
+        return "TRUE" if v else "FALSE"
+    if isinstance(v, (date, time, timedelta)):
+        return _bp_datetime(v, cell.number_format)
+    if isinstance(v, (int, float)):
+        return _bp_number(v, cell.number_format)
+    return _bp_cell_text(v)
+
+
+def _bp_duplicate(choices):
+    from unicodedata import normalize
+    # No lowercasing or NFKC: m/M and 2/² are distinct.
+    high, low = "⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻", "₀₁₂₃₄₅₆₇₈₉₊₋"
+    def digits(m):
+        alphabet, mark = (high, "^") if m[0][0] in high else (low, "_")
+        return mark + m[0].translate(str.maketrans(alphabet, "0123456789+-"))
+    def visible(v):
+        text = " ".join(normalize("NFC", v).split())
+        text = re.sub(r"[⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻]+|[₀-₉₊₋]+", digits, text)
+        return re.sub(r"([\^_])(?:\{([+−-]?\d+)\}|\(([+−-]?\d+)\)|([+−-]?\d+))",
+                      lambda m: m[1] + (m[2] or m[3] or m[4]).replace("−", "-"), text)
+    clean = [visible(v) for v in choices if v]
+    return len(set(clean)) != len(clean)
+
+
+def _bp_answer_index(key, primary, translated):
+    # Never infer the key from a prefix such as the 1 in "10⁻⁹ M".
+    keys = {ch: i for i, ch in enumerate("ABCD")}
+    keys.update({str(i + 1): i for i in range(4)})
+    choices = list(zip(primary, translated or [""]*4))
+    matches = {i for i, pair in enumerate(choices) if key and key in pair}
+    if key.upper() in keys:
+        i = keys[key.upper()]
+        if key.isdigit() and matches - {i}:
+            return None
+        return i
+    if matches:
+        return next(iter(matches)) if len(matches) == 1 else None
+    label = re.fullmatch(r"\(?([A-D1-4])(?:[)\]:]\s*|\.(?:\s+|$)|(?<=[A-D])\.\s*|\s*-\s+|\s+)(.*)", key, re.I | re.S)
+    if label:
+        i = keys[label[1].upper()]
+        if not label[2] or label[2].strip() in choices[i]:
+            return i
+    return None
+
+
+
 def _bp_pick(cell_map, header_norm, names):
     for nm in names:
         idx = header_norm.get(_bp_norm_head(nm))
@@ -1202,28 +1399,69 @@ async def teacher_bulk_parse(file: UploadFile = File(...), kind: str = Form("sub
                              current_user=Depends(get_teacher)):
     """Parse an uploaded .xlsx (text + embedded images) into questions for the review editor.
     kind: 'mcq' (Objective) or 'subjective' (DPP / Mission 75)."""
-    import io as _io
     raw = await file.read()
     fn = (file.filename or "").lower()
     if not raw:
         raise HTTPException(400, "Empty file")
     if not fn.endswith(".xlsx"):
         raise HTTPException(400, "Please upload a .xlsx file (image support needs the .xlsx format).")
+    # Loading a workbook and decoding images are synchronous, CPU-heavy work.
+    # Keep the event loop free to serve other users during a large upload.
+    from fastapi.concurrency import run_in_threadpool
+    return await run_in_threadpool(_bp_parse_book, raw, kind)
+
+
+def _bp_parse_book(raw, kind):
+    from io import BytesIO
+    from openpyxl import load_workbook
+    from inspect import signature
+    kwargs = {"rich_text": True} if "rich_text" in signature(load_workbook).parameters else {}
     try:
-        from openpyxl import load_workbook
-        wb = load_workbook(_io.BytesIO(raw), data_only=True)
-    except Exception as e:
-        raise HTTPException(400, "Could not read the Excel file: %s" % str(e)[:120])
-    ws = wb[wb.sheetnames[0]]
-    all_rows = list(ws.iter_rows(values_only=True))
-    if not all_rows:
-        return {"ok": [], "bad": [], "count": 0, "hi_count": 0}
-    header = list(all_rows[0])
+        wb = load_workbook(BytesIO(raw), keep_links=False, **kwargs)
+    except Exception as exc:
+        raise HTTPException(400, "Could not read the Excel file: %s" % str(exc)[:120])
+    # Work only with populated cells. Iterating the rectangular dimensions
+    # of a template formatted all the way to row 1,048,576 can hang uploads.
+    if not wb.worksheets:
+        raise HTTPException(400, "This workbook has no worksheets. Use the Excel template.")
+    ws = wb.worksheets[0]
+    rows = {}
+    for (rn, col), cell in ws._cells.items():
+        if cell.value is not None:
+            rows.setdefault(rn, {})[col-1] = cell
+    empty = {"ok": [], "bad": [], "count": 0, "hi_count": 0, "img_count": 0}
+    if not rows:
+        return empty
+    question_heads = {"question", "questionenglish", "questionhindi", "hindiquestion",
+                      "q", "questionimage", "questionimage1", "qimage", "image"}
+    header_row = None
+    for rn in sorted(rows)[:20]:
+        heads = [_bp_norm_head(c.value) for c in rows[rn].values()]
+        if question_heads.intersection(heads) and len(set(heads) - question_heads - {""}) >= 1:
+            header_row = rn
+            break
+    if header_row is None:
+        return dict(empty, bad=[{"row": min(rows), "reason": "Question column missing. Use the template on the first sheet."}])
     header_norm = {}
-    for i, h in enumerate(header):
-        hn = _bp_norm_head(h)
-        if hn and hn not in header_norm:
+    for i, cell in rows[header_row].items():
+        hn = _bp_norm_head(cell.value)
+        if hn:
+            if hn in header_norm:
+                return dict(empty, bad=[{"row": header_row, "reason": "Duplicate header at " + cell.coordinate + ". Use one column per field."}])
             header_norm[hn] = i
+
+    # Openpyxl never calculates formulas. Read the saved results only when
+    # they are needed. An absent result is different from an empty input.
+    data_cols = {col for name, col in header_norm.items() if name in {"q", "a", "b", "c", "d", "maxmarks"}
+                 or name.startswith(("question", "hindi", "option", "answer", "model", "correct",
+                                     "solution", "explanation", "mark"))}
+    cached = None
+    if any(cell.data_type == "f" for rn, row in rows.items() if rn > header_row
+           for i, cell in row.items() if i in data_cols):
+        try:
+            cached = load_workbook(BytesIO(raw), data_only=True, keep_links=False, **kwargs).worksheets[0]
+        except Exception:
+            raise HTTPException(400, "Recalculate the workbook in Excel, save and upload it again.")
     imgs_by_row = _bp_images_by_row(ws)
 
     # image columns (far right) -> field snapping
@@ -1268,14 +1506,43 @@ async def teacher_bulk_parse(file: UploadFile = File(...), kind: str = Form("sub
         return qd, ad, altd
 
     ok, bad = [], []
-    LI = {"A": 0, "B": 1, "C": 2, "D": 3, "1": 0, "2": 1, "3": 2, "4": 3}
-    for di, rowvals in enumerate(all_rows[1:]):   # di = 0-based data index
-        cell_map = {i: v for i, v in enumerate(rowvals)}
-        rn = di + 2  # 1-based sheet row for error messages
-        row_imgs = imgs_by_row.get(di, [])
+    for rn in sorted(set(rows) | {i + 2 for i in imgs_by_row}):
+        if rn <= header_row:
+            continue
+        cell_map = {}
+        error = None
+        for i, cell in rows.get(rn, {}).items():
+            if i not in data_cols:
+                continue
+            if cell.data_type == "f":
+                value_cell = cached.cell(rn, i+1)
+                if value_cell.value is None:
+                    error = (cell.coordinate + " has an unsaved formula result. Recalculate and save in Excel, "
+                             "or set the cell to Text and enter the equation again.")
+                    break
+                cell = value_cell
+            if cell.data_type == "e":
+                error = cell.coordinate + " contains an Excel error. Correct the formula or enter the intended text."
+                break
+            try:
+                cell_map[i] = _bp_display(cell)
+            except (ValueError, TypeError, ArithmeticError, IndexError):
+                error = cell.coordinate + " has an unsupported number format. Enter the displayed value as Text."
+                break
+        if error:
+            bad.append({"row": rn, "reason": error})
+            continue
+        row_imgs = imgs_by_row.get(rn-2, [])
+
         q_img, a_img, alt_img = _assign_images(row_imgs)
         q_en = _bp_pick(cell_map, header_norm, ["Question (English)", "Question English", "Question", "Q"])
         q_hi = _bp_pick(cell_map, header_norm, ["Question (Hindi)", "Question Hindi", "Hindi Question"])
+
+        score = _bp_pick(cell_map, header_norm, ["Marks", "Mark", "Max Marks"]) or "1"
+        if not re.fullmatch(r"\+?[0-9]{1,9}(?:\.0+)?", score) or int(score.split(".")[0]) < 1:
+            bad.append({"row": rn, "reason": "Marks must be a positive whole number, or leave blank for 1."})
+            continue
+        marks = int(score.split(".")[0])
 
         if kind == "mcq":
             oa = _bp_pick(cell_map, header_norm, ["Option A (English)", "Option A", "A"])
@@ -1286,11 +1553,7 @@ async def teacher_bulk_parse(file: UploadFile = File(...), kind: str = Form("sub
             obh = _bp_pick(cell_map, header_norm, ["Option B (Hindi)"])
             och = _bp_pick(cell_map, header_norm, ["Option C (Hindi)"])
             odh = _bp_pick(cell_map, header_norm, ["Option D (Hindi)"])
-            corr = (_bp_pick(cell_map, header_norm, ["Correct Answer", "Correct Option", "Correct", "Answer"]) or "").strip().upper()[:1]
-            try:
-                marks = int(float(_bp_pick(cell_map, header_norm, ["Marks", "Mark"]) or 1))
-            except Exception:
-                marks = 1
+            key = _bp_pick(cell_map, header_norm, ["Correct Answer", "Correct Option", "Correct", "Answer"])
             # LANGUAGE-FLEXIBLE: row valid agar question + 4 options KISI EK language (English
             # YA Hindi) me pure ho. Hindi-subject teacher sirf Hindi columns bhar sakti hai.
             en_opts = [oa, ob, oc, od]
@@ -1304,34 +1567,32 @@ async def teacher_bulk_parse(file: UploadFile = File(...), kind: str = Form("sub
             if not has_en and not has_hi:
                 bad.append({"row": rn, "reason": "all 4 options required (English ya Hindi — kisi ek bhasha me pure)"})
                 continue
-            if corr not in LI:
-                bad.append({"row": rn, "reason": "Correct Answer must be A / B / C / D"})
+            prim_q = q_en or q_hi
+            prim_opts = [en or hi for en, hi in zip(en_opts, hi_opts)]
+            sec_q = q_hi or None
+            sec_opts = hi_opts if any(hi_opts) else None
+            if _bp_duplicate(prim_opts) or _bp_duplicate([hi or en for hi, en in zip(hi_opts, prim_opts)]):
+                bad.append({"row": rn, "reason": "Repeated options. Check English and Hindi choices including powers and units."})
                 continue
-            if has_en:
-                prim_q = q_en or q_hi
-                prim_opts = en_opts
-                sec_q = (q_hi or None) if has_hi or q_hi else None
-                sec_opts = hi_opts if has_hi else None
-            else:
-                # Hindi-only: dono slots me Hindi -> kisi bhi medium me content dikhe
-                prim_q = q_hi or q_en
-                prim_opts = hi_opts
-                sec_q = q_hi
-                sec_opts = hi_opts
+            ci = _bp_answer_index(key, prim_opts, sec_opts)
+            if ci is None:
+                bad.append({"row": rn, "reason": "Missing or ambiguous Correct Answer. Use A, B, C or D."})
+                continue
+            if len(prim_opts[ci]) > 255:
+                bad.append({"row": rn, "reason": "Correct option exceeds 255 characters. Move details to Explanation."})
+                continue
+            explanation = _bp_pick(cell_map, header_norm, ["Explanation (English)", "Explanation", "Solution (English)", "Solution"])
+            explanation_hi = _bp_pick(cell_map, header_norm, ["Explanation (Hindi)", "Solution (Hindi)", "Hindi Explanation"])
             ok.append({
                 "question_text": prim_q, "max_marks": marks or 1,
-                "options": prim_opts, "correct_option": prim_opts[LI[corr]],
+                "options": prim_opts, "correct_option": prim_opts[ci],
                 "question_text_hi": sec_q, "options_hi": sec_opts,
-                "explanation": None, "explanation_hi": None,
+                "explanation": explanation or explanation_hi or None, "explanation_hi": explanation_hi or None,
                 "image_b64": q_img, "alt_image_b64": (a_img or alt_img),
             })
         else:
             a_en = _bp_pick(cell_map, header_norm, ["Model Answer (English)", "Model Answer English", "Model Answer", "Answer (English)", "Answer English", "Answer", "Model"])
             a_hi = _bp_pick(cell_map, header_norm, ["Model Answer (Hindi)", "Model Answer Hindi", "Answer (Hindi)", "Answer Hindi", "Hindi Answer"])
-            try:
-                marks = int(float(_bp_pick(cell_map, header_norm, ["Marks", "Mark", "Max Marks"]) or 1))
-            except Exception:
-                marks = 1
             # LANGUAGE-FLEXIBLE: question + model answer KISI EK bhasha me ho to valid.
             if not (q_en or q_hi) and not q_img:
                 if a_en or a_hi:
@@ -7093,111 +7354,168 @@ async def teacher_exam_pdf_edit(eid: int, subject: str = Form(""), title: str = 
     return {"ok": True, "id": ex.id}
 
 
+# Values and cell references must survive translation, including case
+# (mW vs MW) and the sign of an exponent. Never translate tables or code.
+_EXAM_HI_TOKENS = re.compile(
+    r"\$[^\n$]+\$|\\[A-Za-z]+|\$?[A-Za-z]{1,3}\$?\d+(?::\$?[A-Za-z]{1,3}\$?\d+)?"
+    r"|[A-Za-z]+[₀-₉⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻₊₋]+|\d+(?:[.,]\d+)*(?:[eE][+-]?\d+)?"
+    r"|[₹$€£%°+−×÷±≤≥≠≈√∫∑μπΩ²³¹⁰⁴-⁹⁺⁻₀-₉₊₋α-ωΑ-Ω^_=<>*/{}:|]"
+    r"|(?<![A-Za-z])(?:[kMcmunpµμGT]?(?:g|kg|s|mol|m|Pa|Hz|K|V|W|J|N|C|A|T|eV|H|F|L|M|Ω)|"
+    r"Dr\.?|Cr\.?|INR|Rs\.?|[A-Z]{2,5})(?![A-Za-z])|(?<![A-Za-z])-(?=\s*\d)"
+)
+
+
+def _exam_hi_literal(text):
+    if not text or re.search(r"(?m)^\s*(?:[|=]|#include|[a-zA-Z]+\s*\()|\x60|\\begin\{", text):
+        return True
+    return not re.search(r"[A-Za-z]{2,}", _EXAM_HI_TOKENS.sub(" ", text))
+
+
+def _exam_hi_translation(src, result):
+    if _exam_hi_literal(src):
+        return src
+    if not isinstance(result, str) or not result.strip():
+        return ""
+    if _EXAM_HI_TOKENS.findall(src) != _EXAM_HI_TOKENS.findall(result):
+        return src
+    return _fix_hi_ordinals(result.strip())
+
+
+def _exam_hi_source(q):
+    return (q.q_no, q.question_text or "", q.model_answer or "", tuple(q.options or []))
+
+
+def _exam_hi_context(ex):
+    return (ex.id, ex.subject or "", ex.test_type, ex.medium, ex.title)
+
+
+def _exam_hi_tasks(qs, context):
+    mcq = context[2] == "mcq"
+    todo = []
+    for q in qs:
+        src = _exam_hi_source(q)
+        _, text, model, opts = src
+        hi = q.options_hi or []
+        missing = [i for i, o in enumerate(opts) if mcq and o and
+                   (i >= len(hi) or not (hi[i] or "").strip())]
+        need_q = text if not (q.question_text_hi or "").strip() else ""
+        need_a = model if not mcq and not (q.model_answer_hi or "").strip() else ""
+        if need_q or need_a or missing:
+            todo.append((q.id, src, need_q, need_a, missing))
+    return todo
+
+
+def _exam_hi_results(todo, subject):
+    results = {}
+    for qid, src, need_q, need_a, missing in todo:
+        _, text, model, opts = src
+        use_opts = any(not _exam_hi_literal(opts[i]) for i in missing)
+        tr = {}
+        if use_opts or not _exam_hi_literal(need_q) or not _exam_hi_literal(need_a):
+            try:
+                data = grading.translate_question_to_hindi(text, need_a, list(opts) if use_opts else None, subject)
+                if isinstance(data, dict):
+                    tr = data
+            except Exception:
+                pass  # The reader falls back to source for missing text.
+        values = tr.get("options")
+        if not isinstance(values, list) or len(values) != len(opts):
+            values = [None] * len(opts)
+        choices = {i: _exam_hi_translation(opts[i], values[i]) for i in missing}
+        question = _exam_hi_translation(need_q, tr.get("question"))
+        answer = _exam_hi_translation(need_a, tr.get("answer"))
+        if question or answer or any(choices.values()):
+            results[qid] = (src, question, answer, choices)
+    return results
+
+
+def _exam_hi_store(db, context, results):
+    # Re-read under short locks after the network call. A teacher can edit
+    # or replace a question while translation is running, even reusing its ID.
+    if not results:
+        return
+    exam_id = context[0]
+    try:
+        current = db.query(Exam.id, Exam.subject, Exam.test_type, Exam.medium, Exam.title).filter(
+            Exam.id == exam_id).with_for_update().first()
+        if not current or _exam_hi_context(current) != context:
+            db.rollback()
+            return
+        rows = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).options(
+            defer(ExamQuestion.image_b64), defer(ExamQuestion.alt_image_b64),
+            defer(ExamQuestion.model_answer_image)).populate_existing().with_for_update().all()
+        for q in rows:
+            result = results.get(q.id)
+            if not result or result[0] != _exam_hi_source(q):
+                continue
+            _, question, answer, choices = result
+            if question and not (q.question_text_hi or "").strip():
+                q.question_text_hi = question
+            if answer and not (q.model_answer_hi or "").strip():
+                q.model_answer_hi = answer
+            if choices:
+                opts = q.options or []
+                hi = list(q.options_hi or []) + [""] * max(0, len(opts) - len(q.options_hi or []))
+                fill = [i for i in choices if choices[i] and not (hi[i] or "").strip()]
+                if not fill:
+                    continue
+                for i in fill:
+                    hi[i] = choices[i]
+                if _bp_duplicate([hi[i] or o for i, o in enumerate(opts)]):
+                    for i in fill:  # Revert only generated choices.
+                        hi[i] = opts[i]
+                q.options_hi = hi
+        db.commit()
+    except Exception:
+        db.rollback()
+
+
 def _ensure_exam_hindi(db, ex, qs):
-    """On-demand: exam ke missing Hindi fields (question/answer/options) bhar do — subject-aware
-    (Gemini) + wapas cache. Pehli Hindi request par translate, uske baad free + instant.
-    Fail ho to English fallback (jaisa tha). Cost sirf jab Hindi actually chahiye."""
+    """Prepare a Hindi PDF without occupying a DB connection during translation."""
     if not ex or not qs:
         return
-    changed = False
-    for q in qs:
-        need_q = not (getattr(q, "question_text_hi", "") or "").strip()
-        need_a = (ex.test_type != "mcq") and not (getattr(q, "model_answer_hi", "") or "").strip() and (getattr(q, "model_answer", "") or "").strip()
-        need_o = (ex.test_type == "mcq") and not getattr(q, "options_hi", None) and (getattr(q, "options", None) or [])
-        if not (need_q or need_a or need_o):
-            continue
-        try:
-            tr = grading.translate_question_to_hindi(
-                q.question_text or "", getattr(q, "model_answer", "") or "",
-                (q.options or []) if ex.test_type == "mcq" else None, ex.subject or "")
-        except Exception:
-            tr = None
-        if not tr:
-            continue
-        tr = _fix_tr(tr)
-        if need_q and tr.get("question"):
-            q.question_text_hi = tr["question"]; changed = True
-        if need_a and tr.get("answer"):
-            q.model_answer_hi = tr["answer"]; changed = True
-        if need_o and tr.get("options") and len(tr["options"]) == len(q.options or []):
-            q.options_hi = tr["options"]; changed = True
-    if changed:
-        try:
-            db.commit()
-        except Exception:
-            db.rollback()
+    context = _exam_hi_context(ex)
+    todo = _exam_hi_tasks(qs, context)
+    if not todo or db.new or db.dirty or db.deleted:
+        return
+    db.rollback()  # end the read-only PDF lookup
+    results = _exam_hi_results(todo, context[1])
+    _exam_hi_store(db, context, results)
+    qs[:] = db.query(ExamQuestion).filter(ExamQuestion.exam_id == context[0]).order_by(ExamQuestion.q_no).all()
 
 
 import threading as _threading
-# AI background tasks (Gemini) ki concurrency bound — taaki ye DB pool / Gemini rate limit
-# na thok dein. Max 2 ek saath.
 _AI_BG_SEM = _threading.Semaphore(2)
 
 
 def _bg_translate_exam(exam_id):
-    """Fill in any missing Hindi fields for a bilingual test using Gemini.
-    Runs after the response so test creation stays fast. Only fills blanks."""
+    """Fill missing Hindi fields in the background, leaving teacher text intact."""
     from database import SessionLocal
-    # Phase 1: kya-kya translate karna hai wo padho, phir connection CHHOD do (AI call ke
-    # dauraan DB connection hold NAHI hoti -> pool exhaustion nahi). Sirf scalar text chahiye.
     db = SessionLocal()
-    todo = []
-    subject = ""
-    test_type = ""
     try:
-        ex = db.query(Exam).filter(Exam.id == exam_id).first()
+        ex = db.query(Exam.id, Exam.subject, Exam.test_type, Exam.medium, Exam.title).filter(Exam.id == exam_id).first()
         if not ex:
             return
-        subject = ex.subject or ""
-        test_type = ex.test_type or ""
-        qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == ex.id).order_by(ExamQuestion.q_no).all()
-        for q in qs:
-            need_q = not (q.question_text_hi or "").strip()
-            need_a = (test_type != "mcq") and not (q.model_answer_hi or "").strip()
-            need_o = (test_type == "mcq") and not q.options_hi
-            if not (need_q or need_a or need_o):
-                continue
-            todo.append({"id": q.id, "need_q": need_q, "need_a": need_a, "need_o": need_o,
-                         "question_text": q.question_text or "", "model_answer": q.model_answer or "",
-                         "options": list(q.options or [])})
+        context = _exam_hi_context(ex)
+        qs = db.query(ExamQuestion).filter(ExamQuestion.exam_id == exam_id).options(
+            defer(ExamQuestion.image_b64), defer(ExamQuestion.alt_image_b64),
+            defer(ExamQuestion.model_answer_image)).order_by(ExamQuestion.q_no).all()
+        todo = _exam_hi_tasks(qs, context)
     except Exception:
-        pass
+        return
     finally:
         db.close()
     if not todo:
         return
-    # Phase 2: Gemini translations — koi DB connection HOLD nahi (bounded concurrency).
-    out = []
     with _AI_BG_SEM:
-        for t in todo:
-            try:
-                tr = grading.translate_question_to_hindi(
-                    t["question_text"], t["model_answer"],
-                    (t["options"] if test_type == "mcq" else None), subject)
-            except Exception:
-                tr = None
-            if tr:
-                out.append((t, _fix_tr(tr)))
-    if not out:
-        return
-    # Phase 3: results wapas likho (chhoti connection).
-    db = SessionLocal()
-    try:
-        for t, tr in out:
-            q = db.query(ExamQuestion).filter(ExamQuestion.id == t["id"]).first()
-            if not q:
-                continue
-            if t["need_q"] and tr.get("question"):
-                q.question_text_hi = tr["question"]
-            if t["need_a"] and tr.get("answer"):
-                q.model_answer_hi = tr["answer"]
-            if t["need_o"] and tr.get("options") and len(tr["options"]) == len(q.options or []):
-                q.options_hi = tr["options"]
-        db.commit()
-    except Exception:
-        db.rollback()
-    finally:
-        db.close()
+        results = _exam_hi_results(todo, context[1])
+    if results:
+        db = SessionLocal()
+        try:
+            _exam_hi_store(db, context, results)
+        finally:
+            db.close()
+
 
 
 @router.get("/exam/{exam_id}/pdf")

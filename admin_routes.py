@@ -8,7 +8,7 @@ except Exception:
     _SR = None
 from lecture_audience import clock_minutes, clock_label, clock_input, clock_display, clock_start, clock_sort, clock_excel
 from fastapi import Response as _CredentialResponse29, APIRouter, Depends, HTTPException, UploadFile, File, Form, Body, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy.orm import Session, defer
 from sqlalchemy import func
 from datetime import datetime, date, timedelta
@@ -2230,9 +2230,12 @@ def _admin_approved_moves(db, today):
 
 
 @router.get("/teachers")
-def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
+def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin),
+                     response: _CredentialResponse29 = None):
     from sqlalchemy import case
     from models import AvailableSubject
+    if response is not None:
+        response.headers["Cache-Control"] = "private, no-store"
     sections = admin_allowed_sections(_)
     if sections is not None and "teachers" not in sections:
         # Teacher picker only. No credentials, private profile or performance data.
@@ -2242,7 +2245,7 @@ def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
         return [dict(id=uid, user_id=login, profile_id=tid, name=name, is_active=active,
                      subjects=subs or [], subject_classes=classes or []) for uid,name,login,active,tid,subs,classes in rows]
     # One pass per table. Do not load inline photos or fetch each teacher's access separately.
-    teachers = (db.query(User.id, User.user_id, User.name, User.is_active, TeacherProfile,
+    teachers = (db.query(User.id, User.user_id, User.name, User.is_active, User.token_version, TeacherProfile,
                          (func.length(TeacherProfile.photo_b64) > 0).label("has_photo"))
                 .join(TeacherProfile, User.id == TeacherProfile.user_id)
                 .options(defer(TeacherProfile.photo_b64), defer(TeacherProfile.plain_password),
@@ -2315,7 +2318,8 @@ def get_all_teachers(db: Session = Depends(get_db), _=Depends(get_admin)):
             "phone": profile.phone,
             "has_photo": bool(t.has_photo),
             "urgent_enabled": (getattr(profile, "urgent_enabled", True) is not False),
-            "is_active": t.is_active,
+            "is_active": bool(t.is_active),
+            "access_version": int(t.token_version or 0),
             "subjects": profile.subjects,
             "subject_classes": _sc,
             "batch": profile.batch,
@@ -2477,15 +2481,68 @@ def _assign_teacher_board(db, tp, board):
     except Exception:
         pass
 
-@router.patch("/teachers/{user_id}/toggle")
-def toggle_teacher(user_id: int, db: Session = Depends(get_db), _=Depends(get_admin)):
-    user = db.query(User).filter(User.id == user_id, User.role == UserRole.teacher).first()
-    if not user:
-        raise HTTPException(status_code=404, detail="Teacher not found")
-    user.is_active = not user.is_active
+class TeacherPortalAccess(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_active: StrictBool
+    expected_version: int = Field(strict=True, ge=0)
+
+
+@router.patch("/teachers/{tid}/access")
+def set_teacher_portal_access(tid: int, payload: TeacherPortalAccess,
+                              db: Session = Depends(get_db), admin=Depends(get_admin)):
+    """Explicit desired state for one profile. Never modify teaching history or assignments."""
+    from models import UserSession
+    from push_models import PushSubscription
+    _require_any(admin_allowed_sections(admin), "teachers")
+    target = (db.query(User.id, User.is_active, User.token_version)
+              .join(TeacherProfile, TeacherProfile.user_id == User.id)
+              .filter(TeacherProfile.id == tid, User.role == UserRole.teacher)
+              .with_for_update())
+    user = target.one_or_none()
+    if user is None:
+        raise HTTPException(404, "Teacher not found")
+    version = int(user.token_version or 0)
+    desired = payload.is_active
+    expected = payload.expected_version
+    conflict = "Portal access changed. Refresh the teacher list and try again."
+
+    def result(new_version, changed):
+        return {"profile_id": tid, "is_active": desired,
+                "access_version": new_version, "changed": changed}
+
+    # A repeated click or a retry after losing the response must not flip access back.
+    if bool(user.is_active) == desired and version in (expected, expected + 1):
+        return result(version, False)
+    if version != expected:
+        raise HTTPException(409, conflict)
+    # Compare-and-set also protects databases that ignore FOR UPDATE.
+    updated = (db.query(User).filter(User.id == user.id, User.role == UserRole.teacher,
+                                    User.token_version == user.token_version,
+                                    User.is_active == user.is_active)
+               .update({User.is_active: desired, User.token_version: version + 1,
+                        User.active_session_token: None, User.active_sessions: None},
+                       synchronize_session=False))
+    if not updated:
+        latest = target.one_or_none()
+        if (latest and latest.id == user.id and latest.token_version == version + 1
+                and latest.is_active == desired):
+            return result(version + 1, False)
+        raise HTTPException(409, conflict)
+
+    # Re-enabling also starts clean for accounts disabled by older portal versions.
+    # Preserve session history; only revoke device delivery registrations.
+    (db.query(UserSession).filter(UserSession.user_id == user.id, UserSession.ended_at.is_(None))
+     .update({UserSession.ended_at: datetime.now()}, synchronize_session=False))
+    (db.query(PushSubscription).filter(PushSubscription.user_id == user.id)
+     .delete(synchronize_session=False))
     db.commit()
-    status = "active" if user.is_active else "inactive"
-    return {"message": f"Teacher {user.name} is now {status}"}
+    return result(version + 1, True)
+
+
+@router.patch("/teachers/{user_id}/toggle", deprecated=True)
+def toggle_teacher(user_id: int, _=Depends(get_admin)):
+    # The old path used a User id and had no desired state or stale-write protection.
+    raise HTTPException(410, "Refresh the Teachers page and use Portal access.")
 
 # ===== STUDENT MANAGEMENT =====
 @router.get("/students")
@@ -6776,8 +6833,12 @@ from sqlalchemy import text as _sqltext
 def edit_teacher(tid: int, payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import TeacherProfile
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
-    if not tp:
+    if not tp or not tp.user or tp.user.role != UserRole.teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
+    # Older edit forms include the active flag even when only the name changed.
+    # Never let a delayed profile save re-enable a disabled teacher.
+    if "is_active" in payload and payload["is_active"] is not bool(tp.user.is_active):
+        raise HTTPException(409, "Refresh the Teachers page and use Portal access to change status.")
     if "qualification" in payload:
         if not faculty_api:
             raise HTTPException(status_code=503, detail="Teacher qualifications are temporarily unavailable")
@@ -6804,8 +6865,6 @@ def edit_teacher(tid: int, payload: dict, db: Session = Depends(get_db), _=Depen
     elif "subjects" in payload and isinstance(payload["subjects"], list):
         _raw = [s.strip() for s in payload["subjects"] if s.strip()]
         tp.subjects = _SR.canon_list(_raw) if _SR else _raw
-    if "is_active" in payload and tp.user:
-        tp.user.is_active = bool(payload["is_active"])
     # section (feature) overrides — admin edit se sections badle
     if "features" in payload and isinstance(payload["features"], list):
         try:
@@ -7050,8 +7109,10 @@ def admin_blocked_count(db: Session = Depends(get_db), _=Depends(get_admin)):
 def notify_single_teacher(tid: int, payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import TeacherProfile
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
-    if not tp or not tp.user:
+    if not tp or not tp.user or tp.user.role != UserRole.teacher:
         raise HTTPException(status_code=404, detail="Teacher not found")
+    if not tp.user.is_active:
+        raise HTTPException(409, "Portal access is disabled for this teacher.")
     title = (payload.get("title") or "").strip()
     message = (payload.get("message") or "").strip()
     if not title or not message:

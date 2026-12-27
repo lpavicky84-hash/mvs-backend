@@ -278,6 +278,7 @@ def public_get_exam(token: str, request: Request, response: Response, db: Sessio
         "question_text_hi": q.question_text_hi,
         "options": q.options or [], "options_hi": q.options_hi,
         "max_marks": q.max_marks, "image_b64": q.image_b64,
+        "alt_image_b64": getattr(q, "alt_image_b64", None),
     } for q in qs]
     if _mode == "COMPETITIVE":
         meta["total_marks"] = round(len(questions) * meta["mark_correct"], 2)
@@ -437,6 +438,9 @@ def _build_result(db, ex, row):
         "options": q.options or [], "options_hi": q.options_hi,
         "your_answer": (ans.get(str(q.q_no), ans.get(q.q_no))),
         "correct_answer": q.correct_option, "explanation": q.explanation,
+        "explanation_hi": getattr(q, "explanation_hi", None),
+        "image_b64": getattr(q, "image_b64", None),
+        "alt_image_b64": getattr(q, "alt_image_b64", None),
         "marks": (_rmap.get(q.q_no, {}).get("marks")),
         "status": (_rmap.get(q.q_no, {}).get("status")),
     } for q in qs]

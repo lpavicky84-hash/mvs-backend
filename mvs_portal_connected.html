@@ -4001,7 +4001,74 @@ body:has(#student-app.active) .npnl .npnl-open{background:#006b61;color:#fff}
 #student-app .pl-opts .pl-opt{margin:0;min-height:46px;padding:10px 12px;line-height:1.52;color:var(--et-ink)}
 #student-app .pl-opts .pl-opt:has(:checked){border-color:var(--et-accent)}
 #student-app .pl-opts input{flex:none;accent-color:#00776b}
-#student-app .pl-opts span,#student-app .rs-qtext{min-width:0;max-width:100%;overflow-x:auto}
+/* Assessment fields retain newlines, even for a single multiline option. */
+.paper32{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:isolate;font-variant-numeric:lining-nums;line-height:1.65}
+.paper32 :is(.katex,.math-block,.rt-m){white-space:normal}
+.paper32 .katex .base{white-space:nowrap}
+.paper32 .rt-m,.paper32 .math-block{overflow-x:auto;vertical-align:middle;max-width:100%;padding-block:.18em}
+.paper32 .rt-tw{margin:.45em 0;white-space:normal;border-radius:9px}
+.paper32 .rt-t{border-collapse:collapse;text-align:start;font-size:.94em;line-height:1.45}
+.paper32 .rt-t :is(td,th){padding:8px 10px;border:1px solid var(--border);min-width:5em;vertical-align:top;color:inherit}
+.paper32 .rt-t th{background:var(--et-soft,var(--bg));font-weight:700}
+.paper32 .rt-code{color:inherit;background:transparent;font-size:.94em;white-space:pre-wrap}
+body #modal .modal.ee12 .ex-opt textarea.form-control{min-height:42px!important;height:auto!important;max-height:240px;resize:vertical;line-height:1.45;padding-block:10px;min-width:0}
+body #modal .modal.ee12 .ex-opt .ex-prev-o{tab-size:4}
+body #modal .modal.ee12 .ex-opt .ex-prev-o .rt-tw{font-size:.89rem}
+.sheet32{--tone:var(--sea,var(--primary));--surface:var(--paper,var(--card));color:var(--ink,var(--text));background:var(--surface);border-radius:14px;border:1px solid var(--line,var(--border));font-size:.9rem;min-width:0;overflow-wrap:anywhere}
+.sheet32 header,.sheet32 .pager32,.sheet32 .skip32{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:12px 15px}
+.sheet32 header{justify-content:space-between;border-bottom:1px solid var(--line,var(--border));color:inherit}
+.sheet32 header span{font-weight:750;color:var(--tone);font-size:.85rem}
+.sheet32 details{padding:10px 14px;line-height:1.55;cursor:auto}
+.sheet32 summary{font-weight:700;cursor:pointer}
+.sheet32 .issues32{background:var(--wash,var(--bg));color:var(--error32,#a8352f);font-size:.86rem}
+.sheet32 .issues32>div{max-height:210px;overflow:auto}
+.sheet32 .issues32 p{margin:.35em 0;color:var(--ink,var(--text))}
+.sheet32 .issues32 p b{color:var(--error32,#a8352f);margin-inline-end:5px}
+.sheet32 .pager32{padding-bottom:0}
+.sheet32 .pager32 b{font-size:.83rem}
+.sheet32 .pager32 small{flex:1;color:var(--mute,var(--text-muted))}
+.sheet32 .pager32 button{border-radius:10px;background:var(--wash,var(--bg));color:inherit;border:1px solid var(--line,var(--border));font-size:1.4rem;line-height:1;width:36px;min-height:36px;cursor:pointer}
+.sheet32 .pager32 button:disabled{opacity:.42;cursor:default}
+.sheet32 .pager32 button:hover:not(:disabled){background:var(--mint,var(--bg));color:var(--tone)}
+.sheet32 .q32{padding:9px 14px;font-size:1rem;font-weight:630}
+.sheet32 [lang=hi]{margin-top:3px;color:var(--mute,var(--text-muted));font-weight:500}
+.sheet32 .opts32{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px;padding:0 14px 12px}
+.sheet32 .opts32>div{display:flex;min-width:0;gap:9px;align-items:baseline;border:1px solid var(--line,var(--border));padding:10px 12px;border-radius:11px}
+.sheet32 .opts32>div>div{flex:1;min-width:0}
+.sheet32 .opts32 b{font-size:.8rem;color:var(--mute,var(--text-muted))}
+.sheet32 .opts32 .key32{border-color:var(--tone);background:var(--mint,var(--bg))}
+.sheet32 .opts32 .key32 :is(b,span[aria-label]){color:var(--tone);font-weight:800}
+.sheet32 .skip32{display:flex!important;flex-wrap:nowrap;margin:0;border-top:1px solid var(--line,var(--border));cursor:pointer;font-size:.86rem}
+.sheet32 .skip32 input{flex:none;width:18px!important;height:18px!important;accent-color:var(--tone)}
+@media(max-width:540px){.sheet32 .opts32{grid-template-columns:minmax(0,1fr)}.sheet32 .pager32 small{display:none}.sheet32 .pager32 b{flex:1}.sheet32 .pager32 button{min-width:38px}}
+
+body.dark .sheet32,[data-theme=dark] .sheet32{--error32:#ffaba0}
+.sheet32 .issues32 p{margin:.57em 0}
+.sheet32 .issues32 p b{margin-right:5px}
+.sheet32 .opts32 .key32 span[aria-label]{font-size:1rem}
+.sheet32 .opts32>div{align-items:flex-start}
+.sheet32 .opts32>div>b{line-height:1.95}
+.sheet32 .pager32 button:focus-visible,.sheet32 summary:focus-visible{outline:2px solid var(--tone);outline-offset:2px}
+
+/* R12.31. KaTeX positions scripts in zero-height inline spans.
+   Only the outer math box may scroll. Never set overflow on its descendants. */
+#student-app .rs-qtext{min-width:0;max-width:100%;overflow-x:auto}
+.sci31{display:inline;white-space:nowrap;line-height:1.65;letter-spacing:normal;font-variant-numeric:lining-nums;unicode-bidi:isolate}
+.sci31 sup,.sci31 sub{position:relative;font-size:.76em;line-height:0;vertical-align:baseline;font-weight:inherit;color:inherit}
+.sci31 sup{top:-.52em}
+.sci31 sub{top:.27em}
+:is(.pl-opt-content,.ex-prev-o,.gmo-t,.dpp-opt) .rt-m{box-sizing:border-box;max-width:100%;padding-block:.16em;vertical-align:middle}
+#student-app .pl-opts .pl-opt{gap:12px;border-radius:14px;min-height:54px;background:var(--card);transition:border-color .14s,background-color .14s}
+#student-app .pl-opts .pl-opt::before{content:attr(data-letter);flex:0 0 30px;display:grid;place-items:center;height:30px;background:var(--et-soft);color:var(--et-accent);font-size:.8rem;line-height:1;font-weight:750;border-radius:10px}
+#student-app .pl-opts .pl-opt > input{order:2;margin:0 1px 0 auto;width:18px;height:18px}
+#student-app .pl-opts .pl-opt > .pl-opt-content{flex:1 1 0%;min-width:0;max-width:100%;padding-block:.12em;line-height:1.6;overflow-wrap:anywhere;white-space:normal}
+#student-app .pl-opts .pl-opt:has(input:checked){border-color:var(--et-accent);background:var(--et-soft)}
+#student-app .pl-opts .pl-opt:has(input:checked)::before{color:white;background:#006d63}
+@media(hover:hover){#student-app .pl-opts .pl-opt:hover{border-color:var(--et-accent)}}
+@media(max-width:480px){
+ #student-app .pl-opts .pl-opt{gap:9px;padding:9px 10px;min-height:51px}
+ #student-app .pl-opts .pl-opt::before{flex-basis:27px;height:27px;border-radius:9px}
+}
 #student-app .pl-opts .pl-opt:focus-within{outline:2px solid var(--et-accent);outline-offset:2px}
 #student-app :is(.pl-qtext,.pl-rv-s,.pl-up-desc){line-height:1.62}
 #student-app .pl-rv-row{flex-wrap:wrap}

@@ -1164,7 +1164,41 @@ except Exception:
     pass
 
 # ===== ROUTERS =====
-app.include_router(auth_routes.router)
+# The legacy registration handler accepts a role. Keep student onboarding
+# intact, but apply the same staff provisioning boundary as the admin UI.
+from fastapi import Depends, Request, HTTPException
+from starlette.concurrency import run_in_threadpool
+
+
+def _authorize_staff_registration(request, token, role):
+    from database import SessionLocal
+    from security import get_current_user
+    with SessionLocal() as db:
+        actor = get_current_user(request, token, db)
+        if actor.role != models.UserRole.admin:
+            raise HTTPException(403, "Administrator access required.")
+        grants = actor.allowed_sections
+        if grants is None:
+            return
+        if role == "teacher" and isinstance(grants, list) and "teachers" in grants:
+            return
+        raise HTTPException(403, "You do not have access to create this account.")
+
+
+async def _guard_legacy_registration(request: Request):
+    if getattr(request.scope.get("route"), "path", "") != "/api/auth/register":
+        return
+    # The request body has already been parsed and cached by FastAPI.
+    from security import oauth2_scheme
+    try:
+        body = await request.json()
+    except ValueError:
+        raise HTTPException(422, "A registration form is required.")
+    if isinstance(body, dict) and body.get("role") != "student":
+        await run_in_threadpool(_authorize_staff_registration, request, await oauth2_scheme(request), body.get("role"))
+
+
+app.include_router(auth_routes.router, dependencies=[Depends(_guard_legacy_registration)])
 app.include_router(teacher_routes.router)
 import exam_marks
 app.include_router(exam_marks.router)

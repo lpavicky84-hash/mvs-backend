@@ -137,13 +137,49 @@
   .q-hi{color:#4a4d55;font-weight:600;font-size:.96rem;margin:3px 0 2px}
   .q-img{max-width:100%;border-radius:10px;margin:8px 0}
   .opts{display:flex;flex-direction:column;gap:9px;margin-top:11px}
-  .opt{display:flex;align-items:center;gap:12px;padding:12px 14px;border:1.5px solid var(--line);border-radius:12px;background:#fff;cursor:pointer;transition:border-color .12s,background .12s;font-size:.96rem}
+  .opt{display:grid;grid-template-columns:26px minmax(0,1fr);align-items:center;gap:10px 12px;padding:12px 14px;border:1.5px solid var(--line);border-radius:12px;background:#fff;cursor:pointer;transition:border-color .12s,background .12s;font-size:.96rem}
   .opt:hover{border-color:var(--gold)}
   .opt .k{width:26px;height:26px;flex:0 0 auto;display:flex;align-items:center;justify-content:center;border-radius:50%;background:rgba(120,110,80,.12);font-weight:800;font-size:.8rem}
   .opt.sel{border-color:var(--gold);background:rgba(184,148,31,.09)}
   .opt.sel .k{background:var(--gold);color:#fff}
-  .opt .ohi{color:#5a5d65;font-weight:600}
-  .opt input{display:none}
+  .p31-formula sup,.p31-formula sub{display:inline;position:relative;line-height:0;font-size:.76em;vertical-align:baseline;white-space:nowrap;color:inherit;letter-spacing:normal}
+  .p31-formula sup{top:-.52em}
+  .p31-formula sub{top:.26em}
+  .q-h,.q-hi,.q .answer-body,.q .expl{min-width:0;overflow-wrap:anywhere;white-space:pre-line;line-height:1.62}
+  .q .answer-body{font-size:1rem;font-weight:500;font-variant-numeric:lining-nums}
+  .opt .ohi{display:block;font-size:.95em;color:#5a5d65;font-weight:500}
+  .rv .opt{grid-template-columns:26px minmax(0,1fr) auto;cursor:default}
+  .rv .opt .badge{grid-column:3}
+  @media(max-width:540px){
+    .q{padding:14px}
+    .opt{padding:10px 11px}
+    .rv .opt{grid-template-columns:26px minmax(0,1fr)}
+    .rv .opt .badge{grid-column:2;justify-self:start;margin:0;overflow-wrap:anywhere;white-space:normal}
+  }
+  /* Only outer wrappers scroll. KaTeX's script layers have zero-height boxes. */
+  .p32-math,.p32-scroll{display:inline-block;vertical-align:middle;max-width:100%;padding:.19em .04em;overflow:auto;overscroll-behavior-inline:contain}
+  .p32-math{white-space:nowrap;line-height:1.65;font-weight:500;unicode-bidi:isolate}
+  .p32-math .katex{font-size:1.08em;white-space:nowrap;overflow-wrap:normal;box-sizing:content-box}
+  .p32-math .katex *{box-sizing:content-box}
+  .p32-math .katex-display{margin:.2em 0}
+  .p32-frac{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;line-height:1.36;font-size:.94em;padding:0 .1em}
+  .p32-frac>span{padding:0 .18em}
+  .p32-frac>span+span{border-top:1.4px solid currentColor}
+  .p32-rad{border-top:1.3px solid currentColor;padding:0 .12em}
+  .p32-scroll{display:block;width:fit-content;margin:.28em 0}
+  .p32-grid{display:table;border:1px solid var(--line);border-radius:9px;border-spacing:0;line-height:1.45;font-size:.94em;overflow:hidden}
+  .p32-row{display:table-row}
+  .p32-grid .p32-cell{display:table-cell;white-space:pre-wrap;vertical-align:middle;padding:7px 10px;min-width:6em;max-width:19em;font-weight:500}
+  .p32-grid .p32-cell+.p32-cell{border-left:1px solid var(--line)}
+  .p32-grid .p32-row+.p32-row .p32-cell{border-top:1px solid var(--line)}
+  .p32-grid .p32-row:first-child .p32-cell{background:rgba(184,148,31,.11);font-weight:750}
+  .p32-grid .p32-number{white-space:nowrap;text-align:right;font-variant-numeric:tabular-nums}
+  .opt{position:relative}
+  .opt input[type=radio]{display:block;position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden;margin:0}
+  .opt:focus-within{outline:2px solid #816213;outline-offset:2px}
+  .q-h,.q-hi,.q .answer-body,.q .expl{white-space:pre-wrap;unicode-bidi:plaintext}
+  .q .q-img{height:auto;object-fit:contain}
+
 
   /* ---- result ---- */
   .score{display:flex;align-items:center;justify-content:space-between;gap:14px;background:linear-gradient(135deg,var(--navy),var(--navy2));color:#fff;border-radius:16px;padding:20px 22px;margin-top:18px}
@@ -251,8 +287,8 @@
         var idx=opts.map(function(_,i){ return i; });
         _seededShuffle(idx, base+":o"+q.q_no);
         q.options=idx.map(function(i){ return opts[i]; });
-        if(Array.isArray(q.options_hi) && q.options_hi.length===opts.length){
-          var oh=q.options_hi; q.options_hi=idx.map(function(i){ return oh[i]; });   // bilingual lockstep
+        if(Array.isArray(q.options_hi)){
+          var oh=q.options_hi; q.options_hi=idx.map(function(i){ return oh[i]==null?'':oh[i]; });   // bilingual lockstep
         }
       });
     }
@@ -278,24 +314,227 @@
   // kya test me Hindi content hai? (teacher ne bilingual banaya ho to hi medium choice dikhao)
   function hasHindi(){
     return (EX.questions||[]).some(function(q){
-      if((q.question_text_hi||"").trim()) return true;
-      return Array.isArray(q.options_hi) && q.options_hi.some(function(o){return (o||"").trim();});
+      if(String(q.question_text_hi||"").trim()) return true;
+      return Array.isArray(q.options_hi) && q.options_hi.some(function(o){return String(o==null?"":o).trim();});
     });
   }
+  // Display-only: never change the original option used for saving and grading.
+  // A small no-network fallback. Escaped source is the fallback for unfamiliar notation.
+  function native32(value){
+    var text=String(value==null?"":value);
+    function simpleTex(raw){
+      return raw
+        .replace(/\\(?:mathrm|text|mathit|textrm)\s*\{([A-Za-z0-9 °µΩ·/+−-]{1,48})\}/g,"$1")
+        .replace(/\\ce\{((?:[A-Z][a-z]?\d*){1,20})([+-]?)\}/g,function(_,atoms,charge){
+          return atoms.replace(/\d+/g,"_{$&}")+(charge?"^{"+charge+"}":"");
+        })
+        .replace(/\\(?:,|;|:| )/g,"\u2009")
+        .replace(/\\times\b/g,"×").replace(/\\cdot\b/g,"·")
+        .replace(/\^(?:\{\\circ\}|\\circ\b)/g,"°");
+    }
+    text=simpleTex(text).replace(/([\^_])\(([+\-−]?\d+(?:\.\d+)?)\)/g,"$1{$2}");
+    var high="⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿˣⁱ",low="₀₁₂₃₄₅₆₇₈₉₊₋₍₎ₙₓᵢ",regular="0123456789+−()nxi";
+    var token=/([⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁽⁾ⁿˣⁱ]+)|([₀₁₂₃₄₅₆₇₈₉₊₋₍₎ₙₓᵢ]+)|<(sup|sub)>([A-Za-z0-9+−(). -]{1,32})<\/\3>|([\^_])(?:\{([A-Za-z0-9+−(). -]{1,32})\}|([+−-]?\d{1,12}(?:\.\d{1,10})?(?!\d|\.\d)|[a-zA-Z](?![\w])|[+−-](?!\w)))/gi;
+    var out="",last=0,m;
+    while((m=token.exec(text))){
+      var tag=m[1]?"sup":m[2]?"sub":m[3]?m[3].toLowerCase():m[5]==="^"?"sup":"sub";
+      var content=m[4]||m[6]||m[7];
+      if(m[1]||m[2]){
+        var alphabet=m[1]?high:low;
+        content=m[0].split("").map(function(ch){return regular[alphabet.indexOf(ch)];}).join("");
+      } else if(m[5]){
+        var before=text.slice(Math.max(0,m.index-3),m.index);
+        if(!/[\w)\]}α-ωΑ-Ω∫∑∏]$/.test(before))continue;
+        // Ordinary identifiers and filenames (unit_1, file_name) stay literal.
+        if(!m[6] && m[5]==="_" && /(?:[a-z][a-z]|[A-Z]{3})$/.test(before))continue;
+      }
+      out+=esc(text.slice(last,m.index))+"<"+tag+">"+esc(content.replace(/-/g,"−"))+"</"+tag+">";
+      last=token.lastIndex;
+    }
+    return last?'<span class="p31-formula">'+out+esc(text.slice(last))+'</span>':esc(text);
+  }
+
+  // The inline fallback is present on the first paint, even without the CDN.
+  // Upgrade complex TeX progressively. Keep the live answers and timer untouched.
+  var math32 = {started:false, css:false, timer:0};
+  function upgradeMath32(){
+    if(!math32.css || !window.katex || math32.timer) return;
+    var queue=APP.querySelectorAll('[data-math32]'), index=0;
+    if(!queue.length)return;
+    function advance(){
+      math32.timer=0;
+      var until=performance.now()+8;
+      while(index<queue.length){
+        var node=queue[index++];
+        if(!node.isConnected)continue;
+        var tex=node.dataset.math32;
+        node.removeAttribute("data-math32");
+        try{
+          // KaTeX can omit text after an unescaped percentage sign as a TeX comment.
+          tex=tex.replace(/(^|[^\\])%/g,"$1\\%");
+          var html=window.katex.renderToString(tex,{trust:false,throwOnError:true,strict:'ignore',maxSize:20,maxExpand:300,displayMode:node.dataset.block==="1",output:"htmlAndMathml"});
+          if(html)node.innerHTML=html;
+        }catch(e){} // Keep the escaped readable fallback.
+        if(performance.now()>until)break;
+      }
+      if(index<queue.length)math32.timer=requestAnimationFrame(advance);
+    }
+    math32.timer=requestAnimationFrame(advance);
+  }
+  function hydrateMath32(){
+    if(math32.timer){cancelAnimationFrame(math32.timer);math32.timer=0;}
+    if(!APP.querySelector('[data-math32]'))return;
+    if(math32.started){upgradeMath32();return;}
+    math32.started=true;
+    var base="https://cdn.jsdelivr.net/npm/katex@0.16.9/dist/";
+    var style=document.createElement("link");
+    style.rel="stylesheet";style.href=base+"katex.min.css";
+    style.onload=function(){math32.css=true;upgradeMath32();};
+    var script=document.createElement("script");
+    script.async=true;script.src=base+"katex.min.js";script.onload=upgradeMath32;
+    document.head.appendChild(style);document.head.appendChild(script);
+  }
+
+  var symbols32={
+    alpha:"α",beta:"β",gamma:"γ",delta:"δ",epsilon:"ε",varepsilon:"ε",zeta:"ζ",eta:"η",theta:"θ",iota:"ι",kappa:"κ",lambda:"λ",mu:"μ",nu:"ν",xi:"ξ",pi:"π",rho:"ρ",sigma:"σ",tau:"τ",phi:"φ",varphi:"φ",chi:"χ",psi:"ψ",omega:"ω",
+    Gamma:"Γ",Delta:"Δ",Theta:"Θ",Lambda:"Λ",Xi:"Ξ",Pi:"Π",Sigma:"Σ",Phi:"Φ",Psi:"Ψ",Omega:"Ω",pm:"±",mp:"∓",approx:"≈",neq:"≠",ne:"≠",le:"≤",leq:"≤",ge:"≥",geq:"≥",equiv:"≡",propto:"∝",infty:"∞",int:"∫",sum:"∑",prod:"∏",partial:"∂",nabla:"∇",div:"÷",times:"×",cdot:"·",ldots:"…",to:"→",rightarrow:"→",Rightarrow:"⇒",leftarrow:"←",leftrightarrow:"↔",parallel:"∥",angle:"∠",degree:"°",in:"∈",notin:"∉",cup:"∪",cap:"∩",sin:"sin",cos:"cos",tan:"tan",log:"log",ln:"ln",lim:"lim"
+  };
+  function symbolText32(text){
+    return text.replace(/\\([A-Za-z]+)(?![A-Za-z])/g,function(raw,key){
+      return Object.prototype.hasOwnProperty.call(symbols32,key)?symbols32[key]:raw;
+    }).replace(/\\([%₹$&#])/g,"$1");
+  }
+  // Balanced groups for small offline fractions, radicals and their nested parts.
+  function readGroup32(src,start){
+    while(start<src.length && /\s/.test(src[start]))start++;
+    if(src[start]!=="{")return null;
+    var level=1;
+    for(var i=start+1;i<src.length;i++){
+      if(src[i]==="\\"){i++;continue;}
+      if(src[i]==="{")level++;
+      if(src[i]==="}"&&--level===0)return {text:src.slice(start+1,i),end:i+1};
+    }
+    return null;
+  }
+  function parts32(src,depth){
+    var cmd=/\\(dfrac|frac|tfrac|sqrt)\b/g,out="",last=0,m;
+    if(depth>6||src.length>2000)return native32(symbolText32(src));
+    while((m=cmd.exec(src))){
+      var a=readGroup32(src,cmd.lastIndex);
+      if(!a)continue;
+      var root=m[1]==="sqrt", b=root?null:readGroup32(src,a.end);
+      if(!root&&!b)continue;
+      out+=native32(symbolText32(src.slice(last,m.index)));
+      var top=parts32(a.text,depth+1);
+      out+=root?'√<span class="p32-rad">'+top+'</span>':'<span class="p32-frac"><span>'+top+'</span><span>'+parts32(b.text,depth+1)+'</span></span>';
+      last=cmd.lastIndex=(root?a:b).end;
+    }
+    return out+native32(symbolText32(src.slice(last)));
+  }
+  function formula32(tex,block){
+    var inner=parts32(tex,0);
+    if(!inner)return esc(tex);
+    // Simple typesetting needs no network or web fonts, particularly for short choices.
+    if(!/\\(?![,:; ]|(?:mathrm|text|textrm|mathit|ce)\s*\{[^{}]+\}|(?:times|cdot|circ)\b)|\^\s*\\|[\^_]\s*\{[^{}]*[\\^_{]/.test(tex)&&
+       !/(?:\^|_)\{[^}]*\}/.test(inner.replace(/<[^>]*>/g,"")))return inner;
+    var shouldLoad=tex.length<=1800 && !/\\(?:html\w*|includegraphics|href|url|def|gdef|newcommand|renewcommand|require|class|style|color)\b/.test(tex);
+    return '<span class="p32-math" dir="ltr"'+(shouldLoad?' data-math32="'+esc(tex)+'"':'')+(block?' data-block="1"':'')+'>'+inner+'</span>';
+  }
+  function unmarked32(src){
+    var cmd=/\\(?:frac|tfrac|dfrac|sqrt|binom|boxed|overline|vec|hat|bar|dot|ddot|mathbf|mathbb)\b/g;
+    var out="",last=0,m;
+    while((m=cmd.exec(src))){
+      var arg=readGroup32(src,cmd.lastIndex);
+      if(arg&&/(?:frac|binom)$/.test(m[0]))arg=readGroup32(src,arg.end);
+      if(!arg)continue;
+      out+=native32(symbolText32(src.slice(last,m.index)))+formula32(src.slice(m.index,arg.end),false);
+      last=cmd.lastIndex=arg.end;
+    }
+    return out+native32(symbolText32(src.slice(last)));
+  }
+  function inline32(src){
+    var marks=/\$\$([\s\S]{1,1800}?)\$\$|\\\[([\s\S]{1,1800}?)\\\]|\\\(([\s\S]{1,1800}?)\\\)|\$([^$\n]{1,1800})\$(?!\d)|(\\begin\{(?:[pbvBV]?matrix|array|aligned|cases)\}[\s\S]{1,1800}?\\end\{(?:[pbvBV]?matrix|array|aligned|cases)\})/g;
+    var out="",last=0,m;
+    while((m=marks.exec(src))){
+      var raw=m[1]||m[2]||m[3]||m[4]||m[5];
+      if(m[4] && (/^\$[a-zA-Z]{1,3}\$?\d+\b(?!\$)/.test(src.slice(m.index)) || /[a-zA-Z]$/.test(src.slice(0,m.index)) && /^\d/.test(m[4]))){marks.lastIndex=m.index+1;continue;}
+      if(m[4] && (src[m.index-1]==="\\" || !/[\^_\\=<>+\-*/√≤≥²³]/.test(raw) || /\d[\d.,]*\s+(?:to|and|or|for|per|less|plus|minus)\b/i.test(raw))) continue;
+      out+=unmarked32(src.slice(last,m.index))+formula32(raw,!!(m[1]||m[2]||m[5]));
+      last=marks.lastIndex;
+    }
+    return out+unmarked32(src.slice(last));
+  }
+  function cellRow32(line){
+    var s=line.trim();
+    if(s.length>2200||/\\(?:begin|end)\{/.test(s))return null;
+    if(s[0]==="|"&&s.slice(-1)==="|")return s.slice(1,-1).split("|");
+    if(s.indexOf("\t")>=0)return s.split("\t");
+    return null;
+  }
+  function paper32(value){
+    var text=String(value==null?"":value).replace(/\r\n?/g,"\n");
+    if(text.length>60000)return esc(text);
+    try{
+      if(!/[\t|]/.test(text)||text.indexOf("\n")<0)return inline32(text);
+      var lines=text.split("\n"),out=[],pending=[];
+      function flush(){if(pending.length){out.push(inline32(pending.join("\n")));pending=[];}}
+      for(var i=0;i<lines.length;i++){
+        var row=cellRow32(lines[i]);
+        if(!row||row.length<2||row.length>24){pending.push(lines[i]);continue;}
+        var rows=[row],next;
+        while(i+1<lines.length && (next=cellRow32(lines[i+1])) && next.length===row.length){rows.push(next);i++;}
+        if(rows.length<2){pending.push(lines[i]);continue;}
+        if(rows.length>=3&&rows[1].every(function(c){return /^:?-{2,}:?$/.test(c.trim());}))rows.splice(1,1);
+        flush();
+        out.push('<span class="p32-scroll"><span class="p32-grid" role="table">'+rows.map(function(r,n){
+          return '<span class="p32-row" role="row">'+r.map(function(c){
+            var data=c.trim(),isNumber=/^[(₹$€+\d−-][₹$€.,+\d %−()-]*$/.test(data);
+            return '<span role="'+(n?'cell':'columnheader')+'" class="p32-cell'+(isNumber?' p32-number':'')+'">'+inline32(data)+'</span>';
+          }).join("")+'</span>';
+        }).join("")+'</span></span>');
+      }
+      flush();
+      return out.join("\n");
+    }catch(e){return esc(text);}
+  }
+
+  function qFigures32(item){
+    return [item.image_b64,item.alt_image_b64].map(function(src,index){
+      if(!src)return '';
+      return '<img class="q-img" loading="lazy" alt="'+(index?'Alternative figure':'Question figure')+'" src="'+esc(src)+'">';
+    }).join('');
+  }
+  function explanation32(item){
+    var en=String(item.explanation||'').trim(), hi=String(item.explanation_hi||'').trim();
+    if(!en&&!hi)return '';
+    return '<div class="expl"><b>'+(MED==="hi"?"व्याख्या":"Explanation")+'</b> · '+
+      paper32(MED==="hi"?hi||en:en||hi)+(MED==="hg"&&en&&hi&&hi!==en?'<div class="q-hi" lang="hi">'+paper32(hi)+'</div>':'')+'</div>';
+  }
+  function chosen32(options,answer){
+    if(answer==null||!String(answer).trim())return -1;
+    var value=String(answer).trim(), found=-1, count=0;
+    for(var i=0;i<options.length;i++){
+      var raw=String(options[i]).trim();
+      if(raw===value)return i;
+      if(raw.toLowerCase()===value.toLowerCase()){found=i;count++;}
+    }
+    return count===1?found:-1;
+  }
+
   // question text selected medium me
   function qText(q){
-    var en=(q.question_text||""), hi=(q.question_text_hi||"").trim();
-    if(MED==="hi") return esc(hi||en);
-    if(MED==="hg" && hi && hi!==en.trim()) return esc(en)+'<div class="q-hi">'+esc(hi)+'</div>';
-    return esc(en);
+    var en=String(q.question_text==null?"":q.question_text), hi=String(q.question_text_hi||"").trim();
+    if(MED==="hi") return paper32(hi||en);
+    if(MED==="hg" && hi && hi!==en.trim()) return paper32(en)+'<div class="q-hi" lang="hi">'+paper32(hi)+'</div>';
+    return paper32(en);
   }
   // option display selected medium me (grading value HAMESHA English hi rehti hai)
   function optText(q,i){
     var en=(q.options&&q.options[i]!=null)?String(q.options[i]):"";
-    var hi=(Array.isArray(q.options_hi)&&(q.options_hi[i]||"").trim())?String(q.options_hi[i]):"";
-    if(MED==="hi") return esc(hi||en);
-    if(MED==="hg" && hi && hi!==en.trim()) return esc(en)+' <span class="ohi">· '+esc(hi)+'</span>';
-    return esc(en);
+    var hi=(Array.isArray(q.options_hi)&&String(q.options_hi[i]==null?"":q.options_hi[i]).trim())?String(q.options_hi[i]):"";
+    if(MED==="hi") return paper32(hi||en);
+    if(MED==="hg" && hi && hi!==en.trim()) return paper32(en)+' <span class="ohi" lang="hi">'+paper32(hi)+'</span>';
+    return paper32(en);
   }
 
   // ---------- 1) REGISTER ----------
@@ -496,9 +735,9 @@
       // di+1 = DISPLAY number (shuffle hone par sequential dikhe); q.q_no internal (storage/grading)
       var opts=(q.options||[]).map(function(o,oi){
         var sel=(ANS[q.q_no]!=null && String(ANS[q.q_no])===String(o))?" sel":"";
-        return '<label class="opt'+sel+'" data-q="'+q.q_no+'" data-v="'+esc(o)+'"><span class="k">'+String.fromCharCode(65+oi)+'</span><span>'+optText(q,oi)+'</span><input type="radio" name="q'+q.q_no+'"></label>';
+        return '<label class="opt'+sel+'" data-q="'+q.q_no+'" data-v="'+esc(o).replace(/\r/g,'&#13;')+'"><span class="k">'+String.fromCharCode(65+oi)+'</span><span class="answer-body">'+optText(q,oi)+'</span><input type="radio" name="q'+q.q_no+'"'+(sel?' checked':'')+'></label>';
       }).join("");
-      var img=q.image_b64?'<img class="q-img" src="'+esc(q.image_b64)+'">':'';
+      var img=qFigures32(q);
       return '<div class="q" id="pq-'+q.q_no+'" data-qn="'+q.q_no+'"><div class="q-h">Q'+(di+1)+'. '+qText(q)+'</div>'+img+'<div class="opts">'+opts+'</div></div>';
     }).join("");
     APP.innerHTML=
@@ -510,9 +749,13 @@
       +'<div class="mbar" id="mbar"><span class="mbar-prog"><b id="mbar-a">0</b>/'+N+'</span>'
       +'<button type="button" class="mbar-pal" id="mbar-pal">▦ Questions</button>'
       +'<button class="mbar-sub js-sub" id="mbar-sub">Submit</button></div>';
-    // option select
+    hydrateMath32();
+    // Input changes handle taps and keyboard choices once, always saving the raw value.
     Array.prototype.forEach.call(APP.querySelectorAll(".opt"),function(el){
-      el.onclick=function(){ if(SUBMITTED || (!boards()&&DEADLINE!=null&&performance.now()>=DEADLINE))return; var q=el.getAttribute("data-q"); ANS[q]=el.getAttribute("data-v");
+      var radio=el.querySelector("input"), q=el.getAttribute("data-q");
+      radio.onchange=function(){
+        if(SUBMITTED || (!boards()&&DEADLINE!=null&&performance.now()>=DEADLINE))return;
+        ANS[q]=el.getAttribute("data-v");
         Array.prototype.forEach.call(APP.querySelectorAll('.opt[data-q="'+q+'"]'),function(o){ o.classList.remove("sel"); });
         el.classList.add("sel");
         var pn=document.getElementById("pn-"+q); if(pn) pn.classList.add("done");
@@ -731,15 +974,13 @@
     var pct=r.total_marks?Math.round(r.total_awarded/r.total_marks*100):0;
     var comp=(r.exam_mode==="COMPETITIVE");
     var rev=(r.results||[]).map(function(it){
-      var yourN=(it.your_answer==null?"":String(it.your_answer).trim().toLowerCase());
-      var corN=String(it.correct_answer==null?"":it.correct_answer).trim().toLowerCase();
-      var opts=(it.options||[]).map(function(o,oi){
-        var oN=String(o).trim().toLowerCase(), cls="opt", badge="";
-        var isSel=(yourN!==""&&oN===yourN), isCor=(corN!==""&&oN===corN);
+      var choices=it.options||[], selected=chosen32(choices,it.your_answer), correct=chosen32(choices,it.correct_answer);
+      var opts=choices.map(function(o,oi){
+        var cls="opt", badge="", isSel=oi===selected, isCor=oi===correct;
         if(isSel&&isCor){ cls+=" ok"; badge='<span class="badge g">Your answer · Correct</span>'; }
         else if(isSel&&!isCor){ cls+=" bad"; badge='<span class="badge r">Your answer</span>'; }
         else if(isCor){ cls+=" cor"; badge='<span class="badge g">Correct answer</span>'; }
-        return '<div class="'+cls+'"><span class="k">'+String.fromCharCode(65+oi)+'</span><span>'+optText(it,oi)+'</span>'+badge+'</div>';
+        return '<div class="'+cls+'"><span class="k">'+String.fromCharCode(65+oi)+'</span><span class="answer-body">'+optText(it,oi)+'</span>'+badge+'</div>';
       }).join("");
       // per-question marks badge (COMPETITIVE: +4 / -1 / 0)
       var mkB="";
@@ -748,9 +989,9 @@
         var mbg=(it.status==="correct")?"rgba(46,158,107,.14)":(it.status==="wrong")?"rgba(209,68,58,.12)":"rgba(0,0,0,.06)";
         mkB=' <span style="float:right;font-size:.8rem;font-weight:900;color:'+mc+';background:'+mbg+';border-radius:20px;padding:2px 10px">'+_fmtMk(it.marks)+'</span>';
       }
-      var skip=(yourN==="")?'<div class="note" style="text-align:left;color:#b91c1c;font-weight:700">⚠ You did not answer this</div>':"";
-      var expl=(it.explanation&&String(it.explanation).trim())?'<div class="expl"><b>Explanation:</b> '+esc(it.explanation)+'</div>':"";
-      return '<div class="q rv" id="pq-'+it.q_no+'"><div class="q-h">Q'+it.q_no+'. '+qText(it)+mkB+'</div><div class="opts">'+opts+'</div>'+skip+expl+'</div>';
+      var skip=(selected<0)?'<div class="note" style="text-align:left;color:#b91c1c;font-weight:700">⚠ You did not answer this</div>':"";
+      var expl=explanation32(it);
+      return '<div class="q rv" id="pq-'+it.q_no+'"><div class="q-h">Q'+it.q_no+'. '+qText(it)+mkB+'</div>'+qFigures32(it)+'<div class="opts">'+opts+'</div>'+skip+expl+'</div>';
     }).join("");
     // ---- COMPETITIVE breakdown: correct / wrong / skipped with marks contribution ----
     var breakdown="";
@@ -780,6 +1021,7 @@
       +_marketingHtml()
       +rev
       +'<div class="note" style="margin-top:20px">MVS Foundation · Manish Verma Classes</div></div>';
+    hydrateMath32();
     H1.textContent="Your Result"; HM.innerHTML="";
     if(r.review_pending && r.due_ms-r.server_ms<2147482000){
       setTimeout(function(){location.reload()},Math.max(1000,r.due_ms-r.server_ms+1000));
