@@ -749,6 +749,15 @@ def _teacher_claims(db, tp):
 
 
 
+@router.post("/doubts/{did}/suggest")
+def teacher_doubt_suggest(did: int, payload: dict, db: Session = Depends(get_db),
+                         current_user=Depends(get_teacher)):
+    """Read-only reply preview for a pending doubt. No student-facing side effects."""
+    from doubt_drafts import suggest
+    _reply_target(db, did, current_user.id, resolve=True, preflight=True)
+    return suggest(db, did, current_user.id, "teacher", payload)
+
+
 @router.get("/doubts")
 def get_doubts(
     status: Optional[str] = None,

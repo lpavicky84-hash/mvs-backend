@@ -7196,6 +7196,14 @@ def admin_notif_read(notif_id: int, db: Session = Depends(get_db), current_user=
     return {"ok": True}
 
 # ===== ADMIN: DOUBTS OVERSIGHT (full thread of every doubt) =====
+@router.post("/doubts/{did}/suggest")
+def admin_doubt_suggest(did: int, payload: dict, db: Session = Depends(get_db),
+                         current_user=Depends(get_admin)):
+    """Read-only reply preview for a pending doubt. No student-facing side effects."""
+    from doubt_drafts import suggest
+    return suggest(db, did, current_user.id, "admin", payload)
+
+
 @router.get("/doubts")
 def admin_all_doubts(status: str = None, db: Session = Depends(get_db), _=Depends(get_admin), badge: int = 0, index_only: bool = False, detail_ids: str = ""):
     from models import Doubt, StudentProfile, TeacherProfile, User as _U, DoubtResponse as _DR

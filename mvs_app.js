@@ -3081,6 +3081,206 @@ function _adminRealtimeRead(path){
   if(ROLE==='admin'&&/^\/api\/admin\/(?:services\/data-room|community\/groups\/\d+\/posts)(?:\?|$)/.test(path))return true;
   return ROLE==='admin' && (/^\/api\/admin\/(?:service-chats?(?:\/|\?|$)|material-submissions\/\d+\/messages|chat\/inbox)/.test(path) || /[?&]badge=1(?:&|$)/.test(path));
 }
+
+// R12.37 • Suggestions sit outside both composers. Only the existing Post / Resolve
+// handlers publish a reply. A disconnected or stale preview cannot target another card.
+const mvsDraft37 = (()=>{
+  const store=new Map(), queued=new Set();
+  let busy=0;
+  const feather='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 21 11-11M5 19v-6l9-9a4.24 4.24 0 0 1 6 6l-4 4h-5l2.5 2.5L11 19Z"/></svg>';
+  const cross='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M6 18 18 6"/></svg>';
+  const arrow='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 5v8a2 2 0 0 1-2 2H4m5 5-5-5 5-5"/></svg>';
+  const button=(name,text,cls='',label='')=>'<button type="button" class="rd37-'+cls+'" data-rd="'+name+'"'+(label?' aria-label="'+label+'" title="'+label+'"':'')+'>'+text+'</button>';
+  const lastId=d=>(d.responses||[]).reduce((n,r)=>Math.max(n,Number(r.id)||0),0);
+  const key=(role,id)=>role==='teacher'?'ta'+id:'dbtr-admin-'+id;
+  const visible=new Set();
+  function reset(){
+    queued.clear();
+    for(const n of visible){ n.innerHTML='';n.s=null }
+    visible.clear(); store.clear();
+  }
+  function html(d,role){
+    if(!window.customElements||d.status!=='pending'||d.assigned_away||!Number.isSafeInteger(d.id)||d.id<1)return '';
+    return '<mvs-reply-draft data-account="'+role+'" data-doubt="'+d.id+'" data-last="'+lastId(d)+'"></mvs-reply-draft>';
+  }
+  function pump(){
+    if(document.hidden)return;
+    for(const n of queued){
+      if(busy>=2)break;
+      queued.delete(n);
+      const s=n.s;
+      if(!n.current()||!n.inView||!s||s.pending||s.closed||s.data||s.added)continue;
+      if(n.getClientRects().length)n.request(s.style);
+    }
+  }
+  const observer=window.IntersectionObserver?new IntersectionObserver(changes=>{
+    for(const item of changes){
+      const n=item.target;
+      n.inView=item.isIntersecting;
+      clearTimeout(n.delay);
+      if(n.inView&&n.isConnected){
+        n.delay=setTimeout(()=>{if(n.isConnected&&n.inView){queued.add(n);pump()}},180);
+      }else queued.delete(n);
+    }
+    pump();
+  },{rootMargin:'64px 0px'}):null;
+  document.addEventListener('visibilitychange',pump);
+  if(!window.customElements)return {html,reset};
+  class Draft extends HTMLElement{
+    connectedCallback(){
+      this.who=this.dataset.account;
+      this.did=Number(this.dataset.doubt);
+      this.last=Number(this.dataset.last);
+      this.epoch=_sessionEpoch;
+      this.key=key(this.who,this.did);
+      if(this.who!==ROLE||!['admin','teacher'].includes(ROLE)||!this.closest(ROLE==='admin'?'#tk-out-dq':'#t-doubts-content'))return;
+      const k=[this.epoch,this.key,this.last].join('/');
+      let s=store.get(k);
+      if(!s||(!s.pending&&!s.closed&&!s.added&&Date.now()>s.until)){
+        s={style:'natural',until:Date.now()+360000,closed:!!_cmpState[this.key]?.draft};
+        store.set(k,s);
+        if(store.size>350)store.delete(store.keys().next().value);
+      }
+      this.s=s; this.onclick=e=>this.clickAction(e);
+      this.onInput=ev=>{
+        if(ev.target.id!=='cmpt-'+this.key||!this.s)return;
+        const add=this.s.added;
+        if(add&&ev.target.value!==add.after){
+          this.s.added=null;this.s.closed=true;this.draw();
+        }
+      };
+      this.card=this.closest('.dbt-card,.dcard');
+      this.card?.addEventListener('input',this.onInput);
+      visible.add(this);
+      this.draw();
+      if(observer)observer.observe(this);
+      else{this.inView=true;queued.add(this);queueMicrotask(pump)}
+    }
+    disconnectedCallback(){
+      clearTimeout(this.delay);observer?.unobserve(this);queued.delete(this);visible.delete(this);
+      if(this.card)this.card.removeEventListener('input',this.onInput);
+      this.card=null;
+    }
+    current(){
+      if(!this.isConnected||!this.s||ROLE!==this.who||this.epoch!==_sessionEpoch)return false;
+      const d=this.who==='admin'?this.card?._dq:window._tDoubts?.find(x=>x.id===this.did);
+      const st=_cmpState[this.key];
+      return d?.id===this.did&&d.status==='pending'&&!d.assigned_away&&lastId(d)===this.last&&
+        !st?.sending&&!st?.conflict&&!st?.reviewing;
+    }
+    refresh(){
+      for(const el of visible)if(el.s===this.s)el.draw();
+    }
+    async request(style){
+      const s=this.s;
+      if(!this.current()||s.pending)return;
+      busy++;s.pending=true;s.issue='';s.style=style;
+      this.refresh();
+      try{
+        const d=await api('/api/'+this.who+'/doubts/'+this.did+'/suggest','POST',
+          {expected_last_id:this.last,style},true);
+        if(d?.expected_last_id!==this.last||d?.style!==style||typeof d.text!=='string')throw Error();
+        if(s.natural&&style==='short'&&(!d.text||d.text.length>=s.natural.text.length)){
+          s.data=s.natural;s.style='natural';s.issue='Couldn’t shorten this draft.';
+        }else{
+          s.data=d;
+          if(style==='natural'&&d.text)s.natural=d;
+        }
+        s.until=Date.now()+(s.data.text?360000:30000);
+      }catch(e){
+        s.data={text:'',reason:[401,403,404,409].includes(e.status)?'changed':'unavailable'};
+        s.until=Date.now()+15000;
+      }finally{
+        busy--;s.pending=false;
+        if(this.epoch===_sessionEpoch)this.refresh();
+        pump();
+      }
+    }
+    draw(){
+      const s=this.s;
+      if(!s)return;
+      const x=button('close',cross,'close','Dismiss suggestion');
+      this.classList.toggle('rd37-mini',!!(s.closed||s.added));
+      if(s.added){
+        this.innerHTML='<span class="rd37-note">Added to your reply</span>'+button('undo','Undo','link');
+      }else if(s.closed){
+        this.innerHTML=button('open',feather+'Show suggestion','link');
+      }else if(s.pending||!s.data){
+        this.innerHTML='<span class="rd37-wait" role="status">'+feather+(s.style==='short'?'Shortening reply…':'Preparing a suggestion…')+'</span>'+x;
+      }else if(!s.data.text){
+        const messages={media:'Open the attachment to answer this doubt.',offline:'Suggestions are offline. You can reply below.',
+          busy:'Suggestions are busy. Try again shortly.',changed:'Doubt updated. Refresh to see the latest reply.'};
+        const why=s.data.reason;
+        this.innerHTML='<span class="rd37-note" role="status">'+(messages[why]||'No suggestion available right now.')+'</span>'+
+          (['media','changed','offline'].includes(why)?'':button('retry','Retry','link'))+x;
+      }else{
+        const d=s.data;
+        const shorter=d.text.length>225&&(d.source==='gemini'||d.text.includes('\n'));
+        const toggle=s.style==='short'?button('original','Original','link'):shorter?button('short','Shorter','link'):'';
+        this.innerHTML='<div class="rd37-head">'+feather+'Suggested reply'+x+'</div>'+
+          '<div class="rd37-body" dir="auto"></div><div class="rd37-actions">'+
+          (s.issue?'<span class="rd37-note" role="status">'+s.issue+'</span>':toggle)+
+          button('insert',arrow+' Add to reply','add')+'</div>';
+        this.querySelector('.rd37-body').textContent=d.text;
+      }
+    }
+    clickAction(e){
+      const action=e.target.closest('button[data-rd]')?.dataset.rd;
+      if(!action||!this.s)return;
+      e.preventDefault();e.stopPropagation();
+      const s=this.s;
+      if(action==='close'){
+        s.closed=true;queued.delete(this);this.refresh();
+        this.querySelector('button')?.focus({preventScroll:true});return;
+      }
+      if(!this.current())return toast('Check the latest doubt before using this draft.',true);
+      if(action==='open'){
+        s.closed=false;this.refresh();
+        if(!s.data&&!s.pending)this.request('natural');
+      }else if(action==='retry'||action==='short'){
+        this.request(action==='short'?'short':'natural');
+      }else if(action==='original'){
+        s.style='natural';s.data=s.natural;this.refresh();
+      }else if(['insert','undo'].includes(action)&&s.data?.text&&!s.pending){
+        this.insert(action==='undo');
+      }
+    }
+    insert(undo){
+      const s=this.s;
+      if(this.who==='admin'){
+        const details=this.card.querySelector('.tk-compose');
+        if(!details)return;
+        details.open=true;
+        a10Track.compose(details,this.did);
+      }
+      const ta=this.card.querySelector('#cmpt-'+this.key), st=_cmpState[this.key];
+      if(!ta||!st||ta.disabled||!this.current())return;
+      if(st.expected!=null&&st.expected!==this.last)return toast('Please check the latest thread first.',true);
+      const old=ta.value;
+      if(undo){
+        if(!s.added||old!==s.added.after)return;
+        ta.value=s.added.before;s.added=null;
+      }else{
+        if(s.added)return;
+        if(old.trim().endsWith(s.data.text.trim()))return toast('Already in your reply.');
+        ta.value=old+(old.trim()?'\n\n':'')+s.data.text;
+        s.added={before:old,after:ta.value};
+      }
+      if(this.who==='admin')st.expected=this.last;
+      st.draft=ta.value;
+      ta.dispatchEvent(new Event('input',{bubbles:true}));
+      this.refresh();
+      ta.focus({preventScroll:true});
+      ta.setSelectionRange(ta.value.length,ta.value.length);
+      ta.scrollTop=ta.scrollHeight;
+      const rect=ta.getBoundingClientRect();
+      if(rect.bottom>innerHeight-110||rect.top<80)ta.scrollIntoView({block:'center',behavior:'instant'});
+    }
+  }
+  customElements.define('mvs-reply-draft',Draft);
+  return {html,reset};
+})();
+
 async function api(path, method='GET', body=null, background=false){
   const key=method+' '+path;
   const adm=ROLE==='admin' && method==='GET';
@@ -3129,7 +3329,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   let readOK=false,readLength;
   try{
   const _isWrite=method!=='GET';
-  const budget=path==='/api/teacher/notify'?12000:path.startsWith('/api/teacher/notify-status/')?4500:
+  const budget=/^\/api\/(?:teacher|admin)\/doubts\/\d+\/suggest$/.test(path)?19000:path==='/api/teacher/notify'?12000:path.startsWith('/api/teacher/notify-status/')?4500:
     path==='/api/teacher/notify-targets'?15000:_bigBody?120000:(_isWrite?45000:30000);
   const deadline=_t0+budget;
   const bases=_isWrite?[API]:[API,..._API_BASES.filter(b=>b!==API)];
@@ -3197,7 +3397,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   } else if(ROLE==='admin' && /^\/api\/admin\/feedback\/\d+\/read$/.test(path)){
     _apiForget('/api/admin/feedback');_apiForget('/api/admin/support-badges');
     delete window._pgLoadedAt['admin|feedback'];
-  } else if(!_presenceWrite(path)) _apiBust();
+  } else if(!_presenceWrite(path) && !/^\/api\/(?:teacher|admin)\/doubts\/\d+\/suggest$/.test(path)) _apiBust();
   readOK=true;
   return data;
   } finally { if(shot)a10Admin.record(shot,readOK); if(_prog) _progDone(); try{ _perfRec(path, method, Date.now()-_t0); }catch(e){} }
@@ -3503,7 +3703,7 @@ function _authReset(revokedTeacher=false){
   etFaculty.reset();
   roster28.clear('admin');roster28.clear('teacher');
   ++_etEpoch; ++_etOtp; window._ssoToken=''; window._ssoProfile=null;
-  ++_sessionEpoch; _clearPaper35(); _salesStudents26?.reset();
+  ++_sessionEpoch; mvsDraft37.reset(); _clearPaper35(); _salesStudents26?.reset();
   et24Notify.reset();
   ++_adminNavSeq;
   if(ROLE==='admin'){
@@ -5362,7 +5562,7 @@ function _sessionKicked(){
   try{ if(window._hbTimer){ clearInterval(window._hbTimer); window._hbTimer=null; } }catch(e){}
   try{ if(window._prodLiveInt){ clearInterval(window._prodLiveInt); window._prodLiveInt=null; } }catch(e){}
   // saved session clear + token hatao -> refresh/redirect par dobara andar na aaye (loop na ho)
-  ++_sessionEpoch; _clearPaper35(); _salesStudents26?.reset(); _cookieRefresh=null; _apiBust();
+  ++_sessionEpoch; mvsDraft37.reset(); _clearPaper35(); _salesStudents26?.reset(); _cookieRefresh=null; _apiBust();
   try{ _clearSession(); }catch(e){}
   try{ TOKEN=null; }catch(e){}
   // reload ke baad bhi recover na ho: (1) ek-baar ka kicked flag -> boot pe seedha login,
@@ -8443,6 +8643,7 @@ function _a9ModalRequest(){
 
 var _etModalReturn=null;
 function showModal(title,bodyHtml,footerHtml){
+  document.querySelector("#modal-body .vr37")?.disposeReview?.(false);
   document.querySelector("#modal-body .mt29-profile")?.dispose?.();
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
@@ -8487,6 +8688,7 @@ function _thwStop(){
   }
 }
 function closeModal(){
+  document.querySelector("#modal-body .vr37")?.disposeReview?.(true);
   document.querySelector("#modal-body .mt29-profile")?.dispose?.();
   document.getElementById("sl26")?.dispose?.();
   _sc25Dispose();
@@ -26642,7 +26844,7 @@ function tRenderDoubts(changedId){
       const old=keep(d);if(old)return old;
       const media=mediaOf(d);
       const amedia=`${d.has_answer_voice?`<button class="btn btn-ghost btn-sm" onclick="playDoubtVoice(this,'/api/teacher/doubt/${d.id}/answer-voice')">${ic('play')} Your Voice Answer</button>`:''}${d.has_answer_file?doubtAttachHtml('teacher',d.id,d.answer_attach_mime,d.answer_attach_name,true):''}`;
-      return `<div class="dbt-card pend">${headOf(d,(d.needs_attention&&d.status==='resolved')?'<span class="dbt-pill open">New Follow-up</span>':'<span class="dbt-pill open">Pending</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d))}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${dbtThreadHTML(d)}<div class="td-answer-editor" id="td-compose-${d.id}">${_tdComposer(d)}</div></div>`;
+      return `<div class="dbt-card pend">${headOf(d,(d.needs_attention&&d.status==='resolved')?'<span class="dbt-pill open">New Follow-up</span>':'<span class="dbt-pill open">Pending</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d))}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${dbtThreadHTML(d)}${mvsDraft37.html(d,'teacher')}<div class="td-answer-editor" id="td-compose-${d.id}">${_tdComposer(d)}</div></div>`;
     }).join('');
   }
   if(onTimeDone.length && (_tab==='all'||_tab==='resolved')){
@@ -28099,51 +28301,273 @@ function _tSectionPrepare(page,panel){
 }
 
 
-// Open the review for an edited video (Watch / Chat / Approve / Changes) as a premium modal.
-window.tReviewOpen=function(id){
-  try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-  try{ _reviewEnsureCss(); }catch(e){}
-  const v=(window._trevMap||{})[id]||{};
-  const st=(v.teacher_review_status||'');
-  const approved=(st==='approved');
-  const wantChg=(st==='changes');
-  const rev=v.revision_count?` · revision ${v.revision_count}`:'';
-  const _unread=(v.review_unread||0);
-  const statusPill=approved
-    ? `<span class="trv-pill ok">${ic('check')} Approved by you</span>`
-    : wantChg ? `<span class="trv-pill chg">${ic('edit')} Changes requested</span>`
-      : `<span class="trv-pill new">${ic('clock')} Needs your check</span>`;
-  const by=[]; if(v.teacher_reviewer_name) by.push(esc(v.teacher_reviewer_name)); if(v.teacher_reviewed_at) by.push(esc(v.teacher_reviewed_at));
-  const _rr=(v.teacher_review_rating||0);
-  const _rrStars=_rr?`<div class="trv-starline">${'★'.repeat(_rr)}<span class="trv-staroff">${'★'.repeat(5-_rr)}</span> <span style="font-size:.76rem;font-weight:800;color:var(--text-muted)">${_rr}/5</span></div>`:'';
-  const noteBox=(approved&&(v.teacher_review_note||_rr))?`<div class="trv-note">${ic('check')} <b>${by.length?by.join(' · '):'Approved'}</b>${_rrStars}${v.teacher_review_note?`<div style="margin-top:4px">“${esc(v.teacher_review_note)}”</div>`:''}</div>`:'';
-  const acts=approved
-    ? `<button class="p-btn trv-chat" onclick="tReviewChat(${id})">${ic('chat')} Chat with Editor</button>`
-    : `<button class="p-btn trv-chat" onclick="tReviewChat(${id})">${ic('chat')} Chat with Editor${_unread?` <b class="vt-chat-badge">${_unread}</b>`:''}</button>
-       <button class="p-btn p-btn-warn" onclick="tReviewChanges(${id})">${ic('edit')} Changes</button>
-       <button class="p-btn p-btn-ok" onclick="tReviewApprove(${id})">${ic('check')} Approve</button>`;
-  const old=document.getElementById('prod-modal'); if(old) old.remove();
-  const dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-  dr.innerHTML='<div class="p-modal" style="max-width:460px">'+
-    '<div class="pd-head"><div><div class="h-title">Review Edited Video</div><div style="margin-top:4px">'+statusPill+'</div></div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-    '<div class="p-modal-body">'+
-      '<div class="trv-title" style="margin-bottom:4px">'+esc(v.title||('Task #'+id))+rev+'</div>'+
-      (v.editor_name?('<div class="trv-meta" style="margin-bottom:10px">'+ic('edit')+' Editor: <b>'+esc(v.editor_name)+'</b></div>'):'')+
-      (v.edited_link?('<a class="trv-watch" href="'+esc(v.edited_link)+'" target="_blank" rel="noopener">'+ic('play')+' Watch edited video</a>'):'<div class="trv-empty">No edited link yet</div>')+
-      noteBox+
-      // the editor's recording feedback for THIS video (clickable -> full breakdown + Acknowledge)
-      ((v.recording_feedback && v.recording_feedback_summary)
-        ? ('<div style="margin-top:10px">'+(typeof _recFbSummaryChip==='function'?_recFbSummaryChip('trev:'+id, v.recording_feedback_summary, v.recording_feedback, {video_title:(v.title||'')}, true, {fid:(v.recording_feedback||{}).id, taskId:id, chapterId:0}, true):'')+'</div>')
-        : (v.recording_feedback_applicable? '<div class="trv-empty" style="margin-top:10px;font-size:.78rem;color:var(--text-muted)">No recording feedback available.</div>' : ''))+
-      // the teacher's own creative editing brief for this video (view / edit)
-      '<div style="margin-top:10px">'+(typeof _cbrSummaryChip==='function'?_cbrSummaryChip('trevcbr:'+id, v.creative_brief_summary, v.creative_brief, {video_title:(v.title||''), pm_instructions:(v.editor_instructions||'')}, (v.editor_name?{fn:'prodDismiss();tReviewChat('+id+')', label:'Chat with Editor'}:null)):'')+
-        '<button class="p-btn" style="margin-top:7px;font-size:.78rem" onclick="tBriefEdit('+id+',0)">'+(v.creative_brief_summary&&v.creative_brief_summary.has?'Edit':'+ Add')+' Editing Brief</button></div>'+
-    '</div>'+
-    '<div class="pd-foot"><div class="p-acts">'+acts+'</div></div>'+
-    '</div>';
-  dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-  document.body.appendChild(dr);
-};
+// Teacher review. Chapter feedback and single-video reviews have different approval rules.
+const teacherEditReview = (() => {
+  const pending = new Set();
+  const star = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 2 3.1 6.45 7.1 1-5.15 5 .98 7L12 18.1 5.97 21.45l.98-7-5.15-5 7.1-1Z"/></svg>';
+  const launch = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M14 4h6v6m0-6L10 14M9 5H5a1 1 0 0 0-1 1v13a1 1 0 0 0 1 1h13a1 1 0 0 0 1-1v-5"/></svg>';
+  const attr = s => esc(s).replace(/'/g,'&#39;');
+  function link(raw){
+    const s=String(raw||'').trim();
+    if(!s || /^([a-z][\w+.-]*:)(?!\/\/)/i.test(s) || /[\\\u0000-\u001F]/.test(s))return '';
+    try{
+      const u=new URL(/^(?:[a-z][\w+.-]*:)?\//i.test(s)?s:'https://'+s, location.origin);
+      return ['https:','http:'].includes(u.protocol)&&!u.username&&!u.password?u.href:'';
+    }catch(_){ return ''; }
+  }
+  function hero(v, chapter){
+    const url=link(v.edited_link);
+    const status=chapter?v.edit_review_status:v.teacher_review_status;
+    const state=status==='approved'?'Approved':status==='changes'?'Changes requested':'Ready for review';
+    const rev=Number(v.revision_count)||0;
+    return `<section class="vr37-hero">
+      <div class="vr37-state"><i></i>${state}${rev>0?' · Revision '+rev:''}</div>
+      <h4>${esc(v.title||'Edited video')}</h4>
+      ${v.editor_name?`<div class="vr37-editor">Edited by ${esc(v.editor_name)}</div>`:''}
+      ${url?`<a class="vr37-watch" target="_blank" rel="noopener noreferrer" href="${attr(url)}">${ic('play')} Watch edited video ${launch}</a>`:
+        '<div class="vr37-empty">Video link unavailable. Ask the editor for a new link.</div>'}
+    </section>`;
+  }
+  function score(chapter){
+    return `<div class="vr37-score"><div class="vr37-line"><strong>Editing quality</strong><span>Optional</span></div>
+      <div class="vr37-scale"><div role="group" aria-label="Editing quality out of five" id="${chapter?'tvtr-stars':'trv-stars'}" class="vr37-stars">
+      ${[1,2,3,4,5].map(n=>`<button type="button" aria-label="${n} star${n===1?'':'s'}" aria-pressed="false" data-vr-star="${n}">${star}</button>`).join('')}</div>
+      <span aria-live="polite" class="vr37-value"></span></div></div>`;
+  }
+  function feedback(mode){
+    const chapter=mode==='chapter', approval=mode==='approve';
+    const id=chapter?'tvtr-note':approval?'trv-app-note':'trv-chg-note';
+    return `<div class="vr37-field"><div class="vr37-line"><label for="${id}">Note to editor</label>
+      ${chapter?'<span data-vr-count></span>':approval?'<span>Required</span>':''}</div>
+      <div class="vr37-entry"><textarea id="${id}" ${chapter?'maxlength="600"':''} aria-describedby="vr37-hint" rows="3" placeholder="${approval?'What worked well in this edit?':'Add feedback or describe what needs to change…'}"></textarea>
+        <button type="button" class="vr37-time" aria-controls="vr37-clock" aria-expanded="false">${ic('clock')} Add timestamp</button>
+        <div id="vr37-clock" hidden><input type="text" aria-label="Timestamp in minutes and seconds or hours, minutes and seconds" placeholder="mm:ss" maxlength="9" autocomplete="off"><button type="button" data-vr-insert>Insert</button><button type="button" data-vr-cancel aria-label="Cancel timestamp">×</button></div>
+      </div>
+      <div id="vr37-hint">${chapter?'Add a note to request changes. Ratings apply to approvals.':approval?'Your note will accompany the approval.':'Include a note or screenshot to request changes.'}</div>
+      </div>`;
+  }
+  function extras(v,id){
+    const brief=v.creative_brief_summary?.has;
+    const fb=v.recording_feedback&&v.recording_feedback_summary&&typeof _recFbSummaryChip==='function'?
+      _recFbSummaryChip('trev:'+id,v.recording_feedback_summary,v.recording_feedback,{video_title:v.title||''},true,{fid:v.recording_feedback.id,taskId:id,chapterId:0},true):'';
+    const summary=brief&&typeof _cbrSummaryChip==='function'?
+      _cbrSummaryChip('trevcbr:'+id,v.creative_brief_summary,v.creative_brief,{video_title:v.title||'',pm_instructions:v.editor_instructions||''},v.editor_name?{fn:'prodDismiss();tReviewChat('+id+')',label:'Chat with Editor'}:null):'';
+    const rr=Math.max(0,Math.min(Number(v.teacher_review_rating)||0,5));
+    const approval=v.teacher_review_status==='approved'?`<div class="vr37-approved">
+      <strong>${ic('check')} ${esc([v.teacher_reviewer_name||'Approved',v.teacher_reviewed_at,rr?rr+'/5':''].filter(Boolean).join(' · '))}</strong>
+      ${v.teacher_review_note?`<p>${esc(v.teacher_review_note)}</p>`:''}</div>`:'';
+    return `${approval}<div class="vr37-links">
+      ${fb||(v.recording_feedback_applicable?'<span>No recording feedback yet</span>':'')}
+      ${summary}<button type="button" data-vr-brief>${ic('clipboard')}${brief?'Edit':'Add'} editing brief</button>
+      <button type="button" data-vr-chat>${ic('chat')}Chat with editor${v.review_unread>0?' ('+Number(v.review_unread)+')':''}</button>
+      </div>`;
+  }
+  function photos(){
+    return `<div class="vr37-images"><button type="button" id="trvchg-paste">${ic('upload')} Add screenshots</button>
+      <input hidden type="file" id="trvchg-file" accept="image/*" multiple>
+      <span>Choose, paste or drop up to 6 images</span><div id="trvchg-prev"></div></div>`;
+  }
+  function addPhotos(root, state, warn){
+    const input=root.querySelector('#trvchg-file'), picker=root.querySelector('#trvchg-paste');
+    const preview=root.querySelector('#trvchg-prev');
+    function draw(){
+      preview.innerHTML=state.images.map((src,i)=>`<button type="button" aria-label="Remove screenshot ${i+1}"><img src="${attr(src)}" alt=""><b>×</b></button>`).join('');
+      preview.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{ if(!state.sending){state.images.splice(i,1);draw();} });
+    }
+    function add(files){
+      if(state.sending)return;
+      for(const f of files){
+        if(!f||!/^image\//.test(f.type)||f.size<8){warn('Choose a valid screenshot.');continue;}
+        if(state.images.length+state.reading>=6){warn('You can attach up to six screenshots.');break;}
+        const r=new FileReader();
+        state.reading++;
+        r.onloadend=()=>{
+          state.reading--;
+          if(!root.isConnected)return;
+          if(!r.result){warn('Unable to read the screenshot. Please try again.');return;}
+          state.images.push(r.result); draw();
+        };
+        r.readAsDataURL(f);
+      }
+    }
+    picker.onclick=()=>input.click();
+    input.onchange=()=>{add(input.files);input.value='';};
+    picker.ondragover=e=>e.preventDefault();
+    picker.ondrop=e=>{e.preventDefault();add(e.dataTransfer.files);};
+    root.closest('[role=dialog]').addEventListener('paste',e=>{
+      const images=Array.from(e.clipboardData?.files||[]).filter(f=>/^image\//.test(f.type));
+      if(images.length){e.preventDefault();add(images);}
+    });
+  }
+  function wireTime(root,note,warn){
+    const button=root.querySelector('.vr37-time'), box=root.querySelector('#vr37-clock'), input=box.querySelector('input');
+    function toggle(show){
+      box.hidden=!show;button.hidden=show;
+      button.setAttribute('aria-expanded',String(show));warn('');
+      if(show){input.value='';input.focus();}else note.focus();
+    }
+    function insert(){
+      const raw=input.value.trim(), parts=raw.split(':');
+      if(!/^(?:\d{1,3}:)?\d{1,2}:[0-5]\d$/.test(raw)||(parts.length===3 && +parts[1]>59)){
+        warn('Use a time like 03:45 or 01:03:45.');input.focus();return;
+      }
+      const at=note.selectionStart;
+      const tag=(at&&!/\s/.test(note.value[at-1])?' ':'')+'['+parts.map(s=>s.padStart(2,'0')).join(':')+'] ';
+      if(note.maxLength>0&&note.value.length+tag.length>note.maxLength){warn('Shorten the note to fit the timestamp.');return;}
+      note.setRangeText(tag,at,at,'end');
+      note.dispatchEvent(new Event('input',{bubbles:true}));
+      toggle(false);
+    }
+    button.onclick=()=>toggle(true);
+    box.querySelector('[data-vr-insert]').onclick=insert;
+    box.querySelector('[data-vr-cancel]').onclick=()=>toggle(false);
+    input.onkeydown=e=>{
+      if(e.key==='Enter'||e.key==='Escape'){e.preventDefault();e.stopPropagation();e.key==='Enter'?insert():toggle(false);}
+    };
+  }
+  function mount(tid,cid,mode){
+    const chapter=mode==='chapter', overview=mode==='overview', changes=mode==='changes';
+    const row=()=>chapter?window._tvtMap?.[tid]?.chapters?.find(c=>Number(c.id)===cid):window._trevMap?.[tid];
+    const v=row(), epoch=_sessionEpoch;
+    const key=epoch+(chapter?'/chapters/'+cid:'/tasks/'+tid);
+    if(!v||!Number.isSafeInteger(tid)||tid<1||(chapter&&(!Number.isSafeInteger(cid)||cid<1||v.edit_state!=='edited'))){toast('This video is no longer available for review.',true);return;}
+    if(pending.has(key)){toast('Your review is being saved.');return;}
+    const initialStatus=chapter?v.edit_review_status:v.teacher_review_status;
+    const initialLink=v.edited_link, initialVersion=chapter?v.edited_at:v.revision_count;
+    const locked=!chapter&&initialStatus==='approved';
+    if(locked&&!overview)return;
+    const title=changes?'Request changes':mode==='approve'?'Approve video':'Review edited video';
+    const state={images:[],reading:0,sending:false};
+    if(!chapter)window._prodEnsureCSS?.();
+    const opener=document.getElementById('prod-modal')?.reviewOpener||document.activeElement;
+    const content=`<div class="vr37">${hero(v,chapter)}
+      ${overview?extras(v,tid):(changes?'':score(chapter))+feedback(mode)+(changes?photos():'')}
+      <div role="alert" class="vr37-error" hidden></div></div>`;
+    const buttons=`<div class="vr37-actions">
+      ${!chapter&&!overview?`<button type="button" data-vr-back>${ic('back')}Back</button>`:''}
+      ${locked?'<button type="button" data-vr-close>Close</button>':`
+      ${mode!=='approve'?`<button type="button" data-vr-do="changes">${ic(changes?'send':'edit')}${changes?'Send to editor':'Request changes'}</button>`:''}
+      ${changes?'':`<button type="button" data-vr-do="approve">${ic('check')}Approve${overview?'…':''}</button>`}`}</div>`;
+    let wrap, panel;
+    const close=()=>{if(chapter)closeModal();else{prodDismiss();if(opener?.isConnected)opener.focus?.({preventScroll:true});}};
+    if(chapter){
+      showModal(title,content,buttons);
+      wrap=document.getElementById('modal'); panel=wrap.querySelector('.modal');
+      panel.classList.add('vr37-panel');
+      panel.querySelector('.modal-body').scrollTop=0;
+    }else{
+      document.getElementById('prod-modal')?.remove();
+      wrap=document.createElement('div');wrap.id='prod-modal';wrap.className='p-modal-wrap vr37-wrap';wrap.reviewOpener=opener;
+      wrap.innerHTML=`<div class="vr37-panel"><div class="vr37-head"><h3 id="vr37-title">${title}</h3><button type="button" data-vr-close>×</button></div><div class="vr37-main">${content}</div>${buttons}</div>`;
+      document.body.appendChild(wrap);panel=wrap.firstChild;
+      wrap.onclick=e=>{if(e.target===wrap&&!state.sending)close();};
+      panel.querySelectorAll('[data-vr-close]').forEach(b=>b.onclick=close);
+    }
+    const root=panel.querySelector('.vr37'), field=root.querySelector('textarea'), error=root.querySelector('[role=alert]');
+    const closeButton=panel.querySelector('.modal-close,[data-vr-close]');
+    const controller=new AbortController();
+    const prev=[['role','dialog'],['aria-modal','true'],['aria-labelledby',chapter?'modal-title':'vr37-title'],['tabindex','-1']].map(([name,val])=>{
+      const old=panel.getAttribute(name);panel.setAttribute(name,val);return [name,old];
+    });
+    const prevLabel=closeButton.getAttribute('aria-label');
+    closeButton.setAttribute('aria-label','Close video review');
+    function restore(el,name,val){if(val===null)el.removeAttribute(name);else el.setAttribute(name,val);}
+    root.disposeReview=returnFocus=>{
+      delete root.disposeReview;controller.abort();panel.classList.remove('vr37-panel');
+      prev.forEach(([name,val])=>restore(panel,name,val));restore(closeButton,'aria-label',prevLabel);
+      if(returnFocus&&opener?.isConnected)opener.focus?.({preventScroll:true});
+    };
+    const live=()=>epoch===_sessionEpoch && !!root.disposeReview && root.isConnected && (!chapter||wrap.classList.contains('open'));
+    function warn(msg){
+      error.hidden=!msg;error.textContent=msg;
+      if(msg)error.scrollIntoView({block:'nearest'});
+    }
+    panel.addEventListener('keydown',e=>{
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();close();}
+      if(e.key!=='Tab')return;
+      const tabbable=Array.from(panel.querySelectorAll('a[href],button,input,textarea')).filter(x=>!x.disabled&&x.getClientRects().length);
+      const first=tabbable[0],last=tabbable.at(-1);
+      if(!first)return;
+      if(e.shiftKey&&(document.activeElement===first||document.activeElement===panel)){e.preventDefault();last.focus();}
+      else if(!e.shiftKey&&document.activeElement===last){e.preventDefault();first.focus();}
+    },{signal:controller.signal});
+    let rating=0;
+    const stars=Array.from(root.querySelectorAll('[data-vr-star]'));
+    function rate(n){
+      rating=n;
+      stars.forEach((button,i)=>{
+        button.setAttribute('aria-pressed',String(i+1===n));
+        button.classList.toggle('on',i<n);
+      });
+      root.querySelector('.vr37-value').textContent=n?n+' / 5':'Unrated';
+    }
+    if(stars.length){
+      rate(chapter?Math.min(5,Math.max(0,Number(v.edit_review_rating)||0)):0);
+      stars.forEach((b,i)=>{
+        b.onclick=()=>rate(i+1===rating?0:i+1);
+        b.onkeydown=e=>{
+          const d={ArrowLeft:-1,ArrowDown:-1,ArrowRight:1,ArrowUp:1}[e.key];
+          if(d){e.preventDefault();const target=Math.max(0,Math.min(4,i+d));rate(target+1);stars[target].focus();}
+        };
+      });
+    }
+    if(field){
+      if(chapter)field.value=v.edit_review_note||'';
+      const count=root.querySelector('[data-vr-count]');
+      field.oninput=()=>{if(count)count.textContent=field.value.length+' / 600';warn('');};
+      field.oninput();wireTime(root,field,warn);
+    }
+    if(changes)addPhotos(root,state,warn);
+    if(overview){
+      root.querySelector('[data-vr-brief]').onclick=()=>tBriefEdit(tid,0);
+      root.querySelector('[data-vr-chat]').onclick=()=>tReviewChat(tid);
+    }
+    const back=panel.querySelector('[data-vr-back]');
+    if(back)back.onclick=()=>tReviewOpen(tid);
+    async function submit(action,button){
+      if(!live()||state.sending||pending.has(key))return;
+      const current=row();
+      if(!current||initialLink!==current.edited_link||initialVersion!==(chapter?current.edited_at:current.revision_count)||(chapter?(current.edit_state!=='edited'||current.edit_review_status!==initialStatus):current.teacher_review_status!==initialStatus)){
+        warn('This edit has changed. Reopen it to review the latest version.');return;
+      }
+      if(overview){mount(tid,0,action);return;}
+      const note=field.value.trim();
+      if(state.reading){warn('Wait for the screenshots to finish loading.');return;}
+      if(chapter&&note.length>600){warn('Shorten the note to 600 characters.');return;}
+      if(!root.querySelector('#vr37-clock').hidden&&root.querySelector('#vr37-clock input').value.trim()){
+        warn('Insert or cancel the timestamp first.');return;
+      }
+      if(!note&&((chapter&&action==='changes')||(!chapter&&!state.images.length))){
+        field.focus();warn(chapter?'Describe what the editor should change.':changes?'Write a note or add a screenshot.':'Add a note before approving the video.');return;
+      }
+      const body=action==='approve'?{note,rating}:chapter?{note}:{message:note};
+      if(changes&&state.images.length)body.images=state.images.slice();
+      const controls=panel.querySelectorAll('.vr37 button,.vr37 input,.vr37 textarea,.vr37-actions button');
+      const old=button.innerHTML;
+      pending.add(key);state.sending=true;warn('');controls.forEach(c=>c.disabled=true);button.textContent='Saving…';
+      try{
+        await api('/api/teacher/'+(chapter?'chapters/'+cid:'tasks/'+tid)+'/review-'+action,'POST',body);
+      }catch(err){
+        if(live()){button.innerHTML=old;controls.forEach(c=>c.disabled=false);warn(err?.message||'Unable to save. Your feedback is still here.');}
+        return;
+      }finally{pending.delete(key);state.sending=false;}
+      if(epoch!==_sessionEpoch)return;
+      const keep=live();
+      if(keep)close();
+      toast(action==='approve'?'Edit approved':'Changes requested');
+      _apiBust();loadTVTasks();
+      if(keep&&changes)tReviewChat(tid);
+    }
+    panel.querySelectorAll('[data-vr-do]').forEach(b=>b.onclick=()=>submit(b.dataset.vrDo,b));
+    panel.scrollTop=0; panel.focus({preventScroll:true});
+  }
+  return {chapter:(task,id)=>mount(Number(task),Number(id),'chapter'),task:(id,mode)=>mount(Number(id),0,mode)};
+})();
+function tvtReviewEdit(tid,cid){teacherEditReview.chapter(tid,cid);}
+window.tReviewOpen=id=>teacherEditReview.task(id,'overview');
+window.tReviewApprove=id=>teacherEditReview.task(id,'approve');
+window.tReviewChanges=id=>teacherEditReview.task(id,'changes');
+
 window.tReviewChat=function(id){
   // teacher portal doesn't ship the production chat CSS by default — inject it first
   try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
@@ -28153,53 +28577,7 @@ window.tReviewChat=function(id){
     title:'Chat with Editor',taskId:id,barPortal:'',multiTray:true,
     onBack:function(){ try{ if((window._trevMap||{})[id]) tReviewOpen(id); else _chatCloseUnified(); }catch(e){ try{_chatCloseUnified();}catch(_){} } }});
 };
-window.tReviewChanges=function(id){
-  try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-  try{ _reviewEnsureCss(); }catch(e){}
-  const v=(window._trevMap||{})[id]||{};
-  window._trvChgImgs=[];
-  const old=document.getElementById('prod-modal'); if(old) old.remove();
-  const dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-  dr.innerHTML='<div class="p-modal" style="max-width:460px">'+
-    '<div class="pd-head"><div class="h-title">Request Changes</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-    '<div class="p-modal-body">'+
-      '<div class="p-field"><label>What should change?</label><textarea class="p-area" id="trv-chg-note" rows="4" placeholder="Describe the changes for the editor"></textarea></div>'+
-      '<div class="p-field"><label>Screenshots <span style="color:var(--text-muted,#8a7d5c);font-weight:600">(optional — mark exactly what to fix)</span></label>'+
-        '<div class="gfx-paste" id="trvchg-paste" tabindex="0"><div class="gfx-paste-i">Paste (Ctrl+V), drop, or click to add screenshots</div><input type="file" id="trvchg-file" accept="image/*" multiple style="display:none"></div>'+
-        '<div class="gfx-prev" id="trvchg-prev"></div></div>'+
-      '<div style="font-size:.74rem;color:var(--text-muted,#8a7d5c);background:rgba(209,68,58,.07);border:1px solid rgba(209,68,58,.2);border-radius:10px;padding:9px 11px;line-height:1.5">'+(typeof ic==='function'?ic('edit'):'')+' This moves the video to <b>Changes</b> and opens the chat. Plain chat messages do <b>not</b> request changes.</div>'+
-    '</div>'+
-    '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="tReviewOpen('+id+')">'+(window._BACKIC||'')+' Back</button>'+
-      '<button class="p-btn p-btn-warn" onclick="tReviewChangesSubmit('+id+')">Send to editor</button></div></div>'+
-    '</div>';
-  dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-  document.body.appendChild(dr);
-  // wire the screenshot picker (click / file / paste / drop)
-  var pb=document.getElementById('trvchg-paste'), fi=document.getElementById('trvchg-file');
-  if(pb) pb.addEventListener('click',function(){ if(fi) fi.click(); });
-  if(fi) fi.addEventListener('change',function(e){ Array.prototype.forEach.call(e.target.files||[],_trvChgAddFile); });
-  if(pb){ pb.addEventListener('dragover',function(e){ e.preventDefault(); }); pb.addEventListener('drop',function(e){ e.preventDefault(); Array.prototype.forEach.call((e.dataTransfer&&e.dataTransfer.files)||[],_trvChgAddFile); }); }
-  if(window._trvChgPasteH) document.removeEventListener('paste',window._trvChgPasteH);
-  window._trvChgPasteH=function(e){ if(!document.getElementById('trvchg-paste')){ document.removeEventListener('paste',window._trvChgPasteH); window._trvChgPasteH=null; return; } var items=(e.clipboardData||{}).items||[]; for(var i=0;i<items.length;i++){ if(items[i].type&&items[i].type.indexOf('image')===0){ _trvChgAddFile(items[i].getAsFile()); e.preventDefault(); } } };
-  document.addEventListener('paste',window._trvChgPasteH);
-  setTimeout(function(){ var t=document.getElementById('trv-chg-note'); if(t) t.focus(); },60);
-};
-function _trvChgAddFile(file){ if(!file) return; var rd=new FileReader(); rd.onload=function(){ window._trvChgImgs=window._trvChgImgs||[]; if(window._trvChgImgs.length<6){ window._trvChgImgs.push(rd.result); _trvChgRenderPrev(); } }; rd.readAsDataURL(file); }
-function _trvChgRenderPrev(){ var box=document.getElementById('trvchg-prev'); if(!box) return; box.innerHTML=(window._trvChgImgs||[]).map(function(s,i){ return '<div class="gfx-thumb" style="background-image:url('+s+')"><button class="gfx-x" onclick="_trvChgDel('+i+')">&times;</button></div>'; }).join(''); }
-window._trvChgDel=function(i){ (window._trvChgImgs||[]).splice(i,1); _trvChgRenderPrev(); };
-window.tReviewChangesSubmit=function(id){
-  const note=((document.getElementById('trv-chg-note')||{}).value||'').trim();
-  const imgs=(window._trvChgImgs||[]).slice();
-  if(!note && !imgs.length){ toast('Describe the change (or add a screenshot) before sending',true); var t=document.getElementById('trv-chg-note'); if(t) t.focus(); return; }
-  if(window._trvChgPasteH){ document.removeEventListener('paste',window._trvChgPasteH); window._trvChgPasteH=null; }
-  window._trvChgImgs=[];
-  prodDismiss(); toast('Sending to editor…');
-  var body={message:note}; if(imgs.length) body.images=imgs;
-  api('/api/teacher/tasks/'+id+'/review-changes','POST',body).then(function(){
-    _apiBust(); try{ loadTReview(); }catch(e){}
-    setTimeout(function(){ try{ tReviewChat(id); }catch(e){} },250);
-  }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
-};
+
 function _tCardChipCss(){
   if(document.getElementById('tccx-css')) return;
   var s=document.createElement('style'); s.id='tccx-css';
@@ -28253,36 +28631,7 @@ window.tBriefEdit=function(taskId, chapterId){
     getUrl:'/api/teacher/creative-brief?'+qs, ref:(chapterId?{chapter_id:chapterId}:{task_id:taskId}),
     after:function(){ try{ loadTVTasks(); }catch(e){} try{ loadTReview(); }catch(e){} }});
 };
-window.tReviewApprove=function(id){
-  try{ if(window._prodEnsureCSS) window._prodEnsureCSS(); }catch(e){}
-  try{ _reviewEnsureCss(); }catch(e){}
-  const v=(window._trevMap||{})[id]||{};
-  const old=document.getElementById('prod-modal'); if(old) old.remove();
-  const dr=document.createElement('div'); dr.className='p-modal-wrap'; dr.id='prod-modal';
-  window._trvStars=0;
-  const starRow=[1,2,3,4,5].map(function(n){ return '<span class="trv-star" data-n="'+n+'" onclick="tReviewSetStar('+n+')">★</span>'; }).join('');
-  dr.innerHTML='<div class="p-modal" style="max-width:460px">'+
-    '<div class="pd-head"><div class="h-title">Approve Edited Video</div><button class="pd-x" onclick="prodDismiss()">&times;</button></div>'+
-    '<div class="p-modal-body">'+
-      '<div class="p-field"><label>Rate the editing</label><div class="trv-stars" id="trv-stars">'+starRow+'</div></div>'+
-      '<div class="p-field"><label>Your note about the editing <span style="color:#dc2626">*</span></label><textarea class="p-area" id="trv-app-note" rows="4" placeholder="Share your feedback on the editing before approving"></textarea></div>'+
-    '</div>'+
-    '<div class="pd-foot"><div class="p-acts"><button class="p-btn" onclick="tReviewOpen('+id+')">'+(window._BACKIC||'')+' Back</button>'+
-      '<button class="p-btn p-btn-ok" onclick="tReviewApproveSubmit('+id+')">Approve Video</button></div></div>'+
-    '</div>';
-  dr.addEventListener('click',function(e){ if(e.target===dr) prodDismiss(); });
-  document.body.appendChild(dr);
-  setTimeout(function(){ var t=document.getElementById('trv-app-note'); if(t) t.focus(); },60);
-};
-window.tReviewSetStar=function(n){ window._trvStars=n; document.querySelectorAll('#trv-stars .trv-star').forEach(function(s){ s.classList.toggle('on', (+s.dataset.n)<=n); }); };
-window.tReviewApproveSubmit=function(id){
-  const note=((document.getElementById('trv-app-note')||{}).value||'').trim();
-  if(!note){ toast('Please write a note about the editing before approving',true); var t=document.getElementById('trv-app-note'); if(t) t.focus(); return; }
-  prodDismiss(); toast('Approving…');
-  api('/api/teacher/tasks/'+id+'/review-approve','POST',{note:note, rating:(window._trvStars||0)}).then(function(){
-    toast('Approved — sent to the manager'); _apiBust(); try{ loadTReview(); }catch(e){}
-  }).catch(function(e){ toast((e&&e.message)||'Failed',true); });
-};
+
 async function openTVTPropose(){
   let types=window._vtTypesT;
   if(!types){ try{ types=((await api('/api/teacher/video-types')).types)||[]; window._vtTypesT=types; }catch(e){ types=[]; } }
@@ -29161,45 +29510,7 @@ function _pjTeachCard(t,c,idx){
     +'<button onclick="_pjTimelineOpen(\'/api/teacher\','+c.id+')">Timeline</button></div>';
   return _pjShell(idx,c.title,pill,zone+rev,acts);
 }
-// Teacher reviews the editor's edited project video — premium modal (watch + rate + approve / changes)
-function tvtReviewEdit(tid,cid){
-  var t=(window._tvtMap||{})[tid]; var c=t&&(t.chapters||[]).find(function(x){return x.id===cid;}); if(!c){ toast('Video not found'); return; }
-  _tvtRevCss();
-  window._tvtRevStars=c.edit_review_rating||0;
-  var watch=c.edited_link?'<a class="tvtr-watch" href="'+esc(c.edited_link)+'" target="_blank" rel="noopener">'+ic('play')+' Watch edited video</a>':'<div class="pfb-muted">No edited link found.</div>';
-  var stars='<div class="tvtr-stars" id="tvtr-stars">'+[1,2,3,4,5].map(function(n){return '<span class="tvtr-star'+((c.edit_review_rating||0)>=n?' on':'')+'" onclick="_tvtRevStar('+n+')">★</span>';}).join('')+'</div>';
-  showModal('Review Edited Video — '+esc(c.title||''),
-    '<div class="tvtr-body">'+watch+
-      '<div class="tvtr-lbl">Your rating (optional)</div>'+stars+
-      '<div class="tvtr-lbl">Note <span style="color:var(--text-muted);font-weight:600">(needed if asking for changes)</span></div>'+
-      '<textarea class="input" id="tvtr-note" rows="3" placeholder="What should the editor fix? (or a note with your approval)">'+esc(c.edit_review_note||'')+'</textarea>'+
-    '</div>',
-    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+
-    '<button class="btn" style="background:#d1443a;color:#fff" onclick="tvtReviewSubmit('+tid+','+cid+',\'changes\')">Request Changes</button>'+
-    '<button class="btn btn-primary" onclick="tvtReviewSubmit('+tid+','+cid+',\'approve\')">'+ic('check')+' Approve</button>');
-}
-function _tvtRevStar(n){ window._tvtRevStars=n; var box=document.getElementById('tvtr-stars'); if(box){ [].slice.call(box.children).forEach(function(s,i){ s.classList.toggle('on', i<n); }); } }
-async function tvtReviewSubmit(tid,cid,action){
-  var note=((document.getElementById('tvtr-note')||{}).value||'').trim();
-  if(action==='changes' && !note){ toast('Please add a short note about the changes you want'); return; }
-  try{
-    if(action==='approve') await api('/api/teacher/chapters/'+cid+'/review-approve','POST',{rating:(window._tvtRevStars||0),note:note});
-    else await api('/api/teacher/chapters/'+cid+'/review-changes','POST',{note:note});
-    closeModal(); toast(action==='approve'?'Edit approved — thank you!':'Sent back for changes');
-    if(typeof loadTVTasks==='function') loadTVTasks(); else if(typeof loadTeacherVideoTasks==='function') loadTeacherVideoTasks();
-  }catch(e){ toast(e.message||'Could not submit review'); }
-}
-function _tvtRevCss(){
-  if(document.getElementById('tvt-rev-css')) return;
-  var s=document.createElement('style'); s.id='tvt-rev-css';
-  s.textContent='.tvt-rev{margin-top:9px;font-size:.74rem;font-weight:700;display:flex;align-items:center;gap:6px;padding:7px 10px;border-radius:9px;background:rgba(42,127,184,.12);color:#1e5f86}'
-    +'.tvt-rev svg{width:15px;height:15px;flex:0 0 auto}.tvtr-watch svg{width:18px;height:18px;flex:0 0 auto}'
-    +'.tvt-rev.ok{background:rgba(46,158,107,.14);color:#1f7a44}.tvt-rev.no{background:rgba(209,68,58,.12);color:#b91c1c}.tvt-rev.new{background:rgba(201,138,46,.16);color:#8a5a12;animation:pjBlink 1.2s ease-in-out infinite}'
-    +'.tvtr-body{display:flex;flex-direction:column}.tvtr-watch{display:inline-flex;align-items:center;gap:8px;font-weight:800;color:#fff;background:linear-gradient(135deg,#b8941f,#9a7b16);padding:11px 16px;border-radius:12px;text-decoration:none;align-self:flex-start;margin-bottom:6px}'
-    +'.tvtr-lbl{font-size:.8rem;font-weight:800;color:var(--text,#2c2415);margin:12px 0 6px}'
-    +'.tvtr-stars{display:flex;gap:6px;font-size:1.7rem;cursor:pointer}.tvtr-star{color:#d8cfb4;transition:.1s}.tvtr-star.on{color:#e0a52e}.tvtr-star:hover{transform:scale(1.1)}';
-  document.head.appendChild(s);
-}
+
 function tvtChEditCard(tid,cid){
   var z=document.getElementById('vt-che-'+tid+'-'+cid); if(!z) return;
   var t=(window._tvtMap||{})[tid]; var c=t&&(t.chapters||[]).find(function(x){return x.id===cid;}); var cur=(c&&c.link)||'';
@@ -39262,7 +39573,7 @@ function aRenderDoubts(){
       ? `<div class="bubble bubble-a"><div class="who">${esc(d.assigned_to_admin?'MVS Foundation (Official)':(d.teacher_name+' (Teacher)'))}</div>${esc(d.answer||'')}${avoice}${d.answer_image_link?`<a href="${esc(d.answer_image_link)}" target="_blank" style="color:var(--primary);display:block;margin-top:6px">View attached solution \u2197</a>`:''}</div>`
       : `<div class="bubble-pending">${d.assigned_to_admin?'Awaiting an official reply from MVS Foundation...':'Awaiting teacher\'s reply...'}</div>`;
     const reassignNote=d.assigned_by_name?`<div style="margin-top:3px;font-size:.72rem;color:#4f46e5;font-weight:700">Reassigned by ${esc(d.assigned_by_name)} \u2192 now with ${esc(owner)}</div>`:'';
-    const adminReply=a10Track.editor(d.id);
+    const adminReply=mvsDraft37.html(d,'admin')+a10Track.editor(d.id);
     return `<div class="dcard" data-dq-id="${d.id}"${d.assigned_to_admin?' style="border-color:rgba(201,162,39,.6);box-shadow:0 0 0 3px rgba(201,162,39,.12)"':''}><div class="dcard-head"><div class="dcard-who"><b onclick="openDoubtChat('admin',${d.student_id||0},'${encodeURIComponent(d.student_name||'Student').replace(/'/g,"%27")}')" style="cursor:pointer;text-decoration:underline;text-underline-offset:3px" title="Open full chat with this student">${esc(d.student_name)}</b><button style="background:none;border:none;cursor:pointer;color:var(--text-muted);padding:0 4px;vertical-align:middle;opacity:.7" title="Student details" onclick="aDoubtStudent(${d.id})">${ic('user')}</button>${d.student_phone?' \u00b7 '+esc(d.student_phone):''} asked <b>${esc(d.teacher_name)}</b><div style="margin-top:3px">${esc(d.subject||'')}${d.topic?' \u00b7 '+esc(d.topic):''} \u00b7 ${esc(when)}</div>${reassignNote}</div><div style="display:flex;align-items:center;gap:8px">${d.assigned_to_admin?'<span class="tag tk-mvs" style="background:linear-gradient(135deg,#c9a227,#a8841a);color:#241a05">With MVS Foundation</span>':''}${_dq26Tag(d)}<button class="btn btn-danger btn-sm" title="Delete this doubt (removed from student and teacher portals)" onclick="aDelDoubt(${d.id})">${ic('trash')}</button></div></div>
       <div class="chat-thread"><div class="bubble bubble-q"><div class="who">${esc(d.student_name)} (Student)</div>${esc(d.question||'')}${qvoice}${qfile}${qimg}</div>${ans}</div>${_doubtResMetric(d)}${dbtThreadHTML(d)}${adminReply}</div>`;
   };
