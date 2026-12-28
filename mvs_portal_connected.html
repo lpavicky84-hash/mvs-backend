@@ -10,6 +10,18 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black">
 <title>Exam Tutor | MVS Foundation</title>
 <link rel="preload" as="script" href="/mvs_app.js" fetchpriority="high">
+<script>
+try{
+  if(navigator.serviceWorker){
+    navigator.serviceWorker.register('/service-worker.js',{updateViaCache:'none'}).catch(function(){});
+  }
+}catch(_){}
+</script>
+<style>
+html[data-et38-private]{background:#0c263d}
+html[data-et38-private] body,html[data-et38-private] body *{visibility:hidden!important}
+html[data-et38-private]::after{content:"Exam Tutor";position:fixed;inset:0;display:grid;place-items:center;color:#94f5df;background:linear-gradient(152deg,#0c263d 38%,#065b5b);font:750 25px system-ui}
+</style>
 <script async fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script async fetchpriority="low" onerror="this.dataset.failed=1" src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
 <script async fetchpriority="low" src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -7630,14 +7642,71 @@ mvs-reply-draft .rd37-wait svg{color:var(--rd-accent)}
   mvs-reply-draft .rd37-wait svg{animation:rd37-fade 1.5s ease-in-out infinite alternate}
   @keyframes rd37-fade{from{opacity:.5}to{opacity:1}}
 }
+/* Teacher and Admin share the same reading order, with portal colours. */
+body mvs-reply-draft{
+  container-type:inline-size;container-name:drafts;
+  background:linear-gradient(115deg,var(--rd-bg),var(--rd-btn) 105%);
+  box-shadow:0 4px 13px -11px #032d3954;
+  padding:12px 16px;gap:8px 10px
+}
+body mvs-reply-draft.rd37-mini{box-shadow:none;background:none;padding:0}
+mvs-reply-draft .rd37-head{gap:8px;flex-wrap:nowrap;min-width:0}
+mvs-reply-draft .rd37-head strong{font-size:14px;font-weight:750;letter-spacing:-.16px;min-width:0}
+mvs-reply-draft .rd38-badge{display:grid;place-items:center;background:var(--rd-hover);border-radius:10px;width:31px;height:31px;flex:none}
+body mvs-reply-draft select.rd38-lang{
+  display:block;box-sizing:border-box;min-width:0;width:auto;max-width:105px;height:36px;flex:none;
+  color:var(--rd-accent);border-radius:9px;background:var(--rd-btn);border:1px solid var(--rd-line);
+  padding:3px 7px;font:inherit;font-size:13px;line-height:1.4;cursor:pointer;appearance:auto;
+  margin:0 0 0 auto;box-shadow:none
+}
+body mvs-reply-draft select.rd38-lang+button{margin-left:0}
+body mvs-reply-draft .rd38-info{
+  display:flex;align-items:center;width:100%;flex-wrap:wrap;gap:2px 12px;color:var(--rd-info);font-weight:650;
+  letter-spacing:.02em;font-size:12px;line-height:1.4
+}
+body mvs-reply-draft .rd38-ref{display:inline-flex;gap:4px;align-items:center;color:var(--rd-accent);text-decoration:underline;text-underline-offset:3px;font-size:12px;font-weight:750}
+body mvs-reply-draft .rd38-ref svg{width:14px;height:14px}
+body mvs-reply-draft .rd37-body{font-size:15px;line-height:1.63;max-width:80ch}
+body mvs-reply-draft .rd37-actions{gap:6px;border-top:1px solid var(--rd-line);padding-top:10px}
+body mvs-reply-draft button[data-rd="browse"]{padding-left:0}
+body mvs-reply-draft button.rd37-add{border-color:var(--rd-accent);background:var(--rd-accent);color:var(--rd-btn);font-weight:700;min-height:39px}
+body mvs-reply-draft button.rd37-add:hover{background:var(--rd-accent);color:var(--rd-btn);filter:brightness(1.08)}
+body mvs-reply-draft :is(select,input,a):focus-visible{outline:2px solid var(--rd-accent);outline-offset:1px}
+body mvs-reply-draft input.rd38-search{box-sizing:border-box;width:100%;min-width:0;font:inherit;font-size:16px;line-height:1.35;padding:9px 12px;margin:0;background:var(--rd-btn);color:var(--rd-text);border:1px solid var(--rd-line);border-radius:10px}
+body mvs-reply-draft input.rd38-search::placeholder{color:var(--rd-info)}
+mvs-reply-draft .rd38-list{width:100%;min-width:0;min-height:90px;max-height:min(230px,38vh);overflow:auto;overscroll-behavior:contain;font-size:13px;scrollbar-width:thin}
+body mvs-reply-draft .rd38-list button[data-rd]{display:flex;text-align:left;justify-content:flex-start;gap:10px;width:100%;border-radius:8px;min-height:44px;color:var(--rd-text);font-size:14px;padding:6px}
+body mvs-reply-draft .rd38-list button span{flex:none;font-size:11px;font-weight:700;color:var(--rd-accent);width:52px;text-align:center;line-height:22px;border:1px solid var(--rd-line);border-radius:7px;background:var(--rd-btn)}
+mvs-reply-draft .rd38-list button svg{margin-left:auto;color:var(--rd-info)}
+@media(max-width:650px){
+  body mvs-reply-draft{padding:10px 12px;gap:7px}
+  body mvs-reply-draft .rd37-actions{gap:4px}
+  body mvs-reply-draft .rd37-body{font-size:14px}
+  body mvs-reply-draft button[data-rd]{min-height:41px;padding:6px 8px}
+}
+@container drafts (max-width:320px){
+  mvs-reply-draft .rd37-head{gap:5px}
+  mvs-reply-draft .rd38-badge{display:none}
+  body mvs-reply-draft button.rd37-add svg{display:none}
+  body mvs-reply-draft button[data-rd]{padding:5px 6px;font-size:12px}
+  body mvs-reply-draft .rd37-head strong{font-size:13px}
+  body mvs-reply-draft select.rd38-lang{font-size:12px;padding:3px}
+}
+@container drafts (max-width:242px){
+  body mvs-reply-draft .rd37-actions{justify-content:space-between}
+  body mvs-reply-draft .rd37-actions button.rd37-add{width:100%;margin:0}
+  body mvs-reply-draft .rd37-head{flex-wrap:wrap}
+  body mvs-reply-draft .rd37-head select{order:3;margin:0}
+  body mvs-reply-draft select.rd38-lang+button{margin-left:auto}
+}
 
 </style>
 </head>
 <body><!-- INSTANT BOOT SPLASH: app/JS load hone tak black screen ki jagah brand splash dikhe (iOS PWA fix) -->
-<div id="boot-splash" style="position:fixed;inset:0;z-index:99999;pointer-events:none;background:linear-gradient(160deg,#16233f,#0d1830 55%,#070c1a);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:'Segoe UI',system-ui,Arial">
-  <div style="font-weight:900;font-size:2.4rem;line-height:1;letter-spacing:3px;background:linear-gradient(180deg,#ffe9ad,#f1cf7e 45%,#d8a53f);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent">MVS</div>
+<div id="boot-splash" style="position:fixed;inset:0;z-index:99999;pointer-events:none;background:linear-gradient(152deg,#0c263d 38%,#065b5b);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:'Segoe UI',system-ui,Arial">
+  <div style="font-weight:900;font-size:2.4rem;line-height:1;letter-spacing:3px;background:linear-gradient(180deg,#fff,#94f5df);-webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent">MVS</div>
   <div style="font-weight:700;font-size:.68rem;letter-spacing:7px;color:#aeb8cc;margin-top:-6px">FOUNDATION</div>
-  <div id="boot-spin" style="margin-top:8px;width:30px;height:30px;border:3px solid rgba(240,215,147,.22);border-top-color:#e2b458;border-radius:50%;animation:bootSpin .8s linear infinite"></div>
+  <div id="boot-spin" style="margin-top:8px;width:30px;height:30px;border:3px solid #a0f6ea33;border-top-color:#94f5df;border-radius:50%;animation:bootSpin .8s linear infinite"></div>
   <style>@keyframes bootSpin{to{transform:rotate(360deg)}}</style>
 </div>
 <!-- LANDING -->
@@ -8009,7 +8078,91 @@ mvs-reply-draft .rd37-wait svg{color:var(--rd-accent)}
 </div><!-- Generic Modal -->
 <div class="modal-overlay" id="modal"><div class="modal"><div class="modal-header"><h3 id="modal-title">Modal</h3><button class="modal-close" onclick="closeModal()">×</button></div><div class="modal-body" id="modal-body"></div><div class="modal-footer" id="modal-footer"></div></div></div>
 <!-- Limit Popup -->
-<div id="toast" role="status" aria-live="polite"> <span id="toast-msg"></span></div><script src="/mvs_app.js"></script>
+<div id="toast" role="status" aria-live="polite"> <span id="toast-msg"></span></div><script>// R12.38. This screen is bundled with both startup paths. It never needs an API response or cached account.
+window.etReconnect38 = function(resume){
+  if(document.getElementById('et38-connection'))return;
+  const root=document.createElement('dialog');
+  root.id='et38-connection';
+  root.setAttribute('aria-labelledby','et38-title');
+  root.setAttribute('aria-describedby','et38-info');
+  root.innerHTML="<style>\n#et38-connection {\n  --ink:#102e44;--muted:#486575;--page:#f0f6f8;--paper:white;--line:#d8e6ea;--action:#007568;--on:#fff;\n  position:fixed;inset:0;z-index:2147483647;margin:0;padding:0;border:0;max-width:none;max-height:none;\n  width:100%;height:100%;height:100dvh;overflow:auto;overscroll-behavior:contain;\n  color:var(--ink);background:var(--page);font:normal 16px/1.5 -apple-system,BlinkMacSystemFont,\"Segoe UI\",system-ui,sans-serif;\n  text-align:center;-webkit-font-smoothing:antialiased;letter-spacing:normal;\n}\n#et38-connection[data-night] {\n  color-scheme:dark;--ink:#f3f9fc;--muted:#b6cbd8;--page:#071826;--paper:#102b3e;\n  --line:#234557;--action:#6ce4ca;--on:#092d35;\n}\n#et38-connection::backdrop{background:#0c263d}\n#et38-connection *{box-sizing:border-box}\n#et38-connection .et38-wrap {\n  min-height:100%;display:flex;align-items:center;justify-content:center;\n  padding:calc(20px + env(safe-area-inset-top,0px)) calc(16px + env(safe-area-inset-right,0px)) calc(20px + env(safe-area-inset-bottom,0px)) calc(16px + env(safe-area-inset-left,0px));\n}\n#et38-connection .et38-card {\n  width:min(100%,396px);border:1px solid var(--line);border-radius:24px;overflow:hidden;\n  background:var(--paper);box-shadow:0 18px 46px -20px #09354835;\n}\n#et38-connection .et38-brand {\n  background:radial-gradient(circle at 85% 42%,#126868,transparent 54%),#0c283f;\n  display:flex;gap:12px;align-items:center;text-align:left;padding:19px 23px;color:#fff\n}\n#et38-connection .et38-brand svg{flex:none}\n#et38-connection .et38-name{font-size:20px;font-weight:750;letter-spacing:-.7px;line-height:1.2}\n#et38-connection .et38-name span{color:#8ef1dc}\n#et38-connection .et38-brand small{color:#cde4e9;font-size:13px;font-weight:500}\n#et38-connection .et38-main{padding:24px}\n#et38-connection .et38-hero{display:block;margin:0 auto 15px;max-width:100%}\n#et38-connection h1{outline:none;font:inherit;font-weight:740;font-size:clamp(23px,5.8vw,27px);letter-spacing:-.7px;line-height:1.25;margin:0;color:inherit}\n#et38-connection p{font:inherit;font-size:15px;line-height:1.6;color:var(--muted);margin:10px auto 22px;max-width:33ch}\n#et38-connection button {\n  font:inherit;font-weight:650;border:0;border-radius:13px;cursor:pointer;padding:13px 15px;\n  background:var(--action);color:var(--on);width:100%;min-height:50px;display:flex;align-items:center;justify-content:center;gap:9px;\n}\n#et38-connection button:disabled{opacity:.76;cursor:wait}\n#et38-connection button:focus-visible{outline:3px solid var(--action);outline-offset:4px}\n#et38-connection button:active{filter:brightness(.92)}\n#et38-connection .et38-hint{font-size:13px;color:var(--muted);font-weight:500;line-height:1.5;margin:14px auto 0}\n@media (max-height:490px){#et38-connection .et38-hero{display:none}#et38-connection .et38-main{padding:18px 22px}}\n@media (prefers-reduced-motion:no-preference){#et38-connection button:disabled svg{animation:et38-turn .85s linear infinite}@keyframes et38-turn{to{transform:rotate(360deg)}}}\n</style>\n<div class=\"et38-wrap\">\n <div class=\"et38-card\">\n  <div class=\"et38-brand\">\n   <svg aria-hidden=\"true\" width=\"40\" height=\"40\" viewBox=\"0 0 40 40\" fill=\"none\">\n    <rect x=\"1\" y=\"1\" width=\"38\" height=\"38\" rx=\"12\" fill=\"#a1eee5\" fill-opacity=\".1\" stroke=\"#6fdacd\" stroke-opacity=\".42\"/>\n    <path d=\"M20 14C17 11 13 11 9 11V27C13 27 17 27 20 30C23 27 27 27 31 27V11C27 11 23 11 20 14Z\" stroke=\"#f1fffc\" stroke-width=\"2\" stroke-linejoin=\"round\"/>\n    <path d=\"M20 15V29\" stroke=\"#85f7db\" stroke-width=\"2\"/>\n   </svg>\n   <div><div class=\"et38-name\">Exam<span>Tutor</span></div><small>MVS Foundation<span class=\"et38-role\"></span></small></div>\n  </div>\n  <div class=\"et38-main\">\n   <svg class=\"et38-hero\" aria-hidden=\"true\" width=\"178\" height=\"104\" viewBox=\"0 0 178 104\" fill=\"none\">\n    <circle cx=\"89\" cy=\"52\" r=\"51\" fill=\"#2bc9a7\" opacity=\".09\"/>\n    <circle cx=\"89\" cy=\"52\" r=\"40\" fill=\"#21bd9a\" opacity=\".12\"/>\n    <path d=\"M35 31h-8m4-4v8m111 42h10m-5-5v10\" stroke=\"#37b79e\" stroke-width=\"2\" stroke-linecap=\"round\"/>\n    <circle cx=\"41\" cy=\"77\" r=\"3\" stroke=\"#7b9eac\" stroke-width=\"2\"/><circle cx=\"143\" cy=\"25\" r=\"3\" fill=\"#56cbb4\"/>\n    <path d=\"M63 44l1-1m13-8c14-5 29-2 38 9M73 55c3-3 5-4 8-5m13-1c4 1 8 3 11 6m-22 10c4-3 8-3 12 0M64 28l50 50\" stroke=\"var(--action)\" stroke-width=\"5\" stroke-linejoin=\"round\" stroke-linecap=\"round\"/>\n    <circle cx=\"89\" cy=\"75\" r=\"3.2\" fill=\"var(--action)\"/>\n   </svg>\n   <h1 id=\"et38-title\" tabindex=\"-1\" autofocus>You’re offline</h1>\n   <p id=\"et38-info\">Connect to Wi-Fi or mobile data to open your workspace.</p>\n   <button type=\"button\">\n    <svg aria-hidden=\"true\" width=\"20\" height=\"20\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M3 11a9 9 0 0 1 16-5l2 3m0-6v6h-6M21 13a9 9 0 0 1-16 5l-2-3m0 6v-6h6\"/></svg>\n    <span>Try again</span>\n   </button>\n   <div role=\"status\" aria-live=\"polite\" class=\"et38-hint\">We’ll retry when you’re back online.</div>\n  </div>\n </div>\n</div>";
+  const path=location.pathname.replace(/\/+$/,'');
+  const role=({'/teacher':'Teacher','/admin':'Admin','/production':'Production','/graphics':'Graphics',
+    '/editor':'Editor','/youtuber':'Studio','/portal':'','/student':'Student','':'Student'})[path];
+  if(role)root.querySelector('.et38-role').textContent=' · '+role;
+  let theme;
+  try{theme=localStorage.getItem(path==='/teacher'?'et_teacher_theme':path==='/admin'?'et_admin_theme':'et_login_theme');}catch(_){}
+  if(theme==='dark'||(!theme&&window.matchMedia?.('(prefers-color-scheme:dark)').matches))root.setAttribute('data-night','');
+  const button=root.querySelector('button'), label=button.querySelector('span'), hint=root.querySelector('.et38-hint');
+  const title=root.querySelector('h1'), info=root.querySelector('p');
+  function explain(){
+    const offline=navigator.onLine===false;
+    title.textContent=offline?'You’re offline':'Can’t reach Exam Tutor';
+    info.textContent=offline?'Connect to Wi-Fi or mobile data to '+(resume?'continue where you left off.':'open your workspace.'):
+      'Check your connection and try again in a moment.';
+  }
+  explain();
+  root.addEventListener('cancel',e=>e.preventDefault());
+  document.body.appendChild(root);
+  if(root.showModal)root.showModal();
+  else{root.setAttribute('open','');button.focus();}
+  let busy=false, attempts=0, repeat;
+  function stop(){
+    clearTimeout(repeat);
+    window.removeEventListener('online',reconnect);
+    window.removeEventListener('offline',explain);
+    document.removeEventListener('visibilitychange',visible);
+    window.removeEventListener('pageshow',restored);
+    if(!resume)navigator.serviceWorker?.removeEventListener('message',rememberLink,true);
+    root.close?.();root.remove();
+  }
+  async function retry(){
+    if(busy||!root.isConnected)return;
+    clearTimeout(repeat);
+    busy=button.disabled=true;
+    label.textContent='Connecting…';hint.textContent='Checking the connection…';
+    try{
+      if(resume){await resume();stop();return;}
+      // Avoid reloading into the same dead connection, including a captive portal.
+      const ctrl=new AbortController();
+      const limit=setTimeout(()=>ctrl.abort(),6500);
+      try{
+        const r=await fetch('/health',{cache:'no-store',credentials:'omit',redirect:'error',signal:ctrl.signal});
+        if(!r.ok||(await r.json()).status!=='ok')throw Error();
+      }finally{clearTimeout(limit);}
+      location.reload(); // Keep the original portal, notification query and fragment.
+    }catch(_){
+      busy=button.disabled=false;label.textContent='Try again';explain();
+      hint.textContent='Still disconnected. Please try again.';
+      if(attempts>0&&attempts<4&&!document.hidden&&navigator.onLine!==false){
+        repeat=setTimeout(reconnect,attempts*3000);
+      }
+    }
+  }
+  function reconnect(){if(!document.hidden){attempts++;retry();}}
+  function visible(){if(navigator.onLine!==false)reconnect();}
+  function restored(e){if(e.persisted)visible();}
+  button.addEventListener('click',()=>{attempts=0;retry();});
+  // An installed iOS window may only receive postMessage when a notification opens.
+  // Remember only a link to this same portal. The normal router handles it after login.
+  function rememberLink(event){
+    if(!root.isConnected||!event.source||event.source!==navigator.serviceWorker.controller||
+       event.data?.type!=='mvs_deeplink'||typeof event.data.url!=='string')return;
+    try{
+      const link=new URL(event.data.url,location.origin);
+      const target=link.pathname.replace(/\/+$/,'');
+      if(link.origin!==location.origin||link.username||link.password||target!==path)return;
+      history.replaceState(history.state,'',link.href);
+      event.stopImmediatePropagation();
+    }catch(_){}
+  }
+  if(!resume)navigator.serviceWorker?.addEventListener('message',rememberLink,true);
+  window.addEventListener('online',reconnect);
+  window.addEventListener('offline',explain);
+  document.addEventListener('visibilitychange',visible);
+  window.addEventListener('pageshow',restored);
+};</script>
+<script src="/mvs_app.js" onerror="window.etReconnect38()"></script>
 
 <script id="tests-backup-v1">
 /* ================================================================
