@@ -27172,7 +27172,7 @@ let _tdSub=null;
 // ===== v93: doubt thread helpers (teacher / student / admin sab likh sakte hain) =====
 function dbtRespHTML(r){
   const cls=r.role==='admin'?'adm':(r.role==='student'?'stu':'tch');
-  const tag=r.role==='admin'?'MVS Foundation':(r.role==='student'?'Student':'Teacher');
+  const tag=r.role==='admin'?(ROLE==='student'?'Official':'MVS Foundation'):(r.role==='student'?'Student':'Teacher');
   const ini=esc(initials(r.author_name||(r.role==='admin'?'MVS':'?')));
   const when=r.created_at?fmtDT(r.created_at):'';
   // v112: admin ka reply official MVS logo tile ke saath; teacher ka reply uski
@@ -50355,7 +50355,28 @@ async function loadSDoubts(){
 #student-app #s-doubts-content .pend .sdo-badge{color:#8a5205;background:#fff2d6}
 .dark #student-app #s-doubts-content .pend .sdo-badge{color:#ffd58b;background:#4f3b1d}
 #student-app #s-doubts-content .sdo-workspace .dbt-q{border:0;padding:0;background:transparent;line-height:1.55}
-#student-app #s-doubts-content .sdo-workspace .dbt-a{border:0;color:var(--et-ink)!important;line-height:1.55}
+/* Match the sent answer in the teacher panel. Keep the whole card width for
+   every step, including follow-ups where the avatar used to occupy a column. */
+#student-app #s-doubts-content .sdo-workspace{--sdo-reply:0,117,105;--sdo-title:#096a63}
+.dark #student-app #s-doubts-content .sdo-workspace{--sdo-reply:117,234,208;--sdo-title:#80e3d1}
+#student-app #s-doubts-content .sdo-workspace :is(.dbt-a,.dbt-resp:is(.tch,.adm)>.dbt-resp-b){
+  min-width:0;overflow-wrap:anywhere;color:var(--et-ink)!important;
+  background:rgba(var(--sdo-reply),.03)!important;border:1px solid rgba(var(--sdo-reply),.16)!important;
+  border-inline-start:2px solid rgba(var(--sdo-reply),.55)!important;border-radius:12px;
+  padding:12px 15px;font-size:.9375rem;line-height:1.58
+}
+#student-app #s-doubts-content .dbt-resp:is(.tch,.adm){position:relative;min-width:0}
+#student-app #s-doubts-content .dbt-resp:is(.tch,.adm)>.dbt-resp-ava{position:absolute;inset-inline-start:16px;top:13px}
+#student-app #s-doubts-content .dbt-resp:is(.tch,.adm) .dbt-resp-h{min-height:32px;padding-inline-start:42px;margin-bottom:9px}
+#student-app #s-doubts-content .dbt-resp:is(.tch,.adm) .dbt-resp-t{font:inherit;color:inherit}
+#student-app #s-doubts-content .dbt-resp:is(.tch,.adm) .dbt-resp-w{font-size:.72rem;color:var(--et-muted);margin-top:8px}
+#student-app #s-doubts-content :is(.dbt-a,.dbt-resp.tch,.dbt-resp.adm) .dq52{--dq-ink:var(--sdo-title)}
+#student-app #s-doubts-content .dbt-a-head>div:last-child{min-width:0;overflow-wrap:anywhere}
+@media(max-width:530px){
+  #student-app #s-doubts-content .sdo-workspace :is(.dbt-a,.dbt-resp:is(.tch,.adm)>.dbt-resp-b){padding-inline:10px}
+  #student-app #s-doubts-content .sdo-workspace :is(.dbt-a,.dbt-resp.tch,.dbt-resp.adm){margin-inline:-6px}
+  #student-app #s-doubts-content .dbt-resp:is(.tch,.adm)>.dbt-resp-ava{inset-inline-start:12px}
+}
 #student-app #s-doubts-content .dbt-a-head small{display:block;color:var(--et-accent);font-weight:600;font-size:.72rem}
 #student-app #s-doubts-content .dbt-a-head :is(.dbt-a-ava,.dbt-a-init){background-color:#006d61;box-shadow:none;border:0;flex:none}
 #student-app #s-doubts-content :is(.sdo-none,.sdo-retry){display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;min-height:215px;padding:20px;gap:9px;font-size:.88rem;color:var(--et-muted)}
@@ -50520,7 +50541,7 @@ async function loadSDoubts(){
           ? `<div class="dbt-a-ava" id="dbtava-${d.id}" data-tid="${d.teacher_id}"></div>`
           : `<div class="dbt-a-init">${esc(initials(d.teacher_name||'T'))}</div>`);
       const ansHead=`<div><strong>${esc(d.teacher_name||(d.official?'MVS Foundation':'Teacher'))}</strong><small>${d.official?'Official reply':'Teacher’s reply'}</small></div>`;
-      const ansBlock=d.answer||ansv?`<div class="dbt-a"><div class="dbt-a-head">${tAva}${ansHead}</div>${d.answer?`<div id="dbta-${d.id}">${_doubtFmt(d.answer)}</div>${linkPreviews(d.answer)}`:''}${ansv?`<div class="dbt-media">${ansv}</div>`:''}</div>`:'';
+      const ansBlock=!d.answer_in_thread && (d.answer||ansv)?`<div class="dbt-a"><div class="dbt-a-head">${tAva}${ansHead}</div>${d.answer?`<div id="dbta-${d.id}">${_doubtFmt(d.answer)}</div>${linkPreviews(d.answer)}`:''}${ansv?`<div class="dbt-media">${ansv}</div>`:''}</div>`:'';
       const done=d.status==='resolved';
       return `<article class="dbt-card ${done?'res':'pend'}">
         <header class="sdo-head"><div><div class="dbt-name">${esc(d.subject)}${d.topic?' · '+esc(d.topic):''}</div><div class="dbt-meta">${esc(fmtDT(d.created_at))}${!done&&d.teacher_name?' · '+esc(d.teacher_name):''}</div></div>
@@ -50560,7 +50581,9 @@ async function loadSDoubts(){
     history.scrollTop=pos;
     const cards=history.querySelectorAll('.dbt-card');
     function reveal(card){
-      card.querySelectorAll('.dbt-q,[id^=dbta-]').forEach(x=>renderMath(x));
+      // Teacher and official replies already use the same formatter as the
+      // sender's preview. Only the original student question needs this pass.
+      card.querySelectorAll('.dbt-q').forEach(x=>renderMath(x));
       loadDoubtThumbs(card);
       card.querySelectorAll('[data-tid]').forEach(av=>_loadPhotoInto(av.id,'/api/student/teacher/'+av.dataset.tid+'/photo'));
     }

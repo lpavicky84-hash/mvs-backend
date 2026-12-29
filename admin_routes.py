@@ -7524,6 +7524,7 @@ def admin_doubt_respond(did: int, payload: dict, db: Session = Depends(get_db),
                         current_user=Depends(get_admin)):
     """Commit one official reply, its resolution and notifications atomically."""
     from datetime import timezone
+    from doubt_context import reply_preview
     from sqlalchemy.orm import load_only
     from models import Doubt, DoubtResponse, DoubtStatus, StudentProfile, TeacherProfile
     import doubt_metrics as dm
@@ -7608,7 +7609,7 @@ def admin_doubt_respond(did: int, payload: dict, db: Session = Depends(get_db),
         # The shared models hook enqueues pushes only after a successful COMMIT.
         if student:
             db.add(Notification(user_id=student.id, title="🏛️ MVS Foundation Replied to Your Doubt",
-                                message=f"Your {d.subject or ''} doubt got an official response: {body[:120]}",
+                                message=f"Your {d.subject or ''} doubt got an official response: {reply_preview(body)}",
                                 notif_type="doubt_resolved", link=f"mvsnav:{did}"))
         if teacher:
             db.add(Notification(user_id=teacher.id, title="🏛️ Admin Replied on a Doubt",

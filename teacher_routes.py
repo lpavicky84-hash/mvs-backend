@@ -913,6 +913,7 @@ def teacher_doubt_respond(doubt_id: int, payload: dict, db: Session = Depends(ge
                           current_user=Depends(get_teacher)):
     """Post a follow-up without changing the original answer or resolution time."""
     from datetime import timezone
+    from doubt_context import reply_preview
     from models import DoubtResponse
     expected = payload.get("expected_last_id")
     body = payload.get("body") or ""
@@ -953,7 +954,7 @@ def teacher_doubt_respond(doubt_id: int, payload: dict, db: Session = Depends(ge
         db.add(reply)
         _notify_doubt_student(db, d, "💬 New Reply on Your Doubt",
                               f"{current_user.name} added a reply on your {d.subject or ''} doubt: "
-                              f"{body[:120] or 'sent an attachment'}", "doubt")
+                              f"{reply_preview(body) or 'sent an attachment'}", "doubt")
         db.flush()
         last_id = reply.id
         thread.append({"id": last_id, "role": "teacher", "author_name": reply.author_name,

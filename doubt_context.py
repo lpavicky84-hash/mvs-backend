@@ -28,6 +28,14 @@ _SPEED = re.compile(r"(?:(?:please|sir|pls|plz|सर|convert|change|बदल�
                     r"(km/?h(?:r)?|kmph|m/s(?:ec)?)(?:\s+(?:mein|me|main|kaise|kare|karen|kru|convert|hoga|karu|please|sir|करें|में|कैसे|बदलें|बदले))*[?.!। ]*")
 
 
+def reply_preview(body):
+    """Push and bell are plain text. Only the doubt thread can typeset equations."""
+    if re.search(r"\\(?:[\[(]|(?:[dt]?frac|sqrt|int|sum|lim|prod|partial|times|cdot)\b)"
+                 r"|\$\$|\$[^$\n]{1,460}\$(?!\d)", body):
+        return "Open My doubts to see the complete solution."
+    return body[:120]
+
+
 def _latest(context):
     entry = next((x for x in reversed(context.get("recent") or ()) if x.get("role") == "student"), None)
     text = entry.get("text") if entry is not None else context.get("question")

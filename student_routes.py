@@ -1657,7 +1657,7 @@ def my_doubts(db: Session = Depends(get_db), current_user=Depends(get_student)):
 
     rows = (db.query(
         Doubt.id, Doubt.teacher_id, Doubt.subject, Doubt.topic, Doubt.question,
-        Doubt.answer, Doubt.answer_image_link, Doubt.status, Doubt.created_at,
+        Doubt.answer, Doubt.answer_image_link, Doubt.status, Doubt.created_at, Doubt.resolved_at,
         Doubt.assigned_to_admin, Doubt.attach_mime, Doubt.attach_name, Doubt.answer_attach_mime,
         present(Doubt.image_b64, "has_file"), present(Doubt.audio_b64, "has_voice"),
         present(Doubt.answer_audio_b64, "has_answer_voice"),
@@ -1693,7 +1693,15 @@ def my_doubts(db: Session = Depends(get_db), current_user=Depends(get_student)):
         except Exception:
             pass
         official = bool(getattr(d, "assigned_to_admin", False))
+        # An admin resolving a doubt writes the same text and timestamp to
+        # both tables. The thread holds the sender and any attached solution.
+        # Keep both fields in the API for older clients and search.
+        mirrored = (d.status == DoubtStatus.resolved and d.answer and d.resolved_at
+                    and not (d.has_answer_voice or d.has_answer_file or d.answer_image_link)
+                    and any(r.role == "admin" and r.created_at == d.resolved_at and r.body == d.answer
+                            for r in _rmap.get(d.id, ())))
         out.append({"id": d.id, "subject": _subj_canon(d.subject), "topic": d.topic, "question": d.question,
+                    **({"answer_in_thread": True} if mirrored else {}),
                     "answer": d.answer, "answer_image_link": d.answer_image_link,
                     "status": d.status.value if hasattr(d.status, "value") else d.status,
                     "created_at": ist_iso(d.created_at),
