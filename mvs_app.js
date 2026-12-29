@@ -6989,9 +6989,13 @@ function _ttbBatchField(batches){
   if(!batches||!batches.length) return '<div class="form-group"><label>Batch</label><select class="input" id="ttb-batch"><option value="">No batch (global)</option></select></div>';
   return _multiBatchDD('Batch', batches);
 }
+function _ttAdminLive43(b){
+  return b.active!==false && (b.delivery_mode?b.delivery_mode==='live':!['rec','syc','recorded','on-demand'].includes(b.mode)) &&
+    !['archived','completed','inactive','draft'].includes((b.status||'').toLowerCase());
+}
 async function openAdminExtraClass(){
   var batches=[];
-  try{ var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); batches=((r&&r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }catch(e){}
+  try{ var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); batches=((r&&r.batches)||[]).filter(_ttAdminLive43); }catch(e){}
   var batBoxes=batches.map(function(b){ return '<label class="ec-bchk"><input type="checkbox" value="'+b.id+'"> '+esc(b.name)+(b.session?(' \u00b7 '+esc(b.session)):'')+'</label>'; }).join('')||'<span style="color:var(--text-muted)">No batches</span>';
   if(!document.getElementById('ec-css')){ var st=document.createElement('style'); st.id='ec-css'; st.textContent='.ec-blist{display:flex;flex-direction:column;gap:2px;max-height:180px;overflow:auto;border:1px solid var(--border);border-radius:11px;padding:6px}.ec-bchk{display:flex;align-items:center;gap:9px;padding:8px 10px;border-radius:8px;cursor:pointer;font-size:.86rem}.ec-bchk:hover{background:rgba(184,148,31,.06)}.ec-bchk input{width:15px;height:15px}'; document.head.appendChild(st); }
   showModal('Add Extra Class',
@@ -7021,7 +7025,7 @@ async function submitAdminExtraClass(){
 }
 async function openCrashCourse(){
   var batches=[];
-  try{ var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); batches=((r&&r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }catch(e){}
+  try{ var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); batches=((r&&r.batches)||[]).filter(_ttAdminLive43); }catch(e){}
   var batOpts='<option value="">Select batch\u2026</option>'+batches.map(function(b){return '<option value="'+b.id+'">'+esc(b.name)+(b.session?(' \u00b7 '+esc(b.session)):'')+'</option>';}).join('');
   var yr=new Date().getFullYear();
   if(!document.getElementById('cc-css')){ var st=document.createElement('style'); st.id='cc-css';
@@ -7087,7 +7091,7 @@ async function openTTBuilder(){
   window._ttbTeacher=false;
   _ttbRows=[{date:'',time:'',chapters:[],type:'lecture',youtube:''}];
   var batches=[];
-  try{ var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); batches=((r&&r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }catch(e){}
+  try{ var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); batches=((r&&r.batches)||[]).filter(_ttAdminLive43); }catch(e){}
   var batOpts='<option value="">No batch (global)</option>'+batches.map(function(b){return '<option value="'+b.id+'">'+esc(b.name)+(b.session?' \u00b7 '+esc(b.session):'')+'</option>';}).join('');
   showModal('Create Timetable',
     '<p class="vtc-help">Pick the <b>batch</b> + <b>subject</b>, then add classes. Type a chapter and press Enter \u2014 add multiple to <b>merge</b> them (e.g. crash course). Scoped to the batch, so it never clashes with another batch\u2019s timetable.</p>'
@@ -7247,9 +7251,11 @@ async function openTTBuilderT(){
   _ttbInjectCSS();
   window._ttbTeacher=true;
   _ttbRows=[{date:'',time:'',chapters:[],type:'lecture',youtube:''}];
-  var batches=[], pending=[];
-  try{ var r=await api('/api/teacher/tt-batches?compact=1'); batches=(r&&r.batches)||[]; }catch(e){}
+  const owner=_sessionEpoch, batches=_ttLive43;
+  let pending=[];
+  if(!batches.length){toast('No live batches assigned.',true);return;}
   try{ var p=await api('/api/teacher/tt-pending'); pending=(p&&p.groups)||[]; }catch(e){}
+  if(owner!==_sessionEpoch)return;
   const pendHtml=pending.length?'<div class="vtc-cap" style="margin-top:14px">Awaiting admin approval</div>'+pending.map(g=>{
     const b=batches.find(b=>String(b.id)===String(g.batch_id));
     const label=_et13BatchLabel(b?_ttBatchRef(b):{batch_id:g.batch_id,batch_name:g.batch});
@@ -7349,7 +7355,7 @@ async function _ttFillBatches(){
   var wrap=document.getElementById('apdf-batch-wrap'); if(!wrap) return;
   try{
     var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches');
-    var list=((r&&r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';});
+    var list=((r&&r.batches)||[]).filter(_ttAdminLive43);
     // Session-wise sorted taaki "Lakshya Science · April 2027" aur "· October 2027" alag dikhein
     var _srt=list.slice().sort(function(a,b){var an=(a.name||'').toLowerCase(),bn=(b.name||'').toLowerCase();if(an!==bn)return an<bn?-1:1;return (a.session||'').localeCompare(b.session||'');});
     // type bhi label me (Science/Commerce) — same-name batches aur clear
@@ -9347,7 +9353,7 @@ const etTeach=window.etTeach=(()=>{
    for(const id of ['t-vt-badge','t-doubt-badge']){const n=by(id);if(n){n.textContent='';n.style.display='none';}}
    lastPage='';lastHome=0;
    clearInterval(window._tvtBannerInt);clearInterval(_pwInt);_pwInt=null;
-   window._tClasses=[];window._ttBatchList=null;_ttEntries=[];_ttBatch='';_ttClass='';_ttActiveSub='';_ttTab='today';
+   window._tClasses=[];window._ttBatchList=null;_ttLive43=[];_ttEntries=[];_ttBatch='';_ttClass='';_ttActiveSub='';_ttTab='today';
    for(const n of ['t-reminder-banner']){const el=by(n);if(el){el.style.display='none';el.replaceChildren();}}
    app()?.querySelectorAll('.page > [id$="-content"]').forEach(e=>{e.replaceChildren();delete e.__h;delete e.dataset.sig;});
    for(const key of Object.keys(window._pgLoadedAt||{}))if(key.startsWith('teacher|'))delete window._pgLoadedAt[key];
@@ -10077,7 +10083,7 @@ async function openTeacher(snapshot){
 function enterTeacherApp(profile,menu,policy){
  if(!profile)return openTeacher();
  _ttClass='';_ttBatch='';_ttActiveSub='';_ttTab='today';_ttEntries=[];
- window._tClasses=[];window._ttBatchList=null;
+ window._tClasses=[];window._ttBatchList=null;_ttLive43=[];
  window._tTestBatch='';window._tTestSub=null;window._tTestFilter='all';window._tExams=null;
  window._tDppBatch='';window._tDppSub='';window._dppPacks=[];
  document.getElementById('t-subject-screen').style.display='none';
@@ -10472,13 +10478,18 @@ function tTestFromTimetable(ttid){
 }
 function et12ScheduleStyle(){if(document.getElementById("et12ScheduleStyle"))return;const s=document.createElement("style");s.id="et12ScheduleStyle";s.textContent="#teacher-app #t-timetable-content{\n --ink:var(--et-ink,#122b42);--txt:var(--et-muted,#52697b);--line:var(--et-line,#dce7eb);--surface:var(--et-card,#fff);\n --sub:var(--et-subtle,#f5f9fa);--tint:var(--et-soft,#def7f1);--teal:var(--et-accent,#007569);\n container:ets / inline-size;color:var(--ink);line-height:1.45;min-width:0\n}\n#t-timetable-content :is(button,summary,select):focus-visible{outline:3px solid var(--et-focus,#13ac96);outline-offset:2px}\n#t-timetable-content :is(.ets-bar,.ets-daily,.ets-tools,.ets-progress,.ets-switch,.ets-course) svg{width:18px;height:18px;flex:none;margin:0}\n#t-timetable-content :is(.ets-bar,.ets-daily,.ets-tools,.ets-progress,.ets-course) :is(button,summary),#t-timetable-content button.ets-course{cursor:pointer;font-family:inherit}\n#t-timetable-content summary{list-style:none}\n#t-timetable-content summary::-webkit-details-marker{display:none}\n#t-timetable-content .ets-bar,#t-timetable-content .ets-line,#t-timetable-content .ets-tools,#t-timetable-content .ets-switch{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 16px}\n#t-timetable-content .ets-bar>div,#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle{display:inline-flex;align-items:stretch;background:var(--surface);border:1px solid var(--line);padding:4px;border-radius:15px;gap:3px;margin:0;max-width:100%;box-shadow:0 3px 10px #122b4205}\n#t-timetable-content .ets-bar button,#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle button{flex:1 0 auto;border:0;box-shadow:none;margin:0;padding:10px 16px;min-height:40px;border-radius:11px;color:var(--txt);font-size:14px;font-weight:720;background:transparent;display:inline-flex;gap:8px;align-items:center;justify-content:center}\n#t-timetable-content .ets-bar button[aria-pressed=true],#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle button.active{background:var(--et-btn,#00786c)!important;color:white!important;box-shadow:0 2px 4px #0039321c}\n#t-timetable-content .ets-bar>span,#t-timetable-content .ets-time span,#t-timetable-content .ets-line h3,#t-timetable-content .ets-tools h3,#t-timetable-content .ets-recent>summary span,#t-timetable-content .ets-recent>summary,#t-timetable-content .ets-topic>div{display:flex;align-items:center;gap:9px}\n#t-timetable-content .ets-bar>span{color:var(--txt);font-size:13px;font-weight:650}\n#t-timetable-content .ets-daily{display:grid;grid-template-columns:minmax(0,1fr);gap:16px}\n#t-timetable-content .ets-surface,#t-timetable-content .ets-missed,#t-timetable-content button.ets-course{border-radius:18px;background:var(--surface);border:1px solid var(--line);box-shadow:0 4px 15px #0c364404}\n#t-timetable-content .ets-sum{display:grid;grid-template-columns:minmax(0,2fr) minmax(245px,1fr);gap:15px}\n#t-timetable-content .ets-banner{background:radial-gradient(ellipse at 90% 140%,#0b978788,transparent 56%),linear-gradient(114deg,#102840,#0a4053 53%,#006e68);color:white;display:flex;align-items:center;gap:19px;border-radius:18px;padding:24px 26px;position:relative;isolation:isolate;overflow:hidden}\n#t-timetable-content .ets-banner:after{content:\"\";position:absolute;z-index:-1;right:-22px;top:-125px;width:218px;height:218px;border-radius:50%;border:1px solid #c6f9fa21;box-shadow:0 0 0 26px #a6f3f008,0 0 0 52px #a6f3f008,0 0 0 78px #a6f3f008;pointer-events:none}\n#teacher-app #t-timetable-content .ets-banner h2{font-size:clamp(20px,3.1cqw,27px);margin:2px 0;color:white;line-height:1.25;letter-spacing:-.035em;font-weight:800}\n#teacher-app #t-timetable-content .ets-banner small{color:#8deedb;text-transform:uppercase;font-size:11px;letter-spacing:.09em;font-weight:750}\n#teacher-app #t-timetable-content .ets-banner p{font-size:13px;margin:4px 0 0;line-height:1.5;color:#d4e8f2}\n#t-timetable-content .ets-ring{display:grid;place-items:center;border-radius:50%;width:78px;height:78px;background:conic-gradient(#5ee4c4 var(--ets-progress),#d9f7ff2c 0);flex:none;padding:6px}\n#t-timetable-content .ets-ring b{background:#103348;display:grid;place-items:center;border-radius:50%;width:100%;height:100%;letter-spacing:-.04em;color:white;font-size:17px}\n#t-timetable-content .ets-missed,#t-timetable-content .ets-progress>button{display:flex;align-items:center;justify-content:space-between;text-align:left;gap:13px;padding:18px;color:var(--txt);font-size:13px;font-weight:600}\n#t-timetable-content .ets-missed>span,#t-timetable-content .ets-progress>button span{flex:1}\n#t-timetable-content .ets-missed b,#t-timetable-content .ets-progress>button b{display:block;font-size:16px;color:var(--ink);line-height:1.4;margin-top:4px}\n#t-timetable-content .ets-missed>svg,#t-timetable-content .ets-progress>button>svg:last-child,#t-timetable-content .ets-course span:first-child svg:last-child{transform:rotate(-90deg)}\n#t-timetable-content .ets-missed i,#t-timetable-content .ets-report>i{width:42px;height:42px;display:grid;place-items:center;border-radius:13px;background:var(--tint);color:var(--teal);flex:none}\n#t-timetable-content .ets-missed.has-missed i{background:#fff1d8;color:#914909}\n#t-timetable-content .ets-missed:hover,#t-timetable-content button.ets-course:hover{border-color:var(--teal);box-shadow:0 4px 18px #006f6511}\n#t-timetable-content .ets-line,#t-timetable-content .ets-recent>summary{margin:0;padding:16px 21px;min-height:66px}\n#t-timetable-content :is(.ets-line,.ets-tools) h3,#t-timetable-content .ets-subheading,#t-timetable-content .ets-recent>summary span{margin:0;font-size:17px;letter-spacing:-.025em;font-weight:780;color:var(--ink);line-height:1.4}\n#t-timetable-content :is(.ets-line,.ets-tools) h3 svg,#t-timetable-content .ets-recent>summary span svg,#t-timetable-content .ets-time svg,#t-timetable-content .ets-course svg{color:var(--teal)}\n#t-timetable-content .ets-filters{display:flex;align-items:stretch;gap:4px}\n#t-timetable-content .ets-filters button{border:1px solid transparent;background:transparent;color:var(--txt);font-size:13px;border-radius:10px;padding:8px 10px;font-weight:660;line-height:1.4}\n#t-timetable-content .ets-filters span{margin-left:3px;font-variant-numeric:tabular-nums}\n#t-timetable-content .ets-filters button[aria-pressed=true],#t-timetable-content .ets-filters button:enabled:hover{background:var(--tint);color:var(--teal)}\n#t-timetable-content .ets-filters button:disabled{cursor:default}\n#t-timetable-content .ets-lesson{display:grid;grid-template-columns:minmax(135px,20%) minmax(0,1fr) auto;align-items:start;gap:16px;padding:21px;border-top:1px solid var(--line);overflow-wrap:anywhere}\n#t-timetable-content .ets-lesson[hidden]{display:none!important}\n#t-timetable-content .ets-time{font-size:14px;font-weight:700;line-height:1.6;font-variant-numeric:tabular-nums}\n#t-timetable-content .ets-time span{gap:6px;color:var(--txt);font-size:12px;margin:0 0 5px;font-weight:600}\n#t-timetable-content .ets-time svg,#t-timetable-content .ets-detail svg{width:15px;height:15px}\n#t-timetable-content .ets-topic{border-left:3px solid var(--teal);padding-left:15px;min-width:0}\n#t-timetable-content [data-progress=pending] .ets-topic{border-left-color:#d99424}\n#t-timetable-content .ets-topic>div{flex-wrap:wrap;gap:6px 10px}\n#t-timetable-content :is(.ets-topic,.ets-report) b{font-size:16px;letter-spacing:-.02em;font-weight:760;color:var(--ink)}\n#t-timetable-content .ets-topic>div>span,#t-timetable-content .ets-grade,#t-timetable-content .ets-recent>summary small{font-size:12px;border-radius:7px;color:var(--teal);background:var(--tint);font-weight:680;padding:3px 7px;display:inline-block}\n#t-timetable-content .ets-grade{margin-left:9px}\n#t-timetable-content :is(.ets-topic,.ets-report) p{font-size:14px;line-height:1.6;color:var(--txt);margin:4px 0 0}\n#t-timetable-content :is(.ets-topic,.ets-report) small{display:block;color:var(--txt);font-size:13px;line-height:1.6;margin:3px 0 0}\n#t-timetable-content .ets-action>span{display:inline-flex;align-items:center;gap:6px;padding:6px 10px;border-radius:10px;background:var(--tint);color:var(--teal);font-weight:700;font-size:13px}\n#t-timetable-content .ets-action .ets-up{background:var(--sub);color:var(--txt)}\n#t-timetable-content .ets-action button{font-size:13px;padding:10px 14px}\n#t-timetable-content .ets-recent>summary small{background:var(--sub);color:var(--txt);margin-left:auto;white-space:nowrap}\n#t-timetable-content .ets-recent>summary>svg{color:var(--txt)}\n#t-timetable-content .ets-recent:not([open])>summary>svg{transform:rotate(-90deg)}\n#t-timetable-content .ets-history{padding:0 21px 5px}\n#t-timetable-content .ets-history h4{margin:0 -21px;padding:9px 21px;font-weight:730;background:var(--sub);color:var(--txt);line-height:1.5;font-size:13px}\n#t-timetable-content .ets-report{display:flex;gap:14px;align-items:flex-start;padding:17px 0;overflow-wrap:anywhere}\n#t-timetable-content .ets-report+.ets-report{border-top:1px solid var(--line)}\n#t-timetable-content .ets-report>div{flex:1;min-width:0}\n#t-timetable-content .ets-remove{border:1px solid var(--line);border-radius:10px;color:var(--danger,#c93444);background:var(--surface);width:40px;height:40px;flex:none;display:grid;place-items:center}\n#t-timetable-content .ets-empty{padding:10px 0 18px;font-size:14px;color:var(--txt)}\n#t-timetable-content .ets-more{width:calc(100% - 42px);margin:0 21px 18px;font-size:14px}\n#t-timetable-content .ets-tools{padding:16px 18px}\n#t-timetable-content .ets-tools>div,#t-timetable-content .ets-tools label{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0;max-width:100%;margin:0}\n#t-timetable-content .ets-tools h3{margin-right:7px}\n#t-timetable-content .ets-tools label span{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(100%)}\n#t-timetable-content .ets-tools .tt-batsel{width:min(220px,100%);max-width:100%!important;padding:9px 32px 9px 12px!important;min-height:42px;font-size:14px}\n#t-timetable-content .ets-tools button.btn,#t-timetable-content .ets-other summary{font-size:13px;min-height:42px;padding:9px 12px;display:flex;align-items:center;gap:7px}\n#t-timetable-content .ets-other{position:relative}\n#t-timetable-content .ets-other summary{font-weight:680;color:var(--teal);background:var(--tint);border:1px solid transparent;border-radius:11px}\n#t-timetable-content .ets-other>div{position:absolute;top:calc(100% + 6px);right:0;padding:6px;min-width:225px;z-index:12;border-radius:14px;background:var(--surface);box-shadow:0 12px 32px #0e253822;border:1px solid var(--line)}\n#t-timetable-content .ets-other button{display:flex;gap:10px;align-items:center;width:100%;border:0;font-size:14px;font-weight:610;text-align:left;background:none;color:var(--ink);padding:12px;border-radius:9px}\n#t-timetable-content .ets-other button:last-child{color:var(--danger,#bf3852);border-top:1px solid var(--line)}\n#t-timetable-content .ets-other button:hover{background:var(--sub)}\n#t-timetable-content #t-tline-wrap .ets-switch .fbar{display:grid;grid-template-columns:auto minmax(95px,130px) auto minmax(120px,210px);align-items:center;gap:9px;border:0;box-shadow:none;margin:0;padding:0;max-width:100%;width:auto;background:none}\n#t-timetable-content .ets-switch .fbar .fbar-sel{margin:0;padding:8px 30px 8px 12px!important;min-width:0;width:100%;max-width:100%;font-size:13px;background-color:var(--surface);height:44px;flex:initial!important}\n#t-timetable-content .ets-switch .fbar .fbar-l{font-weight:660;font-size:13px;letter-spacing:normal;text-transform:none;color:var(--txt)}\n#t-timetable-content .ets-progress{margin-bottom:20px}\n#t-timetable-content .ets-progress>button{background:#ffffff10;border:1px solid #ffffff32;color:#d4fdf6;border-radius:14px;margin-left:auto;gap:16px;padding:13px 18px}\n#t-timetable-content .ets-progress>button b{font-size:20px;color:white;margin-top:2px}\n#t-timetable-content .ets-subheading{margin-bottom:13px}\n#t-timetable-content .ets-courses{display:grid;gap:14px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}\n#t-timetable-content button.ets-course{display:grid;gap:15px;padding:19px;text-align:left;align-content:space-between;color:var(--ink);min-width:0}\n#t-timetable-content .ets-course span{display:flex;gap:9px;align-items:center;justify-content:space-between;font-size:13px;color:var(--txt)}\n#t-timetable-content .ets-course b{flex:1;min-width:0;color:var(--ink);font-size:16px;overflow-wrap:anywhere;letter-spacing:-.025em}\n#t-timetable-content .ets-course strong{color:var(--teal)}\n#t-timetable-content .ets-course i{display:block;height:6px;background:var(--line);border-radius:9px}\n#t-timetable-content .ets-course i i{background:var(--teal)}\n@container ets (max-width:850px){\n #t-timetable-content .ets-tools>div,#t-timetable-content .ets-switch>*{width:100%!important;justify-content:space-between}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar{grid-template-columns:auto minmax(0,1fr) auto minmax(0,1.4fr)}\n #t-timetable-content .ets-tools-actions>*{flex:1 1 auto;justify-content:center}\n #t-timetable-content .ets-other summary{justify-content:center}\n}\n@container ets (max-width:675px){\n #t-timetable-content .ets-sum{grid-template-columns:1fr;gap:10px}\n #t-timetable-content .ets-missed{padding:10px 14px}\n #t-timetable-content .ets-missed b{display:inline;margin:0 0 0 9px;font-size:14px}\n #t-timetable-content .ets-missed i{width:33px;height:33px;border-radius:10px}\n #t-timetable-content .ets-lesson{grid-template-columns:minmax(0,1fr) auto;padding:16px;gap:10px;align-items:center}\n #t-timetable-content .ets-time{font-size:13px}\n #t-timetable-content .ets-time span{margin-bottom:0}\n #t-timetable-content .ets-topic{grid-area:2/1/3/-1;padding-left:12px}\n #t-timetable-content .ets-action>span{font-size:12px;padding:6px 8px}\n #t-timetable-content .ets-line,#t-timetable-content .ets-recent>summary{padding:14px 15px}\n #t-timetable-content .ets-line h3,#t-timetable-content .ets-recent>summary span{font-size:16px}\n #t-timetable-content .ets-recent>summary{gap:6px}\n #t-timetable-content .ets-history{padding:0 15px 6px}\n #t-timetable-content .ets-history h4{margin:0 -15px;padding:10px 15px}\n #t-timetable-content .ets-filters{width:100%;justify-content:space-between}\n #t-timetable-content .ets-filters button{padding:9px 5px;flex:1 0 auto;font-size:12px}\n #t-timetable-content .ets-bar>div{width:100%}\n #t-timetable-content .ets-bar>span{display:none}\n #t-timetable-content .ets-bar button,#t-timetable-content #t-tline-wrap .ets-switch .tt-toggle button{padding:10px 5px;font-size:13px;gap:6px;flex:1 1 0}\n #t-timetable-content .ets-progress{flex-wrap:wrap}\n #t-timetable-content .ets-progress>button{width:100%;padding:10px 13px}\n #t-timetable-content .ets-banner{gap:15px;padding:18px}\n #t-timetable-content .ets-ring{width:66px;height:66px;font-size:15px}\n #t-timetable-content .ets-tools>div{gap:7px}\n #t-timetable-content .ets-tools .tt-batsel{width:100%;max-width:none!important}\n #t-timetable-content .ets-tools label{width:100%}\n #t-timetable-content .ets-tools{padding:13px}\n #t-timetable-content .ets-tools button.btn{padding:8px;font-size:12px}\n #t-timetable-content .ets-tools button.btn svg{display:none}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar{grid-template-columns:minmax(0,1fr) minmax(0,1.35fr)}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar-l{grid-row:1;display:flex}\n #t-timetable-content #t-tline-wrap .ets-switch .fbar-sel{grid-row:2}\n #t-timetable-content .ets-other{flex-basis:100%}\n #t-timetable-content .ets-other>div{position:static;width:100%;margin-top:6px;min-width:0;box-shadow:none}\n}\n@container ets (max-width:430px){\n #t-timetable-content .ets-report>i,#t-timetable-content .ets-bar button svg{display:none}\n #t-timetable-content .ets-missed{gap:7px;font-size:12px}\n #t-timetable-content .ets-action button{max-width:128px;white-space:normal}\n #t-timetable-content .ets-recent>summary small{font-size:11px}\n #t-timetable-content .ets-ring b{font-size:14px}\n #t-timetable-content .ets-filters button{font-size:clamp(11px,3.5cqw,13px);padding-inline:3px}\n #t-timetable-content .ets-grade{margin:3px 5px 0 0}\n}\n\n#t-timetable-content .ets-action:has(.btn){display:flex;flex-direction:column;align-items:flex-start;gap:6px}\n#t-timetable-content .ets-action .btn+.tstatus{display:none}\n@container ets (max-width:360px){#t-timetable-content .ets-missed b{display:block;margin:1px 0 0}}\n\n#t-timetable-content :is(.ets-topic,.ets-report) small.ets-batch{display:flex;align-items:flex-start;gap:7px;font-weight:720;color:var(--teal);margin-top:6px;overflow-wrap:anywhere}\n#t-timetable-content .ets-batch svg{height:16px;width:16px;flex:none;margin-top:2px}\n#t-timetable-content .ets-remove:hover{color:var(--danger);border-color:currentColor}\n#t-timetable-content .ets-lesson .ets-action{display:flex;flex-direction:column;align-items:flex-end;gap:5px}\n#t-timetable-content .ets-lesson .ets-action .tstatus{display:none}\n@media(max-width:540px){#t-timetable-content .ets-lesson:has(.ets-action button) .ets-action{grid-column:1/-1;grid-row:3;align-items:stretch}#t-timetable-content .ets-action .ets-done{align-self:flex-start}}\n";document.head.appendChild(s);}
 // The entry ID is the action target. The batch ID distinguishes equal course names and sessions.
+function _ttName43(name){
+  return String(name||'Batch').trim().replace(/^(?:NIOS\s+)?LAKSHYA\s*[–—-]?\s*MIX(?:ED)?\s+STREAMS?\s*(?:BATCH)?$/i,'Lakshya Mix Stream');
+}
 function _et13BatchLabel(c){
   const id=Number(c?.batch_id);
-  if(!Number.isSafeInteger(id)||id<1)return 'General schedule';
+  if(!Number.isSafeInteger(id)||id<1)return 'Shared classes';
   const fallback=window._ttBatchList?.find(b=>Number(b.id)===id);
-  const name=String(c.batch_name||fallback?.name||c.batch_code||fallback?.code||'Batch').trim();
+  const name=_ttName43(c.batch_name||fallback?.name||c.batch_code||fallback?.code||'Batch');
   const session=String(c.batch_session||fallback?.session||'').trim();
-  return [name,session&&!name.toLowerCase().includes(session.toLowerCase())?session:'','#'+id].filter(Boolean).join(' · ');
+  const label=[name,session&&!name.toLowerCase().includes(session.toLowerCase())?session:''].filter(Boolean).join(' · ');
+  if(!c.batch_name&&!fallback?.name&&!c.batch_code&&!fallback?.code)return label+' · #'+id;
+  return label;
 }
 function _et13Cohort(c){
   return `<small class="ets-batch">${ic('users')}<span>${esc(_et13BatchLabel(c))}</span></small>`;
@@ -10532,7 +10543,7 @@ async function _tMoreReports(btn){
   btn.disabled=true;
   try{
     if(!list._reports){
-      const reports=await api('/api/teacher/my-classes');
+      const reports=await api('/api/teacher/my-classes?scope=done&scheduled=true');
       if(owner!==_sessionEpoch||!btn.isConnected)return;
       list._reports=reports.filter(r=>r.completed).reverse();
     }
@@ -10589,7 +10600,7 @@ function _et12Tabs(){
 function _et12Tools(batches){
   return `<section class="ets-tools ets-surface">
     <div><h3>${ic('calendar')} Teaching plan</h3>
-    ${batches?'<label><span>Batch</span>'+batches+'</label>':''}</div>
+    <div id="tt43-picker">${batches}</div></div>
     <div class="ets-tools-actions">
       <button class="btn btn-primary" onclick="openTTBuilderT()">${ic('edit')} Create timetable</button>
       <button class="btn btn-ghost" onclick="openRequestClass()">${ic('calendar')} Add extra class</button>
@@ -10644,7 +10655,7 @@ async function _renderTodayClasses(targetId){
   const owner=_sessionEpoch, token=el._request=Symbol();
   const current=()=>el.isConnected && owner===_sessionEpoch && token===el._request;
   try{
-    const [raw,batches]=await Promise.all([api('/api/teacher/my-classes?overview=1'),_ensureTBatches()]);
+    const raw=await api('/api/teacher/my-classes?overview=1&scheduled=true');
     let snapshot=raw;
     if(!current()) return;
     if(Array.isArray(snapshot)){
@@ -10655,8 +10666,7 @@ async function _renderTodayClasses(targetId){
     }
     const cls=snapshot.today;
     window._tClasses=cls.concat(snapshot.recent.filter(c=>!cls.some(t=>c.id===t.id)));
-    const names=new Map(batches.map(b=>[String(b.id),b.name]));
-    el.innerHTML=_et12Today({...snapshot,today:cls.map(c=>({...c,batch_name:c.batch_name||names.get(String(c.batch_id))}))});
+    el.innerHTML=_et12Today(snapshot);
   }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 
@@ -10705,7 +10715,7 @@ async function openMissedClasses(){
   _ensureMissedCss();
   showModal('Missed Classes','<div class="spinner" style="margin:34px auto"></div>','<button class="btn btn-ghost" onclick="_closeMissed()">Close</button>');
   try{
-    var all=await api('/api/teacher/my-classes');
+    var all=await api('/api/teacher/my-classes?scheduled=true');
     window._tClasses=all;
     var todayStr=istDateKey();
     var missed=all.filter(function(c){ return !c.completed && !_isTestEntry(c) && c.date && c.date<todayStr; });
@@ -12712,7 +12722,7 @@ let _rcClasses={};    // subject -> [class_names]
 async function openRequestClass(){
   let subs=[]; _rcChapters={}; _rcClasses={}; window._rcEntries=[];
   try{
-    const es=await api('/api/teacher/my-timetable');
+    const es=_ttEntries.filter(e=>e.batch_id!=null);
     window._rcEntries=es;
     subs=[...new Set(es.map(e=>e.subject))];
     es.forEach(e=>{
@@ -12722,7 +12732,7 @@ async function openRequestClass(){
     });
   }catch(e){}
   if(subs.length===0){ try{ const p=await api('/api/teacher/profile'); subs=p.subjects||[]; }catch(e){} }
-  await _ensureTBatches();
+  if(!_ttLive43.length){toast('No live batches assigned.',true);return;}
   const today=istDateKey();
   showModal('Add extra class',
     `<div class="tt14-intro"><strong>One extra session</strong>Choose a free time. Your existing classes stay in place while the admin reviews this request.</div>
@@ -12738,7 +12748,7 @@ async function openRequestClass(){
        <div><label class="ex-lbl">Date</label><input type="date" class="form-control" id="rc-date" min="${today}" value="${today}"></div>
        <div><label class="ex-lbl">Time <span style="font-weight:600;color:var(--text-muted)">(regular slot se alag)</span></label><input type="time" class="form-control" id="rc-time" value="17:00"></div>
      </div>
-     ${_tt14NewField('tt14-extra',window._ttBatchList)}
+     ${_tt14NewField('tt14-extra',_ttLive43)}
      <div id="rc-status" aria-live="polite"></div>`,
     `<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button class="btn btn-primary" id="rc-btn" onclick="submitRequestClass()">Send for Approval</button>`);
   _ttTargetDefaults();
@@ -13721,7 +13731,6 @@ async function openTeacherCrash(){
   showModal('Crash Course \u2014 Chapters & YouTube','<div class="spinner" style="margin:26px auto"></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
   var ents=[],wait=document.querySelector('#modal-body .spinner');
   try{ ents=await api('/api/teacher/my-timetable?permissions=1'); }catch(e){ if(wait?.isConnected)wait.outerHTML='<div class="alert alert-danger">'+esc((e&&e.message)||'Could not load')+'</div>'; return; }
-  await _ensureTBatches();
   if(!wait?.isConnected)return;
   _tt14Dialog();
   var crash=(ents||[]).filter(function(e){ return e.can_delete!==false && String(e.batch_id||'__none__')===_ttBatch && /^day\s*\d+$/i.test((e.part||'').trim()); });
@@ -13851,38 +13860,101 @@ async function loadTTimetable(){
       return;
     }
     if(!document.getElementById('t-tline-wrap')) el.innerHTML=tabs+'<div class="spinner"></div>';
-    const [entries]=await Promise.all([api('/api/teacher/my-timetable?permissions=1'),_ensureTBatches()]);
+    const [entries,available]=await Promise.all([api('/api/teacher/my-timetable?permissions=1'),_ttScheduled43()]);
     if(!current()) return;
-    _ttEntries=entries;
+    const ids=new Set(available.map(b=>String(b.id)));
+    _ttEntries=entries.filter(e=>e.batch_id==null||ids.has(String(e.batch_id)));
+    const attached=new Set(_ttEntries.map(e=>String(e.batch_id)));
+    _ttLive43=available.filter(b=>attached.has(String(b.id)));
     const batches=_ttPlanBatches();
     if(!batches.has(_ttBatch)){
       _ttBatch=batches.keys().next().value||''; _ttClass=''; _ttActiveSub='';
     }
-    // The timeline builder groups chapters by subject. Only feed it one batch,
-    // including when a restarted course has exactly the same name and dates.
-    const selector=batches.size?`<select class="input tt-batsel" aria-label="Batch" onchange="tSetTTBatch(this.value)" style="width:min(100%,330px);font-weight:700">
-      ${[...batches].map(([key,b])=>`<option value="${esc(key)}"${_ttBatch===key?' selected':''}>${esc(_et13BatchLabel(b))}</option>`).join('')}
-    </select>`:'';
-    el.innerHTML=tabs+_et12Tools(selector);
+    if(!batches.size){
+      window._ttLast=null;
+      el.innerHTML=tabs+`<section class="ets-surface" style="padding:28px;text-align:center">
+        <h3 style="margin:0 0 8px;color:var(--ink)">No live classes assigned</h3>
+        <p style="color:var(--txt);margin:0">Your timetable appears when an admin schedules your first live class. Recorded courses are in My batches.</p>
+      </section>`;
+      return;
+    }
+    el.innerHTML=tabs+_et12Tools('');
     _ttActiveSub=_ttActiveSub||'';
     _ttRenderBatch();
   }catch(e){ if(current()) el.innerHTML=errHtml(e); }
 }
 let _ttClass='';
 let _ttBatch='';
+
+// Timetable scope is separate from the audience for tests, notes and recorded lessons.
+let _ttLive43=[];
+async function _ttScheduled43(){
+  const data=await api('/api/teacher/tt-batches?compact=true&scheduled=true');
+  if(!Array.isArray(data?.batches))throw Error('Could not load your live batches. Please refresh.');
+  return data.batches.filter(b=>Number(b.id)>0&&b.can_share!==false&&b.active!==false&&
+    (b.delivery_mode==='live'||(!b.delivery_mode&&(b.effective_mode||b.mode)==='live')))
+    .sort((a,b)=>Number(!!a.legacy_shared)-Number(!!b.legacy_shared));
+}
 function _ttPlanBatches(){
-  const choices=new Map(), attached=new Map();
-  for(const e of _ttEntries||[]) attached.set(String(e.batch_id||'__none__'),e);
-  const available=window._ttBatchList||[];
-  // Keep existing schedules accessible even when the active catalogue omits
-  // a retired batch. Also let teachers open an empty, newly started batch.
-  for(const b of available) if(attached.has(String(b.id))) choices.set(String(b.id),_ttBatchRef(b));
-  for(const [id,e] of attached) if(!choices.has(id)) choices.set(id,e);
-  for(const b of available) if(!choices.has(String(b.id))) choices.set(String(b.id),_ttBatchRef(b));
+  const choices=new Map();
+  for(const b of _ttLive43)choices.set(String(b.id),_ttBatchRef(b));
+  if((_ttEntries||[]).some(e=>e.batch_id==null))choices.set('__none__',{batch_id:null,batch_name:'Shared classes'});
   return choices;
 }
 function _ttBatchRef(b){
-  return {batch_id:b.id,batch_name:b.name,batch_session:b.session,batch_code:b.code};
+  return {batch_id:b.id,batch_name:_ttName43(b.name),batch_session:b.session_label||b.session,batch_code:b.code,
+    product_key:b.product_key,catalog_key:b.catalog_key,canonical_id:b.canonical_id};
+}
+// Keep each action pinned to the real batch ID. The two controls below are
+// views over that one ID, never a combined or implicit write destination.
+function _ttPick43(){
+  const host=document.getElementById('tt43-picker');
+  if(!host)return;
+  const choices=_ttPlanBatches(),current=choices.get(_ttBatch);
+  if(!current)return;
+  const course=b=>b.product_key||b.batch_name||String(b.batch_id);
+  const session=b=>b.catalog_key||b.batch_session||'';
+  const products=new Map(),sessions=new Map(),runs=[];
+  for(const [id,b] of choices){
+    if(!products.has(course(b)))products.set(course(b),[id,b.batch_name]);
+    if(course(current)!==course(b))continue;
+    const key=session(b);
+    if(!sessions.has(key)||Number(b.canonical_id)===Number(id))sessions.set(key,[id,b.batch_session||'Live']);
+    if(key===session(current))runs.push([id,b]);
+  }
+  const render=(label,items,choice,cls)=>`<label><span>${label}</span>
+    <select aria-label="${label}" class="input ${cls}" onchange="tSetTTBatch(this.value)">
+    ${[...items].map(([key,[id,text]])=>`<option value="${esc(key===choice?_ttBatch:id)}"${key===choice?' selected':''}>${esc(text)}</option>`).join('')}
+    </select></label>`;
+  const active=host.contains(document.activeElement)?document.activeElement.getAttribute('aria-label'):null;
+  host.innerHTML=render('Live batch',products,course(current),'tt-batsel')+
+    (sessions.size>1?render('Session',sessions,session(current),'tt43-session'):
+      current.batch_session?`<b class="tt43-season">${esc(current.batch_session)}</b>`:'')+
+    (runs.length>1?render('Class plan',runs.map(([id,b],index)=>{
+      const dates=_ttEntries.filter(e=>String(e.batch_id)===id).map(e=>e.date).filter(Boolean).sort();
+      return [id,[id,[Number(b.canonical_id)===Number(id)?'Main plan':'Plan '+(index+1),dates[0]&&fmtNice(dates[0])].filter(Boolean).join(' · ')]];
+    }),_ttBatch,'tt43-session'):'');
+  if(active)[...host.querySelectorAll('select')].find(x=>x.getAttribute('aria-label')===active)?.focus({preventScroll:true});
+  const tools=host.closest('.ets-tools');
+  tools.querySelectorAll('[onclick="openTTBuilderT()"],[onclick="openRequestClass()"],[onclick="openTTPdf()"]').forEach(btn=>btn.hidden=!current.batch_id);
+  if(!document.getElementById('tt43-style')){
+    const css=document.createElement('style');
+    css.id='tt43-style';
+    css.textContent=`
+      #t-timetable-content #tt43-picker{display:flex;flex-wrap:wrap;align-items:center;gap:8px;max-width:100%;min-width:0}
+      #t-timetable-content #tt43-picker label{max-width:100%;width:auto}
+      #t-timetable-content #tt43-picker select{border:1px solid var(--line);border-radius:11px;background-color:var(--sub);color:var(--ink);font:inherit;font-weight:700;font-size:14px;min-height:42px;max-width:100%!important;cursor:pointer}
+      #t-timetable-content #tt43-picker .tt-batsel{width:auto;max-width:min(340px,100%)!important}
+      #t-timetable-content #tt43-picker .tt43-session{width:auto;padding:9px 32px 9px 12px}
+      #t-timetable-content .tt43-season{font-size:13px;background:var(--tint);color:var(--teal);padding:6px 12px;border-radius:10px}
+      #t-timetable-content .ets-tools button[hidden]{display:none!important}
+      @container ets (max-width:675px){
+        #t-timetable-content #tt43-picker{width:100%}
+        #t-timetable-content #tt43-picker label{flex:1 1 max-content}
+        #t-timetable-content #tt43-picker .input{width:100%!important;max-width:100%!important}
+      }`;
+    document.head.appendChild(css);
+  }
 }
 function _ttBatchRows(){
   return (_ttEntries||[]).filter(e=>String(e.batch_id||'__none__')===_ttBatch);
@@ -13899,8 +13971,7 @@ function _ttRenderBatch(){
   const rows=_ttBatchRows();
   const target=document.getElementById('t-tline-wrap');
   if(!target)return;
-  const sel=document.querySelector('#t-timetable-content .tt-batsel');
-  if(sel){sel.value=_ttBatch; sel.title=_et13BatchLabel(batch||{});}
+  _ttPick43();
   if(!rows.length){
     _ttClass="";_ttActiveSub="";window._ttLast=null;
     target.innerHTML=`<div class="ets-surface" style="padding:24px;overflow-wrap:anywhere"><b>${batch?esc(_et13BatchLabel(batch)):'Teaching plan'}</b><p>No classes scheduled yet. Create a timetable or upload a PDF or Excel file.</p></div>`;
@@ -13986,13 +14057,9 @@ function submitSlotChange(){
 }
 
 function _ttUploadBatchField(selId,cur){
-  const list=window._ttBatchList||[];
-  const selected=String(cur||'');
-  const general='__none__';
-  const options=list.map(b=>`<option value="${b.id}"${selected===String(b.id)?' selected':''}>${esc(_et13BatchLabel(_ttBatchRef(b)))}</option>`).join('');
-  return `<div class="form-group"><label for="${selId}">Batch</label><select class="form-control" id="${selId}">
+  const options=_ttTargetList(_ttLive43).map(b=>`<option value="${b.id}"${String(cur)===String(b.id)?' selected':''}>${esc(b.name)}</option>`).join('');
+  return `<div class="form-group"><label for="${selId}">Live batch</label><select class="form-control" id="${selId}">
     <option value="" disabled>Select a batch</option>${options}
-    <option value="${general}"${selected===general?' selected':''}>General schedule (visible to all batches)</option>
   </select></div>`;
 }
 function _ttSetGrade(id){
@@ -14002,26 +14069,24 @@ function _ttSetGrade(id){
   if(match) el.value=match.value;
 }
 function _ttTargetList(batches){
-  return batches.map(b=>({...b,name:_et13BatchLabel(_ttBatchRef(b)),session:'',_ttLabelled:true}));
+  return batches.map(b=>{
+    const peers=b.catalog_key?batches.filter(x=>x.catalog_key===b.catalog_key):[];
+    const run=peers.length>1?' · Plan '+(peers.indexOf(b)+1):'';
+    return {...b,name:_et13BatchLabel(_ttBatchRef(b))+run,session:'',_ttLabelled:true};
+  });
 }
 function _ttTargetDefaults(){
   const chosen=[...document.querySelectorAll('#modal-body .mbf-chk')].find(box=>box.value===_ttBatch);
   if(chosen){chosen.checked=true;_mbdSync();}
 }
 function _ttCheckTargets(ids){
-  if(ids.length)return true;
-  if(window._REQUIRE_BATCH||_ttBatch&&_ttBatch!=='__none__'){
-    toast('Select the batch for this timetable.',true);return false;
-  }
-  return confirm('Create a general timetable entry visible to all batches?');
+  if(ids.length&&ids.every(id=>_ttLive43.some(b=>Number(b.id)===Number(id))))return true;
+  toast('Choose an assigned live batch.',true);
+  return false;
 }
 function _ttSingleTarget(id){
   const value=document.getElementById(id)?.value;
-  if(value==='__none__')return '';
-  if(!value||!Number.isSafeInteger(Number(value))||Number(value)<=0){
-    toast('Select a batch before continuing.',true); return null;
-  }
-  return value;
+  return _ttCheckTargets([value])?value:null;
 }
 function _ttRowInfo(id){
   const e=_ttEntryById(id);
@@ -17332,7 +17397,8 @@ function _batchGateOK(){
 }
 function _et13PickerLabel(b){
   if(b._ttLabelled)return b.name;
-  return ROLE==='teacher'?_et13BatchLabel(_ttBatchRef(b)):[b.name,b.session].filter(Boolean).join(' · ');
+  if(ROLE!=='teacher')return [b.name,b.session].filter(Boolean).join(' · ');
+  return _et13BatchLabel(_ttBatchRef(b))+' · #'+b.id;
 }
 function _multiBatchDD(label, list){
   list=list||window._ttBatchList||[]; if(!list.length) return '';
@@ -24938,16 +25004,79 @@ function _svEarlier(button, count) {
   thread.scrollTop+=thread.scrollHeight-h;
   _commHydrateImgs(thread);
 }
-function _svBatches(el, list) {
+// Keep every original batch ID available for existing enrolments and actions.
+// Build this view before paging so duplicates never leak onto later pages.
+function _bcPreset43(name){
+  const normalized=String(name||'').toLowerCase().replace(/_/g,' ');
+  if(/\b(live|crash)\b/.test(normalized))return null;
+  const p=/\b(aarambh|arambh|manzil|jeet|safalta)\b/.exec(normalized)?.[1];
+  return p?{mode:/^(safalta|jeet)$/.test(p)?'syc':'rec',grade:/^(manzil|safalta)$/.test(p)?'12':'10'}:null;
+}
+function _bcRecorded43(b){return b.delivery_mode==='recorded'||(!b.delivery_mode&&['rec','syc'].includes(b.mode))}
+function _bcSession43(b){return _bcRecorded43(b)?'All sessions':(b.session_label||b.session||'Session not set')}
+function _bcLabel43(b){return [b.name,_bcSession43(b),'#'+b.id].join(' · ')}
+function _bcGroups43(list){
+  const groups=new Map(), shared=[];
+  for(const b of list){
+    if(b.legacy_shared&&!_bcRecorded43(b)){shared.push(b);continue}
+    const key=b.catalog_key||('batch-'+b.id);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(b);
+  }
+  for(const b of shared){
+    // An old combined session is one record. Never double count its roster in
+    // either of the separate live sessions, or assign it to an arbitrary ID.
+    const key='shared-'+(b.product_key||b.catalog_key||b.id);
+    if(!groups.has(key))groups.set(key,[]);
+    groups.get(key).push(b);
+  }
+  const cards=[];
+  for(const members of groups.values()){
+    const main=members.find(b=>b.id===b.canonical_id)||members[0];
+    const card={main,members,extra:[],recorded:_bcRecorded43(main),session:_bcSession43(main)};
+    cards.push(card);
+  }
+  const linked=new Set();
+  for(const old of cards.filter(g=>g.main.legacy_shared&&g.main.product_key)){
+    const siblings=cards.filter(g=>!g.recorded&&!g.main.legacy_shared&&g.main.product_key===old.main.product_key);
+    const host=siblings.find(g=>g.session.match(/20\d\d/)?.[0]&&old.main.session?.includes(g.session.match(/20\d\d/)[0]))||siblings[0];
+    if(host){host.extra.push(...old.members);linked.add(old)}
+  }
+  return cards.filter(g=>!linked.has(g));
+}
+function _svBatches(el,list) {
+  const state=el.svFilters||={};
   const top=el.querySelector('.bc-top');
-  top.insertAdjacentHTML('afterend','<div id="sv-batch-list"></div>');
-  const root=el.querySelector('#sv-batch-list');
-  _svList(root,list,{kind:'batches',size:9,state:el.svFilters||={},placeholder:'Find batch, stream or session',text:b=>[b.name,b.type,b.session].join(' '),
-    options:[['Active',b=>b.active!==false],['Archived',b=>b.active===false],['All',()=>true]],empty:'No batches yet. Select Add Batch to get started.',
-    render:b=>_batchCard(b).replace('class="bc-banner"','class="bc-banner" loading="lazy" decoding="async"').replace('<div class="bc-two">','<details><summary>Manage batch</summary><div class="bc-two">').replace(/<\/div><\/div>$/, '</details></div></div>')});
-
+  const byStatus=[list.filter(b=>b.active!==false),list.filter(b=>b.active===false)];
+  const cards=byStatus.flatMap(_bcGroups43);
+  const sessions=[...new Set(cards.filter(g=>!g.recorded).map(g=>g.session))];
+  function dateKey(s){return Number(s.match(/20\d\d/)?.[0]||9999)*10+Number(/^oct/i.test(s))}
+  sessions.sort((a,b)=>dateKey(a)-dateKey(b)||a.localeCompare(b));
+  top.insertAdjacentHTML('afterend',`<div class="bc43-filter">
+    <div role="group" aria-label="Delivery mode">${['All formats','Live','Recorded'].map((s,i)=>`<button type="button" data-format="${i}">${s}</button>`).join('')}</div>
+    <label>${ic('calendar')}<select aria-label="Filter live sessions"><option value="">All sessions</option>${sessions.map(s=>`<option>${esc(s)}</option>`).join('')}</select></label>
+    </div><div class="bc43-list"></div>`);
+  const root=el.querySelector('.bc43-list'),bar=el.querySelector('.bc43-filter'), sel=bar.querySelector('select');
+  if(el.id==='a-batches-content')root.id='sv-batch-list';
+  if(!sessions.includes(state.session))state.session='';
+  function draw(){
+    const format=state.mode||0;
+    bar.querySelectorAll('button').forEach((btn,i)=>btn.setAttribute('aria-pressed',i===format));
+    sel.disabled=format===2;
+    sel.value=sel.disabled?'':state.session||'';
+    const visible=cards.filter(g=>(!format||g.recorded===(format===2))&&(!sel.value||(!g.recorded&&g.session===sel.value)));
+    _svList(root,visible,{kind:'batches',size:9,state,placeholder:'Find batch, stream, session or ID',
+      text:g=>[g.recorded?'Recorded':'Live',g.session,...g.members.concat(g.extra).flatMap(b=>[b.name,b.type,b.session,'#'+b.id])].join(' '),
+      options:[['Active',g=>g.main.active!==false],['Archived',g=>g.main.active===false],['All',()=>true]],
+      empty:cards.length?'No batches for these filters.':'No batches yet. Select Add Batch to get started.',render:_batchCard});
+  }
+  bar.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>{state.mode=i;state.session='';state.p=0;draw()});
+  sel.onchange=()=>{state.session=sel.value;state.p=0;draw()};
+  draw();
 }
 function _svSaved(id,changes) {
+  _apiForget('batches');
+  if(['session','name','mode','status','is_new'].some(k=>k in changes)){_batchMgrRefresh();return}
   const batch=window._bmgrBatches?.find(b=>b.id===id);
   if(batch)Object.assign(batch,changes);
   document.querySelector('#sv-batch-list')?.svIndex?.();
@@ -28752,7 +28881,7 @@ const _tTeacherReads={
   vtasks:[_tTaskListURL,_tTaskReviewURL],
   tests:['/api/teacher/exams','/api/teacher/tt-batches?compact=1'],
   dpp:['/api/teacher/dpp-packs','/api/teacher/tt-batches?compact=1'],
-  timetable:['/api/teacher/my-classes?overview=1','/api/teacher/tt-batches?compact=1'],
+  timetable:['/api/teacher/my-classes?overview=1&scheduled=true'],
   tmybatches:['/api/teacher/tt-batches?cards=1'],
   lectures:['/api/teacher/lectures'],
   material:['/api/teacher/materials-tree','/api/teacher/tt-batches?compact=1'],
@@ -28829,7 +28958,7 @@ function _tResetPanels(){
   _tAcalSel='';_vcData=null;
   if(_extCid==='t-extmat-content'){_extCid='';_extMats=[];_extSubject=_extCtx=null;}
   document.getElementById('t-mybatches-content')?._banners?.disconnect();
-  window._tClasses=[];window._ttBatchList=window._tExams=window._dppPacks=null;
+  window._tClasses=[];window._ttBatchList=window._tExams=window._dppPacks=null;_ttLive43=[];
   window._mtBatchList=null;window._mtBatch='';_mtSub=_mtData=_mtLast=null;
   const app=document.getElementById('teacher-app'); if(!app)return;
   app.querySelectorAll('.page > [id$="-content"]').forEach(node=>{
@@ -32635,38 +32764,56 @@ async function openBatchMgr(){
   var list=[], unlinked=0;
   try{ var r=await api('/api/admin/batches'); list=(r&&r.batches)||[]; unlinked=(r&&r.unlinked)||0; }catch(e){ toast('Could not load batches',true); }
   showModal('Batches', _batchMgrBody(list,unlinked), '<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
+  _svBatches(document.getElementById('modal-body'),list);
 }
 function _batchGrad(name){ var h=0; name=(name||'B'); for(var i=0;i<name.length;i++) h=(h*31+name.charCodeAt(i))%360; return 'linear-gradient(135deg,hsl('+h+',52%,40%),hsl('+((h+45)%360)+',52%,26%))'; }
-function _batchCard(b){
-  var used=b.usage||0;
-  var modeLbl=(b.mode==='live')?'<span class="bc-mode live">\u25cf LIVE</span>':(b.mode==='rec'?'<span class="bc-mode rec">\u25b6 REC</span>':'<span class="bc-mode rec">\u25b6 ON-DEMAND</span>');
-  return '<div class="bc-card'+(b.active===false?' bc-off':'')+'">'
-    +(b.banner
-      ? '<div class="bc-headw"><img class="bc-banner" src="'+esc(b.banner)+'" alt=""><div class="bc-badges">'+modeLbl+(b.is_new?'<span class="bc-new">NEW</span>':'')+'</div></div>'
-      : '<div class="bc-head" style="background:'+_batchGrad(b.name)+'"><div class="bc-badges">'+modeLbl+(b.is_new?'<span class="bc-new">NEW</span>':'')+'</div><div class="bc-htext"><div class="bc-hname">'+esc(b.name)+'</div>'+(b.session?'<div class="bc-hses">'+esc(b.session)+'</div>':'')+'</div></div>')
-    +'<div class="bc-body">'
-      +'<input class="bc-nm" value="'+esc(b.name)+'" onchange="batchRename('+b.id+',this.value)" title="Rename">'
-      +'<div class="bc-chips">'+(b.type?'<span class="bc-chip">'+esc(b.type)+'</span>':'')+'<span class="bc-chip">'+(used>0?used+' students':'no students')+'</span>'+((b.addon||0)>0?'<span class="bc-chip" style="cursor:pointer;background:rgba(201,162,39,.18);color:#8a6d15;font-weight:700" onclick="openAddonStudents('+b.id+',\''+esc(String(b.name||'').replace(/'/g,''))+'\')" title="Students jinke paas ye batch add-on hai (primary batch alag)">'+b.addon+' add-on \u25b8</span>':'')+'</div>'
-      +'<div class="bc-two"><select class="input" title="Student dashboard style" onchange="batchSetMode('+b.id+',this.value)"><option value="live"'+((b.mode||'live')==='live'?' selected':'')+'>\u25CF Live</option><option value="rec"'+(b.mode==='rec'?' selected':'')+'>Recorded</option><option value="syc"'+(b.mode==='syc'?' selected':'')+'>\u25B6 On-Demand</option></select>'
-        +'<select class="input" onchange="batchSetStatus('+b.id+',this.value)"><option value="live"'+((b.status||'live')==='live'?' selected':'')+'>Live</option><option value="upcoming"'+(b.status==='upcoming'?' selected':'')+'>Upcoming</option><option value="draft"'+(b.status==='draft'?' selected':'')+'>Draft</option><option value="completed"'+(b.status==='completed'?' selected':'')+'>Completed</option></select></div>'
-      +'<div class="bc-two"><label class="bc-f">Session<input class="input" placeholder="Oct 2026" value="'+esc(b.session||'')+'" onchange="batchSetSession('+b.id+',this.value)"></label>'
-        +'<label class="bc-f bc-ck"><input type="checkbox" '+(b.is_new?'checked':'')+' onchange="batchSetNew('+b.id+',this.checked)"> NEW badge</label></div>'
+function _batchCard(g){
+  const b=g.main;
+  const image=b.banner||g.members.find(r=>r.banner)?.banner;
+  const mode=g.recorded?(g.members.some(r=>r.effective_mode==='syc'||r.mode==='syc')?'On demand':'Recorded'):'Live';
+  const total=g.members.reduce((n,r)=>n+(Number(r.usage)||0),0);
+  const usage=g.members.length>1?'enrolments':total===1?'student':'students';
+  const label=b.active===false?'Archived':b.status&&b.status!=='live'?b.status:'';
+  const tags=[b.type,b.class_level&&!String(b.type).includes(b.class_level)?'Class '+b.class_level:'',label,b.is_new?'New':''].filter(Boolean);
+  const details=r=>`<details class="bc43-record">
+    <summary>#${Number(r.id)} · ${esc(r.session||_bcSession43(r))} · ${Number(r.usage)||0} enrolled</summary>
+    ${_bcEditor43(r)}</details>`;
+  return `<article class="bc-card bc43-card">
+    ${image?`<img class="bc-banner" src="${esc(image)}" loading="lazy" decoding="async" alt="" onerror="this.remove()">`:''}
+    <div class="bc-body">
+      <div class="bc43-meta"><span class="${g.recorded?'rec':'live'}">${ic(g.recorded?'play':'calendar')} ${mode}</span>
+        <strong>${esc(g.session)}</strong></div>
+      <h3>${esc(b.name)}</h3>
+      <div class="bc-chips">${tags.map(s=>`<span class="bc-chip">${esc(s)}</span>`).join('')}
+      <span class="bc-chip">${total.toLocaleString('en-IN')} ${usage}</span></div>
+      <details class="bc43-manage"><summary>Manage batch${g.extra.length?' · shared records':''}</summary>
+      ${g.members.length>1?`<p>Changes apply only to the record you open.</p>${g.members.map(details).join('')}`:_bcEditor43(b)}
+      ${g.extra.length?`<p>Previous shared sessions · separate enrolments</p>${g.extra.map(details).join('')}`:''}
+      </details>
+    </div></article>`;
+}
+function _bcEditor43(b){
+  const used=Number(b.usage)||0,rec=_bcRecorded43(b);
+  const mode=rec?(b.effective_mode==='syc'||b.mode==='syc'?'syc':'rec'):'live';
+  return `<div class="bc43-editor" data-bid="${Number(b.id)}">
+      <label class="bc-f">Batch name · #${Number(b.id)}<input class="input" value="${esc(b.name)}" onchange="batchRename(${Number(b.id)},this.value)"></label>
+      ${b.addon?`<button type="button" class="btn btn-ghost btn-sm" onclick="openAddonStudents(${Number(b.id)},this.closest('.bc43-editor').querySelector('input').value)">${Number(b.addon)} add-on students →</button>`:''}
+      <div class="bc-two"><label class="bc-f">Format<select class="input" ${_bcPreset43(b.name)?'disabled title="This course has a fixed format"':''} onchange="batchSetMode(${b.id},this.value)">
+        <option value="live"${mode==='live'?' selected':''}>Live</option><option value="rec"${mode==='rec'?' selected':''}>Recorded</option><option value="syc"${mode==='syc'?' selected':''}>On demand</option></select></label>
+        <label class="bc-f">Status<select class="input" onchange="batchSetStatus(${b.id},this.value)">${['live','upcoming','draft','completed'].map(s=>`<option value="${s}"${b.status===s?' selected':''}>${s==='live'?'Active':s[0].toUpperCase()+s.slice(1)}</option>`).join('')}</select></label></div>
+      <div class="bc-two"><label class="bc-f">Session${rec?'<span class="bc43-fixed">All sessions</span>':`<input class="input" placeholder="April 2027" value="${esc(b.session||'')}" onchange="batchSetSession(${b.id},this.value)">`}</label>
+        <label class="bc-f bc-ck"><input type="checkbox" ${b.is_new?'checked':''} onchange="batchSetNew(${b.id},this.checked)"> NEW badge</label></div>`
       +'<div class="bc-two"><label class="bc-f">Starts<input type="date" class="input" value="'+esc(b.start_date||'')+'" onchange="batchSetDate('+b.id+',\'start_date\',this.value)"></label>'
         +'<label class="bc-f">Expires<input type="date" class="input" value="'+esc(b.end_date||'')+'" onchange="batchSetDate('+b.id+',\'end_date\',this.value)"></label></div>'
       +'<div class="bc-acts"><button class="btn btn-ghost btn-sm" onclick="openBatchBanner('+b.id+',\''+esc((b.name||'').replace(/'/g,''))+'\')">'+ic('image')+' Banner</button>'
         +(b.active===false?'<button class="btn btn-ghost btn-sm" onclick="batchToggleActive('+b.id+',true,0)">'+ic('refresh')+' Restore</button><button class="btn btn-ghost btn-sm vtc-del" onclick="batchDelete('+b.id+',\''+esc((b.name||'').replace(/'/g,''))+'\','+used+')">'+ic('trash')+' Delete</button>':((b.archive_count||0)>0?('<button class="btn btn-ghost btn-sm" onclick="_attRestartModal('+b.id+')" title="Restart again \u2014 archives the current content as another previous session. Reversible.">'+ic('play')+' Restart again</button><button class="btn btn-sm bc-restart" onclick="_attSessionsPanel('+b.id+')" title="Manage previous (Old) sessions \u2014 view, show or hide for students, or restore.">'+ic('folder')+' Sessions ('+(b.archive_count||0)+')</button>'):('<button class="btn btn-sm bc-restart" onclick="_attRestartModal('+b.id+')" title="Restart this batch for a new session \u2014 the current timetable, DPP, tests and material are archived (hidden) and the batch starts fresh. Reversible.">'+ic('play')+' Restart</button><button class="btn btn-ghost btn-sm" onclick="_attSessionsPanel('+b.id+')" title="Old and New sessions \u2014 view archived content, show or hide the Old card for students, or restore.">'+ic('folder')+' Sessions</button>'))+'<button class="btn btn-ghost btn-sm" onclick="openBatchMerge('+b.id+')" title="Move all students, timetable &amp; subjects into another batch, then archive this one">\u21C4 Merge</button><button class="btn btn-ghost btn-sm vtc-del" onclick="batchToggleActive('+b.id+',false,'+used+')">'+ic('trash')+' '+(used>0?'Archive':'Remove')+'</button>')+'</div>'
-    +'</div></div>';
+    +'</div>';
 }
-function _batchMgrBody(list,unlinked,toolbarOnly=false){
+function _batchMgrBody(list,unlinked){
   window._bmgrBatches=list;
-  var active=list.filter(function(b){return b.active!==false;});
-  var inactive=list.filter(function(b){return b.active===false;});
   return '<div class="bc-top"><button class="btn btn-primary" onclick="openBatchAdd()">'+ic('plus')+' Add Batch</button>'
     +'<button class="btn btn-secondary" onclick="openCrashImport()">'+ic('upload')+' Import Purchases</button>'
-    +(unlinked>0?'<span class="bc-unl">'+unlinked+' student'+(unlinked>1?'s':'')+' not yet linked \u2014 links automatically</span>':'<span class="bc-unl ok">\u2713 all students linked</span>')+'</div>'
-    +(toolbarOnly?'':(active.length?'<div class="vtc-cap">Active</div>':'')
-    +'<div class="bc-grid">'+(active.map(_batchCard).join('')||'<div class="vtc-empty">No batches yet \u2014 tap \u201CAdd Batch\u201D</div>')+'</div>'
-    +(inactive.length?'<div class="vtc-cap">Archived</div><div class="bc-grid">'+inactive.map(_batchCard).join('')+'</div>':''));
+    +(unlinked>0?'<span class="bc-unl">'+unlinked+' student'+(unlinked>1?'s':'')+' not yet linked \u2014 links automatically</span>':'<span class="bc-unl ok">\u2713 all students linked</span>')+'</div>';
 }
 function _ciSplitCSV(text){
   var rows=[], row=[], cur='', q=false;
@@ -32747,7 +32894,7 @@ async function _ciParse(inp){
   window._ciPurchases=purchases;
   window._ciItems=Object.keys(itemCounts).map(function(it){return {item:it,count:itemCounts[it]};}).sort(function(a,b){return b.count-a.count;});
   var bl=[]; try{ var rr=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); bl=((rr&&rr.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }catch(e){}
-  window._ciBatches=bl;
+  window._ciBatches=_bcGroups43(bl).map(g=>g.main).filter(b=>!b.legacy_shared);
   _ciRenderMap();
 }
 function _ciRenderMap(){
@@ -32755,19 +32902,21 @@ function _ciRenderMap(){
   var items=window._ciItems||[], batches=window._ciBatches||[];
   if(!batches.length){ out.innerHTML='<div class="alert alert-error">Koi active batch nahi mila. Pehle batch banao.</div>'; return; }
   var rows=items.map(function(it){
-    var best=_ciBestBatch(it.item,batches);
-    var opts='<option value="">\u2014 Skip (enroll nahi) \u2014</option>'+batches.map(function(b){return '<option value="'+esc(b.name)+'"'+(b.name===best?' selected':'')+'>'+esc(b.name)+'</option>';}).join('');
+    const best=_ciBestBatch(it.item,batches);
+    const match=batches.filter(b=>b.name===best);
+    const selected=match.length===1?match[0].id:null;
+    const opts='<option value="">— Skip —</option>'+batches.map(b=>`<option value="id:${Number(b.id)}"${b.id===selected?' selected':''}>${esc(_bcLabel43(b))}</option>`).join('');
     return '<tr><td style="padding:6px 8px 6px 0;vertical-align:top">'+esc(it.item)+'<div style="font-size:.72rem;color:var(--text-muted)">'+it.count+' purchase'+(it.count>1?'s':'')+'</div></td>'
-      +'<td style="padding:6px 0;vertical-align:top"><select class="form-control ci-map" data-item="'+esc(it.item.toLowerCase())+'" style="font-size:.8rem;min-width:210px">'+opts+'</select></td></tr>';
+      +'<td style="padding:6px 0;vertical-align:top"><select class="form-control ci-map" data-item="'+esc(it.item.toLowerCase())+'" style="font-size:.8rem;width:100%;min-width:0">'+opts+'</select></td></tr>';
   }).join('');
   out.innerHTML='<div style="border:1px solid var(--border);border-radius:12px;padding:12px;margin-top:10px">'
     +'<div style="font-weight:800;margin-bottom:4px">Map each item \u2192 batch</div>'
-    +'<div style="font-size:.76rem;color:var(--text-muted);margin-bottom:8px">Auto-match ho gaya \u2014 galat ho to badal do. "Skip" wale items enroll nahi honge.</div>'
-    +'<table style="width:100%;font-size:.84rem;border-collapse:collapse"><tbody>'+rows+'</tbody></table>'
+    +'<div style="font-size:.76rem;color:var(--text-muted);margin-bottom:8px">Check the batch and session for every item. Skipped items will not be enrolled.</div>'
+    +'<table style="width:100%;font-size:.84rem;border-collapse:collapse;table-layout:fixed;overflow-wrap:anywhere"><tbody>'+rows+'</tbody></table>'
     +'<button class="btn btn-primary" style="width:100%;margin-top:12px" onclick="_ciPreview()">'+ic('eye')+' Preview enrollment</button></div>';
 }
 function _ciBuildMap(){
-  var map={}; document.querySelectorAll('.ci-map').forEach(function(s){ var it=s.getAttribute('data-item'); var v=s.value; if(it&&v) map[it]=v; }); return map;
+  var map=Object.create(null); document.querySelectorAll('.ci-map').forEach(function(s){ var it=s.getAttribute('data-item'); var v=s.value; if(it&&v) map[it]=v; }); return map;
 }
 async function _ciPreview(){
   var out=document.getElementById('ci-out'); var btn=out&&out.querySelector('.btn-primary'); if(btn){ btn.disabled=true; btn.textContent='Checking\u2026'; }
@@ -32817,32 +32966,93 @@ function _ciDownloadUnmatched(){
 }
 function openBatchAdd(){
   _bmInjectCSS();
+  const year=new Date().getFullYear();
+  const sessions=Array.from({length:6},(_,i)=>year-1+i).flatMap(y=>['April '+y,'October '+y]);
   showModal('Add Batch',
-    '<div class="form-group"><label>Batch name</label><input id="ba-name" class="input" placeholder="e.g. Lakshya Science"></div>'
-    +'<div class="bc-two"><div class="form-group"><label>Class</label><select id="ba-class" class="input"><option value="12">Class 12</option><option value="10">Class 10</option><option value="">Both / Not set</option></select></div><div class="form-group"><label>Type</label><input id="ba-type" class="input" placeholder="e.g. Science / Mix"></div></div>'
-    +'<div class="bc-hint">Class se tay hota hai ki profile-setup me ye batch kis class ke students ko dikhega (Class 12 batch sirf 12th walo ko).</div>'
-    +'<div class="bc-two"><div class="form-group"><label>Session</label><input id="ba-session" class="input" placeholder="e.g. Oct 2026"></div><div class="form-group"><label>Mode</label><select id="ba-mode" class="input"><option value="live">Live</option><option value="rec">Recorded</option><option value="syc">\u25B6 On-Demand</option></select></div></div>'
-    +'<div class="form-group"><label>Expires (optional)</label><input id="ba-exp" type="date" class="input"></div>',
-    '<button class="btn btn-ghost" onclick="_batchMgrRefresh()">Cancel</button><button class="btn btn-primary" onclick="batchAddModal()">'+ic('plus')+' Create batch</button>');
+    `<div class="form-group"><label for="ba-name">Batch name</label><input id="ba-name" class="input" placeholder="e.g. Lakshya Science" oninput="_bcNew43()"></div>
+    <div class="bc-two"><div class="form-group"><label for="ba-class">Class</label><select id="ba-class" class="input"><option value="12">Class 12</option><option value="10">Class 10</option><option value="">Both / Not set</option></select></div>
+    <div class="form-group"><label for="ba-type">Stream (optional)</label><input id="ba-type" class="input" placeholder="e.g. Science"></div></div>
+    <div class="bc-two"><div class="form-group"><label for="ba-mode">Format</label><select id="ba-mode" class="input" onchange="_bcNew43()"><option value="live">Live</option><option value="rec">Recorded</option><option value="syc">On demand</option></select></div>
+    <div class="form-group"><label for="ba-session">Session</label><input id="ba-session" class="input" required list="bc43-sessions" placeholder="April ${year+1}">
+    <datalist id="bc43-sessions">${sessions.map(s=>`<option value="${s}"></option>`).join('')}</datalist></div></div>
+    <div class="bc43-hint" role="status" id="ba-hint">Use one exam session per live batch. Enter the month and year.</div>
+    <div class="form-group"><label for="ba-exp">Expires (optional)</label><input id="ba-exp" type="date" class="input"></div>`,
+    '<button class="btn btn-ghost" onclick="closeModal()">Cancel</button><button id="ba-submit" class="btn btn-primary" onclick="batchAddModal()">'+ic('plus')+' Create batch</button>');
+}
+function _bcNew43(){
+  const mode=document.getElementById('ba-mode'),session=document.getElementById('ba-session');
+  const name=document.getElementById('ba-name').value.trim();
+  const known=window._bmgrBatches?.find(b=>_bcRecorded43(b)&&b.name?.trim().toLowerCase()===name.toLowerCase());
+  const preset=_bcPreset43(name),cls=document.getElementById('ba-class');
+  if(preset){
+    if(!mode.disabled){mode.dataset.before=mode.value;cls.dataset.before=cls.value}
+    mode.value=preset.mode;
+    if(mode.dataset.preset!==preset.grade)cls.value=preset.grade;
+    mode.dataset.preset=preset.grade;
+  }else if(mode.disabled){
+    mode.value=mode.dataset.before||'live';cls.value=cls.dataset.before??'12';
+    delete mode.dataset.preset;
+  }
+  mode.disabled=!!preset;
+  if(!preset&&known&&mode.value==='live'&&document.activeElement!==mode)mode.value=known.effective_mode==='syc'||known.mode==='syc'?'syc':'rec';
+  const rec=mode.value!=='live';
+  if(rec&&!session.disabled){session.dataset.previous=session.value;session.value='All sessions'}
+  if(!rec&&session.disabled)session.value=session.dataset.previous||'';
+  session.disabled=rec;session.required=!rec;
+  document.getElementById('ba-hint').textContent=rec?'One batch covers every session. Existing batches are reused.':'Use one exam session per live batch. Enter the month and year.';
 }
 async function batchAddModal(){
-  var name=((document.getElementById('ba-name')||{}).value||'').trim();
-  if(!name){ toast('Enter a batch name'); return; }
-  var type=((document.getElementById('ba-type')||{}).value||'').trim();
-  var session=((document.getElementById('ba-session')||{}).value||'').trim();
-  var cls=((document.getElementById('ba-class')||{}).value||'').trim();
-  var mode=((document.getElementById('ba-mode')||{}).value||'live');
-  var exp=((document.getElementById('ba-exp')||{}).value||'');
+  const get=id=>document.getElementById('ba-'+id);
+  const value=id=>get(id).value.trim(),name=value('name'),mode=value('mode'),session=mode==='live'?value('session'):'';
+  if(!name){toast('Enter a batch name');get('name').focus();return}
+  if(mode==='live'&&(!session||/[\/,&+]|\b(?:and|or)\b/i.test(session))){toast('Enter one live session, such as April 2027.');get('session').focus();return}
+  const btn=get('submit');
+  if(btn.disabled)return;
+  btn.disabled=true;
   try{
-    var r=await api('/api/admin/batches','POST',{name:name,type:type,session:session,class_level:cls});
-    if(r&&r.id&&(mode!=='live'||exp)){ try{ await api('/api/admin/batches/'+r.id,'POST',{mode:mode,end_date:exp}); }catch(e){} }
-    toast('Batch created.'); _batchMgrRefresh();
-  }catch(e){ toast((e&&e.message)||'Could not add',true); }
+    const r=await api('/api/admin/batches','POST',{name,type:value('type'),session,class_level:value('class'),mode,end_date:value('exp')});
+    _apiForget('batches');
+    toast(r?.reused?'This batch already exists. Its settings are unchanged.':'Batch created.');
+    if(btn.isConnected) _bannerReturn();
+  }catch(e){toast(e?.message||'Could not add batch',true)}
+  finally{btn.disabled=false}
 }
 function _bmInjectCSS(){
   if(document.getElementById('bm-css')) return;
   var s=document.createElement('style'); s.id='bm-css';
   s.textContent=[
+   `
+   .bc43-filter{display:flex;flex-wrap:wrap;align-items:center;gap:10px 16px;margin:4px 0 14px}
+   .bc43-filter>div,.bc43-filter>label,.bc43-hint,.bc43-fixed{display:flex;min-width:0;align-items:center;border-radius:12px;background:var(--a9-paper,var(--card));border:1px solid var(--a9-line,var(--border));padding:4px}
+   .bc43-filter button,.bc43-filter select{font:inherit;font-size:.85rem;font-weight:700;background:transparent;border:0;cursor:pointer;color:var(--a9-muted,var(--text-muted));padding:8px 14px;min-height:36px;border-radius:9px}
+   .bc43-filter select{color:var(--a9-ink,var(--text));padding-left:6px;padding-right:6px;flex:1;min-width:0}
+   .bc43-filter label{padding-left:12px;color:var(--a9-accent,var(--primary));gap:3px}
+   .bc43-filter svg,.bc43-meta svg{width:16px;height:16px}
+   .bc43-filter label:has(select:disabled){opacity:.62}
+   .bc43-filter button[aria-pressed="true"],.bc43-hint,.bc43-fixed{background:var(--a9-soft,var(--primary-soft));color:var(--a9-accent,var(--primary))}
+   .bc43-hint,.bc43-fixed{padding:10px 12px;font-size:.81rem;text-transform:none;line-height:1.5;margin-bottom:12px}
+   .bc43-fixed{margin:3px 0 0;justify-content:center;padding:8px 2px}
+   .bc43-list .sv10-results{align-items:start}
+   .bc43-card{min-width:0;overflow-wrap:anywhere}
+   .bc43-card .bc-banner{aspect-ratio:16/9;object-fit:contain;background:var(--a9-hover,var(--bg))}
+   .bc43-card .bc-body{padding:16px}
+   .bc43-card .bc-body h3{font-size:1rem;font-weight:800;margin:12px 0 8px;line-height:1.3;color:inherit}
+   .bc43-meta{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;font-size:.85rem;color:var(--a9-ink,var(--text))}
+   .bc43-meta>span{display:inline-flex;align-items:center;gap:5px;background:var(--a9-soft,var(--primary-soft));color:var(--a9-accent,var(--primary));font-size:.76rem;font-weight:800;padding:5px 9px;border-radius:9px}
+   .bc43-meta .live{background:rgba(16,185,129,.11);color:var(--a9-good,var(--primary))}
+   .bc43-card .bc-chips{margin-bottom:14px}
+   .bc43-card .bc-chip{background:var(--a9-hover,var(--bg));border-color:var(--a9-line,var(--border));color:var(--a9-muted,var(--text-muted))}
+   .bc43-manage p{margin:12px 0 6px;font-size:.8rem;color:var(--a9-muted,var(--text-muted))}
+   .bc43-record{padding-top:5px}
+   .bc43-editor>.bc-f{margin-bottom:10px}
+   .bc43-editor .bc-f>.input{height:40px;min-width:0;border-radius:9px;border:1px solid var(--a9-line,var(--border));background:var(--a9-hover,var(--bg));color:inherit;font-family:inherit;padding:6px 8px;font-size:.83rem;letter-spacing:0;text-transform:none}
+   .bc43-card summary{cursor:pointer}
+   .bc43-editor .bc-f{font-size:.7rem}
+   @media(max-width:600px){
+     .bc43-filter>div,.bc43-filter>label{width:100%}
+     .bc43-filter button{flex:1 1 auto;font-size:.78rem;padding:6px 4px}
+     .bc43-card .bc-body{padding:13px}
+   }`,
    '.bc-top{display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px}',
    '.bc-unl{font-size:.78rem;color:#b07f1e}.bc-unl.ok{color:#166534}',
    '.bc-hint{font-size:.74rem;color:var(--text-muted);margin:-4px 0 10px;line-height:1.4}',
@@ -32883,7 +33093,7 @@ function _bmInjectCSS(){
 }
 async function batchSetNew(id,on){ try{ await api('/api/admin/batches/'+id,'POST',{is_new:!!on}); _svSaved(id,{is_new:!!on}); toast(on?'NEW badge on.':'NEW badge off.'); }catch(e){ toast((e&&e.message)||'Could not update',true); } }
 async function batchSetDate(id,field,val){ var p={}; p[field]=val||''; try{ await api('/api/admin/batches/'+id,'POST',p); _svSaved(id,p); toast('Date saved.'); }catch(e){ toast((e&&e.message)||'Could not update',true); } }
-async function batchSetSession(id,val){ try{ await api('/api/admin/batches/'+id,'POST',{session:(val||'').trim()}); _svSaved(id,{session:(val||"").trim()}); toast('Session saved.'); }catch(e){ toast((e&&e.message)||'Could not update',true); } }
+async function batchSetSession(id,val){ try{ await api('/api/admin/batches/'+id,'POST',{session:(val||'').trim()}); _svSaved(id,{session:(val||"").trim()}); toast('Session saved.'); }catch(e){ toast((e&&e.message)||'Could not update',true); _batchMgrRefresh(); } }
 // --- Student "My Batches" sidebar section (nav item + page injected via JS) ---
 function initStudentMyBatches(){
   var app=document.getElementById('student-app'); if(!app) return;
@@ -33011,16 +33221,36 @@ async function loadTMyBatches(){
   try{
     var d=await api('/api/teacher/tt-batches?cards=1');
     if(!current()) return;
-    var list=(d&&d.batches)||[];
+    const directory=new Map();
+    for(const b of (d&&d.batches)||[]){
+      if(b.can_share===false)continue;
+      const key=b.catalog_key||String(b.id);
+      const prev=directory.get(key);
+      if(prev&&prev.has_banner&&!b.has_banner)continue;
+      if(prev&&!!prev.has_banner===!!b.has_banner&&Number(b.canonical_id)!==Number(b.id))continue;
+      const recorded=b.delivery_mode==='recorded'||(!b.delivery_mode&&['rec','syc'].includes(b.mode));
+      directory.set(key,{...b,name:_ttName43(b.name),mode:recorded?(b.effective_mode==='syc'?'syc':'rec'):'live',session:recorded?'All sessions':(b.session_label||b.session)});
+    }
+    const all=[...directory.values()].sort((a,b)=>a.mode.localeCompare(b.mode)||a.name.localeCompare(b.name)||String(a.session).localeCompare(String(b.session)));
+    // Keep historic combined sessions available under the first exact session
+    // of the same product. A standalone combined course is still discoverable.
+    const list=all.filter(b=>{
+      if(!b.legacy_shared||!b.product_key)return true;
+      const parent=all.find(x=>x.product_key===b.product_key&&!x.legacy_shared&&x.session);
+      if(!parent)return true;
+      (parent.sharedSessions||=[]).push(b.session);
+      return false;
+    });
     if(!list.length){ el.innerHTML='<div class="ws-empty"><p>No batches yet.</p></div>'; return; }
     var cards=list.map(function(b){
+      const shared=b.sharedSessions?`<details style="margin-top:10px;font-size:13px"><summary style="cursor:pointer">Shared sessions</summary>${b.sharedSessions.map(value=>'<div>'+esc(value)+'</div>').join('')}</details>`:'';
       var modeLbl=(b.mode==='live')?'<span class="mb-mode live">\u25cf LIVE</span>':(b.mode==='rec'?'<span class="mb-mode rec">\u25b6 RECORDED</span>':'<span class="mb-mode rec">\u25b6 ON-DEMAND</span>');
       var grad=(typeof _batchGrad==='function')?_batchGrad(b.name):'linear-gradient(135deg,#b8941f,#7a6212)';
       var ban=b.banner
         ? '<img class="mb-ban-img" src="'+esc(b.banner)+'" alt="" onerror="this.remove()">'
         : '<div class="mb-ban mb-grad" style="background:'+grad+'"><div class="mb-gt"><div class="mb-gn">'+esc(b.name)+'</div>'+(b.session?'<div class="mb-gs">'+esc(b.session)+'</div>':'')+'</div></div>';
       return '<div class="mb-card"'+(b.has_banner?' data-t-banner="'+b.id+'"':'')+'>'+ban
-        +'<div class="mb-body"><div class="mb-top">'+modeLbl+(b.is_new?'<span class="mb-new">NEW</span>':'')+(b.type?'<span class="mb-prim">'+esc(b.type)+'</span>':'')+'</div><div class="mb-name">'+esc(b.name)+'</div>'+(b.session?'<div class="mb-msg">Session: '+esc(b.session)+'</div>':'')+'</div></div>';
+        +'<div class="mb-body"><div class="mb-top">'+modeLbl+(b.is_new?'<span class="mb-new">NEW</span>':'')+(b.type?'<span class="mb-prim">'+esc(b.type)+'</span>':'')+'</div><div class="mb-name">'+esc(b.name)+'</div>'+(b.session?'<div class="mb-msg">'+esc(b.session)+'</div>':'')+shared+'</div></div>';
     }).join('');
     el.innerHTML='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">My Batches</h2></div><div class="mb-grid">'+cards+'</div>';
     const nodes=Array.from(el.querySelectorAll('[data-t-banner]'));
@@ -34519,7 +34749,7 @@ async function loadABatches(){
   _vtcInjectCSS(); _bmInjectCSS(); softSpin(el);const read=_svReqLoad(el);
   try{
     var r=await api('/api/admin/batches'); if(read!==el.svRead)return; var list=(r&&r.batches)||[]; var unlinked=(r&&r.unlinked)||0;
-    el.innerHTML='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">Batches</h2></div>'+_batchMgrBody(list,unlinked,true);_svBatches(el,list);
+    el.innerHTML='<div class="sm-head" style="padding:0 4px 12px;border:none"><h2 style="font-size:1.3rem">Batches</h2></div>'+_batchMgrBody(list,unlinked);_svBatches(el,list);
   }catch(e){ if(read===el.svRead)el.innerHTML=errHtml(e); }
 }
 async function batchAdd(){
@@ -34540,8 +34770,19 @@ async function batchSetStatus(id,status){
   catch(e){ toast((e&&e.message)||'Could not update',true); }
 }
 async function batchSetMode(id,mode){
-  try{ await api('/api/admin/batches/'+id,'POST',{mode:mode}); _svSaved(id,{mode:mode}); toast('Mode set to '+(mode==='live'?'Live':mode==='rec'?'Recorded':'On-Demand')+'.'); }
-  catch(e){ toast((e&&e.message)||'Could not update',true); }
+  const batch=window._bmgrBatches?.find(b=>b.id===id);
+  const change={mode};
+  if(batch&&_bcPreset43(batch.name)){toast('This course has a fixed format.');_batchMgrRefresh();return}
+  if(mode==='live'&&batch&&_bcRecorded43(batch)){
+    const session=prompt('Enter one exam session for this live batch',batch.session||'');
+    if(!session?.trim()){_batchMgrRefresh();return}
+    change.session=session.trim();
+  }else if(mode!=='live'&&batch&&!_bcRecorded43(batch)){
+    if(!confirm('Switch this batch to all sessions? It will no longer be offered in the live timetable.')){_batchMgrRefresh();return}
+    change.session='';
+  }
+  try{ await api('/api/admin/batches/'+id,'POST',change); _svSaved(id,{mode:mode}); toast('Mode set to '+(mode==='live'?'Live':mode==='rec'?'Recorded':'On-Demand')+'.'); }
+  catch(e){ toast((e&&e.message)||'Could not update',true); _batchMgrRefresh(); }
 }
 async function batchToggleActive(id,active,used){
   if(!active && used>0){ if(!confirm('This batch has '+used+' student'+(used>1?'s':'')+'. Archiving hides it from new sign-ups but keeps records intact. Continue?')) return; }
@@ -34556,10 +34797,10 @@ function openBatchMerge(srcId){
   if(!others.length){ toast('No other active batch to merge into.',true); return; }
   var modeName=function(m){ return m==='rec'?'Recorded':(m==='syc'?'On-Demand':'Live'); };
   var opts='<option value="">\u2014 Choose the batch to keep \u2014</option>'+others.map(function(b){
-    return '<option value="'+b.id+'">'+esc(b.name)+' \u00b7 '+modeName(b.mode)+((b.usage||0)?(' \u00b7 '+b.usage+' students'):'')+'</option>';
+    return '<option value="'+b.id+'">'+esc(_bcLabel43(b))+' \u00b7 '+modeName(b.effective_mode||b.mode)+((b.usage||0)?(' \u00b7 '+b.usage+' students'):'')+'</option>';
   }).join('');
   var used=src.usage||0;
-  showModal('Merge batch \u2014 '+esc(src.name),
+  showModal('Merge batch \u2014 '+esc(_bcLabel43(src)),
     '<p class="vtc-help">Move <b>everything</b> from <b>'+esc(src.name)+'</b>'+(used?(' ('+used+' student'+(used>1?'s':'')+')'):'')+' \u2014 students, batch-specific timetable and subject mappings \u2014 into the batch you pick below. <b>'+esc(src.name)+'</b> is then archived (not deleted \u2014 you can restore it). Nothing is lost.</p>'
     +'<div class="form-group"><label>Keep this batch (merge into)</label><select id="bmg-target" class="input">'+opts+'</select></div>'
     +'<div class="alert alert-info" style="margin-top:6px;font-size:.82rem">Tip: pick the correct <b>On-Demand / Recorded</b> batch so the merged students land in the right dashboard style.</div>',
@@ -34569,8 +34810,8 @@ async function batchMergeConfirm(srcId){
   var sel=document.getElementById('bmg-target'); var tid=sel?sel.value:'';
   if(!tid){ toast('Pick a batch to merge into.'); return; }
   var all=window._bmgrBatches||[];
-  var src=(all.filter(function(b){return b.id===srcId;})[0]||{}).name||'this batch';
-  var tgt=(all.filter(function(b){return String(b.id)===String(tid);})[0]||{}).name||'the target';
+  var src=_bcLabel43(all.find(b=>b.id===srcId)||{name:'this batch',id:srcId});
+  var tgt=_bcLabel43(all.find(b=>String(b.id)===String(tid))||{name:'target batch',id:tid});
   if(!confirm('Merge "'+src+'" into "'+tgt+'"?\n\nAll its students, timetable and subjects move to "'+tgt+'", and "'+src+'" gets archived.')) return;
   try{
     var r=await api('/api/admin/batches/'+srcId+'/merge','POST',{target_id:parseInt(tid,10)});
@@ -40457,7 +40698,7 @@ async function _attMountBatchBar(){
   //    purana bar as-is rehta hai (kabhi blank nahi).
   try{
     var r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches');
-    var list=((r&&r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';});
+    var list=((r&&r.batches)||[]).filter(_ttAdminLive43);
     if(!host.isConnected || epoch!==_sessionEpoch || !list.length) return;
     const changed=JSON.stringify(list)!==JSON.stringify(window._attBatchList);
     window._attBatchList=list;
@@ -40972,7 +41213,7 @@ function ttdFillBatchSubs(){
 }
 async function openTTDelete(){
   if(!_attEntries.length){ toast('There are no timetable entries to delete.',true); return; }
-  if(!window._attBatchList){ try{ var _r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); window._attBatchList=((_r&&_r.batches)||[]).filter(function(b){return b.active!==false && (b.status||'').toLowerCase()!=='completed';}); }catch(e){ window._attBatchList=[]; } }
+  if(!window._attBatchList){ try{ var _r=await api(ROLE==='admin'?'/api/admin/batches?compact=true':'/api/admin/batches'); window._attBatchList=((_r&&_r.batches)||[]).filter(_ttAdminLive43); }catch(e){ window._attBatchList=[]; } }
   var _bWithTT={}; _attEntries.forEach(function(e){ if(e.batch_id) _bWithTT[e.batch_id]=1; });
   var batOpts=(window._attBatchList||[]).map(function(b){ var n=_attEntries.filter(function(e){return String(e.batch_id||'')===String(b.id);}).length; return '<option value="'+b.id+'">'+esc(b.name)+(b.session?(' \u00b7 '+esc(b.session)):'')+' - '+n+' entries</option>'; }).join('');
   const subs=[...new Set(_attEntries.map(x=>x.subject).filter(Boolean))].sort();
@@ -51683,7 +51924,7 @@ function renderPdfPreview(){
   const subs=[...new Set(P.rows.map(r=>r.subject).filter(Boolean))];
   const chaps=new Set(P.rows.filter(r=>r.type!=='event'&&!_isNonBookChapter(r.chapter)).map(r=>r.subject+'|'+(r.chapter||'').toLowerCase()));
   const gcount=new Set(P.rows.filter(r=>r.type!=='event'&&_isNonBookChapter(r.chapter)).map(r=>r.subject+'|'+(r.chapter||'').toLowerCase()));
-  var _blist=P.isAdmin?(window._mbdList||window._ttBatchList||[]):_ttTargetList(window._ttBatchList||[]);
+  var _blist=P.isAdmin?(window._mbdList||window._ttBatchList||[]):_ttTargetList(_ttLive43);
   var _nameOf=function(id){ var b=_blist.filter(function(x){return String(x.id)===String(id);})[0]; return b?b.name:('#'+id); };
   var _bidArr=(P.batch_ids&&P.batch_ids.length)?P.batch_ids:(P.batch_id?[P.batch_id]:[]);
   var _tgt;

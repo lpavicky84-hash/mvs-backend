@@ -1,4 +1,5 @@
 import exam_policy as _ep
+import batch_catalog as _bc
 import re
 import secrets
 import string
@@ -394,46 +395,24 @@ def _ensure_batch_link():
         import re as _re
         db = SessionLocal()
         try:
-            by_name = {b.name: b.id for b in db.query(Batch).all()}
-            # Only backfill from students who are NOT already linked to a batch (batch_id IS
-            # NULL). A student who already has a batch_id is properly placed — their legacy
-            # batch_name is just history and must NOT resurrect a batch you deleted (e.g. a
-            # merged duplicate whose old name still sits in batch_name).
-            distinct_names = [r[0] for r in db.query(StudentProfile.batch_name)
-                              .filter(StudentProfile.batch_name != None, StudentProfile.batch_name != "",
-                                      StudentProfile.batch_id == None)
-                              .distinct().all()]
-            mx = db.query(Batch).order_by(Batch.sort.desc()).first()
-            nxt = (mx.sort + 1) if mx else 0
-            created = 0
-            for nm in distinct_names:
-                nm = (nm or "").strip()
-                if not nm or nm in by_name:
-                    continue
-                base = _re.sub(r"[^a-z0-9]+", "_", nm.lower()).strip("_") or "batch"
-                code = base
-                k = 1
-                while db.query(Batch).filter(Batch.code == code).first():
-                    k += 1
-                    code = base + "_" + str(k)
-                nb = Batch(code=code, name=nm, type="", status="live", active=True, sort=nxt)
-                db.add(nb)
-                db.flush()
-                by_name[nm] = nb.id
-                nxt += 1
-                created += 1
-            if created:
-                db.commit()
-            unlinked = db.query(StudentProfile).filter(StudentProfile.batch_id == None).limit(8000).all()
+            rows = db.query(Batch).options(defer(Batch.banner_b64)).all()
+            groups = {}
+            for b in rows:
+                if _bc.available(b):
+                    groups.setdefault(_bc.words(b.name), []).append(b)
             changed = 0
-            for sp in unlinked:
-                name = None
-                if getattr(sp, "batch_name", None):
-                    name = (sp.batch_name or "").strip()
-                elif getattr(sp, "batch", None) is not None:
-                    name = getattr(sp.batch, "value", sp.batch)
-                if name and name in by_name:
-                    sp.batch_id = by_name[name]
+            for sp in db.query(StudentProfile).filter(StudentProfile.batch_id.is_(None)).limit(8000):
+                name = sp.batch_name or getattr(sp.batch, "value", sp.batch)
+                options = groups.get(_bc.words(name), [])
+                if not options:
+                    continue
+                grade = getattr(sp, "class_level", "")
+                options = [b for b in options if not grade or not b.class_level or grade == b.class_level]
+                if len({_bc.identity(b)["catalog_key"] for b in options}) > 1:
+                    exam = _bc.session(sp.exam_session)
+                    options = [b for b in options if exam and _bc.session(b.session) == exam]
+                if options and len({_bc.identity(b)["catalog_key"] for b in options}) == 1:
+                    sp.batch_id = min(options, key=_bc.rank).id
                     changed += 1
             if changed:
                 db.commit()
@@ -604,27 +583,7 @@ def _ensure_timetable_batch():
 _ensure_timetable_batch()
 
 def _resolve_batch_id(db, name):
-    """Batch.id for a display name, creating the Batch if needed. None for empty. Used for dual-write."""
-    name = (name or "").strip()
-    if not name:
-        return None
-    from models import Batch
-    import re as _re
-    b = db.query(Batch).filter(Batch.name == name).first()
-    if b:
-        return b.id
-    base = _re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "batch"
-    code = base[:48]
-    k = 1
-    while db.query(Batch).filter(Batch.code == code).first():
-        k += 1
-        suffix = "_" + str(k)
-        code = base[:48-len(suffix)] + suffix
-    mx = db.query(Batch).order_by(Batch.sort.desc()).first()
-    nb = Batch(code=code, name=name, type="", status="live", active=True, sort=((mx.sort + 1) if mx else 0))
-    db.add(nb)
-    db.flush()
-    return nb.id
+    return _resolve_session_batch_id(db, name, "")
 
 
 # ==================================================================
@@ -664,9 +623,9 @@ def _parse_batch_and_session(text):
         mon = m.group(1)[:3]
         yr = m.group(2)
         return base, (_MONTH_FULL[mon] + " " + yr), (mon + yr)
-    if "stream" in t and "2" in t:
+    if _re.search(r"\bstream[\s-]*2\b", t):
         return base, _CURRENT_OCT_SESSION, "stream2"
-    if "stream" in t and "1" in t:
+    if _re.search(r"\bstream[\s-]*1\b", t):
         return base, _CURRENT_OCT_SESSION, ""   # exam_session set elsewhere from portal
     return base, "", ""
 
@@ -806,7 +765,7 @@ def _realign_one(db, sp, bmap=None, flush=True, dry=False, sbmap=None):
     # Agar student ka CURRENT primary (batch_id ya primary-link) crash-course hai -> deliberate
     # add-on, kabhi mat chhedo (purana guarantee barqaraar).
     _prim_b = _b(pbid) or _b(prim_bid)
-    if _prim_b and "crash" in ((_prim_b.name or "").lower()):
+    if _prim_b and ("crash" in ((_prim_b.name or "").lower()) or _bc.mode(_prim_b) != "live"):
         return None
 
     # base course naam: pehla non-crash pointer, warna sales-sheet ka batch_name
@@ -818,7 +777,7 @@ def _realign_one(db, sp, bmap=None, flush=True, dry=False, sbmap=None):
             break
     if not cur_name:
         cur_name = (getattr(sp, "batch_name", "") or "").strip()
-    if not cur_name or "crash" in cur_name.lower():
+    if not cur_name or "crash" in cur_name.lower() or (not _prim_b and abid and _b(abid) and _bc.mode(_b(abid)) != "live"):
         return None
     base_name = _normalize_batch(cur_name) or cur_name
     if not base_name:
@@ -832,7 +791,7 @@ def _realign_one(db, sp, bmap=None, flush=True, dry=False, sbmap=None):
             continue
         if (_normalize_batch(b.name or "") or (b.name or "").strip()) != base_name:
             continue                                # sirf isi course ke pointers dekho
-        cur_sessions.add((getattr(b, "session", "") or "").strip())
+        cur_sessions.add(_bc.session(b.session))
     # mismatch agar koi same-course pointer galat session par hai, YA is course ka koi
     # session-batch pointer hai hi nahi (student ko sahi session-batch par rakhna hai)
     mismatch = any(s != target_label for s in cur_sessions) or (not cur_sessions)
@@ -1026,6 +985,8 @@ def _scan_realign_session_batch(db, apply=False):
     for sp in q.all():
         scanned += 1
         cur = bmap.get(sp.batch_id) if sp.batch_id else None
+        if cur and _bc.mode(cur) != "live":
+            continue
         if cur and "crash" in (cur.name or "").lower():
             skipped_crash += 1
             continue
@@ -1080,54 +1041,61 @@ def _scan_realign_session_batch(db, apply=False):
 
 
 def _resolve_session_batch_id(db, base_name, session_label, mode="live"):
-    """Batch.id for (base_name, session_label), never creating a duplicate for the same
-    (name, session). Empty session_label -> legacy name-only resolve.
-
-    1) exact (name, session) among ACTIVE cards -> use it.
-    2) for the CURRENT primary (October) session, ADOPT a same-name card that still has no
-       session — stamp it — so the existing single card (with its students, type, dates)
-       BECOMES the October card instead of a bare duplicate being spawned.
-    3) otherwise create a fresh session card, copying `type` from a sibling so it isn't bare.
-    """
-    base_name = (base_name or "").strip()
-    if not base_name:
-        return None
-    if not session_label:
-        return _resolve_batch_id(db, base_name)
+    """Reuse one recorded product across exam sessions. Live sessions retain separate IDs."""
     from models import Batch
-    import re as _re
-    # 1) exact (name, session), active only
-    b = (db.query(Batch)
-         .filter(Batch.name == base_name, Batch.session == session_label, Batch.active != False)
-         .order_by(Batch.id.asc()).first())
-    if b:
-        return b.id
-    # 2) adopt the legacy no-session card for the current October session
-    if session_label == _CURRENT_OCT_SESSION:
-        b0 = (db.query(Batch).filter(Batch.name == base_name, Batch.active != False)
-              .filter((Batch.session == None) | (Batch.session == ""))
-              .order_by(Batch.id.asc()).first())
-        if b0:
-            b0.session = session_label
+    name = (base_name or "").strip()
+    if not name:
+        return None
+    label = _bc.session(session_label)
+    opts = db.query(Batch).options(defer(Batch.banner_b64)).order_by(Batch.id).all()
+    recording = _bc.same_recording(opts, name)
+    if recording:
+        return recording.id
+    product = _bc.preset(name)
+    if product:
+        name = product[0]
+    if _bc.mixed(name):
+        name = _bc.MIXED
+    kind = _bc.mode(_bc.candidate(name, kind=mode))
+    if kind != "live":
+        label = ""
+    elif _bc.combined(label):
+        raise HTTPException(400, "Select one session for this live batch.")
+    siblings = [b for b in opts if (_bc.words(b.name) == _bc.words(name) or
+                (_bc.mixed(name) and _bc.mixed(b.name))) and _bc.mode(b) == kind]
+    active = [b for b in siblings if _bc.available(b)]
+    matches = [b for b in active if _bc.identity(b)["session_label"].casefold() == label.casefold()]
+    if matches:
+        if len({_bc.identity(b)["product_key"] for b in matches}) > 1:
+            raise HTTPException(409, "Choose the class and stream for " + name + ".")
+        return min(matches, key=_bc.rank).id
+    if not label and active:
+        if len({_bc.identity(b)["catalog_key"] for b in active}) != 1:
+            raise HTTPException(409, "Choose a session for " + name + ".")
+        return min(active, key=_bc.rank).id
+    if label == _CURRENT_OCT_SESSION:
+        legacy = [b for b in active if not b.session and not _bc.identity(b)["session_label"]]
+        if len(legacy) == 1:
+            legacy[0].session = label
             db.flush()
-            return b0.id
-    # 3) create a fresh session card — inherit type + CLASS from a sibling so it isn't bare
-    #    (class_level inherit hona zaroori hai -> import se bana session-card bhi profile-setup me
-    #     sahi class ke students ko dikhe, admin ne jo class set ki thi wahi).
-    sib = db.query(Batch).filter(Batch.name == base_name).order_by(Batch.id.asc()).first()
-    typ = ((getattr(sib, "type", "") or "") if sib else "")
-    _sib_cl = (getattr(sib, "class_level", None) if sib else None)
-    base = _re.sub(r"[^a-z0-9]+", "_", (base_name + " " + session_label).lower()).strip("_") or "batch"
-    code = base[:48]
-    k = 1
-    while db.query(Batch).filter(Batch.code == code).first():
-        k += 1
-        suffix = "_" + str(k)
+            return legacy[0].id
+    if kind == "live" and "crash" not in name.lower() and not _bc.valid_session(label):
+        raise HTTPException(400, "Choose one live session for " + name + ", such as April 2027.")
+    if any(not _bc.available(b) and _bc.identity(b)["session_label"].casefold() == label.casefold()
+           for b in siblings):
+        raise HTTPException(409, "This batch is closed. Check its status before importing " + name + ".")
+    sibling = (active or siblings or [None])[0]
+    grade = product[2] if product else getattr(sibling, "class_level", None)
+    stream = getattr(sibling, "type", "") or ("MIX STREAM" if _bc.mixed(name) else "")
+    base = re.sub(r"[^a-z0-9]+", "_", (name + " " + label).lower()).strip("_") or "batch"
+    code, n = base[:48], 1
+    existing = {b.code for b in opts}
+    while code in existing:
+        n += 1
+        suffix = "_" + str(n)
         code = base[:48-len(suffix)] + suffix
-    mx = db.query(Batch).order_by(Batch.sort.desc()).first()
-    nb = Batch(code=code, name=base_name, session=session_label, type=typ, mode=mode,
-               class_level=(_sib_cl if _sib_cl in ("10", "12") else None),
-               status="live", active=True, sort=((mx.sort + 1) if mx else 0))
+    nb = Batch(code=code, name=name, session=label, type=stream, mode=kind, class_level=grade,
+               status="live", active=True, sort=max((b.sort or 0 for b in opts), default=-1) + 1)
     db.add(nb)
     db.flush()
     return nb.id
@@ -1470,7 +1438,7 @@ def crash_import(payload: dict = Body(...), db: Session = Depends(get_db), _=Dep
         user_map[str(k or "").strip().lower()] = str(v or "").strip()
     # Agar admin ne map bheja hai -> STRICT: sirf usi ke hisaab se enroll, baaki items skip.
     # Map na ho -> crash default_map + fuzzy fallback (purana crash-only shortcut).
-    strict = bool(user_map)
+    strict = "map" in payload
 
     def _batch_for_item(item):
         it = str(item or "").strip().lower()
@@ -1491,9 +1459,14 @@ def crash_import(payload: dict = Body(...), db: Session = Depends(get_db), _=Dep
                 return "Lakshya Commerce Crash Course"
         return None
 
-    batches = {}
-    for b in db.query(Batch).all():
-        batches[str(b.name or "").strip().lower()] = b
+    batches, by_name = {}, {}
+    for b in db.query(Batch).options(defer(Batch.banner_b64)):
+        if _bc.available(b):
+            batches["id:" + str(b.id)] = b
+            by_name.setdefault(str(b.name or "").strip().lower(), []).append(b)
+    for key, options in by_name.items():
+        if len({_bc.identity(b)["catalog_key"] for b in options}) == 1:
+            batches.setdefault(key, min(options, key=_bc.rank))
 
     def _ph(s):
         d = _re.sub(r"\D", "", str(s or ""))
@@ -1521,13 +1494,16 @@ def crash_import(payload: dict = Body(...), db: Session = Depends(get_db), _=Dep
         if not bname:
             skipped += 1
             continue
-        pkey = bname
-        per.setdefault(pkey, {"matched": 0, "already": 0, "unmatched": 0})
         b = batches.get(str(bname).strip().lower())
+        pkey = (" · ".join(filter(None, [b.name, _bc.identity(b)["session_label"] or
+                ("All sessions" if _bc.mode(b) != "live" else ""), "#" + str(b.id)]))
+                if b and bname.startswith("id:") else bname)
+        per.setdefault(pkey, {"matched": 0, "already": 0, "unmatched": 0})
         if not b:
             no_batch += 1
             per[pkey]["unmatched"] += 1
             continue
+        bname = pkey
         rec = stu_by_phone.get(phone)
         if not rec:
             unmatched += 1
@@ -1619,26 +1595,21 @@ def admin_list_batches(db: Session = Depends(get_db), _=Depends(get_admin), comp
         # repair, scan enrolments or read banner files when opening a filter.
         q = db.query(Batch.id, Batch.code, Batch.name, Batch.session, Batch.type, Batch.status,
                      Batch.class_level, Batch.mode, Batch.active, Batch.standalone,
-                     Batch.report_mode, Batch.sort, Batch.is_new, Batch.start_date, Batch.end_date)
+                     Batch.report_mode, Batch.sort, Batch.is_new, Batch.start_date, Batch.end_date, Batch.archived_at)
+        rows = q.order_by(Batch.sort.asc(), Batch.id.asc()).all()
+        meta = _bc.metadata(rows)
         return {"batches": [
             {"id": b.id, "code": b.code, "name": b.name, "session": b.session or "",
-             "type": b.type or "", "class_level": b.class_level or "", "mode": b.mode or "live",
+             **meta[b.id], "type": b.type or "", "class_level": b.class_level or "", "mode": meta[b.id]["effective_mode"],
              "active": bool(b.active), "status": b.status or "live", "standalone": b.standalone,
              "report_mode": (b.report_mode or "").strip().lower() or "regular",
              "sort": b.sort or 0, "is_new": bool(b.is_new),
              "start_date": b.start_date.isoformat() if b.start_date else "",
              "end_date": b.end_date.isoformat() if b.end_date else ""}
-            for b in q.order_by(Batch.sort.asc(), Batch.id.asc())]}
-    # SELF-HEAL: Batches page khulte hi exact (name, session) duplicate cards ek me merge ho jaate
-    # hain (ab merge DPP/test/material sab move karta hai), aur fake duplicate enrollments saaf.
-    # Idempotent + safe — koi duplicate na ho to no-op. Isse purane duplicate records apne aap
-    # consolidate ho jaate hain, admin ko manually kuch karne ki zaroorat nahi.
-    try:
-        _consolidate_session_dupes(db)
-        _dedupe_student_enrollments(db)
-    except Exception:
-        pass
+            for b in rows]}
+    # Viewing the catalog is read-only. Group presentation, not access rights.
     rows = db.query(Batch).order_by(Batch.sort.asc(), Batch.id.asc()).all()
+    meta = _bc.metadata(rows)
     by_id = {}          # batch_id -> DISTINCT student count (primary link + add-on enrollments)
     by_name = {}        # batch name -> student count (fallback, legacy fields, unlinked only)
     addon_by_id = {}    # batch_id -> add-on count (enrolled but primary batch is different)
@@ -1714,7 +1685,7 @@ def admin_list_batches(db: Session = Depends(get_db), _=Depends(get_admin), comp
     return {"unlinked": unlinked, "batches": [{
         "id": b.id, "code": b.code, "name": b.name, "type": b.type or "",
         "class_level": (getattr(b, "class_level", None) or ""),
-        "mode": getattr(b, "mode", "live") or "live",
+        **meta[b.id], "mode": meta[b.id]["effective_mode"],
         "session": getattr(b, "session", "") or "",
         "start_date": (b.start_date.isoformat() if getattr(b, "start_date", None) else ""),
         "end_date": (b.end_date.isoformat() if getattr(b, "end_date", None) else ""),
@@ -1772,36 +1743,52 @@ def admin_add_batch(payload: dict = Body(...), db: Session = Depends(get_db), _=
     name = (payload.get("name") or "").strip()
     if not name:
         raise HTTPException(status_code=400, detail="Batch name is required")
-    session_v = (payload.get("session") or "").strip()
-    # DUPLICATE GUARD (bulletproof): bilkul same (name, session) ka ACTIVE batch pehle se ho to
-    # naya duplicate record mat banao — usi ka id laut do. Yahi root cause tha jisse ek hi batch
-    # ke 2-3 copies ban jaate the aur content/visibility bikhar jaati thi. (session non-empty ho
-    # tabhi — do alag sections intentionally alag naam/session se banenge.)
-    if session_v:
-        for ex in db.query(Batch).filter(Batch.active != False).all():
-            if (ex.name or "").strip().lower() == name.lower() \
-               and (getattr(ex, "session", "") or "").strip().lower() == session_v.lower():
-                return {"ok": True, "id": ex.id, "code": ex.code, "reused": True,
-                        "message": "A batch with this exact name & session already exists — using it."}
+    mode = str(payload.get("mode") or "live").strip().lower()
+    if mode not in {"live", "rec", "syc", "recorded", "on-demand", "ondemand", "on_demand"}:
+        raise HTTPException(400, "Choose Live, Recorded or On demand.")
+    cl = "".join(ch for ch in str(payload.get("class_level") or "") if ch.isdigit())
+    grade = cl if cl in ("10", "12") else None
+    stream = (payload.get("type") or "").strip()
+    label = _bc.session(payload.get("session"))
+    # Serialize the rare admin creates. No banner reads or roster merges.
+    cards = db.query(Batch).options(defer(Batch.banner_b64)).order_by(Batch.id).with_for_update().all()
+    requested = _bc.candidate(name, label, mode, grade, stream)
+    mode = _bc.mode(requested)
+    preset = _bc.preset(name)
+    if preset:
+        grade = grade or preset[2]
+    if mode == "live" and not _bc.valid_session(label):
+        raise HTTPException(400, "Enter one live session, such as April 2027.")
+    if mode != "live":
+        label = ""
+    key = _bc.identity(requested)["catalog_key"]
+    matches = [b for b in cards if b.active and not b.archived_at and _bc.identity(b)["catalog_key"] == key]
+    if matches:
+        ex = min(matches, key=_bc.rank)
+        return {"ok": True, "id": ex.id, "code": ex.code, "reused": True,
+                "message": "This batch already exists. Its settings are unchanged."}
+    try:
+        expiry = date.fromisoformat(payload["end_date"]) if payload.get("end_date") else None
+    except (ValueError, TypeError):
+        raise HTTPException(400, "Choose a valid expiry date.")
     base = _re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_") or "batch"
-    code = base
-    n = 1
-    while db.query(Batch).filter(Batch.code == code).first():
+    code, n = base[:48], 1
+    existing = {b.code for b in cards}
+    while code in existing:
         n += 1
-        code = base + "_" + str(n)
-    mx = db.query(Batch).order_by(Batch.sort.desc()).first()
-    _cl = "".join(ch for ch in str(payload.get("class_level") or "") if ch.isdigit())
-    b = Batch(code=code, name=name, type=(payload.get("type") or "").strip(),
-              class_level=(_cl if _cl in ("10", "12") else None),
+        suffix = "_" + str(n)
+        code = base[:48-len(suffix)] + suffix
+    b = Batch(code=code, name=name, type=stream, mode=mode,
+              class_level=grade, end_date=expiry,
               description=(payload.get("description") or "").strip(),
-              session=(payload.get("session") or "").strip(),
+              session=label,
               welcome_message=(payload.get("welcome_message") or (
                   "Welcome to " + name + "! \U0001F389 Your learning journey with MVS Foundation "
                   "starts now. Attend every class, solve your DPPs, and give your best in the tests \u2014 "
                   "we're with you at every step. Let's make this session count!")),
               status=(payload.get("status") or "live"),
               is_new=bool(payload.get("is_new")),
-              active=True, sort=((mx.sort + 1) if mx else 0))
+              active=True, sort=max((card.sort or 0 for card in cards), default=-1) + 1)
     # New batches default to STANDALONE — apna hi timetable/material dikhega, purana global inherit
     # nahi hoga (owner ka model: "batch banao, uska timetable upload/create karo"). Chahe to
     # payload standalone=false bhej ke ya baad me toggle se global-inherit on kiya ja sakta hai.
@@ -1826,6 +1813,7 @@ def admin_update_batch(bid: int, payload: dict = Body(...), db: Session = Depend
     b = db.query(Batch).filter(Batch.id == bid).first()
     if not b:
         raise HTTPException(status_code=404, detail="Batch not found")
+    before = _bc.identity(b)
     if payload.get("name") is not None:
         nm = (payload.get("name") or "").strip()
         if nm:
@@ -1865,6 +1853,26 @@ def admin_update_batch(bid: int, payload: dict = Body(...), db: Session = Depend
         elif b.active and (b.status or "") == "archived":
             b.status = "live"
             b.archived_at = None
+    if any(field in payload for field in ("name", "type", "mode", "class_level", "session", "active")):
+        if "mode" in payload and b.mode not in ("live", "rec", "syc"):
+            raise HTTPException(400, "Choose Live, Recorded or On demand.")
+        if "mode" in payload and b.mode == "live" and _bc.mode(b) != "live":
+            raise HTTPException(400, "This is a recorded course. Use a distinct name for a live course.")
+        if _bc.mode(b) != "live":
+            if "mode" in payload or "session" in payload:
+                b.session = ""
+                b.mode = _bc.mode(b)
+        elif "session" in payload or before["delivery_mode"] != "live":
+            b.session = _bc.session(b.session)
+            if not _bc.valid_session(b.session):
+                raise HTTPException(400, "Enter one live session, such as April 2027.")
+        after = _bc.identity(b)
+        if b.active and (payload.get("active") or before["catalog_key"] != after["catalog_key"]):
+            with db.no_autoflush:
+                others = db.query(Batch).options(defer(Batch.banner_b64)).filter(
+                    Batch.id != bid, Batch.active.is_(True)).all()
+                if any(_bc.identity(x)["catalog_key"] == after["catalog_key"] for x in others):
+                    raise HTTPException(409, "This batch already exists. Open its card to manage it.")
     if payload.get("sort") is not None:
         try:
             b.sort = int(payload.get("sort"))
@@ -6179,6 +6187,11 @@ def _normalize_batch(text):
     if not text:
         return None
     t = str(text).lower()
+    product = _bc.preset(text)
+    if product:
+        return product[0]
+    if _bc.mixed(text):
+        return _bc.MIXED
     if "lakshya" in t and "science" in t:
         return "Lakshya Science"
     if "lakshya" in t and "commerce" in t:
@@ -6455,6 +6468,8 @@ def admin_bulk_analyze(payload: dict, db: Session = Depends(get_db), _=Depends(g
 def _sheet_batch(text):
     """Respect named products before generic 'Class 10' or 'Science' substitutions."""
     name, label, sid = _parse_batch_and_session(text)
+    if name and label and not _bc.combined(text):
+        name = _bc.strip_session(name)
     for key, canonical in (("safalta", "Safalta Batch"), ("jeet", "Jeet Batch"),
                            ("manzil", "Manzil Batch"), ("aarambh", "Aarambh Batch")):
         if re.search(r"\b" + key + r"\b", text, re.I):
@@ -6467,6 +6482,9 @@ def _sheet_batch(text):
     elif not re.search(r"\bstream[\s-]*[12]\b", text, re.I) and (
             sid == "stream2" or (not sid and label == _CURRENT_OCT_SESSION)):
         # "Mixed stream, Class 12" is not Stream 2.
+        label, sid = "", ""
+    if _bc.combined(text) and sid != "ondemand":
+        # Let the learner's confirmed exam decide. Never guess the last month.
         label, sid = "", ""
     return name, label, sid
 
@@ -6508,7 +6526,7 @@ def _sheet_enroll(db, profile, card, links, cards, crash):
     # Older profiles can have a batch_id but no corresponding membership.
     # Don't materialize an old same-course link just to remove it below.
     previous = cards.get(current)
-    replacing = (previous and not crash and card.session and previous.name == card.name
+    replacing = (previous and not crash and _bc.mode(card) == "live" and card.session and previous.name == card.name
                  and previous.session != card.session and "crash" not in (previous.name or "").lower())
     if previous and not replacing:
         add(current)
@@ -6521,7 +6539,7 @@ def _sheet_enroll(db, profile, card, links, cards, crash):
     add(card.id)
     for bid, link in memberships.items():
         old = cards.get(bid)
-        if (not crash and old and bid != primary and card.session and old.name == card.name
+        if (not crash and old and bid != primary and _bc.mode(card) == "live" and card.session and old.name == card.name
                 and old.session != card.session and "crash" not in (old.name or "").lower()):
             # Same-course correction follows _realign_one. Keep all other add-ons.
             db.delete(link)
@@ -6584,7 +6602,8 @@ def _sheet_write(db, rows, portal, passwords):
                     .filter(User.user_id.in_(codes[i:i + 500]))}
     targets, sessions, products = {}, {}, {}
     cards = {b.id: b for b in db.query(Batch).options(
-        load_only(Batch.id, Batch.name, Batch.active, Batch.session, Batch.type)).order_by(Batch.id)}
+        load_only(Batch.id, Batch.name, Batch.active, Batch.session, Batch.type, Batch.mode,
+                  Batch.class_level, Batch.status, Batch.archived_at)).order_by(Batch.id)}
     for phone, row in rows.items():
         batch, label, sid = _sheet_batch(row["batch"])
         crash = "crash" in row["batch"].lower()
@@ -6606,6 +6625,9 @@ def _sheet_write(db, rows, portal, passwords):
             sp.exam_session = sid
         # On-demand courses do not inherit the learner's regular exam date.
         bucket = "" if crash or sid == "ondemand" else _session_id_to_batch_label(db, sp.exam_session) or label
+        if not bucket and not crash and _bc.combined(row["batch"]) and not _bc.preset(batch):
+            if not _bc.same_recording(cards.values(), batch):
+                raise HTTPException(400, "Choose one exam session for " + batch + " before importing.")
         key = batch, bucket, crash
         if key not in products:
             if crash:
@@ -6617,28 +6639,19 @@ def _sheet_write(db, rows, portal, passwords):
                     bid = _resolve_batch_id(db, batch if "crash" in batch.lower()
                                             else batch + " Crash Course")
             else:
-                same = [b for b in cards.values() if b.active and b.name == batch
-                        and (not bucket or b.session == bucket)]
-                if not bucket:
-                    unlabelled = [b for b in same if not b.session]
-                    same = unlabelled or same
-                if len(same) > 1:
-                    raise HTTPException(409, "Multiple active batches match " + batch +
-                                        ". Check the session and duplicate batch cards, then retry.")
-                preferred = same[0] if same else None
-                bid = preferred.id if preferred else _resolve_session_batch_id(db, batch, bucket)
+                bid = _resolve_session_batch_id(db, batch, bucket)
             if bid not in cards:
                 cards[bid] = db.query(Batch).filter(Batch.id == bid).one()
-                # Generic batch creation defaults to live. Only set defaults
-                # for new named courses, preserving staff-configured cards.
-                preset = {"Manzil Batch": ("rec", "12"), "Aarambh Batch": ("rec", "10"),
-                          "Jeet Batch": ("syc", "10"), "Safalta Batch": ("syc", "12")}.get(batch)
-                if not crash and preset:
-                    cards[bid].mode, cards[bid].class_level = preset
             if not cards[bid].active:
                 raise HTTPException(409, "This batch is inactive. Check the batch before importing.")
             products[key] = cards[bid]
-        targets[phone] = products[key], crash
+        target = products[key]
+        # Re-importing a different exam session must not detach an existing recording.
+        previous = cards.get(sp.batch_id)
+        if (previous and _bc.available(previous) and _bc.mode(target) != "live"
+                and _bc.identity(previous)["catalog_key"] == _bc.identity(target)["catalog_key"]):
+            target = previous
+        targets[phone] = target, crash
     for phone, (card, crash) in targets.items():
         sp = profiles[phone]
         if phone in new_users:

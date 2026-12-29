@@ -70,6 +70,8 @@ def _hsafe(_n):
     return _n.encode("latin-1","ignore").decode("latin-1") or "file"
 
 
+import batch_catalog as _catalog43
+
 router = APIRouter(prefix="/api/teacher", tags=["Teacher"])
 
 
@@ -85,7 +87,7 @@ def teacher_app_flags(db: Session = Depends(get_db), current_user=Depends(get_cu
 
 @router.get("/tt-batches")
 def teacher_tt_batches(db: Session = Depends(get_db), current_user=Depends(get_teacher), compact: bool = False,
-                       cards: bool = False):
+                       cards: bool = False, scheduled: bool = False):
     """Active batches for the teacher's timetable builder — 'Completed' batches are hidden
     (admin marks a session Completed to retire it from the dropdowns)."""
     from models import Batch
@@ -99,8 +101,15 @@ def teacher_tt_batches(db: Session = Depends(get_db), current_user=Depends(get_t
         banners = {row.id: bool(size) for row, size in rows}
         rows = [row for row, size in rows]
     rows = [b for b in rows if (getattr(b, "status", "") or "").strip().lower() != "completed"]
-    return {"batches": [{"id": b.id, "name": b.name, "session": getattr(b, "session", "") or "",
-                         "mode": getattr(b, "mode", "live") or "live",
+    # The full directory also serves tests, material and student lists. Limit only
+    # the timetable picker. Never infer a teaching assignment from a course name.
+    if scheduled:
+        tp = _schedule_profile(current_user, db)
+        ids = _scheduled_ids(db, tp, rows)
+        rows = [b for b in rows if b.id in ids]
+    extra = _catalog43.metadata(rows)
+    return {"batches": [{**extra[b.id], "id": b.id, "name": b.name, "session": getattr(b, "session", "") or "",
+                         "mode": extra[b.id]["effective_mode"],
                          "type": getattr(b, "type", "") or "",
                          "class_level": b.class_level or "",
                          "can_share": not b.archived_at and (b.status or "").strip().lower() not in ("archived","inactive","draft"),
@@ -218,6 +227,7 @@ def teacher_tt_create(payload: dict = Body(...), db: Session = Depends(get_db), 
                            youtube_link=((e.get("youtube") or "").strip() or None)))
     _targets = (_et14_create_batches(db, tp, "add", payload, [c["entry_date"] for c in _clean])
                 if "batch_selection" in payload else _tt_new_batches(payload))
+    _guard_live_targets(db, tp, _targets)
     added = 0
     for _bid in _targets:
         for c in _clean:
@@ -2082,6 +2092,7 @@ def add_tt_entry(payload: dict, db: Session = Depends(get_db), current_user=Depe
             edate = None
     bids = (_et14_create_batches(db, tp, "add", payload, [edate]) if "batch_selection" in payload
             else [_tt_batch_id(payload.get("batch_id") or 0)])
+    _guard_live_targets(db, tp, bids)
     entries = [TimetableEntry(
         teacher_id=tp.id,
         subject=(payload.get("subject") or "").strip(),
@@ -2251,6 +2262,7 @@ def teacher_timetable_pdf_commit(payload: dict, db: Session = Depends(get_db), c
                 raise HTTPException(400, "Check the dates in the timetable before importing.")
         targets = _et14_create_batches(db, tp, "import", dict(payload, subjects=clean),
                                        [r["parsed_date"] for r in clean])
+    _guard_live_targets(db, tp, targets)
     if replace.lower() == "true":
         from sqlalchemy import tuple_
         # Match exact subject/class pairs, avoiding cross-products on mixed Excel imports.
@@ -2282,12 +2294,8 @@ def _tt_export_rows(db, tp, batch):
     from models import TimetableEntry
     from sqlalchemy import or_
     subs = tp.subjects or []
-    if not subs:
-        return []
     scope = _subj_scope_for(db, TimetableEntry, subs)
-    q = db.query(TimetableEntry).filter(TimetableEntry.subject.in_(list(scope)),
-        TimetableEntry.archive_gen_id.is_(None),
-        or_(TimetableEntry.status == None, TimetableEntry.status != 'pending'))
+    q = db.query(TimetableEntry).filter(_schedule_filter(tp, scope))
     _b = str(batch or "").strip().lower()
     if _b in ("global", "-1"):
         q = q.filter(TimetableEntry.batch_id.is_(None))
@@ -2297,7 +2305,7 @@ def _tt_export_rows(db, tp, batch):
         except Exception:
             pass
     es = q.order_by(TimetableEntry.subject, TimetableEntry.class_name, TimetableEntry.entry_date).all()
-    return es
+    return _schedule_rows(db, tp, es)
 
 
 def _col_letter(i):
@@ -3516,6 +3524,72 @@ def teacher_set_subjects(payload: dict, db: Session = Depends(get_db), current_u
     return {"message": "Subjects save ho gaye!", "subjects": tp.subjects, "board": board}
 
 # ===== TEACHER: VIEW TIMETABLE (by their subjects, admin-uploaded) =====
+def _schedule_filter(tp, names):
+    # Explicit ownership wins. Only admin imports without a teacher may use
+    # the subject+grade fallback. Class aliases are checked after this SQL filter.
+    from models import TimetableEntry as T
+    from sqlalchemy import and_, or_
+    return and_(T.archive_gen_id.is_(None),
+                or_(T.status.is_(None), T.status.in_(("", "approved"))),
+                or_(T.teacher_id == tp.id, and_(T.teacher_id.is_(None), T.subject.in_(list(names)))))
+
+
+def _live_schedule_batch(b, today):
+    return (_catalog43.available(b) and _catalog43.mode(b) == "live"
+            and (not b.end_date or b.end_date >= today))
+
+
+def _schedule_rows(db, tp, entries, batches=None, history=False):
+    """Validate the batch independently of the client, without loading any banners."""
+    from models import Batch as B
+    ids = {e.batch_id for e in entries if e.batch_id is not None}
+    if batches is None:
+        batches = (db.query(B.id, B.mode, B.name, B.active, B.status, B.archived_at,
+                            B.start_date, B.end_date, B.class_level).filter(B.id.in_(ids)).all() if ids else [])
+    by_id = {b.id: b for b in batches}
+    today = ist_today()
+    keys, mapped = _teacher_classkeys(tp)
+    def visible(e):
+        b = by_id.get(e.batch_id)
+        if e.batch_id is not None:
+            if not b or _catalog43.mode(b) != "live":
+                return False
+            if not (history and e.completed) and not _live_schedule_batch(b, today):
+                return False
+            if e.entry_date and ((b.start_date and e.entry_date < b.start_date)
+                                 or (b.end_date and e.entry_date > b.end_date)):
+                return False
+        if e.teacher_id is not None:
+            return e.teacher_id == tp.id
+        cl = (e.class_name or "").strip() or (b.class_level if b else "")
+        return not mapped or not cl or _tt_entry_key(e.subject, cl) in keys
+    return [e for e in entries if visible(e)]
+
+
+def _scheduled_ids(db, tp, batches):
+    from models import TimetableEntry as T
+    today = ist_today()
+    live = [b.id for b in batches if _live_schedule_batch(b, today)]
+    if not live:
+        return set()
+    names = _subj_scope_for(db, T, tp.subjects or [], T.batch_id.in_(live), T.archive_gen_id.is_(None))
+    # Only different assignment/date combinations, not complete lesson plans.
+    rows = db.query(T.batch_id, T.teacher_id, T.class_name, T.subject, T.entry_date).filter(
+        T.batch_id.in_(live), _schedule_filter(tp, names)).distinct().all()
+    return {e.batch_id for e in _schedule_rows(db, tp, rows, batches)}
+
+
+def _guard_live_targets(db, tp, ids):
+    """Recheck assigned live destinations before staging any timetable writes."""
+    from models import Batch as B
+    ids = {i for i in ids if i is not None}
+    if not ids:
+        return
+    rows = db.query(B).options(defer(B.banner_b64)).filter(B.id.in_(ids)).all()
+    if ids != _scheduled_ids(db, tp, rows):
+        raise HTTPException(409, "Select one of your assigned live batches. Refresh your timetable and try again.")
+
+
 @router.get("/my-timetable")
 def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher),
                  permissions: bool = False, week_start: Optional[date] = None):
@@ -3524,8 +3598,6 @@ def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher
     from sqlalchemy import or_
     tp = _schedule_profile(current_user, db)
     subs = tp.subjects or []
-    if not subs:
-        return []
     days = ()
     if week_start is not None:
         # Dates are civil dates in the timetable. Do not convert through UTC.
@@ -3536,10 +3608,9 @@ def my_timetable(db: Session = Depends(get_db), current_user=Depends(get_teacher
     # history or unpublished shift plans for a seven-day summary.
     scope = _subj_scope_for(db, TimetableEntry, subs, *days)
     es = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
-        TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(scope)),
-        or_(TimetableEntry.status.is_(None), TimetableEntry.status != "pending"), *days
+        _schedule_filter(tp, scope), *days
     ).order_by(TimetableEntry.subject, TimetableEntry.entry_date).all()
-    es = _class_filter(tp, es)
+    es = _schedule_rows(db, tp, es)
     es.sort(key=lambda e: (e.subject or "", str(e.entry_date or ""), clock_sort(e.time_text), e.id))
     rows = [_serialize_tt(e, scope.get(e.subject)) for e in es]
     if permissions:
@@ -3707,16 +3778,12 @@ def today_classes(db: Session = Depends(get_db), current_user=Depends(get_teache
     from models import TimetableEntry
     tp = _schedule_profile(current_user, db)
     subs = tp.subjects or []
-    if not subs:
-        return []
     today = ist_today()
     from sqlalchemy import or_
     scope = _subj_scope_for(db, TimetableEntry, subs, TimetableEntry.entry_date == today)
     es = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
-        TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(scope)), TimetableEntry.entry_date == today,
-        or_(TimetableEntry.status==None, TimetableEntry.status!='pending')).order_by(TimetableEntry.id).all()
-    starts = _batch_start_map(db)
-    es = [e for e in _class_filter(tp, es) if not _entry_before_batch_start(e, starts)]
+        _schedule_filter(tp, scope), TimetableEntry.entry_date == today).order_by(TimetableEntry.id).all()
+    es = _schedule_rows(db, tp, es)
     states = _today_material_states(db, es, subs)
     links = _tt_note_links(db, tp, es)
     out = [_tt_today_row(e, scope.get(e.subject), today, states, links) for e in es]
@@ -5429,27 +5496,26 @@ def _class_status(e, today=None):
     return "Pending"  # today, not yet completed
 
 @router.get("/my-classes")
-def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), current_user=Depends(get_teacher), overview: bool = False):
+def teacher_my_classes(scope: str = "all", db: Session = Depends(get_db), current_user=Depends(get_teacher), overview: bool = False, scheduled: bool = False):
     from models import TimetableEntry
     from sqlalchemy import or_
     tp = _schedule_profile(current_user, db)
     subs = tp.subjects or []
-    if not subs:
+    if not subs and not scheduled:
         return {"today": [], "missed": 0, "completed": 0, "recent": []} if overview else []
     names = _subj_scope_for(db, TimetableEntry, subs)
-    _reconcile_test_tt(db, tp, list(names))
+    if names:
+        _reconcile_test_tt(db, tp, list(names))
     today = ist_today()
     q = db.query(TimetableEntry).options(defer(TimetableEntry.shift_plan)).filter(
-        TimetableEntry.archive_gen_id.is_(None), TimetableEntry.subject.in_(list(names)),
-        or_(TimetableEntry.status == None, TimetableEntry.status != "pending"))
+        _schedule_filter(tp, names))
     if scope == "today":
         q = q.filter(TimetableEntry.entry_date == today)
     if overview:
         # Future plans belong to Full Timetable. Retain any early completed reports.
         q = q.filter(or_(TimetableEntry.entry_date <= today, TimetableEntry.completed == True))
     q = q.order_by(TimetableEntry.entry_date, TimetableEntry.time_text, TimetableEntry.id)
-    starts = _batch_start_map(db)
-    entries = [e for e in _class_filter(tp, q.all()) if not _entry_before_batch_start(e, starts)]
+    entries = _schedule_rows(db, tp, q.all(), history=True)
     entries.sort(key=lambda e: (str(e.entry_date or ""), clock_sort(e.time_text), e.id))
 
     today_entries = [e for e in entries if e.entry_date == today]
@@ -9491,6 +9557,7 @@ def create_extra_class(payload: dict, db: Session = Depends(get_db), current_use
 
     targets = (_et14_create_batches(db, tp, "extra", payload, [nd]) if "batch_selection" in payload
                else _tt_new_batches(payload))
+    _guard_live_targets(db, tp, targets)
     if "batch_selection" in payload:
         duplicate = db.query(TimetableEntry.time_text).filter(TimetableEntry.teacher_id == tp.id,
             TimetableEntry.entry_date == nd, TimetableEntry.archive_gen_id.is_(None),
@@ -11742,7 +11809,9 @@ def _et14_series(db, tp, action, payload, *, lock=False):
     # snapshot. A session restart or retarget between preview and save invalidates it.
     rows = query.all()
     bids = sorted({r.batch_id for r in rows if r.batch_id is not None})
-    batches = _et14_batch_rows(db, bids, lock)
+    today = ist_today()
+    batches = {i: b for i, b in _et14_batch_rows(db, bids, lock).items()
+               if _catalog43.mode(b) == "live" and (not b.end_date or b.end_date >= today)}
 
     def pair(e):
         return (_subj_norm(e.subject), (e.class_name or "").strip())
@@ -12663,7 +12732,7 @@ def _et14_batch_rows(db, bids, lock=False):
     from models import Batch as B
     if not bids:
         return {}
-    q = db.query(B.id,B.name,B.session,B.start_date,B.end_date,B.report_mode,B.class_level,B.status).filter(
+    q = db.query(B.id,B.name,B.session,B.start_date,B.end_date,B.report_mode,B.class_level,B.status,B.mode).filter(
         B.id.in_(bids), B.active.is_(True), B.archived_at.is_(None),
         func.lower(func.coalesce(B.status,'')).notin_(('completed','archived','inactive','draft'))).order_by(B.id)
     return {b.id:b for b in (q.with_for_update() if lock else q).all()}
