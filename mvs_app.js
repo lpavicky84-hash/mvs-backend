@@ -44036,7 +44036,7 @@ const _etStories=(()=>{
     <g fill="currentColor" stroke-width="0" opacity=".65"><path d="m112 44 9 3-2 2-8-3zM591 38l-8 5-2-2 9-6zM65 86l2 5 3-8zM642 95l-3 7 5-1z"/><circle cx="220" cy="16" r="1.4"/><circle cx="519" cy="35" r="1.2"/><circle cx="99" cy="79" r="1.2"/></g></svg>`+
     [[8,25],[15,19],[74,28],[88,21],[22,27],[9,10],[14,83],[88,83]].map(([x,y],i)=>`<i aria-hidden="true" class="ss-spark" style="left:${x}%;top:${y}%;animation-delay:-${i*.72}s"></i>`).join('');
   let root,identity,pending,signature,dispose,serial=0;
-  let layers=[];
+  let layers=[],syncReel=null;
   function reset(){
     serial++;dispose?.();dispose=null;
     while(layers.length)removeTop();
@@ -44044,7 +44044,7 @@ const _etStories=(()=>{
   }
   function removeTop(){
     const d=layers.pop();
-    d.cleanup?.(); d.close();d.remove();
+    d.cleanup?.(); d.close();d.remove();syncReel?.();
   }
   function back(state){
     if(!layers.length)return false;
@@ -44060,7 +44060,7 @@ const _etStories=(()=>{
     d.className='ss45 '+cls;d.setAttribute('aria-label',label);
     d.innerHTML=html;
     root.closest('.app').appendChild(d);
-    layers.push(d);
+    layers.push(d);syncReel?.();
     try{history.pushState({...history.state,ssStoryDepth:layers.length},'');d.tracked=true;}catch(_){}
     function dismiss(){
       if(layers.at(-1)!==d||d.closing)return;
@@ -44300,120 +44300,221 @@ const _etStories=(()=>{
     if(!items.length){node.replaceChildren();return;}
     const count=items.length;
     node.innerHTML=`<div class="ss-intro"><span class="ss-kicker">Success stories</span>
-      <h3>Students who <em>made it</em></h3>${count>1?round('play','Pause carousel',''):''}</div>
+      <h3>Students who <em>made it</em></h3></div>
       <div class="ss-showcase" role="group" aria-roledescription="carousel" aria-label="Featured students"></div>
       <div class="ss-nav">${count>1?round('prev','Previous student',prev):''}<button type="button" class="ss-all">See all success stories ${next}</button>${count>1?round('next','Next student',next):''}</div>`;
-    const zone=node.querySelector('.ss-showcase'),playBtn=node.querySelector('.ss-play');
-    let center=0,paused=motion.matches,timer=0,visible=!window.IntersectionObserver;
-    // First panel shows one representative per distinct top score. Rotate
-    // through ties on each return. All students get a turn in the full reel.
+    const zone=node.querySelector('.ss-showcase');
     const tiers=[1,2,3].map(rank=>items.flatMap((t,i)=>t.rank===rank?[i]:[])).filter(group=>group.length);
-    let podium=tiers.length>0,lap=0;
-    const representative=group=>group[lap%group.length];
+    const introMs=3200,slideMs=3200;
+    const wrap=i=>(i%count+count)%count;
+    let podium=tiers.length>0,lap=0,position=0,hold=podium?introMs:0;
+    let frame=0,last=0,step=null,press=null,keyboard=false,drag=0;
+    let track,leaving,anchor=null,radius=3,cardWidth=120,visible=!window.IntersectionObserver;
     const cards=new Map();
     function caption(t){
       const batch=t.year&&/\s+batch$/i.test(t.batch||'')?t.batch.replace(/\s+batch$/i,''):null;
       if(!batch)return esc(meta(t));
       return esc(batch)+'<span class="ss-batch">'+esc(t.batch.slice(batch.length))+'</span> · '+esc(t.year);
     }
-    function layout(progress=0){
-      const n=zone.clientWidth>730?4:zone.clientWidth>440?3:2;
-      const slots=[];
-      if(podium){
-        const [first,second,third]=tiers.map(representative);
-        center=first;
-        slots.push([first,0]);
-        if(second!==undefined)slots.push([second,-1]);
-        if(third!==undefined)slots.push([third,1]);
-      }else{
-        for(let slot=-Math.min(n,Math.floor((count-1)/2));slot<=Math.min(n,Math.floor(count/2));slot++)
-          slots.push([(center+slot+count)%count,slot]);
-      }
-      zone.classList.toggle('ss-podium',podium);
-      zone.classList.toggle('ss-duo',podium&&tiers.length===2);
+    function make(i){
+      const t=items[i],card=document.createElement('button');
+      card.className='ss-id';card.type='button';card.dataset.rank=t.rank;
+      card.innerHTML=award(t)+photo(t,'hero')+`<span class="ss-plaque"><small>${caption(t)}</small><strong>${esc(t.name)}</strong></span>`;
+      card.setAttribute('aria-label',[t.rank?'Rank '+t.rank:'',t.name,t.score,meta(t)].filter(Boolean).join(', '));
+      card.onclick=e=>{
+        // Escape can restore :focus-visible to a pointer-clicked button.
+        // Keep keyboard focus for keyboard navigation only.
+        if(e.detail)card.blur();
+        view(items,i,card);
+      };
+      cards.set(i,card);track.append(card);
+      if(visible)load(card.querySelector('img'));
+      return card;
+    }
+    // Update the small, overscanned window only when the nearest student changes.
+    // The next photo can decode offscreen before it enters the visible strip.
+    function windowAt(center){
+      anchor=center;
       const keep=new Set();
-      for(const [i,slot] of slots){
+      function place(i,slot){
         keep.add(i);
-        let card=cards.get(i);
-        if(!card){
-          const t=items[i];
-          card=document.createElement('button');card.className='ss-id ss-skip';card.type='button';
-          card.dataset.rank=t.rank;
-          card.innerHTML=award(t)+photo(t,'hero')+`<span class="ss-plaque"><small>${caption(t)}</small><strong>${esc(t.name)}</strong></span>`;
-          card.setAttribute('aria-label',[t.rank?'Rank '+t.rank:'',t.name,t.score,meta(t)].filter(Boolean).join(', '));
-          card.onclick=()=>{pause(true);if(podium||i===center)view(items,i,card);else go(+card.dataset.slot,i);};
-          cards.set(i,card);zone.append(card);
-          requestAnimationFrame(()=>card.classList.remove('ss-skip'));
-        }
-        const d=slot+progress,a=Math.abs(d);
-        if(visible&&a<=Math.max(1,Math.ceil(zone.clientWidth/300)))load(card.querySelector('img'));
-        card.dataset.slot=slot;card.tabIndex=podium||slot===0?0:-1;
+        const card=cards.get(i)||make(i);
+        card.dataset.slot=slot;
+        card.tabIndex=podium||slot===0?0:-1;
         card.setAttribute('aria-current',String(!slot));
-        const x=podium ? (tiers.length===2 ? .52 : 0)+d*1.06 :
-          Math.sign(d)*(Math.min(1,a)*.955+Math.max(0,a-1)*.79);
-        card.style.setProperty('--x',x);
-        card.style.setProperty('--sc',podium?(slot ? .84 : 1):1-.2*Math.min(1,a)-.08*Math.min(1,Math.max(0,a-1)));
-        card.style.setProperty('--op',podium?1:1-.18*Math.min(1,a)-.22*Math.max(0,a-1));
-        card.style.zIndex=Math.round(50-a*10);
+        card.style.zIndex=String(20-Math.abs(slot));
       }
-      for(const [i,el] of cards)if(!keep.has(i)){el.remove();cards.delete(i);}
+      if(podium)tiers.forEach((group,j)=>place(group[lap%group.length],[0,-1,1][j]));
+      else {
+        for(let k=-radius;k<=radius;k++){
+          if(keep.size===count)break;
+          if(Math.abs(k)>count/2||k===-count/2)continue;
+          place(wrap(center+k),k);
+        }
+      }
+      for(const [i,card] of cards)if(!keep.has(i)){card.remove();cards.delete(i);}
     }
-    function go(step,target){
-      const focused=zone.contains(document.activeElement),wasPodium=podium;
+    function draw(){
+      const cursor=position+drag,center=Math.round(cursor);
+      if(anchor!==center)windowAt(center);
+      for(const [i,card] of cards){
+        let x,scale,opacity=1;
+        if(podium){
+          const slot=+card.dataset.slot;
+          x=(tiers.length===2 ? .52 : 0)+(slot-drag)*1.06;
+          scale=slot ? .84 : 1;
+        }else{
+          // Distance along the same continuous path on either side of a slot
+          // boundary. No reflow, re-centring or CSS easing on each frame.
+          const d=wrap(i-cursor+count/2)-count/2;
+          x=.86*d+.13*Math.tanh(1.65*d);
+          scale=.74+.26*Math.exp(-1.35*d*d);
+          opacity=(.72+.28*Math.exp(-.68*d*d))*Math.min(1,(count/2-Math.abs(d))*3.5);
+        }
+        card.style.transform=`translate3d(${(x*100-50).toFixed(4)}%,0,0) scale(${scale.toFixed(5)})`;
+        card.style.opacity=opacity.toFixed(4);
+      }
+    }
+    function measure(){
+      const width=zone.clientWidth;
+      cardWidth=track.querySelector('.ss-id')?.offsetWidth||120;
+      radius=Math.max(3,Math.ceil(width/(cardWidth*1.72))+1);
+      anchor=null;draw();
+    }
+    function panel(top,start){
+      leaving?.remove();
+      const old=track;
+      podium=top;position=start;drag=0;step=null;hold=top?introMs:0;
+      zone.classList.toggle('ss-podium',top);
+      cards.clear();anchor=null;
+      track=document.createElement('div');
+      track.className='ss-track'+(top?' ss-top':'');
+      zone.append(track);draw();measure();
+      if(!old)return;
+      if(motion.matches||!old.animate){old.remove();return;}
+      leaving=old;old.inert=true;old.setAttribute('aria-hidden','true');
+      old.animate([{opacity:1},{opacity:0,transform:'translate3d(-2%,0,0)'}],
+        {duration:360,fill:'forwards'}).onfinish=()=>old.remove();
+      track.animate([{opacity:0,transform:'translate3d(2%,0,0)'},{opacity:1,transform:'none'}],
+        {duration:430,easing:'ease-out'});
+    }
+    function advance(ms){
       if(step){
-        if(podium){podium=false;center=step>0?0:count-1;}
-        else if(target!==undefined)center=target;
-        else if(tiers.length&&(center+step<0||center+step>=count)){
-          podium=true;
-          if(step>0)lap++;
-        }else center=(center+step+count)%count;
+        step.time+=ms;
+        const p=Math.min(1,step.time/step.duration);
+        position=step.to+(step.from-step.to)*(1-p)**3;
+        if(p===1){position=wrap(step.to);step=null;}
+        draw();return;
       }
-      layout();
-      if(wasPodium!==podium&&!motion.matches)zone.animate?.([{opacity:.5},{opacity:1}],{duration:360,easing:'ease-out'});
-      if(focused)cards.get(center).focus({preventScroll:true});
+      if(hold>0){hold=Math.max(0,hold-ms);if(hold)return;}
+      if(podium){panel(false,0);return;}
+      position+=ms/slideMs;
+      if(tiers.length&&position>=count-1+.35){lap++;panel(true,0);return;}
+      if(position>=count)position-=count;
+      draw();
     }
-    function schedule(){
-      clearInterval(timer);
-      node.classList.toggle('ss-stop',paused||!visible||document.hidden);
-      if(!paused&&visible&&!document.hidden&&count>1)timer=setInterval(()=>{
-        if(!node.isConnected){clearInterval(timer);return;}
-        if(layers.length||!isHome()||document.querySelector('#modal.open,dialog[open]')||
-          node.contains(document.activeElement)||(matchMedia('(hover:hover)').matches&&node.matches(':hover')))return;
-        go(1);
-      },4800);
+    function auto(){
+      return count>1&&!motion.matches&&!keyboard;
     }
-    function pause(value){
-      paused=value;
-      if(playBtn){
-        playBtn.innerHTML=value?play:icon('M9 6v12m6 0V6',16);
-        playBtn.setAttribute('aria-label',value?'Play carousel':'Pause carousel');
+    function tick(now){
+      frame=0;
+      if(!node.isConnected||!visible||document.hidden||layers.length||press!==null)return;
+      // Discard time spent hidden or stalled. Never jump to catch up.
+      const elapsed=last?Math.min(64,Math.max(0,now-last)):0;last=now;
+      if(step||auto()){
+        advance(elapsed);
+        if(step||auto())frame=requestAnimationFrame(tick);
       }
-      schedule();
     }
-    node.querySelector('.ss-all').onclick=()=>gallery(items);
+    function sync(){
+      cancelAnimationFrame(frame);frame=last=0;
+      const ready=visible&&press===null&&!document.hidden&&!layers.length;
+      for(const rail of [track,leaving]){
+        if(!rail?.isConnected)continue;
+        for(const anim of rail.getAnimations?.()||[]){
+          if(!ready&&anim.playState==='running')anim.pause();
+          else if(ready&&anim.playState==='paused')anim.play();
+        }
+      }
+      if(ready&&(step||auto()))frame=requestAnimationFrame(tick);
+    }
+    function navigate(by){
+      const focused=zone.contains(document.activeElement);
+      const from=position+drag,target=(step?step.to:Math.round(position))+by;
+      drag=0;
+      if(podium&&by)panel(false,by>0?0:count-1);
+      else if(!podium&&tiers.length&&by&&(target<0||target>=count)){
+        if(by>0)lap++;
+        panel(true,0);
+      }else if(!podium){
+        hold=1100;
+        if(motion.matches||focused){position=wrap(target);step=null;}
+        else step={from,to:target,time:0,duration:400};
+      }
+      draw();
+      if(focused)track.querySelector('[aria-current=true]')?.focus({preventScroll:true});
+      sync();
+    }
+    node.querySelector('.ss-all').onclick=e=>{
+      if(e.detail)e.currentTarget.blur();
+      gallery(items);
+    };
     if(count>1){
-      playBtn.onclick=()=>{pause(!paused);if(!paused)playBtn.blur();};
-      node.querySelector('.ss-prev').onclick=()=>{pause(true);go(-1);};
-      node.querySelector('.ss-next').onclick=()=>{pause(true);go(1);};
-      node.onkeydown=e=>{if(['ArrowRight','ArrowLeft'].includes(e.key)){e.preventDefault();pause(true);go(e.key==='ArrowRight'?1:-1);}};
-      swipe(zone,step=>{zone.classList.remove('ss-drag');go(step);},dx=>{
-        if(!paused)pause(true);
-        zone.classList.add('ss-drag');layout(Math.max(-.98,Math.min(.98,dx/(cards.get(center)?.offsetWidth||160))));
+      node.querySelector('.ss-prev').onclick=()=>navigate(-1);
+      node.querySelector('.ss-next').onclick=()=>navigate(1);
+      node.onkeydown=e=>{
+        if(['ArrowRight','ArrowLeft'].includes(e.key)){
+          e.preventDefault();navigate(e.key==='ArrowRight'?1:-1);
+        }
+      };
+      swipe(zone,n=>navigate(n),dx=>{
+        drag=Math.max(-1,Math.min(1,-dx/cardWidth));
+        draw();
       });
     }
-    const stop=()=>{if(motion.matches)pause(true);};
+    function down(e){
+      if(!e.isPrimary||e.button!==0)return;
+      keyboard=false;press=e.pointerId;sync();
+    }
+    function up(e){
+      if(e.pointerId!==press)return;
+      press=null;sync();
+    }
+    function focus(e){
+      keyboard=press===null&&e.target.matches(':focus-visible');sync();
+    }
+    function blur(){keyboard=false;sync();}
+    function preference(){
+      if(motion.matches&&step){position=wrap(step.to);step=null;draw();}
+      sync();
+    }
     const observer=window.IntersectionObserver?new IntersectionObserver(entries=>{
-      visible=entries[0].isIntersecting;if(visible)layout();schedule();
-    },{threshold:.12}):null;
-    observer?.observe(node);
-    const size=window.ResizeObserver?new ResizeObserver(()=>{if(visible)layout();}):null;
-    size?.observe(zone);
-    motion.addEventListener?.('change',stop);
-    document.addEventListener('visibilitychange',schedule);
-    layout();pause(paused);
+      const entry=entries[entries.length-1];
+      visible=entry.isIntersecting&&entry.intersectionRatio>=.15;
+      if(visible)for(const card of cards.values())load(card.querySelector('img'));
+      sync();
+    },{threshold:[0,.15]}):null;
+    const size=window.ResizeObserver?new ResizeObserver(measure):null;
+    panel(podium,0);
+    observer?.observe(zone);size?.observe(zone);
+    syncReel=sync;
+    node.addEventListener('pointerdown',down,true);
+    window.addEventListener('pointerup',up,true);
+    window.addEventListener('pointercancel',up,true);
+    node.addEventListener('focusin',focus);
+    node.addEventListener('focusout',blur);
+    motion.addEventListener?.('change',preference);
+    document.addEventListener('visibilitychange',sync);
+    sync();
     dispose=()=>{
-      clearInterval(timer);node.onkeydown=null;observer?.disconnect();size?.disconnect();
-      motion.removeEventListener?.('change',stop);document.removeEventListener('visibilitychange',schedule);
+      syncReel=null;cancelAnimationFrame(frame);node.onkeydown=null;observer?.disconnect();size?.disconnect();
+      node.removeEventListener('pointerdown',down,true);
+      window.removeEventListener('pointerup',up,true);
+      window.removeEventListener('pointercancel',up,true);
+      node.removeEventListener('focusin',focus);
+      node.removeEventListener('focusout',blur);
+      motion.removeEventListener?.('change',preference);
+      document.removeEventListener('visibilitychange',sync);
     };
   }
   function mount(host,before){
@@ -44445,10 +44546,10 @@ body.dark :is(#student-app,#teacher-app) .ss45{--ss-ink:#f3f7fe;--ss-note:#b6c8d
 :is(#student-app,#teacher-app) .ss45 .ss-intro h3 em{color:#ffda7c;font-style:normal}
 :is(#student-app,#teacher-app) .ss45 .ss-round{flex:none;display:inline-grid;place-items:center;min-width:38px;height:38px;border-radius:50%;color:inherit;background:#ffffff16;border:1px solid #ffffff36;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
 :is(#student-app,#teacher-app) .ss45 .ss-round:hover{background:#ffffff2f}
-:is(#student-app,#teacher-app) .ss45 .ss-play{position:absolute;right:12px;top:12px;min-width:34px;height:34px}
 :is(#student-app,#teacher-app) .ss45 .ss-showcase{position:relative;--w:clamp(135px,46cqw,182px);height:calc(var(--w) + 125px);margin:0 auto;user-select:none;-webkit-user-select:none;touch-action:pan-y pinch-zoom;overflow:hidden;max-width:1110px}
-:is(#student-app,#teacher-app) .ss45 .ss-id{position:absolute;bottom:16px;left:50%;display:block;width:var(--w);transform-origin:50% 100%;transform:translateX(calc(-50% + var(--x)*100%)) scale(var(--sc));opacity:var(--op);transition:transform .48s cubic-bezier(.21,.86,.24,1),opacity .38s;touch-action:pan-y pinch-zoom;text-align:center;outline-offset:5px;border-radius:16px}
-:is(#student-app,#teacher-app) .ss45 .ss-id.ss-skip,:is(#student-app,#teacher-app) .ss45 .ss-drag .ss-id{transition:none}
+:is(#student-app,#teacher-app) .ss45 .ss-id{position:absolute;bottom:16px;left:50%;display:block;width:var(--w);transform-origin:50% 100%;touch-action:pan-y pinch-zoom;text-align:center;outline-offset:5px;border-radius:16px}
+:is(#student-app,#teacher-app) .ss45 .ss-track{position:absolute;inset:0}
+:is(#student-app,#teacher-app) .ss45 .ss-track[inert]{pointer-events:none}
 :is(#student-app,#teacher-app) .ss45 .ss-portrait{position:relative;display:grid;place-items:center;background:linear-gradient(135deg,#315773,#122d40);color:#e1f7fc;overflow:hidden;isolation:isolate;font-size:1.2rem;font-weight:800;aspect-ratio:1}
 :is(#student-app,#teacher-app) .ss45 .ss-portrait img{display:block;position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;object-fit:cover;object-position:50% 35%;pointer-events:none;user-select:none;-webkit-user-drag:none}
 :is(#student-app,#teacher-app) .ss45 .ss-id .ss-portrait{width:91%;margin:auto;border:2px solid #ffffff45;border-radius:18px 18px 10px 10px;transition:border-color .28s,box-shadow .38s}
@@ -44467,7 +44568,6 @@ body.dark :is(#student-app,#teacher-app) .ss45{--ss-ink:#f3f7fe;--ss-note:#b6c8d
  :is(#student-app,#teacher-app) .ss45 .ss-all{min-width:0;flex:1;font-size:13px;gap:3px;letter-spacing:-.025em;padding:7px 5px}
  :is(#student-app,#teacher-app) .ss45 .ss-all svg{display:none}
  :is(#student-app,#teacher-app) .ss45 .ss-intro{padding-top:17px}
- :is(#student-app,#teacher-app) .ss45 .ss-play{top:6px;right:7px}
 }
 html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!important;overscroll-behavior:none}
 :is(#student-app,#teacher-app) dialog.ss45{margin:auto;position:fixed;inset:0;border:none;border-radius:24px;padding:0;width:min(1000px,94vw);max-width:100vw;height:min(860px,93vh);height:min(860px,93dvh);max-height:100vh;max-height:100dvh;background:var(--ss-sheet);overflow:hidden;box-shadow:0 20px 90px #02152660;text-align:left}
@@ -44562,7 +44662,7 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
 @media(prefers-reduced-motion:reduce){
  :is(#student-app,#teacher-app) .ss45 *,:is(#student-app,#teacher-app) dialog.ss45[open]{animation:none!important;transition:none!important}
 }
-:is(#student-app,#teacher-app) .ss45.ss-stop .ss-spark{animation-play-state:paused}
+
 
 :is(#student-app,#teacher-app) .ss45 .ss-id>.ss-score{bottom:auto;top:calc(100% - 70px);left:50%;transform:translate(-50%,-50%);z-index:1;font-size:14px}
 :is(#student-app,#teacher-app) .ss45 .ss-id .ss-plaque{height:68px}
@@ -44596,7 +44696,7 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
 }
 :is(#student-app,#teacher-app) .s-home .ss45.ss-home{margin:24px 8px 18px;border-radius:0}
 
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-intro{padding:0 47px;line-height:1}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-intro{padding:0 12px;line-height:1}
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-kicker{
   color:var(--ss-h-accent);font-size:10.5px;letter-spacing:.16em
 }
@@ -44613,7 +44713,7 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
   mask-image:linear-gradient(to right,transparent,#000 5%,#000 95%,transparent)
 }
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-id{
-  bottom:8px;opacity:clamp(.65,calc(.45 + var(--op) * .55),1);
+  bottom:8px;will-change:transform,opacity;
   outline:0;border-radius:18px;color:var(--ss-h-ink)
 }
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-portrait{
@@ -44648,10 +44748,6 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
   color:var(--ss-h-accent);backdrop-filter:none;-webkit-backdrop-filter:none;
   transition:background .18s,border-color .18s
 }
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-play{
-  right:8px;top:4px;min-width:36px;min-height:36px;height:36px;
-  background:transparent;color:var(--ss-h-muted);box-shadow:none
-}
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-all{
   width:min(224px,100%);max-width:224px;font-size:14px;font-weight:750;gap:9px;
   border-radius:14px;letter-spacing:-.015em;height:auto
@@ -44666,7 +44762,6 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
   :is(#student-app,#teacher-app) .ss45.ss-home .ss-all{max-width:none;flex:1;font-size:13.5px}
 }
 @container success (max-width:340px){
-  :is(#student-app,#teacher-app) .ss45.ss-home .ss-intro{padding-inline:42px}
   :is(#student-app,#teacher-app) .ss45.ss-home .ss-kicker{font-size:10px}
   :is(#student-app,#teacher-app) .ss45.ss-home .ss-all{font-size:13px}
 }
@@ -44711,10 +44806,8 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase{
   --w:clamp(100px,34cqw,162px);height:calc(clamp(100px,34cqw,174px) * 1.067 + 150px)
 }
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium{
-  --w:clamp(92px,32.4cqw,174px);mask-image:none
-}
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium .ss-id{opacity:1}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium{mask-image:none}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-top{--w:clamp(92px,32.4cqw,174px)}
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-id[data-rank]:not([data-rank="0"]) .ss-portrait,
 :is(#student-app,#teacher-app) .ss45 .ss-tile:not([data-rank="0"]) .ss-portrait,
 :is(#student-app,#teacher-app) .ss45 .ss-pic:not([data-rank="0"]) .ss-portrait{
@@ -44733,26 +44826,24 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
   clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%)
 }
 :is(#student-app,#teacher-app) .ss45 .ss-id[data-rank="1"] .ss-rank:after{left:auto;right:12%;bottom:calc(100% + 10px);width:8px;height:10px}
+:is(#student-app,#teacher-app) .ss45 .ss-id .ss-rank .ss-crown,
+:is(#student-app,#teacher-app) .ss45 .ss-id .ss-rank:before,
+:is(#student-app,#teacher-app) .ss45 .ss-id .ss-rank:after{transition:opacity .26s}
 :is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank .ss-crown,
 :is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank:before,
-:is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank:after{display:none}
+:is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank:after{opacity:0}
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-plaque{padding-top:21px}
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:not([aria-current="true"]) .ss-plaque strong{font-size:clamp(14px,4.4cqw,16px)}
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:not([aria-current="true"]) .ss-plaque small{font-size:clamp(11px,3.35cqw,13px)}
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-podium .ss-id[aria-current="true"] strong{font-size:clamp(14px,4.5cqw,18px)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-plaque strong{font-size:clamp(14px,4.4cqw,16px)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-plaque small{font-size:clamp(11px,3.35cqw,13px)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-top .ss-id[aria-current="true"] strong{font-size:clamp(14px,4.5cqw,18px)}
 :is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-portrait{transition:box-shadow .24s}
-:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium .ss-id{
-  transition:transform .48s cubic-bezier(.21,.86,.24,1),opacity .3s
-}
-:is(#student-app,#teacher-app) .ss45 .ss-showcase.ss-podium.ss-drag .ss-id,
-:is(#student-app,#teacher-app) .ss45 .ss-showcase.ss-podium .ss-id.ss-skip{transition:none}
 @container success (max-width:388px){
   :is(#student-app,#teacher-app) .ss45.ss-home .ss-plaque .ss-batch{display:none}
 }
 @container success (max-width:360px){
   :is(#student-app,#teacher-app) .ss45 .ss-rank{font-size:12px;padding:3px 5px;gap:3px}
   :is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase{--w:34cqw}
-  :is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium{--w:32cqw}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-top{--w:32cqw}
   :is(#student-app,#teacher-app) .ss45.ss-home .ss-plaque small{max-width:100%;font-size:10px}
 }
 :is(#student-app,#teacher-app) .ss45 .ss-scroll .ss-grid:has(.ss-rank){padding-top:14px;row-gap:33px}
