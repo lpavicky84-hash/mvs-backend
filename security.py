@@ -5,18 +5,19 @@ from jose import JWTError, jwt
 from passlib.context import CryptContext
 from fastapi import Depends, HTTPException, status, Request
 from fastapi.security import OAuth2PasswordBearer
+from sqlalchemy.exc import DBAPIError, ResourceClosedError
 from sqlalchemy.orm import Session
 from database import get_db
 from dotenv import load_dotenv
 
 load_dotenv()
 
-_SECRET_DEFAULT = "mvs-foundation-change-this"
-SECRET_KEY = os.getenv("SECRET_KEY", _SECRET_DEFAULT)
-# True when the deploy is still running on the public default key -> ANY admin JWT can be
-# forged. main.py logs a CRITICAL at startup; the only real fix is setting a strong SECRET_KEY
-# env on Railway. We never hard-crash on it (would take the whole site down on a bad deploy).
-SECRET_IS_WEAK = (SECRET_KEY == _SECRET_DEFAULT or len(SECRET_KEY or "") < 24)
+# Use the configured signing key on every worker. Never fall back to a
+# source-controlled key if an environment is misconfigured.
+SECRET_KEY = os.environ["SECRET_KEY"]
+if not SECRET_KEY.strip():
+    raise RuntimeError("SECRET_KEY must be configured")
+SECRET_IS_WEAK = len(SECRET_KEY) < 24
 ALGORITHM = "HS256"
 # "Ek baar login -> explicit logout tak kabhi logout na ho" (owner requirement). Token kam se kam
 # 1 SAAL valid rehta hai. Agar prod env (Railway) ne ACCESS_TOKEN_EXPIRE_HOURS ko chhota (e.g. 24)
@@ -176,6 +177,43 @@ def decode_token(token: str) -> dict:
             detail="Token invalid ya expire ho gaya"
         )
 
+def _load_auth_user(db, model, uid):
+    """Release a fresh session's auth SELECT before waiting on the endpoint.
+
+    Never end a transaction owned by another dependency or a caller. The
+    request's own ORM identity must still support lazy loads, refresh and writes.
+    """
+    if (not isinstance(db, Session) or db.in_transaction() or db.identity_map
+            or not getattr(db, "autobegin", True)):
+        return db.query(model).filter(model.id == uid).first()
+
+    for attempt in range(2):
+        try:
+            user = db.query(model).filter(model.id == uid).first()
+        except (DBAPIError, ResourceClosedError) as err:
+            db.rollback()
+            # Only retry a dropped connection once. Do not multiply lock waits,
+            # pool timeouts or database outages into repeated authentication reads.
+            if attempt or (isinstance(err, DBAPIError) and not err.connection_invalidated):
+                raise
+            continue
+        except Exception:
+            db.rollback()
+            raise
+        break
+
+    # Do not discard work from custom session hooks. Otherwise detach before
+    # rollback so reading role/id/session fields does not start another SELECT.
+    if db.new or db.dirty or db.deleted:
+        return user
+    if user is not None:
+        db.expunge(user)
+    db.rollback()
+    if user is not None:
+        db.add(user)  # Reattach a persistent identity without checking out a connection.
+    return user
+
+
 def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)):
     from models import User
     # Authorization header primary; agar na ho (jaise <img src> / window.open jo header nahi
@@ -196,34 +234,8 @@ def get_current_user(request: Request, token: str = Depends(oauth2_scheme), db: 
     user_id = payload.get("sub")
     if not user_id:
         raise HTTPException(status_code=401, detail="Invalid token")
-    # DB hiccup (deadlock / lock-wait under load) ko kabhi 401 mat banao — warna valid user
-    # galti se logout ho jaata tha. Ek baar retry, phir bhi fail ho to error bubble ho (500),
-    # 401 nahi — taaki frontend token clear na kare.
-    from sqlalchemy.exc import (OperationalError, ResourceClosedError,
-                                InvalidRequestError, StatementError, DBAPIError,
-                                PendingRollbackError)
-    _DB_TRANSIENT = (OperationalError, ResourceClosedError, InvalidRequestError,
-                     StatementError, DBAPIError, PendingRollbackError)
-    try:
-        user = db.query(User).filter(User.id == int(user_id)).first()
-    except _DB_TRANSIENT:
-        # Dead/stale connection (jaise lambe WhatsApp send ke dauraan MySQL ne idle conn maar di)
-        # ko kabhi 401/500 mat banao. Connection reset karke ek baar retry -> fresh pre-pinged conn.
-        try:
-            db.rollback()
-        except Exception:
-            try:
-                db.close()
-            except Exception:
-                pass
-        try:
-            user = db.query(User).filter(User.id == int(user_id)).first()
-        except _DB_TRANSIENT:
-            try:
-                db.rollback()
-            except Exception:
-                pass
-            user = db.query(User).filter(User.id == int(user_id)).first()
+    # Propagate database outages to the API error handler, never as 401.
+    user = _load_auth_user(db, User, int(user_id))
     if user and _role_val(user) == "teacher" and not user.is_active:
         raise HTTPException(status_code=401, detail="SESSION_REVOKED")
     if not user or not user.is_active:

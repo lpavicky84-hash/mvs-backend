@@ -1525,7 +1525,7 @@ def student_doubt_rate_status(db: Session = Depends(get_db), current_user=Depend
 
 
 @router.post("/doubts")
-async def ask_doubt(
+def ask_doubt(
     subject: str = Form(...),
     topic: str = Form(""),
     question: str = Form(...),
@@ -1558,7 +1558,7 @@ async def ask_doubt(
         tp = db.query(TeacherProfile).filter(TeacherProfile.id == teacher_id).first()
     img_b64 = attach_mime = attach_name = None
     if file is not None:
-        raw = await file.read()
+        raw = file.file.read(20 * 1024 * 1024 + 1)
         if raw:
             if len(raw) > 20 * 1024 * 1024:
                 raise HTTPException(status_code=400, detail="Attachment is larger than 20MB")
@@ -1567,7 +1567,7 @@ async def ask_doubt(
             attach_name = (file.filename or "attachment")[:250]
     audio_b64 = None
     if voice is not None:
-        vraw = await voice.read()
+        vraw = voice.file.read(10 * 1024 * 1024 + 1)
         if vraw:
             if len(vraw) > 10 * 1024 * 1024:
                 raise HTTPException(status_code=400, detail="Voice note is larger than 10MB")
@@ -3087,7 +3087,7 @@ def student_tests_list(batch: int = 0, gen: int = 0, db: Session = Depends(get_d
     return out
 
 @router.post("/submit-answer")
-async def submit_answer(
+def submit_answer(
     file: UploadFile = File(...),
     parent_id: int = Form(...),
     background_tasks: BackgroundTasks = None,
@@ -3101,10 +3101,12 @@ async def submit_answer(
     if not parent or parent.material_type not in ("test", "dpp"):
         raise HTTPException(status_code=404, detail="Item not found")
     _require_material_batch(db, sp, parent)
-    raw = await file.read()
+    raw = file.file.read(20 * 1024 * 1024 + 1)
     if len(raw) > 20 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="File is larger than 20MB")
-    # remove previous submission (resubmit)
+    # Complete external I/O before acquiring any write locks for a resubmit.
+    import r2_storage
+    stored = r2_storage.store_file_value(r2_storage.new_key("answers", file.filename), raw, "application/pdf")
     old = _my_submission(db, sp, parent_id)
     if old:
         db.delete(old); db.flush()
@@ -3112,7 +3114,7 @@ async def submit_answer(
         teacher_id=parent.teacher_id, teacher_name=parent.teacher_name,
         subject=parent.subject, chapter=parent.chapter,
         material_type="answer", title=f"{current_user.name} - {parent.title}",
-        filename=file.filename, content_b64=__import__("r2_storage").store_file_value(__import__("r2_storage").new_key("answers", file.filename), raw, "application/pdf"),
+        filename=file.filename, content_b64=stored,
         parent_id=parent_id, student_id=sp.id, student_name=current_user.name
     )
     db.add(m); db.commit(); db.refresh(m)
@@ -3151,10 +3153,10 @@ def _notify_submission(teacher_id, subject, title, student_name, ref=None):
 
 # ===== STUDENT: OWN PHOTO + KNOW YOUR TEACHER =====
 @router.post("/photo")
-async def student_set_photo(file: UploadFile = File(...), db: Session = Depends(get_db), current_user=Depends(get_student)):
+def student_set_photo(file: UploadFile = File(...), db: Session = Depends(get_db), current_user=Depends(get_student)):
     import base64
     sp = get_student_profile(current_user, db)
-    raw = await file.read()
+    raw = file.file.read(5 * 1024 * 1024 + 1)
     if len(raw) > 5 * 1024 * 1024:
         raise HTTPException(status_code=400, detail="Photo is larger than 5MB")
     import r2_storage as R2
@@ -3169,7 +3171,9 @@ def student_my_photo(db: Session = Depends(get_db), current_user=Depends(get_stu
     sp = get_student_profile(current_user, db)
     if not sp.photo_b64:
         raise HTTPException(status_code=404, detail="No photo")
-    resp = __import__("r2_storage").photo_response(sp.photo_b64)
+    photo = sp.photo_b64
+    db.rollback()  # End this read before fetching the photo from remote storage.
+    resp = __import__("r2_storage").photo_response(photo)
     # v165: same-for-everyone URL (user resolved from token) -> never let the browser
     # cache it, else the next user on the same browser sees the previous user's photo.
     try:
@@ -3231,7 +3235,9 @@ def student_teacher_photo(tid: int, db: Session = Depends(get_db), current_user=
     tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
     if not tp or not tp.photo_b64:
         raise HTTPException(status_code=404, detail="No photo")
-    return __import__("r2_storage").photo_response(tp.photo_b64)
+    photo = tp.photo_b64
+    db.rollback()
+    return __import__("r2_storage").photo_response(photo)
 
 # ===== LIVE PRESENCE: student heartbeat =====
 @router.post("/ping")
@@ -4928,11 +4934,24 @@ def _dpp_previous(db, pack_id, sid, *, lock=False, staged=False):
     return [a for a in rows if not staged or a.status == "staged"]
 
 
-def _dpp_save_upload(db, pack_id, sid, raw, filename, *, staged):
+def _dpp_save_upload(db, pack_id, sid, raw, filename, *, staged, user_id):
     """Verify the new file first. A pending upload must not displace a final answer."""
-    from models import DppAnswer
+    from models import DppAnswer, UserRole
     _dpp_previous(db, pack_id, sid)
+    # No writes before this point. R2 may take several seconds to store,
+    # verify and retry the upload. Return the read connection in the meantime.
+    db.rollback()
     stored, extension = _store_answer_file(raw, filename)
+    # Recheck access in a fresh transaction, then recheck the submission
+    # under the existing lock before replacing anything.
+    account = db.query(User.id).filter(User.id == user_id, User.role == UserRole.student,
+                                       User.is_active.is_(True)).first()
+    if account is None:
+        raise HTTPException(403, "This account is unavailable.")
+    profile = get_student_profile(account, db)
+    if profile.id != sid or profile.blocked:
+        raise HTTPException(403, "Student access has changed. Please reopen the paper.")
+    _student_dpp_pack(db, profile, pack_id)
     stem = re.sub(r'[\x00-\x1f\x7f"\\/]', "-", filename.rsplit(".", 1)[0]).strip() or "answer"
     for prior in _dpp_previous(db, pack_id, sid, lock=True, staged=staged):
         db.delete(prior)
@@ -4975,20 +4994,21 @@ def _store_answer_file(data, filename="dpp-answer.pdf"):
 
 
 @router.post("/dpp-packs/{pack_id}/submit")
-async def student_dpp_submit(pack_id: int, file: UploadFile = File(...),
-                             background_tasks: BackgroundTasks = None,
-                             db: Session = Depends(get_db), current_user=Depends(get_student)):
+def student_dpp_submit(pack_id: int, file: UploadFile = File(...),
+                       background_tasks: BackgroundTasks = None,
+                       db: Session = Depends(get_db), current_user=Depends(get_student)):
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
     pk = _student_dpp_pack(db, sp, pack_id)
-    data = await file.read(25 * 1024 * 1024 + 1)
+    data = file.file.read(25 * 1024 * 1024 + 1)
     if not data:
         raise HTTPException(status_code=400, detail="File is empty")
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     _student_id = sp.id
-    _dpp_save_upload(db, pack_id, _student_id, data, file.filename or "dpp-answer.pdf", staged=False)
+    _dpp_save_upload(db, pack_id, _student_id, data, file.filename or "dpp-answer.pdf",
+                     staged=False, user_id=current_user.id)
     _dpp_notice(pk, current_user, background_tasks)
     db.commit()
     _expire_exam_progress(_student_id)
@@ -4996,21 +5016,22 @@ async def student_dpp_submit(pack_id: int, file: UploadFile = File(...),
 
 
 @router.post("/dpp-packs/{pack_id}/stage")
-async def student_dpp_stage(pack_id: int, file: UploadFile = File(...),
-                            db: Session = Depends(get_db), current_user=Depends(get_student)):
+def student_dpp_stage(pack_id: int, file: UploadFile = File(...),
+                      db: Session = Depends(get_db), current_user=Depends(get_student)):
     """Staged upload: file select hote hi yahan aati hai (progress ke saath).
     Submit alag step hai (submit-staged) — isse slow net pe bhi upload reliable.
     Staged rows kahin count/display NAHI hote (status='staged' filtered)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
     pk = _student_dpp_pack(db, sp, pack_id)
-    data = await file.read(25 * 1024 * 1024 + 1)
+    data = file.file.read(25 * 1024 * 1024 + 1)
     if not data:
         raise HTTPException(status_code=400, detail="File is empty")
     if len(data) > 25 * 1024 * 1024:
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
-    aid = _dpp_save_upload(db, pack_id, sp.id, data, file.filename or "dpp-answer.pdf", staged=True)
+    aid = _dpp_save_upload(db, pack_id, sp.id, data, file.filename or "dpp-answer.pdf",
+                           staged=True, user_id=current_user.id)
     db.commit()
     return {"ok": True, "answer_id": aid, "size_kb": round(len(data) / 1024)}
 
@@ -5039,7 +5060,7 @@ def student_dpp_stage_json(pack_id: int, data: dict = Body(...),
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     filename = str((data or {}).get("filename") or "dpp-answer.pdf")
-    aid = _dpp_save_upload(db, pack_id, sp.id, blob, filename, staged=True)
+    aid = _dpp_save_upload(db, pack_id, sp.id, blob, filename, staged=True, user_id=current_user.id)
     db.commit()
     return {"ok": True, "answer_id": aid, "size_kb": round(len(blob) / 1024)}
 
@@ -5142,11 +5163,17 @@ def student_dpp_assemble(pack_id: int, data: dict = Body(...),
         raise HTTPException(status_code=400,
                             detail="File bahut badi hai (25MB se zyada). Chhota PDF ya photo bhejo.")
     fname = (str((data or {}).get("filename") or rows[0].filename or "dpp-answer.pdf"))[:240]
-    _dpp_save_upload(db, pack_id, sp.id, blob, fname, staged=False)
-    _dpp_notice(pk, current_user, background_tasks)
-    for r in rows:
-        db.delete(r)
     _student_id = sp.id
+    chunk_ids = [r.id for r in rows]
+    _dpp_save_upload(db, pack_id, _student_id, blob, fname, staged=False, user_id=current_user.id)
+    _dpp_notice(pk, current_user, background_tasks)
+    # The read transaction expired the original ORM objects. Remove just the
+    # assembled chunks, without reloading each file fragment on flush.
+    for start in range(0, len(chunk_ids), 500):
+        db.query(DppChunk).filter(
+            DppChunk.pack_id == pack_id, DppChunk.student_id == _student_id,
+            DppChunk.upload_key == ukey, DppChunk.id.in_(chunk_ids[start:start + 500])
+        ).delete(synchronize_session=False)
     db.commit()
     _expire_exam_progress(_student_id)
     return {"ok": True, "status": "submitted", "size_kb": round(len(blob) / 1024)}

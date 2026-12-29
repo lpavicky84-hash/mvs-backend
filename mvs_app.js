@@ -252,7 +252,7 @@ const mvsTeam = (()=>{
     count.textContent=label;
   }
   async function badge(){
-    if(document.hidden||!TOKEN||!allowed())return;
+    if(document.hidden||!TOKEN||!allowed()||_apiRelief41.paused())return;
     if(view?.admin&&valid(view)&&!view.q&&Date.now()-(view.lastList||0)<9000)return;
     const ticket=++badgeTicket;
     try{
@@ -269,6 +269,7 @@ const mvsTeam = (()=>{
       const headers={Authorization:'Bearer '+TOKEN};
       if(json)headers['Content-Type']='application/json';
       const r=await fetch(API+path,{method,body,headers,cache:'no-store',signal:ctrl.signal});
+      _apiRelief41.observe(r,session);
       const data=r.ok&&file?await r.blob():await r.json().catch(()=>null);
       if(session!==_sessionEpoch)throw Error('Session changed.');
       if(!r.ok||!data){
@@ -553,7 +554,7 @@ const mvsTeam = (()=>{
   function tick(v,initial=false){
     if(!valid(v))return;
     clearTimeout(v.poll);
-    if(!document.hidden){
+    if(!document.hidden&&(initial||!_apiRelief41.paused())){
       if(v.admin)inbox(v,false,initial);
       if(v.thread)historyLoad(v.thread);
     }
@@ -2176,6 +2177,7 @@ const etTeacherGate=(()=>{
       wrong:'Check your user ID and password and try again.',roleError:'Use your teacher account to sign in here.',
       ended:'You’ve been signed out. Sign in again or contact your coordinator if you need access.',
       locked:'This account is inactive. Please contact your coordinator.',limit:'Too many attempts. Please wait before trying again.',
+      busy:'Sign-in is temporarily busy. Please try again shortly.',
       retry:'Could not sign in. Check your connection and try again.'},
     hi:{role:'शिक्षक पोर्टल',intro:'क्लास की योजना बनाएँ, असाइनमेंट जाँचें और विद्यार्थियों से जुड़े रहें।',
       title:'शिक्षक लॉगिन',lead:'अपने कोऑर्डिनेटर से मिली यूज़र आईडी और पासवर्ड डालें।',
@@ -2185,6 +2187,7 @@ const etTeacherGate=(()=>{
       wrong:'यूज़र आईडी और पासवर्ड जाँचकर फिर से कोशिश करें।',roleError:'यहाँ अपने शिक्षक खाते से लॉगिन करें।',
       ended:'आप साइन आउट हो गए हैं। फिर से लॉगिन करें या एक्सेस के लिए अपने कोऑर्डिनेटर से संपर्क करें।',
       locked:'यह खाता निष्क्रिय है। कृपया अपने कोऑर्डिनेटर से संपर्क करें।',limit:'कई बार कोशिश हो चुकी है। कुछ देर बाद फिर कोशिश करें।',
+      busy:'लॉगिन सेवा अभी व्यस्त है। थोड़ी देर बाद फिर कोशिश करें।',
       retry:'लॉगिन नहीं हुआ। इंटरनेट कनेक्शन जाँचकर फिर कोशिश करें।'}
   };
   let gate=null;
@@ -3416,6 +3419,29 @@ const mvsDraft37 = (()=>{
   return {html,reset,detail,clientDraft};
 })();
 
+// R12.41. Back off only automatic work. A failed foreground action is never
+// replayed. A manual retry, a test submission or a draft save can still run.
+const _apiRelief41=(()=>{
+  let owner=-1, until=0, burst=0;
+  const busy=status=>status===502||status===503||status===504;
+  const paused=()=>owner===_sessionEpoch&&Date.now()<until;
+  function observe(response,session){
+    if(session!==_sessionEpoch||!(busy(response.status)||response.status===429))return;
+    const now=Date.now();
+    if(owner!==session||now-until>90000){owner=session;until=burst=0;}
+    // Failures in one fan-out count as one outage interval. Respect a later
+    // Retry-After without extending the cooldown for each concurrent failure.
+    const header=response.headers?.get('Retry-After')?.trim();
+    const min=header?(/^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-now):0;
+    const delay=Number.isFinite(min)?Math.min(900000,Math.max(0,min)):0;
+    if(now>=until){
+      const backoff=Math.min(60000,10000*2**burst);
+      burst=Math.min(3,burst+1);
+      until=now+Math.max(delay,backoff)+Math.floor(Math.random()*backoff*.5);
+    }else if(delay>0)until=Math.max(until,now+delay);
+  }
+  return {observe,busy,paused};
+})();
 async function api(path, method='GET', body=null, background=false){
   const key=method+' '+path;
   const adm=ROLE==='admin' && method==='GET';
@@ -3467,10 +3493,13 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   const budget=/^\/api\/(?:teacher|admin)\/doubts\/\d+\/suggest$/.test(path)?19000:path==='/api/teacher/notify'?12000:path.startsWith('/api/teacher/notify-status/')?4500:
     path==='/api/teacher/notify-targets'?15000:_bigBody?120000:(_isWrite?45000:30000);
   const deadline=_t0+budget;
-  const bases=_isWrite?[API]:[API,..._API_BASES.filter(b=>b!==API)];
+  // A timer can wait for its next interval. Don't multiply one failed
+  // background read across aliases which share the same backing service.
+  const once=_isWrite||ticket?.background;
+  const bases=once?[API]:[API,..._API_BASES.filter(b=>b!==API)];
   let res=null,data=null,_wasOffline=false,invalidBody=false;
   requests: for(let i=0;i<bases.length;i++){
-    const base=bases[i], attempts=(!_isWrite && i===0)?2:1;
+    const base=bases[i], attempts=(!once && i===0)?2:1;
     for(let n=0;n<attempts;n++){
       if(ticket?.search?.signal.aborted)throw new DOMException('Search changed','AbortError');
       const left=deadline-Date.now();
@@ -3484,6 +3513,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
       if(cancelSearch)ticket.search.signal.addEventListener('abort',cancelSearch,{once:true});
       try{
         res=await fetch(base+path,opts);
+        _apiRelief41.observe(res,epoch);
         if(res.status!==204 && res.status!==205){
           try{
             if(ROLE==='admin' && !_isWrite && res.ok && typeof res.text==='function' && ticket && _apiInflight[_ck]===ticket){
@@ -3519,7 +3549,9 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   }
   if (!res.ok) {
  if(method==='GET'){ try{ _a9ReadFailed(ticket); }catch(e){} }   // failed page load -> retry allowed
- const msg = (data && data.detail) ? data.detail : ('Error ' + res.status);
+ const msg = _apiRelief41.busy(res.status)
+    ? (_isWrite?'The service is busy. Check whether your change was saved before retrying.':'The service is busy. Please try again shortly.')
+    : (data && data.detail) ? data.detail : ('Error ' + res.status);
  // Single-session: ye ID kisi NAYE device pe login hui -> ye session supersede. Turant (bina
  // 2-strike wait) professional message + clean logout.
  if(_teacherSessionRevoked(res.status,msg,epoch))throw new Error('Your session has ended.');
@@ -3550,7 +3582,7 @@ let _warmDone=false, _warmT=null, _warmN=0;
 // ho to bas — kabhi kisi aur base par switch nahi (working same-origin ko badalna nahi). Sirf agar
 // current base sach me reachable na ho, tabhi fallbacks me se jo pehla chale use adopt karo.
 function _warmBackend(){
-  if(_warmDone || TOKEN) return;
+  if(_warmDone || TOKEN || _apiRelief41.paused()) return;
   try{ if(_warmT) clearTimeout(_warmT); }catch(e){}
   fetch(API+'/health',{cache:'no-store',mode:'no-cors'})
     .then(function(){ _warmDone=true; _warmN=0; })
@@ -3568,7 +3600,7 @@ function _warmTryFallbacks(){
 }
 function _warmRetryLater(){
   if(_warmDone) return;
-  _warmN++; if(_warmN<20){ _warmT=setTimeout(_warmBackend, 3500); }   // koi base abhi reachable nahi -> dobara
+  _warmN++; if(_warmN<20){ _warmT=setTimeout(_warmBackend, Math.min(60000,3500*2**(_warmN-1))*(1+Math.random()*.4)); }   // koi base abhi reachable nahi -> dobara
 }
 // Drop expired reads on tab return, without rebuilding forms or changing scroll.
 let _lastAutoRefresh=0;
@@ -3588,6 +3620,7 @@ function _etReadPath(page){
   })[page]||'';
 }
 function _etCanWarm(){
+  if(_apiRelief41.paused())return false;
   const conn=navigator.connection;
   return !!(TOKEN && ROLE==='student' && !document.hidden && navigator.onLine!==false &&
     !conn?.saveData && !/(^|-)2g$/.test(conn?.effectiveType||'') &&
@@ -3711,7 +3744,7 @@ function _applyOpenCards(root, m){ if(!m) return; try{ root=root||document;
 }catch(e){} }
 window._silentAutoSync=function(){
   try{
-    if(!_silentSafe()) return;
+    if(!_silentSafe()||_apiRelief41.paused()) return;
     var portal=_activePortal(); if(!portal) return;
     // Only refresh the resources which the visible task list will actually use.
     if(portal==='student') return;
@@ -4138,7 +4171,7 @@ async function _restoreSession(){
     const ep=ROLE==='teacher'?'/api/teacher/profile?workspace=1':(ROLE==='student'?'/api/student/profile':(_PROD_PORTALS&&_PROD_PORTALS[ROLE_PORTAL(ROLE)]?'/api/auth/me':'/api/admin/me'));
     // Production dashboards are expensive to compute. Validate with the lightweight
     // identity endpoint, or reuse the verified cookie recovery on these portals.
-    if(ROLE==='student' && !recovered) api('/api/student/my-batches?compact=true').catch(()=>{});
+    // Let openStudent load batches after identity validation, never alongside a failing profile check.
     if(ROLE==='teacher'){
       const splash=document.getElementById('boot-splash');
       if(splash)splash.dataset.verifying='teacher';
@@ -4159,11 +4192,19 @@ async function _restoreSession(){
     if(want==='teacher'&&restoreEpoch!==_sessionEpoch)return true;
     var _st=(e&&e.status)||0;
     if(_st===401 || _st===403 || (want==='teacher'&&_st===404&&e.detail==='Teacher profile not found')){ resumingTeacher?.finish(); TOKEN=null; ROLE=null; try{ localStorage.removeItem('mvs_sess_'+want); }catch(_){} return false; }
-    // A transient failure must not authorize the teacher portal, plant a cookie, or discard a saved sign-in.
-    if(want==='teacher' && window.etReconnect38){
+    // Avoid a fan-out of dashboard traffic after a busy profile check. Keep
+    // the existing sign-in for the next attempt; don't open an unverified page.
+    if((want==='teacher'||_apiRelief41.busy(_st)||_st===429) && window.etReconnect38){
       resumingTeacher?.finish();
       TOKEN=null;ROLE=null;NAME='';CURRENT_PORTAL='';
-      window.etReconnect38();return true;
+      window.etReconnect38();
+      if(_apiRelief41.busy(_st)||_st===429){
+        const shell=document.getElementById('et38-connection');
+        const title=shell?.querySelector('h1'),info=shell?.querySelector('p');
+        if(title)title.textContent='Exam Tutor is busy';
+        if(info)info.textContent='Your sign-in is still saved. Please wait a moment and try again.';
+      }
+      return true;
     }
   }
   try{ localStorage.setItem('mvs_sess_'+ROLE_PORTAL(ROLE), JSON.stringify({t:TOKEN,r:ROLE,n:NAME||''})); localStorage.removeItem('mvs_sess'); }catch(e){}
@@ -4331,6 +4372,7 @@ async function studentLoginNext(){
   }catch(e){
     if(epoch!==_etEpoch) return;
     if(e?.detail?.code==='ACCOUNT_BLOCKED') _showBlockedPopup(e.detail.reason,e.detail.message);
+    else if(_apiRelief41.busy(e.status))_etError('',_etLang==='hi'?'लॉगिन सेवा अभी व्यस्त है। थोड़ी देर बाद फिर कोशिश करें।':'Sign-in is temporarily busy. Please try again shortly.');
     else _etError('', e?.message||_et('retry'),pw?'sp-pass':'sp-phone');
   }finally{
     if(epoch===_etEpoch){ _etBusy=false; _etUpdate(); }
@@ -4479,13 +4521,14 @@ function adminEndRetry(view){
   if(view.valid()&&!view.busy)view.stage('Sign in');
 }
 async function adminGateRequest(view,base,path,opts,ms){
-  const ctl=new AbortController();
+  const ctl=new AbortController(), epoch=_sessionEpoch;
   let timer;
   const cancel=()=>ctl.abort();
   view.signal.addEventListener('abort',cancel,{once:true});
   try{
     const result=(async()=>{
       const response=await fetch(base+path,{...opts,signal:ctl.signal,redirect:'error',cache:'no-store'});
+      _apiRelief41.observe(response,epoch);
       if(!response.ok)throw Object.assign(new Error('Service response'),{status:response.status});
       try{return await response.json()}
       catch(_){throw Object.assign(new Error('Invalid response'),{badResponse:true})}
@@ -4582,6 +4625,7 @@ async function adminSignIn(view,restored=null){
     }else if([401,403,429].includes(status))view.reject(({401:'wrong',403:'locked',429:'limit'})[status]);
     else if(navigator.onLine===false)view.report('You are offline. Reconnect and sign in again.');
     else if(error?.timedOut)view.report('Sign-in timed out after 18 seconds. Please try again.');
+    else if(_apiRelief41.busy(status))view.report('Sign-in is temporarily busy. Please try again shortly.');
     else if(status)view.report('Sign-in service returned HTTP '+status+'. Please try again.');
     else view.report(error?.badResponse?'Incomplete sign-in response. Refresh and try again.':'Could not reach the sign-in service. Check your connection and try again.');
   }finally{
@@ -4630,8 +4674,8 @@ async function doLogin(){
  else if(_PROD_PORTALS && _PROD_PORTALS[ROLE_PORTAL(ROLE)]) openProdPortal(ROLE_PORTAL(ROLE));
  else openStudent();
   }catch(e){
-    if(faculty) faculty.reject(({401:'wrong',403:'locked',429:'limit'})[e.status]||'retry');
-    else toast(e.message,true);
+    if(faculty) faculty.reject(_apiRelief41.busy(e.status)?'busy':({401:'wrong',403:'locked',429:'limit'})[e.status]||'retry');
+    else toast(_apiRelief41.busy(e.status)?'Sign-in is temporarily busy. Please try again shortly.':e.message,true);
   }finally{
     clearTimeout(waitTimer);
     if(faculty) faculty.finish();
@@ -4706,7 +4750,7 @@ function _setLiveBadge(n){
   if(bdg){ if(n>0){ bdg.style.display='flex'; bdg.textContent=n; } else bdg.style.display='none'; }
 }
 async function pollAdminLive(){
-  if(ROLE!=='admin' || !TOKEN || document.hidden || (window._adminMe && !adminAllowed('live'))) return;
+  if(ROLE!=='admin' || !TOKEN || document.hidden || _apiRelief41.paused() || (window._adminMe && !adminAllowed('live'))) return;
   const token=_sessionEpoch, seq=_luSeq;
   try{
     const d=await api('/api/admin/live-users?badge=1');
@@ -4718,16 +4762,18 @@ async function pollAdminLive(){
 function startAdminLivePoll(){ if(_adminLiveInt) return; pollAdminLive(); _adminLiveInt=setInterval(pollAdminLive,180000); }
 function stopAdminLivePoll(){ if(_adminLiveInt){ clearInterval(_adminLiveInt); _adminLiveInt=null; } }
 let _curPage='';
-let _lastPing=0;
+let _lastPing=0, _pingOwner41=null;
 function _pingNow(force){
   // sirf tab ping jab page saamne ho. THROTTLE: 25s me ek se zyada ping nahi (navigation/
   // re-render se flood na ho — Railway logs me har second 2-3 ping aa rahe the).
   if(document.visibilityState!=='visible') return;
-  if(!TOKEN) return;
+  if(!TOKEN||_apiRelief41.paused()||_pingOwner41===_sessionEpoch) return;
   const now=Date.now();
   if(!force && (now-_lastPing)<25000) return;
   _lastPing=now;
-  api('/api/auth/ping','POST',{page:_curPage||''}).catch(e=>{ if(e&&e.status===401) _authFail(); });
+  const owner=_pingOwner41=_sessionEpoch;
+  api('/api/auth/ping','POST',{page:_curPage||''}).catch(e=>{if(owner===_sessionEpoch&&e?.status===401)_authFail();})
+    .finally(()=>{if(owner===_pingOwner41)_pingOwner41=null;});
 }
 // transient 401 (server hiccup) par turant logout mat karo — 2 lagataar 401 par hi session expire.
 let _auth401=0;
@@ -5681,6 +5727,7 @@ async function notifPopupOnOpen(role){
   try{ _pushInit(); }catch(e){}
 }
 async function pollNotifs(role){
+  if(_apiRelief41.paused())return;
   if(role===ROLE&&(role==='admin'||role==='student'))mvsTeam.badge();
   if(document.hidden) return;   // v167: backgrounded tab poll na kare -> server load kam
   const session=_sessionEpoch;
@@ -5796,8 +5843,9 @@ const _et24Arrival=(()=>{
   }
   async function run(full=false){
     const x=active;
-    if(!live(x))return;
+    if(!live(x)||_apiRelief41.paused())return;
     if(x.busy){x.again=true;x.full=x.full||full;return;}
+    if(full)x.checked=Date.now();
     x.busy=true;
     try{
       if(!full){
@@ -5820,7 +5868,7 @@ const _et24Arrival=(()=>{
   function start(list){
     stop();
     const x=active={owner:_sessionEpoch,last:latest(list||[])};
-    x.interval=setInterval(()=>{if(live(x))run();},10500+Math.random()*2000);
+    x.interval=setInterval(()=>{if(live(x)&&Date.now()-(x.checked||0)>=9500)run();},10500+Math.random()*2000);
   }
   document.addEventListener('visibilitychange',soon);
   window.addEventListener('online',soon);
@@ -8571,7 +8619,7 @@ function startDoubtBadge(role){
       if(b){ b.textContent=n; b.style.display=n>0?'':'none'; }
     }catch(e){ if(e&&e.status===401) _authFail(); }
   };
-  run(); if(_dbadgeInt) clearInterval(_dbadgeInt); _dbadgeInt=setInterval(run,600000);
+  run(); if(_dbadgeInt) clearInterval(_dbadgeInt); _dbadgeInt=setInterval(()=>{if(!_apiRelief41.paused())run();},600000);
 }
 function toast(msg,err=false){
   const t=document.getElementById('toast');
@@ -24642,6 +24690,7 @@ async function loadAServices(){
     // services page active aur tab visible ho tabhi poll (battery/CPU waste na ho).
     try{ if(window._svcBadgeInt) clearInterval(window._svcBadgeInt);
       window._svcBadgeInt=setInterval(function(){
+        if(_apiRelief41.paused())return;
         var pg=document.getElementById('a-page-services');
         if(ROLE==='admin' && pg && pg.classList.contains('active') && !document.hidden){ _scAdmBadge(); }
       },25000);
@@ -50991,7 +51040,7 @@ setInterval(function(){
   try{ if(typeof _applyMvsLogos==='function') _applyMvsLogos(); }catch(e){}
   try{ if(window._adminMe && !window._adminMe.full_access && typeof applyAdminAccess==='function') applyAdminAccess(); }catch(e){}
 }, 4000);
-function errHtml(e){ return `<div class="alert alert-danger"> ${esc(e.message)}<br><small>If this keeps happening, the backend may be asleep — refresh after 30–60 seconds.</small></div>`; }
+function errHtml(e){ return `<div class="alert alert-danger"> ${esc(e.message)}<br><small>If the service is busy, wait a moment before trying again.</small></div>`; }
 
 // ============================================================
 //  ULTRA RESPONSIVE HELPERS (mobile drawer + table auto-scroll)
@@ -56460,7 +56509,7 @@ window.addEventListener('hashchange',()=>{
       if(_stale(portal,'dashboard')) _prodNavBadges(true);
       else if(_stale(portal,'liveteam')) _prodLivePoll();
       // Both counters share a request. A hidden tab never refreshes the page.
-      window._prodBadgeInt=setInterval(()=>_prodNavBadges(true),20000);
+      window._prodBadgeInt=setInterval(()=>{if(!_apiRelief41.paused())_prodNavBadges(true);},20000);
     }
     return Promise.resolve();
   };
@@ -56670,6 +56719,7 @@ window.addEventListener('hashchange',()=>{
     return items;
   }
   window.prodNotifRefreshDot=function(portal){
+    if(_apiRelief41.paused())return Promise.resolve();
     return prodNoticeList(portal,_sessionEpoch,true).catch(()=>{});
   };
   window.prodBell=function(portal){
@@ -58504,11 +58554,11 @@ window.addEventListener('hashchange',()=>{
       ptUrl:taskBase && cfg.taskId?taskBase+'/party-tasks?audience='+encodeURIComponent(cfg.audience):''};
     _chat15Shell(cfg);
     window._chatRefetch=()=>_chat15ReadThread(cfg);
-    cfg.onVisible=()=>{if(!document.hidden) _chat15ReadThread(cfg);};
+    cfg.onVisible=()=>{if(!document.hidden&&!_apiRelief41.paused()) _chat15ReadThread(cfg);};
     document.addEventListener('visibilitychange',cfg.onVisible);
     window._chatPollTimer=setInterval(()=>{
       if(!_chat15Current(cfg)){ if(cfg===window._chatCfg)window._chat15Stop(); return; }
-      if(cfg.ready||!cfg.host.querySelector('.chat-error')) _chat15ReadThread(cfg);
+      if(!_apiRelief41.paused()&&(cfg.ready||!cfg.host.querySelector('.chat-error'))) _chat15ReadThread(cfg);
     },3500);
     return _chat15ReadThread(cfg);
   }
@@ -58521,6 +58571,7 @@ window.addEventListener('hashchange',()=>{
     // recently. A backgrounded/minimised OR walked-away (idle) portal must NOT stay online
     // (warna 9 ghante purana khula tab bhi live dikhta tha).
     if(typeof _isUserActive==='function' ? !_isUserActive() : (document.hidden||document.visibilityState!=='visible')) return;
+    if(_apiRelief41.paused())return;
     var url=window._hbUrl;
     if(!url && window._chatPingUrl){ url=window._chatPingUrl; var origin=url.match(/^\/api\/(teacher|production|editor|graphics|youtuber)\//); url=origin?origin[0]+'heartbeat':''; window._hbUrl=url; }
     if(url){ try{ api(url,'POST',{page:(window._hbPage||''),active:true}).catch(function(){}); }catch(e){} }
@@ -63108,7 +63159,7 @@ window.addEventListener('hashchange',()=>{
     setTimeout(function(){ w.classList.add('open'); },10);
     _lpLoad();
     try{ clearInterval(window._lpTimer); }catch(e){}
-    if(window._lp.portal!=='production')window._lpTimer=setInterval(function(){ if(document.getElementById('prod-live') && !document.hidden) _lpLoad(true); },25000);
+    if(window._lp.portal!=='production')window._lpTimer=setInterval(function(){ if(document.getElementById('prod-live') && !document.hidden&&!_apiRelief41.paused()) _lpLoad(true); },25000);
   };
   window._lpClose=function(){ try{ clearInterval(window._lpTimer); }catch(e){} var w=document.getElementById('prod-live'); if(w){ w.classList.remove('open'); setTimeout(function(){ w.remove(); },220); } };
   window.pmRefreshProgress=function(){
@@ -66110,7 +66161,7 @@ window.addEventListener('hashchange',()=>{
     C.teardown=()=>{prod?.classList.remove('cm15-section');for(const [el,ev,fn] of events)el?.removeEventListener(ev,fn);C.observer?.disconnect();};
     if(window.ResizeObserver){C.observer=new ResizeObserver(fit);C.observer.observe(bodyEl.parentElement);}
     fit();requestAnimationFrame(fit);
-    window._cmTimer=setInterval(refresh,cfg.isMgr?30000:20000);
+    window._cmTimer=setInterval(()=>{if(!_apiRelief41.paused())refresh();},cfg.isMgr?30000:20000);
     return _cmLoad(false);
   };
   window._cm15Notice=function(portal,type,link,check=false){
@@ -69081,7 +69132,7 @@ function _apRoleMeta(k){ for(var i=0;i<_AP_ROLES.length;i++) if(_AP_ROLES[i].key
     if(LT._p10Epoch!==_sessionEpoch || LT.portal!==portal){LT.filter='';LT._p10Epoch=_sessionEpoch;LT._p10Rows=[];}
     LT.host=host; LT.apiBase=apiBase; LT.portal=portal; LT.filter=LT.filter||''; LT.rootEl=null; LT.prevAlertIds=[]; LT._alertInit=false;
     const pending=_ltFetch(true);
-    if(portal!=='admin' && !LT.pmManual) LT.refInt=setInterval(function(){ if(!_ltAlive()||!LT.host.getClientRects().length){ _ltStop(); return; } if(!document.hidden) _ltFetch(false); }, 25000);
+    if(portal!=='admin' && !LT.pmManual) LT.refInt=setInterval(function(){ if(!_ltAlive()||!LT.host.getClientRects().length){ _ltStop(); return; } if(!document.hidden&&!_apiRelief41.paused()) _ltFetch(false); }, 25000);
     LT.tickInt=setInterval(function(){
       if((portal==='admin' || LT.pmManual) && !LT.host.getClientRects().length){ _ltStop(); return; }
       _ltTick();
@@ -73067,7 +73118,7 @@ function _mcPollTick(auto=false){
     _mcReleaseImages(ctx);window._mcChatPend=[];window._mcChatCtx=null;return;
   }
   if(document.hidden||ctx.busy||ctx.role==='admin'&&!adminAllowed('matcheck'))return;
-  if(auto&&ctx.host.isConnected&&ctx.nextRead>Date.now())return;
+  if(auto&&(_apiRelief41.paused()||ctx.host.isConnected&&ctx.nextRead>Date.now()))return;
   ctx.busy=true;
   return api('/api/'+ctx.role+'/material-submissions/'+ctx.sid+'/messages').then(function(r){
     if(!alive())return;
@@ -73285,7 +73336,7 @@ function _hwLoadChat(role, hid){
   if(input){ input.addEventListener('paste',function(e){ var items=((e.clipboardData||{}).items)||[]; var got=false; for(var i=0;i<items.length;i++){ if((items[i].type||'').indexOf('image')===0){ var f=items[i].getAsFile(); if(f){ _hwAddPend(f); got=true; } } } if(got) e.preventDefault(); });
     input.addEventListener('input', function(){ _hwTypingPing(); }); }
   if(comp){ comp.addEventListener('dragover',function(e){e.preventDefault();comp.classList.add('drag');}); comp.addEventListener('dragleave',function(){comp.classList.remove('drag');}); comp.addEventListener('drop',function(e){e.preventDefault();comp.classList.remove('drag');var fs=((e.dataTransfer||{}).files)||[];for(var i=0;i<fs.length;i++)_hwAddPend(fs[i]);}); }
-  _hwPollTick(); window._hwTimer=setInterval(_hwPollTick,3000);
+  _hwPollTick(); window._hwTimer=setInterval(()=>{if(!_apiRelief41.paused())_hwPollTick();},3000);
 }
 function _hwPollTick(){
   var ctx=window._hwCtx; if(!ctx) return;
@@ -76577,7 +76628,7 @@ function _scMount(ctx){
   _scPoll();
   window._scTimer=setInterval(()=>{
     if(!_sc25Live(ctx)){if(ctx===window._scCtx)_scClose();return;}
-    if(Date.now()>=(ctx.nextRead||0))_scPoll();
+    if(!_apiRelief41.paused()&&Date.now()>=(ctx.nextRead||0))_scPoll();
   },1500);
 }
 function _sc25Resize(ctx){

@@ -397,20 +397,25 @@ def student_my_feedback(db: Session = Depends(get_db), me=Depends(get_student)):
 def student_testimonials(db: Session = Depends(get_db), me=Depends(get_student)):
     """App home ke liye testimonials — SIRF wahi feedback jinhe admin ne ON kiya hai
     (show_as_testimonial). Student ka naam + rating + review."""
-    rows = db.query(SM.Feedback).filter(
+    # One bounded read. Don't transfer entire profiles or photo data on every
+    # home-page load. Keep testimonials whose profile or user is missing.
+    rows = db.query(
+        SM.Feedback.id, SM.Feedback.rating, SM.Feedback.review,
+        User.name, func.length(StudentProfile.photo_b64)
+    ).select_from(SM.Feedback).outerjoin(
+        StudentProfile, StudentProfile.id == SM.Feedback.student_id
+    ).outerjoin(User, User.id == StudentProfile.user_id).filter(
         SM.Feedback.status == "active",
         SM.Feedback.show_as_testimonial == True,
         SM.Feedback.review.isnot(None)
     ).order_by(SM.Feedback.updated_at.desc()).limit(30).all()
     out = []
-    for f in rows:
-        if not (f.review or "").strip():
+    for fid, rating, review, name, photo_length in rows:
+        if not review.strip():
             continue
-        sp = db.query(StudentProfile).filter(StudentProfile.id == f.student_id).first()
-        u = db.query(User).filter(User.id == sp.user_id).first() if sp else None
-        out.append({"id": f.id, "rating": f.rating, "review": (f.review or "").strip(),
-                    "name": (u.name if u else "Student"),
-                    "has_photo": bool(sp and getattr(sp, "photo_b64", None))})
+        out.append({"id": fid, "rating": rating, "review": review.strip(),
+                    "name": name if name is not None else "Student",
+                    "has_photo": bool(photo_length)})
     return {"testimonials": out}
 
 
@@ -418,15 +423,18 @@ def student_testimonials(db: Session = Depends(get_db), me=Depends(get_student))
 def student_testimonial_photo(fid: int, db: Session = Depends(get_db), _=Depends(get_student)):
     """Testimonial likhne wale student ki photo — sirf jab wo feedback testimonial (ON) ho.
     Isse doosre students ki photo randomly expose nahi hoti."""
-    f = db.query(SM.Feedback).filter(
+    row = db.query(StudentProfile.photo_b64).select_from(SM.Feedback).outerjoin(
+        StudentProfile, StudentProfile.id == SM.Feedback.student_id
+    ).filter(
         SM.Feedback.id == fid, SM.Feedback.status == "active",
         SM.Feedback.show_as_testimonial == True).first()
-    if not f:
+    if row is None:
         raise HTTPException(status_code=404, detail="Not found")
-    sp = db.query(StudentProfile).filter(StudentProfile.id == f.student_id).first()
-    if not sp or not getattr(sp, "photo_b64", None):
+    photo = row[0]
+    if not photo:
         raise HTTPException(status_code=404, detail="No photo")
-    return __import__("r2_storage").photo_response(sp.photo_b64)
+    db.rollback()  # End the read transaction before possible remote storage I/O.
+    return __import__("r2_storage").photo_response(photo)
 
 
 # ===========================================================================

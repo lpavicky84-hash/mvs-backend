@@ -380,6 +380,9 @@ def _process(batch):
                 except Exception:
                     try: db.rollback()
                     except Exception: pass
+            # This worker owns a read-only snapshot of plain tuples. Release
+            # the SQL connection before the remote push calls and retries.
+            db.rollback()
             for p, rows in by_portal.items():
                 if not rows:
                     continue

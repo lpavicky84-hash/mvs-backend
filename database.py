@@ -6,10 +6,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-DATABASE_URL = os.getenv(
-    "DATABASE_URL",
-    "mysql+pymysql://root:password@localhost:3306/mvs_foundation"
-)
+DATABASE_URL = os.environ["DATABASE_URL"]
 
 # Railway sometimes gives "mysql://" — convert to pymysql driver
 if DATABASE_URL.startswith("mysql://"):
@@ -25,13 +22,14 @@ engine = create_engine(
     # auto-scaled workers). Fast connection release + fail-fast keep peaks graceful.
     pool_size=15,
     max_overflow=15,          # peak par 30 per worker
-    # SABSE ZAROORI (har plan par): overload par request 8s me fail ho (pehle 20s). Blocked
-    # thread turant free -> FastAPI threadpool saturate nahi -> DB-free /health chalti rehti
-    # hai -> Railway app ko healthy dekhta hai -> koi RESTART/DEATH-SPIRAL nahi. App graceful
-    # degrade karta hai (kuch requests fast-error), CRASH nahi.
-    pool_timeout=8,           # 20 -> 8 (fail-fast, graceful degradation)
+    # A bounded admission queue precedes DB access. Do not tie up worker
+    # threads for a second long queue when the pool is already exhausted.
+    pool_timeout=3,
     pool_use_lifo=True,       # warm connection dobara use (spiky load me behtar, idle kam)
-    connect_args={"connect_timeout": 10},  # DB connect 10s me fail ho (hang na kare)
+    # PyMySQL resets the socket timeout on each operation. Configure the
+    # driver itself so a stalled socket cannot hold a connection indefinitely.
+    connect_args=({"connect_timeout": 5, "read_timeout": 15, "write_timeout": 15}
+                  if DATABASE_URL.startswith("mysql+pymysql:") else {"connect_timeout": 10}),
 )
 
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)

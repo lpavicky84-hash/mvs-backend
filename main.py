@@ -1042,73 +1042,24 @@ async def _unhandled_exception_handler(request, exc):
         content={"detail": "Something went wrong on the server — please try again in a moment. If it keeps happening, contact support."},
     )
 
-# ===== DB POOL HEALTH: pre-ping on checkout (database.py ke bina bhi kaam karta hai) =====
-# Railway MySQL idle connections drop kar deta hai. Bina pre-ping, pool DEAD
-# connections serve karta hai -> query hang -> "QueuePool limit reached, timeout"
-# -> login/ping tak fail. Har checkout par SELECT 1: dead connection discard karke
-# fresh deta hai -> pool hamesha healthy. (= pool_pre_ping=True ka effect.)
-try:
-    from sqlalchemy import event as _sa_event, exc as _sa_exc
-    from database import engine as _db_engine
+# SQLAlchemy already checks liveness on checkout with pool_pre_ping.
+# Install admission control inside CORS, before any synchronous dependencies.
+from portal_capacity import install_capacity
+install_capacity(app)
 
-    import time as _pool_time
+from sqlalchemy import event as _sa_event
 
-    @_sa_event.listens_for(_db_engine, "checkin")
-    def _mvs_pool_checkin(dbapi_conn, conn_record):
+
+@_sa_event.listens_for(engine, "connect")
+def _mvs_conn_query_timeout(dbapi_conn, conn_record):
+    if engine.dialect.name == "mysql":
         try:
-            conn_record.info["mvs_returned_at"] = _pool_time.time()
+            with dbapi_conn.cursor() as cursor:
+                cursor.execute("SET SESSION max_execution_time = 10000")
         except Exception:
+            # Some MySQL-compatible servers do not support this session setting.
             pass
 
-    @_sa_event.listens_for(_db_engine, "checkout")
-    def _mvs_pool_checkout_ping(dbapi_conn, conn_record, conn_proxy):
-        # v167: SELECT 1 SIRF tab jab connection 30s+ idle raha ho (MySQL ne tab drop
-        # kiya ho sakta hai). Busy load me connections turant reuse hote hain -> ping SKIP
-        # -> har request par extra query NAHI -> DB par kaafi kam load, pool jaldi free.
-        try:
-            _ret = conn_record.info.get("mvs_returned_at", 0)
-            if (_pool_time.time() - _ret) < 30:
-                return
-        except Exception:
-            pass
-        try:
-            cur = dbapi_conn.cursor()
-            cur.execute("SELECT 1")
-            cur.close()
-        except Exception:
-            # dead connection -> pool ko batao discard karke naya banaye
-            raise _sa_exc.DisconnectionError("stale DB connection - reconnecting")
-    _mvs_log.warning("DB pool pre-ping (idle-only) enabled")
-
-    # v166/v167: har naye connection par query-time + socket cap. Pool/DB pressure me
-    # koi SELECT 10s se zyada nahi chalti aur dead socket 15s me error deta hai -> connection
-    # turant pool me wapas -> baaki requests chalti rehti hain (death spiral tuit jaata hai).
-    @_sa_event.listens_for(_db_engine, "connect")
-    def _mvs_conn_query_timeout(dbapi_conn, conn_record):
-        try:
-            conn_record.info["mvs_returned_at"] = _pool_time.time()
-        except Exception:
-            pass
-        try:
-            _sock = getattr(dbapi_conn, "_sock", None)
-            if _sock is not None:
-                _sock.settimeout(15)
-        except Exception:
-            pass
-        try:
-            cur = dbapi_conn.cursor()
-            try:
-                cur.execute("SET SESSION max_execution_time = 10000")   # 10s cap (MySQL, ms)
-            except Exception:
-                pass
-            cur.close()
-        except Exception:
-            pass
-except Exception as _e:
-    try:
-        _mvs_log.error("pool pre-ping setup failed: %s", _e)
-    except Exception:
-        pass
 
 # ===== CORS =====
 # allow_credentials must be False when using "*" so that local HTML files
@@ -1443,6 +1394,7 @@ def _build_push_icon():
             return b""
 
 
+@app.get("/push-badge.png")
 @app.get("/push-icon.png")
 def _serve_push_icon():
     from fastapi.responses import Response as _R
@@ -2588,7 +2540,7 @@ def student_portal_redirect(request: _Request):
     return _RR(url=(("/?" + q) if q else "/"), status_code=307)
 
 @app.get("/health")
-def health():
+async def health():
     return {"status": "ok"}
 
 
