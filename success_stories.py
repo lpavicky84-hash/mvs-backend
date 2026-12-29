@@ -17,10 +17,9 @@ from sqlalchemy.orm import Session, deferred, undefer
 
 from database import Base, SessionLocal, get_db
 from models import AppSetting
-from security import get_admin, require_role
+from security import get_admin, get_any
 
 router = APIRouter(tags=["Success stories"])
-_student_or_admin = require_role("student", "admin")
 _MAX_PHOTO = 3 * 1024 * 1024
 _SEED_KEY = "success_stories_mvs_v1"
 _PORTRAIT_KEY = "success_stories_mvs_portraits_v2"
@@ -248,7 +247,7 @@ _order = (SuccessStory.position.asc(), SuccessStory.id.desc())
 
 
 @router.get("/api/success-stories")
-def gallery(response: Response, db: Session = Depends(get_db), _=Depends(_student_or_admin)):
+def gallery(response: Response, db: Session = Depends(get_db), _=Depends(get_any)):
     response.headers["Cache-Control"] = "private, no-store"
     rows = db.query(SuccessStory).filter_by(published=True).order_by(*_order)
     return {"items": [_item(row) for row in rows]}

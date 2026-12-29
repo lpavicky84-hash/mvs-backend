@@ -1971,7 +1971,7 @@ window.addEventListener('popstate',e=>{
       st.pg===layer.pg&&st.workspace===layer.workspace){
     picker.close(); e.etKeepTeacherDialog=true; _etPushLayer(); return;
   }
-  if(ROLE==='student'&&_etStories.back(st))return;
+  if((ROLE==='student'||ROLE==='teacher')&&_etStories.back(st))return;
   if(ROLE==='student'&&document.getElementById('student-app')?._studentRail?.onBack(st))return;
   _ethLayer=null;_ethClosing=null;
   if(closing&&closing.epoch===_sessionEpoch&&TOKEN&&ROLE==='teacher'&&st?.app==='teacher-app'&&
@@ -6162,6 +6162,7 @@ function _sessionKicked(){
   try{ if(window._hbTimer){ clearInterval(window._hbTimer); window._hbTimer=null; } }catch(e){}
   try{ if(window._prodLiveInt){ clearInterval(window._prodLiveInt); window._prodLiveInt=null; } }catch(e){}
   // saved session clear + token hatao -> refresh/redirect par dobara andar na aaye (loop na ho)
+  _etStories.reset();
   ++_sessionEpoch; mvsDraft37.reset(); _clearPaper35(); _salesStudents26?.reset(); _cookieRefresh=null; _apiBust();
   try{ _clearSession(); }catch(e){}
   try{ TOKEN=null; }catch(e){}
@@ -9391,6 +9392,7 @@ const etTeach=window.etTeach=(()=>{
    document.body.append(el);return el;
  }
  function changeWorkspace(){
+   if(ROLE==='teacher')_etStories.reset();
    by('eth-jump')?.close();closeTools();teacherVideoActions.reset();leaveWeek(true);todayRows=[];dayKey='';nextChange=Infinity;
    if(ROLE!=='teacher'||!TOKEN){_ethLayer=null;_ethClosing=null;}
    window._tvtReset?.();
@@ -10424,8 +10426,9 @@ function tPage(page,el){
   _setPage(titles[page]||page);
   document.getElementById('t-title').textContent=titles[page]||page;
   etTeach.onPage(page);
+  _etStories.teacherPage(page);
   stopCountdown();
-  _curLoader=function(){ _tLoadPage(page); };
+  _curLoader=function(){ _tLoadPage(page);if(page==='dashboard')_etStories.teacherPage(page,true); };
   _tSectionPrepare(page,panel);
   if(fromWeek||page==='week'||page==='vtasks'||page==='payout'||openToday||!_pgSkipLoad('teacher',page)) _tLoadPage(page);
 }
@@ -34987,11 +34990,11 @@ const etStoriesAdmin=(()=>{
       </div>
       <div class="sa45-fields">
         <label class="sa45-full">Student name<input required name="student" maxlength="100" placeholder="Full name" value="${esc(current.name)}"></label>
-        <label>Result<input required name="score" maxlength="48" placeholder="e.g. 92%" value="${esc(current.score)}"></label>
+        <label>Result<input required name="score" maxlength="48" placeholder="e.g. 92% or 460/500" value="${esc(current.score)}"></label>
         <label>Year<input type="number" name="year" min="1900" max="2100" placeholder="Optional" value="${esc(current.year)}"></label>
         <label>Batch<input name="batch" maxlength="120" placeholder="e.g. Lakshya" value="${esc(current.batch)}"></label>
         <label>Display order<input type="number" required name="position" min="0" max="99999" value="${Number(current.position)}"></label>
-        <small class="sa45-full">Lower numbers appear first. Newer stories come first in a tie.</small>
+        <small class="sa45-full">Results are ranked by percentage. Use display order to sort ties and other stories.</small>
         <label class="sa45-full">Story<textarea rows="3" name="story" maxlength="2500" placeholder="Optional student experience or achievement">${esc(current.story)}</textarea></label>
         <label class="sa45-full">Interview link<input type="url" name="video_url" maxlength="1024" placeholder="https://…" value="${esc(current.video_url)}"></label>
         <small class="sa45-full">Optional YouTube, MP4 or WebM link over HTTPS.</small>
@@ -44019,6 +44022,10 @@ function _etNext(box,p){
 // Published results are editorial content. No lookup of the signed-in student's private record.
 const _etStories=(()=>{
   const path='/api/success-stories';
+  const ownerKey=()=>[ROLE,_sessionEpoch,ROLE==='teacher'?window._tActiveCat?.id:_sBatchEpoch].join('/');
+  const isHome=()=>ROLE==='teacher'
+    ? !!document.querySelector('#teacher-app.active #t-page-dashboard.active')
+    : ROLE==='student'&&_sCurrentPage()==='dashboard';
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
   const icon=(d,w=18)=>`<svg width="${w}" height="${w}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${d}"/></svg>`;
   const cup=(w=17)=>icon('M6 3h12v5a6 6 0 0 1-12 0zM6 5H2v2a5 5 0 0 0 5.5 5M18 5h4v2a5 5 0 0 1-5.5 5M12 14v4m-4 3h8m-7 0 1-3h4l1 3',w);
@@ -44052,7 +44059,7 @@ const _etStories=(()=>{
     const d=document.createElement('dialog');
     d.className='ss45 '+cls;d.setAttribute('aria-label',label);
     d.innerHTML=html;
-    document.getElementById('student-app').appendChild(d);
+    root.closest('.app').appendChild(d);
     layers.push(d);
     try{history.pushState({...history.state,ssStoryDepth:layers.length},'');d.tracked=true;}catch(_){}
     function dismiss(){
@@ -44073,6 +44080,65 @@ const _etStories=(()=>{
     return d;
   }
   const meta=t=>[t.batch,t.year].filter(Boolean).join(' · ');
+  // Keep the server's display order within each tie. Give the same rank to
+  // equal marks even after a search or a batch filter narrows the gallery.
+  function percentage(label){
+    const s=String(label).normalize('NFKC').trim();
+    const number=/^(\d+(?:\.\d+)?)\s*(?:%|percent)?$/i.exec(s);
+    const points=/^(\d+(?:\.\d+)?)\s*\/\s*(\d+(?:\.\d+)?)$/.exec(s);
+    const value=number?Number(number[1]):points && +points[2]>0?(+points[1]/+points[2])*100:NaN;
+    return Number.isFinite(value)&&value>=0&&value<=100?Number(value.toFixed(8)):null;
+  }
+  function ranked(rows){
+    const ordered=rows.map(t=>({...t,percent:percentage(t.score)}))
+      .sort((a,b)=>(b.percent??-1)-(a.percent??-1));
+    let place=0,last=null;
+    for(const t of ordered){
+      if(t.percent!==null&&t.percent!==last){last=t.percent;place++;}
+      t.rank=t.percent!==null&&place<=3?place:0;
+    }
+    return ordered;
+  }
+  const crown=`<svg aria-hidden="true" class="ss-crown" viewBox="0 0 48 34" width="42" height="30" fill="none">
+    <g fill="#ffcf50" stroke="#b6790c" stroke-linejoin="round" stroke-width="1.15">
+      <path d="M5 10 16 17 24 4 32 17 43 10 38 26 10 26Z"/>
+      <rect x="10" y="28" width="28" height="3.8" rx="1.9"/>
+      <circle cx="4.5" cy="9" r="2.6"/><circle cx="24" cy="4" r="3"/><circle cx="43.5" cy="9" r="2.6"/>
+    </g>
+    <path d="m24 8 6 10-6 6-6-6Z" fill="#fff6ac" stroke="none"/>
+    <path d="m5.6 11 4.8 14.2H17Zm36.8 0-4.8 14.2H31Z" fill="#e99c20" stroke="none"/>
+    <path d="m24 13 3.2 5-3.2 4-3.2-4Z" fill="#ce8005" stroke="none"/>
+  </svg>`;
+  const sprig=`<svg aria-hidden="true" viewBox="0 0 12 18" width="11" height="17" stroke="none" fill="currentColor">
+    <path stroke="none" d="M5 1Q1.5 3 3 6.5Q6 5.4 5 1ZM.4 5Q-.3 9 3.7 10.5Q4 7 .4 5ZM7 6.4Q3.8 7.2 4.6 11Q7.7 9.6 7 6.4ZM1.7 11Q3 15 7 14.7Q6.5 11.8 1.7 11ZM8 10Q6.1 12.6 8.3 15Q10.1 12.4 8 10ZM5.5 16Q9 18.5 12 16.8Q9.6 14.5 5.5 16Z"/>
+  </svg>`;
+  function award(t){
+    if(!t.rank)return '';
+    return `<span class="ss-rank" data-rank="${t.rank}">${t.rank===1?crown:''}${sprig}Rank ${t.rank}${sprig}</span>`;
+  }
+  // Lift local contrast for small, compressed sources at display time only.
+  const detailFilter=`<svg aria-hidden="true" class="ss-optics" width="0" height="0">
+    <defs><filter id="ss47-detail" color-interpolation-filters="sRGB">
+      <feGaussianBlur in="SourceGraphic" stdDeviation=".75" result="soft" edgeMode="duplicate"/>
+      <feComposite in="SourceGraphic" in2="soft" operator="arithmetic" k2="1.32" k3="-.32"/>
+    </filter></defs>
+  </svg>`;
+  function fitPhoto(img,host){
+    const ratio=img.naturalWidth/img.naturalHeight;
+    if(host.closest('.ss-face')){
+      // Fit the original portrait into the sheet, keeping its aspect ratio
+      // and limiting enlargement on dense phone and laptop displays.
+      const density=Math.min(2.4,window.devicePixelRatio||1);
+      const maxSide=Math.round(Math.max(132,Math.min(290,Math.max(img.naturalHeight,img.naturalWidth)*Math.min(1.07,1.68/density))));
+      host.style.setProperty('--ss-bound',maxSide+'px');
+      host.style.setProperty('--ss-shape',ratio);
+      host.classList.toggle('ss-compact',Math.min(img.naturalWidth,img.naturalHeight)<320);
+      host.classList.add('ss-contain');
+    }else if(ratio<.876||ratio>1.08){
+      host.classList.add('ss-contain');
+      if(ratio<.876)host.style.setProperty('--ss-ratio',Math.max(.55,ratio));
+    }
+  }
   function score(t,medal=false){
     return `<span class="ss-score">${medal?cup(14):''}<span>${esc(t.score)}</span></span>`;
   }
@@ -44085,13 +44151,7 @@ const _etStories=(()=>{
     if(!img?.dataset.url)return;
     img.onload=()=>{
       const host=img.parentElement;if(!host)return;
-      const ratio=img.naturalWidth/img.naturalHeight;
-      if(ratio<.876||ratio>1.08||host.closest('.ss-face')){
-        host.classList.add('ss-contain');
-        if(host.closest('.ss-id')){
-          if(ratio<.876)host.style.setProperty('--ss-ratio',Math.max(.55,ratio));
-        }else host.style.setProperty('--ss-blur','url("'+img.src+'")');
-      }
+      fitPhoto(img,host);
       if(!motion.matches)img.animate?.([{opacity:0},{opacity:1}],{duration:210,easing:'ease-out'});
     };
     img.onerror=()=>img.remove();
@@ -44130,14 +44190,15 @@ const _etStories=(()=>{
   }
   function view(items,index,origin){
     const d=dialog('ss-view','Student result',`${round('close','Close story',cross)}
-      <div class="ss-detail" tabindex="0"><div class="ss-face"><div class="ss-pic"></div>
+      ${detailFilter}<div class="ss-detail" tabindex="0"><div class="ss-face"><div class="ss-pic"></div>
       ${items.length>1?round('prev','Previous story',prev)+round('next','Next story',next):''}</div>
       <div class="ss-info" aria-live="polite"></div></div>`);
     const pic=d.querySelector('.ss-pic'),detail=d.querySelector('.ss-detail'),info=d.querySelector('.ss-info');
     function show(step){
       index=(index+step+items.length)%items.length;
       const t=items[index];
-      pic.innerHTML=photo(t,'view')+score(t,true)+`<span class="ss-pos">${index+1} / ${items.length}</span>`;
+      pic.dataset.rank=t.rank;
+      pic.innerHTML=award(t)+photo(t,'view')+score(t,true)+`<span class="ss-pos">${index+1} / ${items.length}</span>`;
       load(pic.querySelector('img'));
       info.innerHTML=`<h3>${esc(t.name)}</h3><small>${esc([t.score.length>9?t.score:'',meta(t)].filter(Boolean).join(' · '))}</small>`+
         (t.story?`<p>${esc(t.story)}</p>`:'')+
@@ -44218,8 +44279,8 @@ const _etStories=(()=>{
       status.textContent=rows.length+' '+(videos?'interview':'result')+(rows.length===1?'':'s');
       empty.hidden=rows.length>0;
       obs?.disconnect();waiting.clear();scroll.scrollTop=0;
-      grid.innerHTML=rows.map((t,i)=>`<button type="button" class="ss-tile" data-i="${i}">
-        ${photo(t)}<strong>${esc(t.name)}</strong><small>${esc(meta(t))}</small>
+      grid.innerHTML=rows.map((t,i)=>`<button type="button" class="ss-tile" data-rank="${t.rank}" data-i="${i}">
+        ${award(t)}${photo(t)}<strong>${esc(t.name)}</strong><small>${esc(meta(t))}</small>
       </button>`).join('');
       grid.querySelectorAll('img').forEach(img=>obs?obs.observe(img):waiting.add(img));
       if(!obs)pump();
@@ -44244,38 +44305,71 @@ const _etStories=(()=>{
       <div class="ss-nav">${count>1?round('prev','Previous student',prev):''}<button type="button" class="ss-all">See all success stories ${next}</button>${count>1?round('next','Next student',next):''}</div>`;
     const zone=node.querySelector('.ss-showcase'),playBtn=node.querySelector('.ss-play');
     let center=0,paused=motion.matches,timer=0,visible=!window.IntersectionObserver;
-    // Rotate a bounded set of DOM nodes instead of requesting the entire gallery on Home.
+    // First panel shows one representative per distinct top score. Rotate
+    // through ties on each return. All students get a turn in the full reel.
+    const tiers=[1,2,3].map(rank=>items.flatMap((t,i)=>t.rank===rank?[i]:[])).filter(group=>group.length);
+    let podium=tiers.length>0,lap=0;
+    const representative=group=>group[lap%group.length];
     const cards=new Map();
+    function caption(t){
+      const batch=t.year&&/\s+batch$/i.test(t.batch||'')?t.batch.replace(/\s+batch$/i,''):null;
+      if(!batch)return esc(meta(t));
+      return esc(batch)+'<span class="ss-batch">'+esc(t.batch.slice(batch.length))+'</span> · '+esc(t.year);
+    }
     function layout(progress=0){
-      const keep=new Set();
       const n=zone.clientWidth>730?4:zone.clientWidth>440?3:2;
-      for(let slot=-Math.min(n,Math.floor((count-1)/2));slot<=Math.min(n,Math.floor(count/2));slot++){
-        const i=(center+slot+count)%count;
+      const slots=[];
+      if(podium){
+        const [first,second,third]=tiers.map(representative);
+        center=first;
+        slots.push([first,0]);
+        if(second!==undefined)slots.push([second,-1]);
+        if(third!==undefined)slots.push([third,1]);
+      }else{
+        for(let slot=-Math.min(n,Math.floor((count-1)/2));slot<=Math.min(n,Math.floor(count/2));slot++)
+          slots.push([(center+slot+count)%count,slot]);
+      }
+      zone.classList.toggle('ss-podium',podium);
+      zone.classList.toggle('ss-duo',podium&&tiers.length===2);
+      const keep=new Set();
+      for(const [i,slot] of slots){
         keep.add(i);
         let card=cards.get(i);
         if(!card){
           const t=items[i];
           card=document.createElement('button');card.className='ss-id ss-skip';card.type='button';
-          card.innerHTML=photo(t,'hero')+`<span class="ss-plaque"><small>${esc(meta(t))}</small><strong>${esc(t.name)}</strong></span>`;
-          card.setAttribute('aria-label',[t.name,t.score,meta(t)].filter(Boolean).join(', '));
-          card.onclick=()=>{pause(true);if(i===center)view(items,i,card);else go(+card.dataset.slot);};
+          card.dataset.rank=t.rank;
+          card.innerHTML=award(t)+photo(t,'hero')+`<span class="ss-plaque"><small>${caption(t)}</small><strong>${esc(t.name)}</strong></span>`;
+          card.setAttribute('aria-label',[t.rank?'Rank '+t.rank:'',t.name,t.score,meta(t)].filter(Boolean).join(', '));
+          card.onclick=()=>{pause(true);if(podium||i===center)view(items,i,card);else go(+card.dataset.slot,i);};
           cards.set(i,card);zone.append(card);
           requestAnimationFrame(()=>card.classList.remove('ss-skip'));
         }
         const d=slot+progress,a=Math.abs(d);
         if(visible&&a<=Math.max(1,Math.ceil(zone.clientWidth/300)))load(card.querySelector('img'));
-        card.dataset.slot=slot;card.tabIndex=slot===0?0:-1;
+        card.dataset.slot=slot;card.tabIndex=podium||slot===0?0:-1;
         card.setAttribute('aria-current',String(!slot));
-        card.style.setProperty('--x',Math.sign(d)*(Math.min(1,a)*.955+Math.max(0,a-1)*.79));
-        card.style.setProperty('--sc',1-.2*Math.min(1,a)-.08*Math.min(1,Math.max(0,a-1)));
-        card.style.setProperty('--op',String(1-.18*Math.min(1,a)-.22*Math.max(0,a-1)));
+        const x=podium ? (tiers.length===2 ? .52 : 0)+d*1.06 :
+          Math.sign(d)*(Math.min(1,a)*.955+Math.max(0,a-1)*.79);
+        card.style.setProperty('--x',x);
+        card.style.setProperty('--sc',podium?(slot ? .84 : 1):1-.2*Math.min(1,a)-.08*Math.min(1,Math.max(0,a-1)));
+        card.style.setProperty('--op',podium?1:1-.18*Math.min(1,a)-.22*Math.max(0,a-1));
         card.style.zIndex=Math.round(50-a*10);
       }
       for(const [i,el] of cards)if(!keep.has(i)){el.remove();cards.delete(i);}
     }
-    function go(step){
-      const focused=zone.contains(document.activeElement);
-      center=(center+step+count)%count;layout();
+    function go(step,target){
+      const focused=zone.contains(document.activeElement),wasPodium=podium;
+      if(step){
+        if(podium){podium=false;center=step>0?0:count-1;}
+        else if(target!==undefined)center=target;
+        else if(tiers.length&&(center+step<0||center+step>=count)){
+          podium=true;
+          if(step>0)lap++;
+        }else center=(center+step+count)%count;
+      }
+      layout();
+      if(wasPodium!==podium&&!motion.matches)zone.animate?.([{opacity:.5},{opacity:1}],{duration:360,easing:'ease-out'});
       if(focused)cards.get(center).focus({preventScroll:true});
     }
     function schedule(){
@@ -44283,7 +44377,7 @@ const _etStories=(()=>{
       node.classList.toggle('ss-stop',paused||!visible||document.hidden);
       if(!paused&&visible&&!document.hidden&&count>1)timer=setInterval(()=>{
         if(!node.isConnected){clearInterval(timer);return;}
-        if(layers.length||_sCurrentPage()!=='dashboard'||document.querySelector('#modal.open,dialog[open]')||
+        if(layers.length||!isHome()||document.querySelector('#modal.open,dialog[open]')||
           node.contains(document.activeElement)||(matchMedia('(hover:hover)').matches&&node.matches(':hover')))return;
         go(1);
       },4800);
@@ -44323,8 +44417,8 @@ const _etStories=(()=>{
     };
   }
   function mount(host,before){
-    if(!host||ROLE!=='student'||!TOKEN)return;
-    const owner=[_sessionEpoch,_sBatchEpoch].join('/');
+    if(!host||!TOKEN||!['teacher','student'].includes(ROLE)||!host.closest('#'+ROLE+'-app'))return;
+    const owner=ownerKey();
     if(identity!==owner){reset();identity=owner;}
     if(!root){
       root=document.createElement('section');root.className='ss45 ss-home';root.hidden=true;
@@ -44332,264 +44426,391 @@ const _etStories=(()=>{
       if(!document.getElementById('student-stories-style')){
         const tag=document.createElement('style');tag.id='student-stories-style';tag.textContent=`
 /* All motion and colours scoped to the published success story collection. */
-#student-app .ss45 {--ss-ink:#102a40;--ss-note:#506577;--ss-sheet:#fff;--ss-line:#dce5ec;--ss-soft:#eff4f8;--ss-accent:#086960;--ss-gold:#ffd675;--ss-metal:linear-gradient(115deg,#fff0ad,#ffcd55 62%,#ffbd48);color:var(--ss-ink);font-family:inherit;line-height:1.35;letter-spacing:normal;box-sizing:border-box;overflow-wrap:anywhere}
-body.dark #student-app .ss45{--ss-ink:#f3f7fe;--ss-note:#b6c8d9;--ss-sheet:#0d2031;--ss-line:#294052;--ss-soft:#192f43;--ss-accent:#7fe9d4;color-scheme:dark}
-#student-app .ss45 *{box-sizing:border-box}
-#student-app .ss45 [hidden],#student-app .ss45[hidden]{display:none!important}
-#student-app .ss45 button,#student-app .ss45 a{color:inherit;cursor:pointer;font:inherit;text-decoration:none;border:0;padding:0;margin:0;text-align:inherit;background:none;box-shadow:none;appearance:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
-#student-app .ss45 svg{flex:none;display:block;stroke:currentColor;color:inherit}
-#student-app .ss45 :focus-visible{outline:3px solid #00bca8;outline-offset:2px}
-#student-app .ss45.ss-home{container:success / inline-size;position:relative;isolation:isolate;overflow:hidden;min-width:0;text-align:center}
-#student-app .ss45 .ss-ornament{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;color:#ffd88c}
-#student-app .ss45 .ss-spark{position:absolute;z-index:-1;width:11px;height:11px;clip-path:polygon(50% 0,63% 38%,100% 50%,63% 62%,50% 100%,37% 62%,0 50%,37% 38%);background:#ffe7a8;animation:ss-glint 3.8s ease-in-out infinite alternate;pointer-events:none}
+:is(#student-app,#teacher-app) .ss45 {--ss-ink:#102a40;--ss-note:#506577;--ss-sheet:#fff;--ss-line:#dce5ec;--ss-soft:#eff4f8;--ss-accent:#086960;--ss-gold:#ffd675;--ss-metal:linear-gradient(115deg,#fff0ad,#ffcd55 62%,#ffbd48);color:var(--ss-ink);font-family:inherit;line-height:1.35;letter-spacing:normal;box-sizing:border-box;overflow-wrap:anywhere}
+body.dark :is(#student-app,#teacher-app) .ss45{--ss-ink:#f3f7fe;--ss-note:#b6c8d9;--ss-sheet:#0d2031;--ss-line:#294052;--ss-soft:#192f43;--ss-accent:#7fe9d4;color-scheme:dark}
+:is(#student-app,#teacher-app) .ss45 *{box-sizing:border-box}
+:is(#student-app,#teacher-app) .ss45 [hidden],:is(#student-app,#teacher-app) .ss45[hidden]{display:none!important}
+:is(#student-app,#teacher-app) .ss45 button,:is(#student-app,#teacher-app) .ss45 a{color:inherit;cursor:pointer;font:inherit;text-decoration:none;border:0;padding:0;margin:0;text-align:inherit;background:none;box-shadow:none;appearance:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
+:is(#student-app,#teacher-app) .ss45 svg{flex:none;display:block;stroke:currentColor;color:inherit}
+:is(#student-app,#teacher-app) .ss45 :focus-visible{outline:3px solid #00bca8;outline-offset:2px}
+:is(#student-app,#teacher-app) .ss45.ss-home{container:success / inline-size;position:relative;isolation:isolate;overflow:hidden;min-width:0;text-align:center}
+:is(#student-app,#teacher-app) .ss45 .ss-ornament{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;color:#ffd88c}
+:is(#student-app,#teacher-app) .ss45 .ss-spark{position:absolute;z-index:-1;width:11px;height:11px;clip-path:polygon(50% 0,63% 38%,100% 50%,63% 62%,50% 100%,37% 62%,0 50%,37% 38%);background:#ffe7a8;animation:ss-glint 3.8s ease-in-out infinite alternate;pointer-events:none}
 @keyframes ss-glint{from{opacity:.28;transform:scale(.74)}to{opacity:1;transform:scale(1.22) rotate(10deg)}}
-#student-app .ss45 .ss-kicker{display:inline-flex;align-items:center;justify-content:center;gap:9px;color:var(--ss-gold);font-weight:800;letter-spacing:.18em;font-size:10px;text-transform:uppercase;line-height:1.35}
-#student-app .ss45 .ss-kicker:before,#student-app .ss45 .ss-kicker:after{content:'';height:1px;width:27px;background:linear-gradient(90deg,transparent,#ffda86)}
-#student-app .ss45 .ss-kicker:after{transform:rotate(180deg)}
-#student-app .ss45 .ss-intro{padding:22px 12px 0;position:relative}
-#student-app .ss45 .ss-intro h3{color:#fff;margin:4px 0 0;letter-spacing:-.045em;font-size:clamp(20px,5.9cqw,30px);line-height:1.2;font-weight:800}
-#student-app .ss45 .ss-intro h3 em{color:#ffda7c;font-style:normal}
-#student-app .ss45 .ss-round{flex:none;display:inline-grid;place-items:center;min-width:38px;height:38px;border-radius:50%;color:inherit;background:#ffffff16;border:1px solid #ffffff36;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
-#student-app .ss45 .ss-round:hover{background:#ffffff2f}
-#student-app .ss45 .ss-play{position:absolute;right:12px;top:12px;min-width:34px;height:34px}
-#student-app .ss45 .ss-showcase{position:relative;--w:clamp(135px,46cqw,182px);height:calc(var(--w) + 125px);margin:0 auto;user-select:none;-webkit-user-select:none;touch-action:pan-y pinch-zoom;overflow:hidden;max-width:1110px}
-#student-app .ss45 .ss-id{position:absolute;bottom:16px;left:50%;display:block;width:var(--w);transform-origin:50% 100%;transform:translateX(calc(-50% + var(--x)*100%)) scale(var(--sc));opacity:var(--op);transition:transform .48s cubic-bezier(.21,.86,.24,1),opacity .38s;touch-action:pan-y pinch-zoom;text-align:center;outline-offset:5px;border-radius:16px}
-#student-app .ss45 .ss-id.ss-skip,#student-app .ss45 .ss-drag .ss-id{transition:none}
-#student-app .ss45 .ss-portrait{position:relative;display:grid;place-items:center;background:linear-gradient(135deg,#315773,#122d40);color:#e1f7fc;overflow:hidden;isolation:isolate;font-size:1.2rem;font-weight:800;aspect-ratio:1}
-#student-app .ss45 .ss-portrait img{display:block;position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;object-fit:cover;object-position:50% 35%;pointer-events:none;user-select:none;-webkit-user-drag:none}
-#student-app .ss45 .ss-id .ss-portrait{width:91%;margin:auto;border:2px solid #ffffff45;border-radius:18px 18px 10px 10px;transition:border-color .28s,box-shadow .38s}
-#student-app .ss45 .ss-plaque{display:flex;flex-direction:column;align-items:center;justify-content:center;margin-top:5px;padding:12px 4px 8px;min-height:64px;border-radius:12px;line-height:1.3;background:linear-gradient(160deg,#233d56,#172a40);border:1px solid #ffffff38;position:relative;transition:border-color .28s}
-#student-app .ss45 .ss-plaque small{font-size:clamp(10px,3cqw,12px);color:#ffdc8f;font-weight:700;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#student-app .ss45 .ss-plaque strong,#student-app .ss45 .ss-tile strong{font-size:clamp(14px,4cqw,17px);font-weight:800;line-height:1.25;letter-spacing:-.025em;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:100%}
-#student-app .ss45 .ss-id[aria-current=true] .ss-portrait{border-color:#ffda77;box-shadow:0 0 0 4px #ffde8117,0 0 28px #f8c26144}
-#student-app .ss45 .ss-id[aria-current=true] .ss-plaque{border-color:#ffcd5f;box-shadow:0 5px 18px #01182d82;background:linear-gradient(160deg,#374654,#11263d)}
-#student-app .ss45 .ss-score{position:absolute;bottom:7px;left:7px;max-width:calc(100% - 14px);color:#282113;background:var(--ss-metal);display:inline-flex;align-items:center;gap:4px;border:1px solid #ffedb8;border-radius:7px;font-size:14px;font-weight:850;letter-spacing:-.02em;line-height:1.2;padding:4px 7px;box-shadow:0 2px 7px #131a2845}
-#student-app .ss45 .ss-score span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#student-app .ss45 .ss-nav{display:flex;align-items:center;justify-content:center;gap:16px;padding:0 14px 17px}
-#student-app .ss45 .ss-all{display:inline-flex;align-items:center;justify-content:center;gap:12px;border-radius:12px;background:#ffffff13;border:1px solid #ffffff40;min-height:44px;min-width:260px;padding:7px 12px;font-size:14px;font-weight:700;transition:background .2s}
-#student-app .ss45 .ss-all:hover{background:#ffffff25}
+:is(#student-app,#teacher-app) .ss45 .ss-kicker{display:inline-flex;align-items:center;justify-content:center;gap:9px;color:var(--ss-gold);font-weight:800;letter-spacing:.18em;font-size:10px;text-transform:uppercase;line-height:1.35}
+:is(#student-app,#teacher-app) .ss45 .ss-kicker:before,:is(#student-app,#teacher-app) .ss45 .ss-kicker:after{content:'';height:1px;width:27px;background:linear-gradient(90deg,transparent,#ffda86)}
+:is(#student-app,#teacher-app) .ss45 .ss-kicker:after{transform:rotate(180deg)}
+:is(#student-app,#teacher-app) .ss45 .ss-intro{padding:22px 12px 0;position:relative}
+:is(#student-app,#teacher-app) .ss45 .ss-intro h3{color:#fff;margin:4px 0 0;letter-spacing:-.045em;font-size:clamp(20px,5.9cqw,30px);line-height:1.2;font-weight:800}
+:is(#student-app,#teacher-app) .ss45 .ss-intro h3 em{color:#ffda7c;font-style:normal}
+:is(#student-app,#teacher-app) .ss45 .ss-round{flex:none;display:inline-grid;place-items:center;min-width:38px;height:38px;border-radius:50%;color:inherit;background:#ffffff16;border:1px solid #ffffff36;backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+:is(#student-app,#teacher-app) .ss45 .ss-round:hover{background:#ffffff2f}
+:is(#student-app,#teacher-app) .ss45 .ss-play{position:absolute;right:12px;top:12px;min-width:34px;height:34px}
+:is(#student-app,#teacher-app) .ss45 .ss-showcase{position:relative;--w:clamp(135px,46cqw,182px);height:calc(var(--w) + 125px);margin:0 auto;user-select:none;-webkit-user-select:none;touch-action:pan-y pinch-zoom;overflow:hidden;max-width:1110px}
+:is(#student-app,#teacher-app) .ss45 .ss-id{position:absolute;bottom:16px;left:50%;display:block;width:var(--w);transform-origin:50% 100%;transform:translateX(calc(-50% + var(--x)*100%)) scale(var(--sc));opacity:var(--op);transition:transform .48s cubic-bezier(.21,.86,.24,1),opacity .38s;touch-action:pan-y pinch-zoom;text-align:center;outline-offset:5px;border-radius:16px}
+:is(#student-app,#teacher-app) .ss45 .ss-id.ss-skip,:is(#student-app,#teacher-app) .ss45 .ss-drag .ss-id{transition:none}
+:is(#student-app,#teacher-app) .ss45 .ss-portrait{position:relative;display:grid;place-items:center;background:linear-gradient(135deg,#315773,#122d40);color:#e1f7fc;overflow:hidden;isolation:isolate;font-size:1.2rem;font-weight:800;aspect-ratio:1}
+:is(#student-app,#teacher-app) .ss45 .ss-portrait img{display:block;position:absolute;inset:0;width:100%;height:100%;border:0;border-radius:0;object-fit:cover;object-position:50% 35%;pointer-events:none;user-select:none;-webkit-user-drag:none}
+:is(#student-app,#teacher-app) .ss45 .ss-id .ss-portrait{width:91%;margin:auto;border:2px solid #ffffff45;border-radius:18px 18px 10px 10px;transition:border-color .28s,box-shadow .38s}
+:is(#student-app,#teacher-app) .ss45 .ss-plaque{display:flex;flex-direction:column;align-items:center;justify-content:center;margin-top:5px;padding:12px 4px 8px;min-height:64px;border-radius:12px;line-height:1.3;background:linear-gradient(160deg,#233d56,#172a40);border:1px solid #ffffff38;position:relative;transition:border-color .28s}
+:is(#student-app,#teacher-app) .ss45 .ss-plaque small{font-size:clamp(10px,3cqw,12px);color:#ffdc8f;font-weight:700;max-width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+:is(#student-app,#teacher-app) .ss45 .ss-plaque strong,:is(#student-app,#teacher-app) .ss45 .ss-tile strong{font-size:clamp(14px,4cqw,17px);font-weight:800;line-height:1.25;letter-spacing:-.025em;margin-top:3px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;max-width:100%}
+:is(#student-app,#teacher-app) .ss45 .ss-id[aria-current=true] .ss-portrait{border-color:#ffda77;box-shadow:0 0 0 4px #ffde8117,0 0 28px #f8c26144}
+:is(#student-app,#teacher-app) .ss45 .ss-id[aria-current=true] .ss-plaque{border-color:#ffcd5f;box-shadow:0 5px 18px #01182d82;background:linear-gradient(160deg,#374654,#11263d)}
+:is(#student-app,#teacher-app) .ss45 .ss-score{position:absolute;bottom:7px;left:7px;max-width:calc(100% - 14px);color:#282113;background:var(--ss-metal);display:inline-flex;align-items:center;gap:4px;border:1px solid #ffedb8;border-radius:7px;font-size:14px;font-weight:850;letter-spacing:-.02em;line-height:1.2;padding:4px 7px;box-shadow:0 2px 7px #131a2845}
+:is(#student-app,#teacher-app) .ss45 .ss-score span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+:is(#student-app,#teacher-app) .ss45 .ss-nav{display:flex;align-items:center;justify-content:center;gap:16px;padding:0 14px 17px}
+:is(#student-app,#teacher-app) .ss45 .ss-all{display:inline-flex;align-items:center;justify-content:center;gap:12px;border-radius:12px;background:#ffffff13;border:1px solid #ffffff40;min-height:44px;min-width:260px;padding:7px 12px;font-size:14px;font-weight:700;transition:background .2s}
+:is(#student-app,#teacher-app) .ss45 .ss-all:hover{background:#ffffff25}
 @container success (max-width:446px){
- #student-app .ss45 .ss-nav{gap:8px;padding:0 10px 14px}
- #student-app .ss45 .ss-all{min-width:0;flex:1;font-size:13px;gap:3px;letter-spacing:-.025em;padding:7px 5px}
- #student-app .ss45 .ss-all svg{display:none}
- #student-app .ss45 .ss-intro{padding-top:17px}
- #student-app .ss45 .ss-play{top:6px;right:7px}
+ :is(#student-app,#teacher-app) .ss45 .ss-nav{gap:8px;padding:0 10px 14px}
+ :is(#student-app,#teacher-app) .ss45 .ss-all{min-width:0;flex:1;font-size:13px;gap:3px;letter-spacing:-.025em;padding:7px 5px}
+ :is(#student-app,#teacher-app) .ss45 .ss-all svg{display:none}
+ :is(#student-app,#teacher-app) .ss45 .ss-intro{padding-top:17px}
+ :is(#student-app,#teacher-app) .ss45 .ss-play{top:6px;right:7px}
 }
 html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!important;overscroll-behavior:none}
-#student-app dialog.ss45{margin:auto;position:fixed;inset:0;border:none;border-radius:24px;padding:0;width:min(1000px,94vw);max-width:100vw;height:min(860px,93vh);height:min(860px,93dvh);max-height:100vh;max-height:100dvh;background:var(--ss-sheet);overflow:hidden;box-shadow:0 20px 90px #02152660;text-align:left}
-#student-app dialog.ss45[open]{display:flex;flex-direction:column;animation:ss-open .3s cubic-bezier(.16,1,.38,1)}
-#student-app dialog.ss45::backdrop{background:rgba(4,14,28,.63);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
+:is(#student-app,#teacher-app) dialog.ss45{margin:auto;position:fixed;inset:0;border:none;border-radius:24px;padding:0;width:min(1000px,94vw);max-width:100vw;height:min(860px,93vh);height:min(860px,93dvh);max-height:100vh;max-height:100dvh;background:var(--ss-sheet);overflow:hidden;box-shadow:0 20px 90px #02152660;text-align:left}
+:is(#student-app,#teacher-app) dialog.ss45[open]{display:flex;flex-direction:column;animation:ss-open .3s cubic-bezier(.16,1,.38,1)}
+:is(#student-app,#teacher-app) dialog.ss45::backdrop{background:rgba(4,14,28,.63);backdrop-filter:blur(5px);-webkit-backdrop-filter:blur(5px)}
 @keyframes ss-open{from{opacity:0;transform:translateY(14px) scale(.97)}to{opacity:1;transform:none}}
-#student-app .ss45 .ss-bar{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--ss-line);padding:14px 22px;color:var(--ss-ink);flex:none}
-#student-app .ss45 .ss-bar h2{font-size:21px;line-height:1.2;letter-spacing:-.04em;font-weight:800;margin:0;color:inherit;flex:1}
-#student-app .ss45 .ss-bar .ss-round{background:var(--ss-soft);border:1px solid var(--ss-line)}
-#student-app .ss45 .ss-scroll{overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:1;scroll-padding-top:78px;padding:0 24px 32px}
-#student-app .ss45 .ss-banner{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;gap:19px;border-radius:18px;background:radial-gradient(ellipse at left bottom,#116163,transparent 80%),linear-gradient(125deg,#102c49,#0d1e35);color:#fff;padding:18px 24px;min-height:106px;margin-top:18px}
-#student-app .ss45 .ss-banner strong{font-size:26px;line-height:1.15;letter-spacing:-.035em;display:block;margin:0 0 5px}
-#student-app .ss45 .ss-banner b{color:var(--ss-gold)}
-#student-app .ss45 .ss-banner small{font-size:14px;color:#e1f4fb;font-weight:500}
-#student-app .ss45 .ss-medal{width:74px;height:74px;flex:none;display:grid;place-items:center;border:1px solid #ffdd8399;box-shadow:0 0 0 6px #ffc95b13,0 0 32px #e8b83f44,inset 0 0 0 4px #f9d26b1c;border-radius:50%;background:linear-gradient(155deg,#fbdc78,#d78c21);color:#502d03}
-#student-app .ss45 .ss-filters{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:16px 0;background:var(--ss-sheet);flex-wrap:wrap}
-#student-app .ss45 .ss-filters select,#student-app .ss45 .ss-search{background:var(--ss-soft);border:1px solid var(--ss-line);border-radius:12px;flex:1;min-width:0;height:42px;font:inherit;font-size:14px;color:var(--ss-ink);font-weight:650;margin:0;max-width:210px;padding:0 10px;text-overflow:ellipsis;appearance:auto}
-#student-app .ss45 .ss-search{display:flex;align-items:center;gap:7px;color:var(--ss-note);max-width:none;flex:1.4}
-#student-app .ss45 .ss-search input{color:var(--ss-ink);border:0;min-width:0;width:100%;height:100%;font:inherit;background:none;font-weight:500;font-size:16px;outline:none;box-shadow:none;padding:0;margin:0}
-#student-app .ss45 .ss-search input::placeholder{color:var(--ss-note)}
-#student-app .ss45 .ss-search:focus-within{outline:2px solid var(--ss-accent)}
-#student-app .ss45 .ss-tabs{padding:3px;display:flex;align-items:stretch;gap:3px;height:42px;background:var(--ss-soft);border-radius:12px}
-#student-app .ss45 .ss-tabs button{border-radius:9px;font-size:14px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 13px;color:var(--ss-note);flex:1}
-#student-app .ss45 .ss-tabs button[aria-pressed=true]{color:var(--ss-ink);background:var(--ss-sheet);box-shadow:0 1px 4px #09243a18}
-#student-app .ss45 .ss-total{color:var(--ss-note);font-size:13px;margin-left:auto;font-weight:650}
-#student-app .ss45 .ss-grid{display:grid;gap:22px 14px;grid-template-columns:repeat(6,minmax(0,1fr))}
-#student-app .ss45 .ss-tile{min-width:0;display:flex;flex-direction:column;align-items:stretch;position:relative;border-radius:13px;line-height:1.25;transition:transform .23s}
-@media(hover:hover){#student-app .ss45 .ss-tile:hover{transform:translateY(-3px)}}
-#student-app .ss45 .ss-tile .ss-portrait{border-radius:14px;width:100%;margin-bottom:12px}
-#student-app .ss45 .ss-tile strong{color:var(--ss-ink);font-size:15px}
-#student-app .ss45 .ss-tile small{color:var(--ss-note);font-size:12px;margin:3px 0}
-#student-app .ss45 .ss-tile .ss-score{font-size:13px;padding:3px 6px}
-#student-app .ss45 .ss-video{position:absolute;top:7px;right:7px;width:26px;height:26px;border-radius:50%;background:#04172ec9;color:#fff;display:grid;place-items:center}
-#student-app .ss45 .ss-none{text-align:center;margin:28px auto;color:var(--ss-note);font-size:15px}
-#student-app .ss45 .ss-none button{display:block;margin:12px auto;color:var(--ss-accent);font-size:14px;font-weight:800;padding:8px}
+:is(#student-app,#teacher-app) .ss45 .ss-bar{display:flex;align-items:center;gap:12px;border-bottom:1px solid var(--ss-line);padding:14px 22px;color:var(--ss-ink);flex:none}
+:is(#student-app,#teacher-app) .ss45 .ss-bar h2{font-size:21px;line-height:1.2;letter-spacing:-.04em;font-weight:800;margin:0;color:inherit;flex:1}
+:is(#student-app,#teacher-app) .ss45 .ss-bar .ss-round{background:var(--ss-soft);border:1px solid var(--ss-line)}
+:is(#student-app,#teacher-app) .ss45 .ss-scroll{overflow-y:auto;overscroll-behavior:contain;min-height:0;flex:1;scroll-padding-top:78px;padding:0 24px 32px}
+:is(#student-app,#teacher-app) .ss45 .ss-banner{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;gap:19px;border-radius:18px;background:radial-gradient(ellipse at left bottom,#116163,transparent 80%),linear-gradient(125deg,#102c49,#0d1e35);color:#fff;padding:18px 24px;min-height:106px;margin-top:18px}
+:is(#student-app,#teacher-app) .ss45 .ss-banner strong{font-size:26px;line-height:1.15;letter-spacing:-.035em;display:block;margin:0 0 5px}
+:is(#student-app,#teacher-app) .ss45 .ss-banner b{color:var(--ss-gold)}
+:is(#student-app,#teacher-app) .ss45 .ss-banner small{font-size:14px;color:#e1f4fb;font-weight:500}
+:is(#student-app,#teacher-app) .ss45 .ss-medal{width:74px;height:74px;flex:none;display:grid;place-items:center;border:1px solid #ffdd8399;box-shadow:0 0 0 6px #ffc95b13,0 0 32px #e8b83f44,inset 0 0 0 4px #f9d26b1c;border-radius:50%;background:linear-gradient(155deg,#fbdc78,#d78c21);color:#502d03}
+:is(#student-app,#teacher-app) .ss45 .ss-filters{position:sticky;top:0;z-index:2;display:flex;align-items:center;gap:10px;padding:16px 0;background:var(--ss-sheet);flex-wrap:wrap}
+:is(#student-app,#teacher-app) .ss45 .ss-filters select,:is(#student-app,#teacher-app) .ss45 .ss-search{background:var(--ss-soft);border:1px solid var(--ss-line);border-radius:12px;flex:1;min-width:0;height:42px;font:inherit;font-size:14px;color:var(--ss-ink);font-weight:650;margin:0;max-width:210px;padding:0 10px;text-overflow:ellipsis;appearance:auto}
+:is(#student-app,#teacher-app) .ss45 .ss-search{display:flex;align-items:center;gap:7px;color:var(--ss-note);max-width:none;flex:1.4}
+:is(#student-app,#teacher-app) .ss45 .ss-search input{color:var(--ss-ink);border:0;min-width:0;width:100%;height:100%;font:inherit;background:none;font-weight:500;font-size:16px;outline:none;box-shadow:none;padding:0;margin:0}
+:is(#student-app,#teacher-app) .ss45 .ss-search input::placeholder{color:var(--ss-note)}
+:is(#student-app,#teacher-app) .ss45 .ss-search:focus-within{outline:2px solid var(--ss-accent)}
+:is(#student-app,#teacher-app) .ss45 .ss-tabs{padding:3px;display:flex;align-items:stretch;gap:3px;height:42px;background:var(--ss-soft);border-radius:12px}
+:is(#student-app,#teacher-app) .ss45 .ss-tabs button{border-radius:9px;font-size:14px;font-weight:700;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 13px;color:var(--ss-note);flex:1}
+:is(#student-app,#teacher-app) .ss45 .ss-tabs button[aria-pressed=true]{color:var(--ss-ink);background:var(--ss-sheet);box-shadow:0 1px 4px #09243a18}
+:is(#student-app,#teacher-app) .ss45 .ss-total{color:var(--ss-note);font-size:13px;margin-left:auto;font-weight:650}
+:is(#student-app,#teacher-app) .ss45 .ss-grid{display:grid;gap:22px 14px;grid-template-columns:repeat(6,minmax(0,1fr))}
+:is(#student-app,#teacher-app) .ss45 .ss-tile{min-width:0;display:flex;flex-direction:column;align-items:stretch;position:relative;border-radius:13px;line-height:1.25;transition:transform .23s}
+@media(hover:hover){:is(#student-app,#teacher-app) .ss45 .ss-tile:hover{transform:translateY(-3px)}}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-portrait{border-radius:14px;width:100%;margin-bottom:12px}
+:is(#student-app,#teacher-app) .ss45 .ss-tile strong{color:var(--ss-ink);font-size:15px}
+:is(#student-app,#teacher-app) .ss45 .ss-tile small{color:var(--ss-note);font-size:12px;margin:3px 0}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-score{font-size:13px;padding:3px 6px}
+:is(#student-app,#teacher-app) .ss45 .ss-video{position:absolute;top:7px;right:7px;width:26px;height:26px;border-radius:50%;background:#04172ec9;color:#fff;display:grid;place-items:center}
+:is(#student-app,#teacher-app) .ss45 .ss-none{text-align:center;margin:28px auto;color:var(--ss-note);font-size:15px}
+:is(#student-app,#teacher-app) .ss45 .ss-none button{display:block;margin:12px auto;color:var(--ss-accent);font-size:14px;font-weight:800;padding:8px}
 
 
-#student-app .ss45 .ss-portrait{aspect-ratio:.9}
-#student-app .ss45 .ss-portrait:before{content:'';position:absolute;inset:-14%;background:var(--ss-blur) center/cover no-repeat;filter:blur(12px) brightness(.75);z-index:-1}
-#student-app .ss45 .ss-contain img{object-fit:contain}
-#student-app dialog.ss45.ss-view{width:min(384px,92vw);height:fit-content;max-height:90vh;max-height:90dvh;border-radius:22px}
-#student-app .ss45 .ss-detail{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;touch-action:pan-y pinch-zoom}
-#student-app .ss45 .ss-face{position:relative;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none}
-#student-app .ss45 .ss-face .ss-portrait{width:100%;height:min(81vw,43vh,280px);height:min(81vw,43dvh,280px);aspect-ratio:auto;font-size:34px}
-#student-app .ss45 .ss-face .ss-portrait:after{content:'';position:absolute;inset:0;background:linear-gradient(transparent 72%,#04132680)}
-#student-app .ss45 .ss-face .ss-score{bottom:14px;left:16px;font-size:17px;z-index:1;max-width:calc(100% - 116px);padding:5px 10px}
-#student-app .ss45 .ss-face .ss-pos{position:absolute;bottom:14px;right:14px;font-weight:700;font-size:13px;color:#fff;background:#031121bf;border-radius:8px;padding:5px 9px;font-variant-numeric:tabular-nums}
-#student-app .ss45.ss-view .ss-round{position:absolute;top:calc(min(81vw,43vh,280px) / 2 - 20px);color:#fff;background:#06172f99;border-color:#ffffff47;min-width:40px;height:40px}
-#student-app .ss45.ss-view .ss-round:hover{background:#12233c}
-#student-app .ss45.ss-view .ss-close{right:12px;top:12px;z-index:2}
-#student-app .ss45.ss-view .ss-prev{left:10px}
-#student-app .ss45.ss-view .ss-next{right:10px}
-#student-app .ss45 .ss-info{padding:19px 20px 21px}
-#student-app .ss45 .ss-info h3{font-weight:800;line-height:1.2;letter-spacing:-.035em;font-size:23px;color:var(--ss-ink);margin:0 0 5px}
-#student-app .ss45 .ss-info small{color:var(--ss-accent);font-weight:700;font-size:14px}
-#student-app .ss45 .ss-info p{font-size:15px;line-height:1.6;margin:16px 0 0;padding:0 0 0 12px;border-left:3px solid #ffc75f;color:var(--ss-ink);white-space:pre-wrap}
-#student-app .ss45 .ss-info a{width:100%;display:flex;justify-content:center;align-items:center;gap:9px;font-weight:800;font-size:15px;margin:18px 0 0;color:#31210d;background:var(--ss-metal);border-radius:12px;padding:13px}
+:is(#student-app,#teacher-app) .ss45 .ss-portrait{aspect-ratio:.9}
+:is(#student-app,#teacher-app) .ss45 .ss-contain img{object-fit:contain}
+:is(#student-app,#teacher-app) dialog.ss45.ss-view{width:min(384px,92vw);height:fit-content;max-height:90vh;max-height:90dvh;border-radius:22px}
+:is(#student-app,#teacher-app) .ss45 .ss-detail{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;touch-action:pan-y pinch-zoom}
+:is(#student-app,#teacher-app) .ss45 .ss-face{position:relative;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none}
+:is(#student-app,#teacher-app) .ss45 .ss-face .ss-portrait{width:100%;height:min(81vw,43vh,280px);height:min(81vw,43dvh,280px);aspect-ratio:auto;font-size:34px}
+:is(#student-app,#teacher-app) .ss45 .ss-face .ss-portrait:after{content:'';position:absolute;inset:0;background:linear-gradient(transparent 72%,#04132680)}
+:is(#student-app,#teacher-app) .ss45 .ss-face .ss-score{bottom:14px;left:16px;font-size:17px;z-index:1;max-width:calc(100% - 116px);padding:5px 10px}
+:is(#student-app,#teacher-app) .ss45 .ss-face .ss-pos{position:absolute;bottom:14px;right:14px;font-weight:700;font-size:13px;color:#fff;background:#031121bf;border-radius:8px;padding:5px 9px;font-variant-numeric:tabular-nums}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-round{position:absolute;top:calc(min(81vw,43vh,280px) / 2 - 20px);color:#fff;background:#06172f99;border-color:#ffffff47;min-width:40px;height:40px}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-round:hover{background:#12233c}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-close{right:12px;top:12px;z-index:2}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-prev{left:10px}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-next{right:10px}
+:is(#student-app,#teacher-app) .ss45 .ss-info{padding:19px 20px 21px}
+:is(#student-app,#teacher-app) .ss45 .ss-info h3{font-weight:800;line-height:1.2;letter-spacing:-.035em;font-size:23px;color:var(--ss-ink);margin:0 0 5px}
+:is(#student-app,#teacher-app) .ss45 .ss-info small{color:var(--ss-accent);font-weight:700;font-size:14px}
+:is(#student-app,#teacher-app) .ss45 .ss-info p{font-size:15px;line-height:1.6;margin:16px 0 0;padding:0 0 0 12px;border-left:3px solid #ffc75f;color:var(--ss-ink);white-space:pre-wrap}
+:is(#student-app,#teacher-app) .ss45 .ss-info a{width:100%;display:flex;justify-content:center;align-items:center;gap:9px;font-weight:800;font-size:15px;margin:18px 0 0;color:#31210d;background:var(--ss-metal);border-radius:12px;padding:13px}
 @media(max-width:900px){
- #student-app .ss45 .ss-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
- #student-app .ss45 .ss-tabs{width:100%}
+ :is(#student-app,#teacher-app) .ss45 .ss-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+ :is(#student-app,#teacher-app) .ss45 .ss-tabs{width:100%}
 }
 @media(max-width:700px){
- #student-app dialog.ss45.ss-gallery{height:100vh;height:100dvh;width:100%;border-radius:0;padding-top:env(safe-area-inset-top,0px)}
- #student-app .ss45 .ss-scroll{padding:0 14px calc(24px + env(safe-area-inset-bottom,0px));scroll-padding-top:115px}
- #student-app .ss45 .ss-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 10px}
- #student-app .ss45 .ss-bar{padding:11px 14px;gap:9px}
- #student-app .ss45 .ss-bar h2{font-size:19px}
- #student-app .ss45 .ss-banner{padding:16px;gap:14px;min-height:86px;margin-top:14px}
- #student-app .ss45 .ss-medal{width:48px;height:48px}
- #student-app .ss45 .ss-medal svg{width:29px}
- #student-app .ss45 .ss-banner strong{font-size:20px;margin-bottom:3px}
- #student-app .ss45 .ss-banner small{font-size:12px}
- #student-app .ss45 .ss-filters{padding:12px 0;gap:7px}
- #student-app .ss45 .ss-filters select{font-size:13px;padding:0 4px 0 8px}
- #student-app .ss45 .ss-tile .ss-score{font-size:12px;padding:3px 5px;bottom:5px;left:5px}
- #student-app .ss45 .ss-tile strong{font-size:14px}
- #student-app .ss45 .ss-tile small{font-size:11px;line-height:1.35}
- #student-app .ss45 .ss-search{flex:1.1}
- #student-app .ss45 .ss-search input::placeholder{font-size:13px}
+ :is(#student-app,#teacher-app) dialog.ss45.ss-gallery{height:100vh;height:100dvh;width:100%;border-radius:0;padding-top:env(safe-area-inset-top,0px)}
+ :is(#student-app,#teacher-app) .ss45 .ss-scroll{padding:0 14px calc(24px + env(safe-area-inset-bottom,0px));scroll-padding-top:115px}
+ :is(#student-app,#teacher-app) .ss45 .ss-grid{grid-template-columns:repeat(4,minmax(0,1fr));gap:16px 10px}
+ :is(#student-app,#teacher-app) .ss45 .ss-bar{padding:11px 14px;gap:9px}
+ :is(#student-app,#teacher-app) .ss45 .ss-bar h2{font-size:19px}
+ :is(#student-app,#teacher-app) .ss45 .ss-banner{padding:16px;gap:14px;min-height:86px;margin-top:14px}
+ :is(#student-app,#teacher-app) .ss45 .ss-medal{width:48px;height:48px}
+ :is(#student-app,#teacher-app) .ss45 .ss-medal svg{width:29px}
+ :is(#student-app,#teacher-app) .ss45 .ss-banner strong{font-size:20px;margin-bottom:3px}
+ :is(#student-app,#teacher-app) .ss45 .ss-banner small{font-size:12px}
+ :is(#student-app,#teacher-app) .ss45 .ss-filters{padding:12px 0;gap:7px}
+ :is(#student-app,#teacher-app) .ss45 .ss-filters select{font-size:13px;padding:0 4px 0 8px}
+ :is(#student-app,#teacher-app) .ss45 .ss-tile .ss-score{font-size:12px;padding:3px 5px;bottom:5px;left:5px}
+ :is(#student-app,#teacher-app) .ss45 .ss-tile strong{font-size:14px}
+ :is(#student-app,#teacher-app) .ss45 .ss-tile small{font-size:11px;line-height:1.35}
+ :is(#student-app,#teacher-app) .ss45 .ss-search{flex:1.1}
+ :is(#student-app,#teacher-app) .ss45 .ss-search input::placeholder{font-size:13px}
 }
 @media(max-width:510px){
- #student-app .ss45 .ss-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
- #student-app .ss45 .ss-tile .ss-portrait{border-radius:11px;margin-bottom:10px}
- #student-app .ss45 .ss-search{padding:0 6px;gap:4px}
- #student-app .ss45 .ss-filters select:first-of-type{flex:1.3}
+ :is(#student-app,#teacher-app) .ss45 .ss-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+ :is(#student-app,#teacher-app) .ss45 .ss-tile .ss-portrait{border-radius:11px;margin-bottom:10px}
+ :is(#student-app,#teacher-app) .ss45 .ss-search{padding:0 6px;gap:4px}
+ :is(#student-app,#teacher-app) .ss45 .ss-filters select:first-of-type{flex:1.3}
 }
 @media(max-width:349px){
- #student-app .ss45 .ss-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
- #student-app .ss45 .ss-search svg{display:none}
- #student-app .ss45 .ss-total{font-size:11px}
- #student-app .ss45 .ss-bar h2{font-size:17px}
+ :is(#student-app,#teacher-app) .ss45 .ss-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+ :is(#student-app,#teacher-app) .ss45 .ss-search svg{display:none}
+ :is(#student-app,#teacher-app) .ss45 .ss-total{font-size:11px}
+ :is(#student-app,#teacher-app) .ss45 .ss-bar h2{font-size:17px}
 }
 @media(prefers-reduced-motion:reduce){
- #student-app .ss45 *,#student-app dialog.ss45[open]{animation:none!important;transition:none!important}
+ :is(#student-app,#teacher-app) .ss45 *,:is(#student-app,#teacher-app) dialog.ss45[open]{animation:none!important;transition:none!important}
 }
-#student-app .ss45.ss-stop .ss-spark{animation-play-state:paused}
+:is(#student-app,#teacher-app) .ss45.ss-stop .ss-spark{animation-play-state:paused}
 
-#student-app .ss45 .ss-id>.ss-score{bottom:auto;top:calc(100% - 70px);left:50%;transform:translate(-50%,-50%);z-index:1;font-size:14px}
-#student-app .ss45 .ss-id .ss-plaque{height:68px}
-#student-app .ss45 .ss-tile>.ss-score{position:relative;z-index:1;margin:-26px 0 3px 6px;align-self:flex-start;left:0;bottom:auto}
-#student-app .ss45 .ss-banner .ss-spark:nth-child(-n+5),#student-app .ss45 .ss-banner .ss-ornament g+g{display:none}
-#student-app .ss45 .ss-banner .ss-spark{left:90%!important;opacity:.5}
-#student-app .ss45 .ss-banner .ss-spark:nth-child(6){left:81%!important}
-#student-app .ss45 .ss-banner .ss-spark:nth-child(7){left:95%!important}
-#student-app .ss45 .ss-banner .ss-spark:nth-child(8){left:77%!important}
-#student-app .ss45 .ss-showcase{mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
-@container success (max-width:400px){#student-app .ss45 .ss-showcase{mask-image:none}}
-#student-app .ss45 .ss-portrait img:not([src]){visibility:hidden}
-#student-app .ss45 .ss-portrait img{color:transparent}
+:is(#student-app,#teacher-app) .ss45 .ss-id>.ss-score{bottom:auto;top:calc(100% - 70px);left:50%;transform:translate(-50%,-50%);z-index:1;font-size:14px}
+:is(#student-app,#teacher-app) .ss45 .ss-id .ss-plaque{height:68px}
+:is(#student-app,#teacher-app) .ss45 .ss-tile>.ss-score{position:relative;z-index:1;margin:-26px 0 3px 6px;align-self:flex-start;left:0;bottom:auto}
+:is(#student-app,#teacher-app) .ss45 .ss-banner .ss-spark:nth-child(-n+5),:is(#student-app,#teacher-app) .ss45 .ss-banner .ss-ornament g+g{display:none}
+:is(#student-app,#teacher-app) .ss45 .ss-banner .ss-spark{left:90%!important;opacity:.5}
+:is(#student-app,#teacher-app) .ss45 .ss-banner .ss-spark:nth-child(6){left:81%!important}
+:is(#student-app,#teacher-app) .ss45 .ss-banner .ss-spark:nth-child(7){left:95%!important}
+:is(#student-app,#teacher-app) .ss45 .ss-banner .ss-spark:nth-child(8){left:77%!important}
+:is(#student-app,#teacher-app) .ss45 .ss-showcase{mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
+@container success (max-width:400px){:is(#student-app,#teacher-app) .ss45 .ss-showcase{mask-image:none}}
+:is(#student-app,#teacher-app) .ss45 .ss-portrait img:not([src]){visibility:hidden}
+:is(#student-app,#teacher-app) .ss45 .ss-portrait img{color:transparent}
 @media(max-width:379px){
- #student-app .ss45 .ss-search{flex:1 1 100%;padding-left:12px}
- #student-app .ss45 .ss-filters select,#student-app .ss45 .ss-filters select:first-of-type{flex:1;max-width:none;padding:0 8px}
- #student-app .ss45 .ss-search svg{display:block}
- #student-app .ss45 .ss-scroll{scroll-padding-top:165px}
+ :is(#student-app,#teacher-app) .ss45 .ss-search{flex:1 1 100%;padding-left:12px}
+ :is(#student-app,#teacher-app) .ss45 .ss-filters select,:is(#student-app,#teacher-app) .ss45 .ss-filters select:first-of-type{flex:1;max-width:none;padding:0 8px}
+ :is(#student-app,#teacher-app) .ss45 .ss-search svg{display:block}
+ :is(#student-app,#teacher-app) .ss45 .ss-scroll{scroll-padding-top:165px}
 }
-@media(max-height:500px){#student-app .ss45 .ss-filters{position:relative}}
-#student-app .ss45.ss-view .ss-pic{position:relative}
+@media(max-height:500px){:is(#student-app,#teacher-app) .ss45 .ss-filters{position:relative}}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic{position:relative}
 
 /* Keep the Home carousel on the native page surface. The full gallery and
    story viewer retain their own sheets. */
-#student-app .ss45.ss-home{
+:is(#student-app,#teacher-app) .ss45.ss-home{
   --ss-h-ink:var(--et-ink,var(--ss-ink));--ss-h-muted:var(--et-muted,var(--ss-note));
   --ss-h-accent:var(--et-accent,var(--ss-accent));--ss-h-paper:var(--et-card,var(--ss-sheet));
   --ss-h-line:var(--et-line,var(--ss-line));--ss-h-hover:var(--et-soft,var(--ss-soft));
   color:var(--ss-h-ink);background:transparent;border:0;border-radius:0;box-shadow:none;
   margin:26px 0 20px
 }
-#student-app .s-home .ss45.ss-home{margin:24px 8px 18px;border-radius:0}
+:is(#student-app,#teacher-app) .s-home .ss45.ss-home{margin:24px 8px 18px;border-radius:0}
 
-#student-app .ss45.ss-home .ss-intro{padding:0 47px;line-height:1}
-#student-app .ss45.ss-home .ss-kicker{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-intro{padding:0 47px;line-height:1}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-kicker{
   color:var(--ss-h-accent);font-size:10.5px;letter-spacing:.16em
 }
-#student-app .ss45.ss-home .ss-kicker:before,#student-app .ss45.ss-home .ss-kicker:after{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-kicker:before,:is(#student-app,#teacher-app) .ss45.ss-home .ss-kicker:after{
   width:22px;background:var(--ss-h-accent);opacity:.38
 }
-#student-app .ss45.ss-home .ss-intro h3{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-intro h3{
   color:var(--ss-h-ink);font-size:clamp(19px,5.7cqw,27px);margin:6px auto 0;line-height:1.18
 }
-#student-app .ss45.ss-home .ss-intro h3 em{color:var(--ss-h-accent)}
-#student-app .ss45.ss-home .ss-showcase{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-intro h3 em{color:var(--ss-h-accent)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase{
   --w:clamp(108px,36.4cqw,150px);
   height:calc(var(--w) * 1.09 + 109px);max-width:1020px;
   mask-image:linear-gradient(to right,transparent,#000 5%,#000 95%,transparent)
 }
-#student-app .ss45.ss-home .ss-id{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id{
   bottom:8px;opacity:clamp(.65,calc(.45 + var(--op) * .55),1);
   outline:0;border-radius:18px;color:var(--ss-h-ink)
 }
-#student-app .ss45.ss-home .ss-id .ss-portrait{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-portrait{
   width:96%;aspect-ratio:.9;border:0;border-radius:17px;
   background:var(--ss-h-hover);color:var(--ss-h-accent);box-shadow:0 4px 11px -6px #09273839
 }
-#student-app .ss45.ss-home .ss-id[aria-current=true] .ss-portrait{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id[aria-current=true] .ss-portrait{
   box-shadow:0 7px 15px -7px #0927384d,0 2px 4px #09273812
 }
-#student-app .ss45.ss-home .ss-id:focus-visible .ss-portrait{outline:2px solid var(--et-focus,var(--ss-h-accent));outline-offset:3px}
-#student-app .ss45.ss-home .ss-id .ss-plaque{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:focus-visible .ss-portrait{outline:2px solid var(--et-focus,var(--ss-h-accent));outline-offset:3px}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-plaque{
   border:0;border-radius:0;background:none;box-shadow:none;
   height:78px;min-height:0;justify-content:flex-start;gap:4px;margin-top:0;padding:20px 0 0
 }
-#student-app .ss45.ss-home .ss-plaque strong{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-plaque strong{
   order:-1;margin:0;font-size:clamp(13.5px,3.95cqw,16px);font-weight:800;line-height:1.2;
   letter-spacing:-.025em
 }
-#student-app .ss45.ss-home .ss-plaque small{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-plaque small{
   color:var(--ss-h-muted);font-size:clamp(10px,3.1cqw,11.75px);font-weight:600;letter-spacing:-.02em
 }
-#student-app .ss45.ss-home .ss-id>.ss-score{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id>.ss-score{
   top:calc(100% - 78px);font-size:13.5px;padding:4px 9px;line-height:1.15;
   gap:5px;border:1px solid #fff1bc;border-radius:999px;
   background:linear-gradient(130deg,#ffedab,#ffd46c);color:#492e06;
   box-shadow:0 3px 7px -3px #703d063b
 }
-#student-app .ss45.ss-home .ss-nav{padding:0 10px 6px;gap:12px}
-#student-app .ss45.ss-home .ss-round,#student-app .ss45.ss-home .ss-all{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-nav{padding:0 10px 6px;gap:12px}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-round,:is(#student-app,#teacher-app) .ss45.ss-home .ss-all{
   height:42px;min-height:42px;min-width:42px;border:1px solid var(--ss-h-line);
   background:var(--ss-h-paper);box-shadow:0 2px 5px #08294106;
   color:var(--ss-h-accent);backdrop-filter:none;-webkit-backdrop-filter:none;
   transition:background .18s,border-color .18s
 }
-#student-app .ss45.ss-home .ss-play{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-play{
   right:8px;top:4px;min-width:36px;min-height:36px;height:36px;
   background:transparent;color:var(--ss-h-muted);box-shadow:none
 }
-#student-app .ss45.ss-home .ss-all{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-all{
   width:min(224px,100%);max-width:224px;font-size:14px;font-weight:750;gap:9px;
   border-radius:14px;letter-spacing:-.015em;height:auto
 }
-#student-app .ss45.ss-home .ss-all svg{display:none}
-#student-app .ss45.ss-home :is(.ss-round,.ss-all):is(:hover,:focus-visible){
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-all svg{display:none}
+:is(#student-app,#teacher-app) .ss45.ss-home :is(.ss-round,.ss-all):is(:hover,:focus-visible){
   color:var(--ss-h-accent);background:var(--ss-h-hover);border-color:var(--ss-h-accent)
 }
 @container success (max-width:460px){
-  #student-app .ss45.ss-home .ss-showcase{mask-image:none}
-  #student-app .ss45.ss-home .ss-nav{padding-inline:8px;gap:9px}
-  #student-app .ss45.ss-home .ss-all{max-width:none;flex:1;font-size:13.5px}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase{mask-image:none}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-nav{padding-inline:8px;gap:9px}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-all{max-width:none;flex:1;font-size:13.5px}
 }
 @container success (max-width:340px){
-  #student-app .ss45.ss-home .ss-intro{padding-inline:42px}
-  #student-app .ss45.ss-home .ss-kicker{font-size:10px}
-  #student-app .ss45.ss-home .ss-all{font-size:13px}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-intro{padding-inline:42px}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-kicker{font-size:10px}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-all{font-size:13px}
 }
 
 /* Frame narrow portraits without a magnified duplicate behind them. */
-#student-app .ss45.ss-home .ss-id .ss-contain{
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-contain{
   width:calc(106.66667% * var(--ss-ratio,.9));aspect-ratio:var(--ss-ratio,.9);
 }
-#student-app .ss45.ss-home .ss-portrait:before{content:none}
-#student-app .ss45 .ss-id .ss-portrait img{object-position:50% 32%}
-#student-app .ss45.ss-home .ss-id>.ss-score{max-width:96%}
-#student-app .ss45.ss-home .ss-id>.ss-score svg{flex-shrink:0}
-#student-app .ss45.ss-home .ss-id .ss-plaque{height:82px}
-#student-app .ss45.ss-home .ss-id>.ss-score{top:calc(100% - 82px)}
-#student-app .ss45 .ss-face .ss-portrait:before{filter:blur(18px) brightness(.65)}
-#student-app .ss45 .ss-face .ss-portrait img{object-position:center}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-portrait:before{content:none}
+:is(#student-app,#teacher-app) .ss45 .ss-id .ss-portrait img{object-position:50% 32%}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id>.ss-score{max-width:96%}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id>.ss-score svg{flex-shrink:0}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-plaque{height:82px}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id>.ss-score{top:calc(100% - 82px)}
+
+/* A student's finish belongs to their score, independent of the current slide. */
+:is(#student-app,#teacher-app) .ss45 [data-rank="1"]{
+  --ss-rim:#dda124;--ss-shine:#ffed96;--ss-tint:#ffdb7340;--ss-deep:#603903;
+  --ss-foil:linear-gradient(115deg,#fbc351,#fff1a8 38%,#ffdd76 67%,#efae37)
+}
+:is(#student-app,#teacher-app) .ss45 [data-rank="2"]{
+  --ss-rim:#96a9bf;--ss-shine:#e6eef8;--ss-tint:#b6cdea45;--ss-deep:#263d58;
+  --ss-foil:linear-gradient(115deg,#bfcfe0,#f4f9ff 40%,#d4deed 68%,#acbfd4)
+}
+:is(#student-app,#teacher-app) .ss45 [data-rank="3"]{
+  --ss-rim:#c87e51;--ss-shine:#ffddbe;--ss-tint:#df8c4c30;--ss-deep:#652d14;
+  --ss-foil:linear-gradient(115deg,#ebad79,#ffe0be 42%,#fac69a 71%,#e09764)
+}
+:is(#student-app,#teacher-app) .ss45 .ss-rank{
+  position:absolute;top:0;left:50%;z-index:2;transform:translate(-50%,calc(-100% + 5px));
+  display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;
+  color:var(--ss-deep);background:var(--ss-foil);border:1px solid var(--ss-rim);
+  box-shadow:inset 0 1px 1px #ffffffcd,0 2px 5px #152c4519;
+  border-radius:10px 10px 7px 7px;font-weight:850;letter-spacing:-.015em;
+  padding:3px 7px;gap:5px;font-size:13px;line-height:1.2
+}
+:is(#student-app,#teacher-app) .ss45 .ss-rank>svg:last-child{transform:scaleX(-1)}
+:is(#student-app,#teacher-app) .ss45 .ss-rank .ss-crown{
+  width:31px;height:23px;position:absolute;bottom:calc(100% + 3px);left:50%;transform:translateX(-50%);
+  filter:drop-shadow(0 2px 3px #9b59062b)
+}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase{
+  --w:clamp(100px,34cqw,162px);height:calc(clamp(100px,34cqw,174px) * 1.067 + 150px)
+}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium{
+  --w:clamp(92px,32.4cqw,174px);mask-image:none
+}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium .ss-id{opacity:1}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id[data-rank]:not([data-rank="0"]) .ss-portrait,
+:is(#student-app,#teacher-app) .ss45 .ss-tile:not([data-rank="0"]) .ss-portrait,
+:is(#student-app,#teacher-app) .ss45 .ss-pic:not([data-rank="0"]) .ss-portrait{
+  outline:2px solid var(--ss-rim);outline-offset:2px;
+  box-shadow:0 0 0 2px var(--ss-sheet),0 0 0 5px var(--ss-tint),0 7px 18px -5px #0a203138
+}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:focus-visible{outline:2px solid var(--ss-h-accent);outline-offset:4px}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:not([data-rank="0"])>.ss-score,
+:is(#student-app,#teacher-app) .ss45 .ss-pic:not([data-rank="0"]) .ss-score,
+:is(#student-app,#teacher-app) .ss45 .ss-tile:not([data-rank="0"])>.ss-score{
+  background:var(--ss-foil);border-color:var(--ss-shine);color:var(--ss-deep)
+}
+:is(#student-app,#teacher-app) .ss45 .ss-id[data-rank="1"] .ss-rank:before,
+:is(#student-app,#teacher-app) .ss45 .ss-id[data-rank="1"] .ss-rank:after{
+  position:absolute;content:"";height:12px;width:10px;background:var(--ss-rim);bottom:calc(100% + 5px);left:12%;
+  clip-path:polygon(50% 0,62% 38%,100% 50%,62% 62%,50% 100%,38% 62%,0 50%,38% 38%)
+}
+:is(#student-app,#teacher-app) .ss45 .ss-id[data-rank="1"] .ss-rank:after{left:auto;right:12%;bottom:calc(100% + 10px);width:8px;height:10px}
+:is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank .ss-crown,
+:is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank:before,
+:is(#student-app,#teacher-app) .ss45 .ss-id:not([aria-current="true"]) .ss-rank:after{display:none}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-plaque{padding-top:21px}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:not([aria-current="true"]) .ss-plaque strong{font-size:clamp(14px,4.4cqw,16px)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id:not([aria-current="true"]) .ss-plaque small{font-size:clamp(11px,3.35cqw,13px)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-podium .ss-id[aria-current="true"] strong{font-size:clamp(14px,4.5cqw,18px)}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-id .ss-portrait{transition:box-shadow .24s}
+:is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium .ss-id{
+  transition:transform .48s cubic-bezier(.21,.86,.24,1),opacity .3s
+}
+:is(#student-app,#teacher-app) .ss45 .ss-showcase.ss-podium.ss-drag .ss-id,
+:is(#student-app,#teacher-app) .ss45 .ss-showcase.ss-podium .ss-id.ss-skip{transition:none}
+@container success (max-width:388px){
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-plaque .ss-batch{display:none}
+}
+@container success (max-width:360px){
+  :is(#student-app,#teacher-app) .ss45 .ss-rank{font-size:12px;padding:3px 5px;gap:3px}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase{--w:34cqw}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-showcase.ss-podium{--w:32cqw}
+  :is(#student-app,#teacher-app) .ss45.ss-home .ss-plaque small{max-width:100%;font-size:10px}
+}
+:is(#student-app,#teacher-app) .ss45 .ss-scroll .ss-grid:has(.ss-rank){padding-top:14px;row-gap:33px}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-rank{font-size:11px;gap:3px;padding:2px 5px;transform:translate(-50%,-62%);border-radius:7px}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-rank svg{width:9px;height:13px}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-rank .ss-crown{display:none}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-portrait{background:var(--ss-soft);color:var(--ss-note)}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-contain.ss-portrait{background:transparent}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-contain img{object-position:center}
+:is(#student-app,#teacher-app) .ss45 .ss-tile .ss-contain .ss-video{right:3px}
+@media(max-width:510px){
+  :is(#student-app,#teacher-app) .ss45 .ss-tile .ss-video{width:20px;height:20px;top:8px;right:4px}
+}
+
+
+/* A single fitted photo, with the controls outside its edges. */
+:is(#student-app,#teacher-app) dialog.ss45.ss-view{width:min(420px,94vw);border:1px solid var(--ss-line);border-radius:26px}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-optics{position:absolute;width:0;height:0;overflow:hidden;pointer-events:none}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-face{--ss-space:min(48dvh,66vw,290px);padding:53px 0 0}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic{width:100%;display:flex;align-items:center;flex-direction:column;padding-top:22px}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-portrait{
+  --ss-limit:min(var(--ss-bound,192px),var(--ss-space),calc(94vw - 116px));
+  width:min(var(--ss-limit),calc(var(--ss-limit) * var(--ss-shape,.9)));
+  height:min(var(--ss-limit),calc(var(--ss-limit) / var(--ss-shape,.9)));
+  border-radius:19px;box-shadow:0 3px 14px #061d3721;background:var(--ss-soft);color:var(--ss-note)
+}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-portrait:before,
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-portrait:after{content:none}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-portrait img{object-position:center;object-fit:contain}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-compact img{filter:url(#ss47-detail)}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic>.ss-rank{top:22px}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-pos{
+  top:-36px;bottom:auto;left:18px;right:auto;color:var(--ss-note);background:transparent;font-size:13px;
+  padding:4px;line-height:1.3;letter-spacing:.015em
+}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-pic>.ss-score{
+  left:auto;right:auto;bottom:auto;position:relative;margin-top:-12px;
+  max-width:90%;font-size:16px;padding:6px 13px;border-radius:999px;
+  box-shadow:0 4px 9px #081e3014;border:1px solid #fff3bb;gap:6px
+}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-round{
+  color:var(--ss-ink);background:var(--ss-sheet);border:1px solid var(--ss-line);box-shadow:0 2px 6px #152e4609;
+  width:40px;min-width:40px;height:40px;top:calc(50% + 6px);z-index:2
+}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-round:hover{background:var(--ss-soft);color:var(--ss-accent)}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-close{top:10px;right:12px;border:0;background:var(--ss-soft);box-shadow:none}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-info{text-align:center;padding:13px 22px 25px}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-info h3{font-size:clamp(21px,5.4vw,25px);letter-spacing:-.03em}
+:is(#student-app,#teacher-app) .ss45.ss-view .ss-info p{text-align:start;font-size:15px;line-height:1.56}
+@media(max-height:440px){
+  :is(#student-app,#teacher-app) .ss45.ss-view .ss-face{--ss-space:36dvh;padding-top:34px}
+  :is(#student-app,#teacher-app) .ss45.ss-view .ss-pic .ss-pos{top:-20px}
+  :is(#student-app,#teacher-app) .ss45.ss-view .ss-info{padding:9px 18px 15px}
+}
+
+
+
+#teacher-app #t-page-dashboard>.ss45.ss-home{order:5;width:100%;min-width:0;max-width:100%;flex:none}
 `;document.head.appendChild(tag);
       }
     }
@@ -44597,14 +44818,21 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
     if(pending)return;
     const rev=++serial;
     pending=api(path,'GET',null,true).then(data=>{
-      if(serial!==rev||!root?.isConnected||ROLE!=='student'||owner!==[_sessionEpoch,_sBatchEpoch].join('/'))return;
+      if(serial!==rev||!root?.isConnected||!TOKEN||owner!==ownerKey())return;
       if(!Array.isArray(data?.items))return;
       const rows=data.items.filter(t=>t?.published===true&&t.name&&t.score&&/^\/api\/success-stories\/photos\//.test(t.photo_url));
       const sig=JSON.stringify(rows);if(signature===sig)return;
-      paint(rows);signature=sig;
+      paint(ranked(rows));signature=sig;
     }).catch(()=>{if(serial===rev)delete _apiCache['GET '+path];}).finally(()=>{if(serial===rev)pending=null;});
   }
-  return {mount,reset,back};
+  function teacherPage(page,refresh=false){
+    if(ROLE!=='teacher')return;
+    if(page!=='dashboard'){reset();return;}
+    if(refresh)delete _apiCache['GET '+path];
+    // The workspace loaders replace #t-dashboard-content independently of the gallery.
+    mount(document.getElementById('t-page-dashboard'),null);
+  }
+  return {mount,reset,back,teacherPage};
 })();
 
 
