@@ -4330,6 +4330,7 @@ def prod_decline_proposal(tid: int, payload: dict = Body(default={}),
 # numbers the admin Task Manager shows (shared VideoTask data).
 @router.get("/teacher-targets")
 def prod_teacher_targets(month: str = "", db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
+    from perf_engine import _assignment_scope
     try:
         from teacher_routes import _month_range
         from video_tasks import _vt_targets_for
@@ -4347,7 +4348,8 @@ def prod_teacher_targets(month: str = "", db: Session = Depends(get_db), me=Depe
     by_teacher = {}
     for t in db.query(V.teacher_id, V.collab_teacher_ids, V.kind, V.subject, V.video_type,
                       V.streaming, V.submitted_at, V.status).filter(
-            V.created_at >= dt0, V.created_at < dt1, V.proposal_ok != "pending", V.status != "rejected"):
+            _assignment_scope(V), V.created_at >= dt0, V.created_at < dt1,
+            V.proposal_ok != "pending", V.status != "rejected"):
         for tid in _collab_all_ids(t):
             by_teacher.setdefault(tid, []).append(t)
     out = []
@@ -4368,6 +4370,7 @@ def prod_teacher_targets(month: str = "", db: Session = Depends(get_db), me=Depe
 @router.get("/ranking")
 def prod_ranking(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
     """Per-teacher task completion ranking (done / assigned / on-time / delayed / rate)."""
+    from perf_engine import _assignment_scope
     from sqlalchemy import or_ as _or
     NOT_SPECIAL = _or(VideoTask.kind == None, VideoTask.kind == "", VideoTask.kind == "normal")
     from sqlalchemy import case
@@ -4379,7 +4382,7 @@ def prod_ranking(db: Session = Depends(get_db), me=Depends(get_pm_or_admin)):
                     count_when(and_(V.submitted_at != None, V.on_time == True)).label("ontime"),
                     count_when(and_(V.submitted_at != None, V.on_time == False)).label("delayed"),
                     func.min(V.id).label("first_id"))
-           .filter(V.proposal_ok != "pending", NOT_SPECIAL, V.teacher_id != None)
+           .filter(V.proposal_ok != "pending", NOT_SPECIAL, _assignment_scope(V))
            .group_by(V.teacher_id).subquery())
     rows = []
     for a in (db.query(agg, User.name).outerjoin(TeacherProfile, TeacherProfile.id == agg.c.teacher_id)

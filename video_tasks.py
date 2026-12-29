@@ -6248,10 +6248,11 @@ def _vt_targets_for(db, tp, dt0, dt1, *, prepared=None):
 
     if prepared is None:
         from sqlalchemy import or_ as _orVT
+        from perf_engine import _assignment_scope
         v = VideoTask
         _cand = db.query(v.teacher_id, v.collab_teacher_ids, v.status, v.kind, v.subject, v.video_type,
                          v.streaming, v.submitted_at).filter(
-            _orVT(VideoTask.teacher_id == tp.id,
+            _assignment_scope(v), _orVT(VideoTask.teacher_id == tp.id,
                   VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
             VideoTask.created_at >= dt0, VideoTask.created_at < dt1,
             VideoTask.proposal_ok != "pending",
@@ -6361,11 +6362,12 @@ def vt_my_targets(month: str = "", db: Session = Depends(get_db), current_user=D
         cfg = get_pay_config(db,tp.id)
     except Exception:
         cfg = None
+    from perf_engine import _assignment_scope
     v = VideoTask
     candidates = db.query(v.teacher_id,v.collab_teacher_ids,v.status,v.kind,v.subject,v.video_type,
                           v.streaming,v.submitted_at).filter(
         or_(v.teacher_id==tp.id,v.collab_teacher_ids.like("%"+str(tp.id)+"%")),
-        v.created_at>=dt0,v.created_at<dt1,v.proposal_ok!="pending",v.status!="rejected",v.cancelled.isnot(True))
+        v.created_at>=dt0,v.created_at<dt1,v.proposal_ok!="pending",v.status!="rejected",_assignment_scope(v))
     tasks = [t for t in candidates if tp.id in _collab_all_ids(t)]
     row = _vt_targets_for(db, tp, dt0, dt1, prepared=(current_user,cfg,tasks))
     return {"month": "%04d-%02d" % (start.year, start.month), "me": row}

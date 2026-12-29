@@ -2001,6 +2001,8 @@ window.addEventListener('popstate',e=>{
 // spinner + refetch mat karo — persisted DOM turant dikhao. Live pages hamesha fresh.
 window._pgLoadedAt = window._pgLoadedAt || {};
 var _PG_ALWAYS_FRESH = {teacher:{acalendar:1,doubts:1,notifications:1,tchatmgr:1},admin:{acalendar:1,live:1,notifications:1,chatmgr:1,prodtrack:1,prodboard:1,prodmon:1},student:{acalendar:1,doubts:1,notifications:1,downloads:1,tutorial:1,live:1}};
+_PG_ALWAYS_FRESH.teacher.performance=1;
+_PG_ALWAYS_FRESH.admin.tranks=1;
 function _pgSkipLoad(scope,page,ttl){
   try{
     if((_PG_ALWAYS_FRESH[scope]||{})[page]) return false;
@@ -3203,7 +3205,9 @@ function _apiStale(){
   const cutoff=Date.now()-_API_TTL;
   for(const k in _apiCache) if(_apiCache[k].t<=cutoff) delete _apiCache[k];
 }
+const _liveScore44=/^\/api\/(?:teacher\/(?:perf-board|perf-score|monthly-targets)|admin\/(?:perf-scores|teacher-perf-targets))(?:\/|\?|$)/;
 function _apiRemember(key,data,adminPages,readLength){
+  if(_liveScore44.test(key.slice(4)))return;
   if(data==null) return;
   try{
     if((readLength??JSON.stringify(data).length)>=1572864) return;
@@ -3463,10 +3467,26 @@ const mvsDraft37 = (()=>{
     if(role==='admin')text=text.replace('mujhe bhej','humein bhej').replace('tell me here','tell us here').replace('I’ve got','We’ve got');
     return {topic_id:r.id,language,kind:r.kind,text,source:'local',style};
   }
-  function clientDraft(d,role,style){
-    const [item,language]=choice(d);
-    return local(item,language,role,style);
+  function needsPhoto(d){
+    const follow=(d?.responses||[]).filter(r=>r.role==='student').sort((a,b)=>b.id-a.id)[0];
+    const upload=follow?.has_attach?follow:d;
+    return !!(upload?.has_attach||upload?.has_image)&&(!upload.attach_mime||/^(image\/|application\/octet-stream)/i.test(upload.attach_mime));
   }
+  function clientDraft(d,role,style,requested){
+    const [item,language]=choice(d);
+    // A transport failure cannot turn an unseen notebook page into a textbook
+    // answer or a request for details the learner already provided.
+    if(needsPhoto(d)||item.kind==='ask'||/[√=×÷²³]/.test(d.question||''))
+      return {text:'',reason:'connection',language:requested||language};
+    return local(item,requested||language,role,style);
+  }
+  const css=document.createElement('style');
+  css.textContent='body mvs-reply-draft .rd44-photo{display:flex;flex:1 0 100%;align-items:baseline;gap:6px 12px;flex-wrap:wrap;min-width:0;line-height:1.55;color:var(--rd-info);font-size:13px;padding:7px 0;border-block:1px solid var(--rd-line)}'+
+    'body mvs-reply-draft .rd44-photo strong{color:var(--rd-accent);font-size:12px;font-weight:700}body mvs-reply-draft .rd44-photo span{overflow-wrap:anywhere;min-width:0;flex:1 1 190px;color:var(--rd-text)}'+
+    'body mvs-reply-draft .rd37-body{font-variant-numeric:tabular-nums}body mvs-reply-draft .rd37-actions .rd37-add{font-weight:700}'+
+    'body mvs-reply-draft .rd44-photo+div.rd37-body{padding-top:3px}body mvs-reply-draft .rd37-head{flex-wrap:wrap}body mvs-reply-draft button.rd37-close{margin-left:0}'+
+    'body mvs-reply-draft .rd37-head strong{flex:1 1 auto}body mvs-reply-draft .rd37-wait{min-width:0}';
+  document.head.appendChild(css);
   function detail(d){
     const f=t=>clean(t).replace(/[.,?!।\s]+$/,'');
     return f(d.topic)===f(d.question)?'':String(d.topic||'');
@@ -3610,7 +3630,7 @@ const mvsDraft37 = (()=>{
     question(){
       return this.who==='admin'?this.card?._dq:window._tDoubts?.find(x=>x.id===this.did);
     }
-    async request(style){
+    async request(style,language){
       const s=this.s;
       if(!this.current()||s.pending)return;
       busy++;s.pending=true;s.issue='';s.style=style;
@@ -3620,25 +3640,35 @@ const mvsDraft37 = (()=>{
         let d;
         try{
           d=await api('/api/'+this.who+'/doubts/'+this.did+'/suggest','POST',
-            {expected_last_id:this.last,style},true);
+            {expected_last_id:this.last,style,...(language?{language}:{})},true);
           if(d?.expected_last_id!==this.last||d?.style!==style){
             throw Object.assign(new Error('Thread changed'),{status:409});
           }
-          if(typeof d.text!=='string'||!d.text.trim())d=clientDraft(q,this.who,style);
+          if(typeof d.text!=='string'||!d.text.trim())d=clientDraft(q,this.who,style,language);
         }catch(e){
           // Never turn an access, status or concurrency refusal into an offline suggestion.
           if((e.status>=400&&e.status<500&&e.status!==429)||this.epoch!==_sessionEpoch){
             s.data={text:'',reason:'changed'};s.until=0;s.natural=null;s.initial=null;return;
           }
-          d=clientDraft(q,this.who,style);
+          d=clientDraft(q,this.who,style,language);
         }
-        if(style==='short'&&s.natural&&(d.kind==='ask'||d.text.length>=s.natural.text.length)){
+        if(s.natural?.text&&(!d.text||(s.natural.photo==='read'&&d.photo!=='read')||
+            (style==='short'&&(d.kind==='ask'||d.text.length>=s.natural.text.length)))){
           s.data=s.natural;s.style='natural';s.issue='Original kept';
         }else{
           s.data=d;
-          if(style==='natural'){s.natural=d;s.initial=d;}
+          if(style==='natural'){s.natural=d;if(!language||!s.initial?.text||s.initial.reason)s.initial=d;}
         }
-        s.until=Date.now()+360000;
+        s.until=Date.now()+(d.reason?12000:360000);
+        // A short capacity spike should recover without polling the whole list.
+        if(d.reason==='busy'&&!s.tried&&style==='natural'){
+          s.tried=true;
+          setTimeout(()=>{
+            if(s.data===d&&!s.closed&&!s.added&&this.inView&&this.current()&&!s.pending){
+              s.data=null;queued.add(this);pump();
+            }
+          },3500);
+        }
       }finally{
         busy--;s.pending=false;
         if(this.epoch===_sessionEpoch)this.refresh();
@@ -3655,27 +3685,36 @@ const mvsDraft37 = (()=>{
       }else if(s.closed){
         this.innerHTML=button('open',feather+'Show suggestion','link');
       }else if(s.pending||!s.data){
-        this.innerHTML='<span class="rd37-wait" role="status">'+feather+(s.style==='short'?'Shortening reply…':'Preparing a suggestion…')+'</span>'+x;
+        this.innerHTML='<span class="rd37-wait" role="status">'+feather+(s.style==='short'?'Shortening reply…':needsPhoto(this.question())?'Checking the question and photo…':'Reading the doubt…')+'</span>'+x;
       }else if(!s.data.text){
-        this.innerHTML='<span class="rd37-note" role="status">Refresh to check the latest doubt and access.</span>'+x;
+        this.innerHTML=s.data.reason==='connection'
+          ?'<span class="rd37-note" role="status">Couldn’t check this doubt. Your reply stays editable.</span>'+button('retry','Retry','link')+x
+          :'<span class="rd37-note" role="status">Refresh to check the latest doubt and access.</span>'+x;
       }else{
         const d=s.data,r=index.get(d.topic_id);
         const shorter=!!r?.short||d.source==='gemini'&&d.text.length>225;
         const revert=s.initial&&s.natural!==s.initial;
         const toggle=s.style==='short'||revert?button('original','Original','link'):shorter?button('short','Shorter','link'):'';
-        const intro=d.kind==='ask'?'Ask a follow-up':'Suggested reply';
+        const intro=d.kind==='ask'?'Suggested follow-up':'Suggested reply';
+        const read=d.photo==='read'&&d.reading;
+        const photoNote=d.photo==='unclear'?'Photo unclear · check the original':d.photo==='unavailable'?'Photo not read · text only':'';
+        const retry=d.reason&&d.reason!=='offline'&&d.reason!=='changed'?button('retry','Retry','link','Check this doubt again'):'';
+        const evidence=read?'<div class="rd44-photo"><strong>Check against photo</strong><span dir="auto"></span></div>':'';
         this.innerHTML='<div class="rd37-head"><span class="rd38-badge">'+feather+'</span><strong>'+intro+'</strong>'+
-          (r?langMenu(d.language):'')+x+'</div>'+
+          langMenu(d.language)+x+'</div>'+evidence+
           '<div class="rd37-body" dir="auto"></div><div class="rd37-actions">'+
-          (d.topic_id==='media'?'<span class="rd37-note">Check attachment first</span>':reference(r))+
+          (photoNote?'<span class="rd37-note">'+photoNote+'</span>':d.topic_id==='media'?'<span class="rd37-note">Check attachment first</span>':reference(r))+retry+
           (s.issue?'<span class="rd37-note" role="status">Original kept</span>':toggle)+
           button('insert',arrow+' Add to reply','add')+'</div>';
+        if(read)this.querySelector('.rd44-photo span').textContent=d.reading;
         this.querySelector('.rd37-body').textContent=d.text;
         const select=this.querySelector('select');
         if(select)select.onchange=()=>{
           if(!this.current())return;
           s.issue='';s.style='natural';
-          s.data=s.natural=select.value===s.initial?.language?s.initial:local(r,select.value,this.who);
+          if(select.value===s.initial?.language){s.data=s.natural=s.initial;}
+          else if(r&&!d.photo){s.data=s.natural=local(r,select.value,this.who);}
+          else {this.request('natural',select.value);return;}
           this.refresh();
           this.querySelector('select')?.focus({preventScroll:true});
         };
@@ -3695,10 +3734,12 @@ const mvsDraft37 = (()=>{
       if(action==='open'){
         s.closed=false;this.refresh();
         if(!s.data&&!s.pending)this.request('natural');
+      }else if(action==='retry'&&!s.pending){
+        this.request('natural',s.data?.language);
       }else if(action==='short'){
         const r=index.get(s.data.topic_id);
-        if(r?.short){s.style='short';s.data=local(r,s.data.language,this.who,'short');this.refresh();}
-        else this.request('short');
+        if(r?.short&&!s.data.photo){s.style='short';s.data=local(r,s.data.language,this.who,'short');this.refresh();}
+        else this.request('short',s.data.language);
       }else if(action==='original'){
         s.style='natural';s.data=s.natural=s.initial;s.issue='';this.refresh();
       }else if(['insert','undo'].includes(action)&&s.data?.text&&!s.pending){
@@ -3795,6 +3836,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   if (window._earnToken) opts.headers['X-Earnings-Token'] = window._earnToken;
   if (body) opts.body = JSON.stringify(body);
   if(path==='/api/admin/teachers'||path==='/api/teacher/profile?workspace=1'||path==='/api/student/academic-calendar'||/^\/api\/admin\/(?:credentials|quick-search)\b/.test(path)) opts.cache='no-store';
+  if(_liveScore44.test(path))opts.cache='no-store';
   const _ck=method+' '+path;
   // Use one budget for the entire GET, including redirects, retries, fallback
   // hosts and the response body. Writes are never replayed automatically.
@@ -3813,7 +3855,7 @@ async function _apiCore(path, method='GET', body=null, ticket=null) {
   let readOK=false,readLength;
   try{
   const _isWrite=method!=='GET';
-  const budget=/^\/api\/(?:teacher|admin)\/doubts\/\d+\/suggest$/.test(path)?19000:path==='/api/teacher/notify'?12000:path.startsWith('/api/teacher/notify-status/')?4500:
+  const budget=/^\/api\/(?:teacher|admin)\/doubts\/\d+\/suggest$/.test(path)?25000:path==='/api/teacher/notify'?12000:path.startsWith('/api/teacher/notify-status/')?4500:
     path==='/api/teacher/notify-targets'?15000:_bigBody?120000:(_isWrite?45000:30000);
   const deadline=_t0+budget;
   // A timer can wait for its next interval. Don't multiply one failed
@@ -9283,6 +9325,9 @@ function closeModal(){
     const from=_etModalReturn;_etModalReturn=null;
     if(from.isConnected && document.body.classList.contains('et-student-session')) from.focus?.({preventScroll:true});
   }
+  const p44=document.getElementById('pf44');
+  if(ROLE==='teacher'&&p44?._opener?.isConnected)p44._opener.focus?.({preventScroll:true});
+  if(p44)p44._opener=null;
   if(window._afterModalCb){ var cb=window._afterModalCb; window._afterModalCb=null; setTimeout(cb,240); } }
 
 function stopCountdown(){ if(countdownTimer){clearInterval(countdownTimer);countdownTimer=null;} }
@@ -11767,7 +11812,9 @@ async function renderPerfBoard(wrapId, who, month){
   // TP19: har load ko ek request-id do. Agar user month/tab jaldi switch kare to purana
   // (slow) response naye ke upar paint na kare — sirf latest request hi state set/paint karta hai.
   const myReq=(_pfState.seq=(_pfState.seq||0)+1);
-  const _stale=()=>myReq!==_pfState.seq;
+  const epoch=_sessionEpoch;
+  const _stale=()=>myReq!==_pfState.seq||epoch!==_sessionEpoch||!wrap.isConnected;
+  _pfState.board=null;_pfState.meId=null;
   wrap.innerHTML='<div class="spinner"></div>';
   const url=(who==='a'?'/api/admin/perf-scores':'/api/teacher/perf-board')+(month?('?month='+month):'');
   let d;
@@ -11778,7 +11825,7 @@ async function renderPerfBoard(wrapId, who, month){
     return;
   }
   if(_stale()) return;      // naya request aa gaya — ye response discard
-  _pfState.board=d;
+  _pfState.board=d;_pfState.loadedAt=Date.now();
   // TP22: apna teacher_id ab board response se hi (alag /my-rank compute nahi).
   if(who!=='a' && d && d.me_teacher_id!=null){ _pfState.meId=d.me_teacher_id; }
   if(!_pfState.history){const h=await(hist||api('/api/teacher/perf-history').catch(()=>null));if(!_stale())_pfState.history=h;}
@@ -11922,11 +11969,12 @@ function _pfPaint(){
   const list=_pfState.who==='a'?'':rows.map(rowHtml).join('');
   const months=((_pfState.history||{}).months)||[];
   const monthSel=months.length?`<select class="pf-msel" onchange="_pfMonth(this.value)">${months.map(m=>`<option value="${m.month}" ${m.month===d.month?'selected':''}>${esc(_mpMonthLabel(m.month))}${m.current?' \u00b7 live':(m.frozen?' \u00b7 frozen':'')}</option>`).join('')}</select>`:`<div class="pf-month">${esc(_mpMonthLabel(d.month))}</div>`;
+  const refresh=_pfState.who==='t'&&!d.frozen?'<button type="button" class="btn btn-ghost btn-sm" onclick="renderPerfBoard(_pfState.wrapId,\'t\',_pfState.month)">'+ic('refresh')+' Refresh scores</button>':'';
   const frozenBadge=d.frozen?'<span class="pf-frozen">Frozen</span>':'<span class="pf-live">Live</span>';
   const correctBtn=(_pfState.who==='a' && d && d.frozen)?`<button class="pf-settings-btn" onclick="_pfCorrectPreview()">${ic('refresh')||'\u21ba'} Correct month</button>`:'';
   const adminBtn=(_pfState.who==='a')?`<button class="pf-settings-btn" onclick="_pfFreeze()">${ic('lock')||'\u2744'} Freeze</button>${correctBtn}<button class="pf-settings-btn" onclick="openPerfSettings()">${ic('settings')||'\u2699'} Settings</button>`:'';
   wrap.innerHTML=`<div class="pf-wrap">
-    <div class="pf-head"><div class="pf-title">Teacher Performance Leaderboard</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">${monthSel}${frozenBadge}${adminBtn}</div></div>
+    <div class="pf-head"><div class="pf-title">Teacher Performance Leaderboard</div><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap">${monthSel}${frozenBadge}${adminBtn}${refresh}</div></div>
     <div class="pf-tabs">${tabs}</div>
     ${catMode?`<div class="pf-catnote">Sorted by <b>${esc(catLbl)}</b> — # is the position in this category, not the overall rank.</div>`:''}
     ${podHtml}
@@ -12171,74 +12219,99 @@ function _renderCatFeatures(){
   foot.innerHTML='<button class="btn btn-ghost" onclick="closeModal()">Cancel</button>'+(st.feats.length?'<button class="btn btn-primary" onclick="catFeatSave()">Save Features</button>':'');
 }
 
-function pfBreakdown(tid){
-  const rows=((_pfState.board||{}).results)||[];
-  const r=rows.find(x=>x.teacher_id===tid); if(!r) return;
-  if(_pfState.who==='a'&&ROLE==='admin')return _a11Ranking(_pfState.board,r);
-  const comps=r.components||{};
-  const bars=PF_COMPS.map(c=>{
-    const v=comps[c[0]]||{}; const na=v.na||v.score==null;
-    const w=v.weight||0; const sc=na?0:(v.score||0); const pct=na?0:Math.min(100,Math.round((v.raw||0)));
-    const det=v.detail?`<div class="pfb-det">${esc(v.detail)}</div>`:'';
-    if(c[0]==='project'){
-      const pjs=(r.projects||[]);
-      const detail=pjs.map(pj=>{ const p=pj.pct||0;
-        return `<div class="mtg-item"><div class="mtg-top"><span>${esc(pj.name||'Project')}</span><b>${pj.done||0}/${pj.total||0} \u00b7 ${p}%</b></div><div class="mtg-bar"><div class="mtg-fill" style="width:${p}%"></div></div></div>`; }).join('');
-      return `<div class="pfb-row mtg-row" onclick="this.classList.toggle('open')">
-        <div class="pfb-top"><span>${esc(c[1])} <span class="pfb-wt">${w}%</span> <span class="mtg-caret">\u25be</span></span><b class="${na?'na':''}">${na?'N/A':Math.round(v.raw)+'%'}</b></div>
-        <div class="pfb-bar"><div class="pfb-fill" style="width:${pct}%"></div></div>${det}
-        <div class="mtg-detail">${detail||'<div class="pfb-muted">No projects assigned</div>'}</div></div>`;
+// Keep one live scorecard in sync with its leaderboard. Never reconstruct a
+// teacher's rank or filter a zero-progress assignment on the client.
+async function pfBreakdown(tid){
+  const board=_pfState.board;
+  if(!board?.results?.some(x=>x.teacher_id===tid))return;
+  if(_pfState.who==='a'&&ROLE==='admin')return _a11Ranking(board,board.results.find(x=>x.teacher_id===tid));
+  if(_pfState.who!=='t'||ROLE!=='teacher')return;
+  const opener=document.activeElement;
+  if(!board.frozen&&Date.now()-(_pfState.loadedAt||0)>15000){
+    const epoch=_sessionEpoch,wrapId=_pfState.wrapId;
+    showModal('Performance','<div id="pf44-loading" role="status">Checking current scores…</div>','');
+    const marker=document.getElementById('pf44-loading');
+    await renderPerfBoard(wrapId,'t',_pfState.month);
+    if(!marker.closest('#modal.open')||epoch!==_sessionEpoch||ROLE!=='teacher'||_pfState.who!=='t')return;
+    if(!_pfState.board?.results?.some(x=>x.teacher_id===tid)){
+      closeModal();toast('Current score unavailable. Check the leaderboard.',true);return;
     }
-    if(c[0]==='targets'){
-      const items=(r.target_items||[]);
-      const detail=items.map(it=>{ const t=it.target||0, dn=it.done||0; const p=t>0?Math.min(100,Math.round(dn/t*100)):0;
-        return `<div class="mtg-item"><div class="mtg-top"><span>${esc(it.label||'')}</span><b>${dn} / ${t}</b></div><div class="mtg-bar"><div class="mtg-fill" style="width:${p}%"></div></div></div>`; }).join('');
-      return `<div class="pfb-row mtg-row" onclick="this.classList.toggle('open')">
-        <div class="pfb-top"><span>${esc(c[1])} <span class="pfb-wt">${w}%</span> <span class="mtg-caret">\u25be</span></span><b class="${na?'na':''}">${na?'N/A':Math.round(v.raw)+'%'}</b></div>
-        <div class="pfb-bar"><div class="pfb-fill" style="width:${pct}%"></div></div>${det}
-        <div class="mtg-detail">${detail||'<div class="pfb-muted">No targets set</div>'}</div></div>`;
+  }
+  const rows=_pfState.board.results,r=rows.find(x=>x.teacher_id===tid);
+  const num=v=>v!=null&&v!==''&&Number.isFinite(Number(v))?Number(v):null;
+  const fmt=v=>num(v)==null?'—':String(Math.round(Number(v)*10)/10);
+  const pct=v=>num(v)==null?'—':fmt(v)+'%';
+  const count=(v,noun)=>fmt(v)+' '+noun+(Number(v)===1?'':'s');
+  const meter=v=>`<span class="p44-track" aria-hidden="true"><i style="width:${Math.max(0,Math.min(100,num(v)||0))}%"></i></span>`;
+  const now=_pfState.board,projects=r.projects||[],targets=r.target_items||[];
+  const month=/^\d{4}-(0[1-9]|1[0-2])$/.test(now.month)?_mpMonthLabel(now.month):'';
+  const me=_pfState.meId===tid;
+  const next=rows.find(other=>other.rank===r.rank-1);
+  const gap=next&&num(next.score)!=null&&num(r.score)!=null?Math.max(0,next.score-r.score):null;
+  const move=num(r.rank_change);
+  const change=move==null?'New':move===0?'Unchanged':(move>0?'↑ ':'↓ ')+Math.abs(move);
+  const hero=`<div class="p44-hero">
+      <div><small>Overall score</small><div><b>${fmt(r.score)}</b> / 100</div></div>
+      <div><small>Overall rank</small><div><b>#${fmt(r.rank)}</b> <span>${change}</span></div></div>
+      <div>${esc(month)} · ${now.frozen?'Frozen snapshot':'Live'}${gap!=null?' · '+(gap===0?'Tied with #'+fmt(next.rank):count(gap,'point')+' to #'+fmt(next.rank)):(r.rank===1?' · First place':'')}</div>
+    </div>`;
+  const items=PF_COMPS.map(([key,name])=>{
+    const v=r.components?.[key]||{},na=v.na||num(v.raw)==null||v.score===null;
+    const list=key==='project'?projects:key==='targets'?targets:[];
+    const targetCount=targets.filter(t=>num(t.target)>0).length;
+    let detail=String(v.detail||'').trim();
+    if(key==='project'&&projects.length)detail=count(projects.length,'project')+' · average completion';
+    if(key==='project'&&!projects.length&&!detail)detail='No projects assigned';
+    if(key==='targets'&&targets.length)detail=targetCount?count(targetCount,'target')+' set':'No targets set';
+    if(key==='student_support'&&na)detail='No eligible doubts';
+    if(key==='tests'&&targets.length){
+      const tests=targets.find(x=>/^(weekly )?tests?$/i.test(x.label));
+      if(tests&&tests.target>0)detail=count(tests.done,'test')+' recorded · target '+fmt(tests.target);
     }
-    return `<div class="pfb-row">
-      <div class="pfb-top"><span>${esc(c[1])} <span class="pfb-wt">${w}%</span></span><b class="${na?'na':''}">${na?'N/A':Math.round(v.raw)+'%'}</b></div>
-      <div class="pfb-bar"><div class="pfb-fill" style="width:${pct}%"></div></div>${det}</div>`;
-  }).join('');
-  // strong / improve (client-side)
-  const applic=PF_COMPS.map(c=>[c[1],(comps[c[0]]||{})]).filter(x=>!x[1].na&&x[1].raw!=null);
-  const hi=applic.slice().sort((a,b)=>b[1].raw-a[1].raw);
-  const lo=applic.slice().sort((a,b)=>a[1].raw-b[1].raw);
-  const strong=hi.filter(x=>x[1].raw>=70).slice(0,2).map(x=>`<span class="pfb-chip ok">${esc(x[0])}</span>`).join('')||'<span class="pfb-muted">Keep building</span>';
-  const improve=lo.filter(x=>x[1].raw<85).slice(0,3).map(x=>`<span class="pfb-chip warn">${esc(x[0])}</span>`).join('')||'<span class="pfb-muted">All strong</span>';
-  // next rank gap
-  const ab=rows.find(x=>x.rank===r.rank-1);
-  const gapHtml=ab?`<div class="pfb-gap">
-      <div class="pfb-gap-col"><span>Your Rank</span><b>#${r.rank}</b><small>${r.score}/100</small></div>
-      <div class="pfb-gap-arrow">\u2192</div>
-      <div class="pfb-gap-col"><span>Next: ${esc(ab.name)}</span><b>#${ab.rank}</b><small>${ab.score}/100</small></div>
-      <div class="pfb-gap-col gap"><span>Gap</span><b>${Math.max(0,Math.round((ab.score-r.score)*10)/10)}</b><small>points</small></div>
-    </div>`:'<div class="pfb-muted" style="margin-top:12px">Top of the board \u2014 hold your lead!</div>';
+    if(key==='video_initiative'&&r.video_initiative)detail=count(r.video_initiative.approved||0,'approved proposal')+' · '+count(r.video_initiative.reward_points||0,'reward point');
+    detail=detail.replace(/^./,c=>c.toUpperCase()).replace(/\b1 due classes\b/,'1 due class').replace(/\b1 active days\b/,'1 active day').replace(/\b1 doubts\b/,'1 doubt');
+    const main=`<span class="p44-top">
+      <span>${esc(name)}${list.length?'<i class="p44-caret" aria-hidden="true"></i>':''}</span>
+      <span class="p44-weight" aria-label="Weight ${pct(v.weight)}">${pct(v.weight)}</span>
+      <b aria-label="Score ${na?'not applicable':pct(v.raw)}">${na?'N/A':pct(v.raw)}</b>
+    </span>${na?'':meter(v.raw)}${detail?`<small>${esc(detail)}</small>`:''}`;
+    const inner=list.map(it=>{
+      const project=key==='project',total=num(project?it.total:it.target),done=num(it.done);
+      const value=project?num(it.pct):total>0&&done!=null?100*done/total:null;
+      const result=project?fmt(done)+' / '+fmt(total)+' · '+pct(value):fmt(done)+(total>0?' / '+fmt(total):' · no target');
+      return `<li><div><span>${esc((project?it.name:it.label)||'Untitled')}</span><b>${result}</b></div>${value==null?'':meter(value)}</li>`;
+    }).join('');
+    const markup=inner?`<details ${key==='project'?'open':''}><summary>${main}</summary><ul>${inner}</ul></details>`:main;
+    return {name,raw:v.raw,na,html:`<div class="p44-row ${na?'p44-na':''}" data-component="${key}">${markup}</div>`};
+  });
+  const ranked=items.filter(x=>!x.na).sort((a,b)=>b.raw-a.raw);
+  const strengths=ranked.filter(x=>x.raw>=70).slice(0,2);
+  const growth=ranked.slice().reverse().filter(x=>x.raw<85&&!strengths.includes(x)).slice(0,3);
+  const group=(label,group)=>group.length?`<div class="${group===growth?'p44-grow':''}"><h4>${label}</h4>${group.map(x=>`<span>${esc(x.name)}</span>`).join('')}</div>`:'';
   const vi=r.video_initiative||{};
-  const canOpenVi=(_pfState.who==='a')||(_pfState.meId&&tid===_pfState.meId);
-  _ensureViCss();
-  const viTile=(n,lbl,stage,col)=>canOpenVi
-    ? `<button class="pfb-vi-t" onclick="viTaskList(${tid},'${stage}')"><b style="color:${col}">${n||0}</b><span>${lbl}</span></button>`
-    : `<div class="pfb-vi-t" style="cursor:default"><b style="color:${col}">${n||0}</b><span>${lbl}</span></div>`;
-  const viHtml=`<div class="pfb-vi">
-     <div class="pfb-vi-hd"><b>Video Initiative</b>${canOpenVi?'<span class="pfb-vi-hint">Tap a number to see the videos ›</span>':''}</div>
-     <div class="pfb-vi-grid">${viTile(vi.proposed,'Proposed','proposed','#2563eb')}${viTile(vi.approved,'Approved','approved','#059669')}${viTile(vi.published,'Published','published','#7c3aed')}${viTile(vi.reward_points,'Reward pts','rewarded','#d4a017')}</div></div>`;
-  showModal(`Why am I ranked #${r.rank}? \u2014 ${esc(r.name)}`,
-    `<div class="pfb">
-      <div class="pfb-overall"><div><div class="pfb-o-lbl">Overall Score</div><div class="pfb-o-sc">${r.score}<small>/100</small></div></div>
-        <div class="pfb-o-side">${_pfChange(r)}</div></div>
-      <div class="pfb-bars">${bars}</div>
-      <div class="pfb-areas"><div><div class="pfb-h">Strong areas</div>${strong}</div><div><div class="pfb-h">Areas to improve</div>${improve}</div></div>
-      ${viHtml}
-      <div class="pfb-h" style="margin-top:16px">Next rank gap</div>${gapHtml}
-      <div id="pfb-activity"></div>
-      <div class="pfb-note">This score is not from raw activity alone \u2014 it combines workload, quality, timeliness, consistency, support and initiative. No single factor alone makes you #1.</div>
-    </div>`,
-    `<button class="btn btn-primary" onclick="closeModal()">Close</button>`);
-  _pfLoadActivity(tid);
+  const videos=[['proposed','Proposed'],['approved','Approved'],['published','Published'],['reward_points','Reward points']];
+  const tag=me?'button':'div';
+  const tiles=videos.map(([k,title])=>`<${tag} ${me?`type="button" data-stage="${k==='reward_points'?'rewarded':k}"`:''}><b>${fmt(vi[k]??0)}</b>${title}</${tag}>`).join('');
+  showModal('Performance · '+(r.name||'Teacher'),`<div id="pf44">
+    ${hero}
+    <div class="p44-top p44-labels"><span>Breakdown</span><span>Weight</span><span>Score</span></div>
+    ${items.map(i=>i.html).join('')}
+    <p>Weights are rounded for display. N/A items are excluded from the weighted average.</p>
+    <div class="p44-areas">${group('Strong areas',strengths)}${group('Areas to improve',growth)}</div>
+    <section><h4>Video initiative</h4><div class="p44-video">${tiles}</div></section>
+    ${me?'<div id="pfb-activity"></div>':''}
+    ${next?`<p>Rank #${fmt(next.rank)} · ${esc(next.name)} · ${fmt(next.score)} / 100</p>`:''}
+    </div>`,`<button class="btn btn-primary" onclick="closeModal()">Close</button>`);
+  const root=document.getElementById('pf44'),panel=root.closest('.modal');
+  const close=panel.querySelector('.modal-close');
+  close.setAttribute('aria-label','Close dialog');
+  panel.scrollTop=root.parentElement.scrollTop=0;
+  close.focus({preventScroll:true});
+  root._opener=opener;
+  for(const b of root.querySelectorAll('[data-stage]'))b.onclick=()=>viTaskList(tid,b.dataset.stage);
+  if(me)_pfLoadActivity(tid);
 }
+
 function _ensureViCss(){
   if(document.getElementById('vi-css')) return;
   var s=document.createElement('style'); s.id='vi-css';
@@ -12318,6 +12391,72 @@ function _pfLoadActivity(tid){
   }).catch(()=>{ box.innerHTML=''; });
 }
 function _ensurePfCss(){
+  if(!document.getElementById('pf44-css')){
+    const sheet=document.createElement('style');sheet.id='pf44-css';
+    sheet.textContent=`
+body.et-teacher-session #modal .modal:has(#pf44){display:flex;flex-direction:column;max-width:636px;max-height:min(92dvh,970px);overflow:hidden}
+body.et-teacher-session #modal .modal:has(#pf44) .modal-header{padding:11px 20px;gap:10px;flex-shrink:0}
+body.et-teacher-session #modal .modal:has(#pf44) #modal-title{font-size:1.05rem;overflow-wrap:anywhere;line-height:1.4}
+body.et-teacher-session #modal .modal:has(#pf44) .modal-close{min-width:40px;min-height:40px;border-radius:50%;background:var(--et-subtle)}
+body.et-teacher-session #modal #modal-body:has(#pf44){overflow:auto;min-height:0;overscroll-behavior:contain;scrollbar-width:thin;padding:18px 20px}
+body.et-teacher-session #modal .modal:has(#pf44) .modal-footer{padding:10px 20px}
+#pf44{color:var(--et-ink);font-size:.9rem;line-height:1.4;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#pf44 .p44-hero{display:grid;grid-template-columns:1fr 1fr;gap:11px 8px;padding:16px 19px 12px;background:linear-gradient(110deg,#0d3146,#046860);color:white;border-radius:16px}
+#pf44 .p44-hero>div:nth-child(2){border-left:1px solid #ffffff4d;padding-left:16px}
+#pf44 .p44-hero>div:last-child{border-top:1px solid #ffffff40;padding-top:9px;grid-column:1/-1;font-size:.8rem;font-weight:600}
+#pf44 .p44-hero small{font-size:.76rem;font-weight:600;display:block;color:#e2f4f2}
+#pf44 .p44-hero b{display:inline-block;line-height:1.2;font-size:1.82rem;font-weight:800;color:white;letter-spacing:-.03em;margin-top:3px}
+#pf44 .p44-hero span{font-weight:700;font-size:.78rem;background:#ffffff1e;border-radius:9px;padding:3px 6px;margin-left:2px;display:inline-block;vertical-align:3px}
+#pf44 .p44-top{display:grid;grid-template-columns:minmax(0,1fr) 66px 61px;align-items:center;gap:8px;font-weight:700}
+#pf44 .p44-top>:nth-child(2){text-align:center}
+#pf44 .p44-top>:last-child{text-align:right}
+#pf44 .p44-labels{color:var(--et-muted);font-size:.73rem;letter-spacing:.03em;padding:17px 0 6px}
+#pf44 .p44-weight{color:var(--et-muted);font-size:.8rem;font-weight:600}
+#pf44 .p44-top b{font-size:.9rem;color:var(--fts-green,var(--et-accent))}
+#pf44 .p44-na b{color:var(--et-muted);font-weight:600}
+#pf44 .p44-row{border-top:1px solid var(--et-line);padding:11px 0}
+#pf44 .p44-row small,#pf44 p{display:block;color:var(--et-muted);margin:5px 0 0;font-size:.78rem}
+#pf44 .p44-track{display:block;border-radius:10px;background:var(--et-line);height:5px;margin-top:7px}
+#pf44 .p44-track i{display:block;height:100%;border-radius:10px;background:var(--et-accent)}
+#pf44 summary{cursor:pointer;list-style:none}
+#pf44 summary::-webkit-details-marker{display:none}
+#pf44 summary:hover .p44-top>span:first-child{color:var(--fts-green)}
+#pf44 :is(summary,button):focus-visible{outline:2px solid var(--et-accent);outline-offset:3px;border-radius:6px}
+#pf44 .p44-caret{display:inline-block;width:7px;height:7px;border-right:2px solid currentColor;border-bottom:2px solid currentColor;transform:rotate(45deg);margin:0 3px 3px 9px;color:var(--et-accent)}
+#pf44 details[open] .p44-caret{transform:rotate(225deg);margin-bottom:0}
+#pf44 ul{list-style:none;padding:0 13px;margin:10px 0 2px;border:1px solid var(--et-line);border-radius:12px;background:var(--et-subtle)}
+#pf44 li{padding:10px 0}
+#pf44 li+li{border-top:1px solid var(--et-line)}
+#pf44 li>div{display:flex;align-items:baseline;justify-content:space-between;gap:5px 10px;flex-wrap:wrap;font-size:.81rem;font-weight:600}
+#pf44 li b{color:var(--et-ink);font-size:.81rem}
+#pf44 li .p44-track{height:4px}
+#pf44 .p44-areas{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(210px,100%),1fr));gap:12px}
+#pf44 h4{font-size:.86rem;font-weight:750;color:var(--et-ink);margin:17px 0 6px}
+#pf44 .p44-areas span{display:inline-block;padding:4px 7px;margin:0 4px 4px 0;font-size:.76rem;font-weight:600;border-radius:8px;color:var(--fts-green);background:var(--fts-mint)}
+#pf44 .p44-areas div:nth-child(2) span,#pf44 .p44-areas div.p44-grow span{color:var(--fts-brown);background:var(--fts-peach)}
+#pf44 .p44-video{display:grid;gap:6px;grid-template-columns:repeat(auto-fit,minmax(101px,1fr));margin-bottom:12px}
+#pf44 .p44-video>*{padding:10px 4px;background:var(--et-subtle);border:1px solid var(--et-line);color:var(--et-muted);font:inherit;font-size:.76rem;text-align:center;border-radius:11px}
+#pf44 .p44-video button{cursor:pointer}
+#pf44 .p44-video button:hover{background:var(--et-soft)}
+#pf44 .p44-video b{display:block;font-size:1.1rem;color:var(--fts-green)}
+#pf44 #pfb-activity :is(.pfa-row,.pfa-list){background:var(--et-card);border-color:var(--et-line)}
+#pf44 #pfb-activity :is(.pfa-lbl,.pfa-det,.pfa-at,.pfb-muted,.pfb-h){color:var(--et-muted)}
+#pf44 #pfb-activity .pfb-chip{background:var(--et-soft);color:var(--fts-green)}
+@media(max-width:500px){
+  body.et-teacher-session #modal .modal:has(#pf44) :is(.modal-header,#modal-body,.modal-footer){padding:10px 12px}
+  #pf44 .p44-top{grid-template-columns:minmax(0,1fr) 51px 54px;gap:4px;font-size:.83rem}
+  #pf44 .p44-labels{font-size:.7rem}
+  #pf44 .p44-top b{font-size:.81rem}
+  #pf44 .p44-hero{padding:12px}
+  #pf44 .p44-hero b{font-size:1.43rem}
+  #pf44 .p44-hero>div:nth-child(2){padding-left:10px}
+  #pf44 .p44-hero>div:last-child,#pf44 .p44-hero small{font-size:.74rem}
+  #pf44 .p44-areas{gap:0}
+  #pf44 .p44-video{grid-template-columns:1fr 1fr}
+}
+`;
+    document.head.appendChild(sheet);
+  }
   if(document.getElementById('pf-css')) return;
   var st=document.createElement('style'); st.id='pf-css';
   st.textContent=[

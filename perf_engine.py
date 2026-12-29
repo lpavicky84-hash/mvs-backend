@@ -19,18 +19,47 @@ from sqlalchemy.orm import defer
 # ---- Leaderboard compute cache — current month 90s (RAM/CPU/egress bachaata hai) ----
 _BOARD_CACHE = {}
 _BOARD_TTL = 90
+_PROJECT_KINDS = ("one_shot", "rapid_revision", "project")
 
 
-def _board_cache_get(mkey):
+def _assignment_scope(v):
+    """Keep the teacher's workload in sync with PM's reversible removal.
+
+    A cancelled parent retains its chapter links and teacher IDs for restoration.
+    Older records with NULL cancellation/creator fields are still teacher work.
+    """
+    from sqlalchemy import and_, or_
+    return and_(v.cancelled.isnot(True), v.teacher_id > 0,
+                or_(v.creator_type.is_(None), v.creator_type.in_(("", "teacher"))),
+                or_(v.status.is_(None), v.status.notin_(("cancelled", "deleted", "unassigned"))),
+                or_(v.kind.is_(None), v.kind.notin_(_PROJECT_KINDS), v.proposal_ok.is_(None),
+                    v.proposal_ok.notin_(("pending", "rejected"))))
+
+
+def _assignment_key(db, dt0, dt1):
+    """One narrow read before reusing a live ranking, including across workers.
+
+    Check assignment identity, not just counts or second-resolution timestamps.
+    Projects can span months, including teacher-specific session windows.
+    """
+    from models import VideoTask as v
+    from sqlalchemy import and_, or_
+    rows = db.query(v.id, v.teacher_id, v.collab_teacher_ids, v.is_old).filter(
+        _assignment_scope(v), or_(v.kind.in_(_PROJECT_KINDS),
+                                 and_(v.created_at >= dt0, v.created_at < dt1)))
+    return tuple(rows.order_by(v.id))
+
+
+def _board_cache_get(mkey, assignments=None):
     ce = _BOARD_CACHE.get(mkey)
-    if ce and (_time.time() - ce[0]) < _BOARD_TTL:
+    if ce and (_time.time() - ce[0]) < _BOARD_TTL and (assignments is None or assignments == ce[2]):
         # Portal handlers add viewer-specific keys such as me_teacher_id.
         return dict(ce[1])
     return None
 
 
-def _board_cache_set(mkey, result):
-    _BOARD_CACHE[mkey] = (_time.time(), dict(result))
+def _board_cache_set(mkey, result, assignments=None):
+    _BOARD_CACHE[mkey] = (_time.time(), dict(result), assignments)
 
 
 def bust_board_cache():
@@ -299,7 +328,7 @@ def _compute_projects(db, tp, dt0, dt1, corrected=False):
         _pc = db.query(v.id, v.title, v.teacher_id, v.collab_teacher_ids, v.deadline, v.is_old, v.submitted_at).filter(
             _orP(VideoTask.teacher_id == tp.id,
                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
-            VideoTask.kind.in_(["one_shot", "rapid_revision", "project"]),
+            _assignment_scope(v), v.kind.in_(_PROJECT_KINDS),
             VideoTask.created_at < dt1).all()   # month-end se pehle bana ho
         # is month me ACTIVE ho: deadline is month-start ke baad (ya deadline nahi).
         # Long projects (Sep deadline) August me bhi active -> August me count.
@@ -625,10 +654,10 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
     try:
         from sqlalchemy import or_ as _orT
         v = VideoTask
-        _cand = db.query(v.teacher_id, v.collab_teacher_ids, v.is_old, v.cancelled, v.kind, v.status,
+        _cand = db.query(v.teacher_id, v.collab_teacher_ids, v.is_old, v.kind, v.status,
                          v.submitted_at, v.youtube_url, v.deadline, v.proposal_ok, v.collab_not_completed,
                          v.on_time, v.proposed_by).filter(
-            _orT(VideoTask.teacher_id == tp.id,
+            _assignment_scope(v), _orT(VideoTask.teacher_id == tp.id,
                  VideoTask.collab_teacher_ids.like("%" + str(tp.id) + "%")),
             VideoTask.created_at >= dt0, VideoTask.created_at < dt1).all()
         # collab: agar teacher primary YA collab-member hai to task uske liye ginte hain
@@ -648,10 +677,7 @@ def gather_metrics(db, tp, dt0, dt1, cfg, force_corrected=None):
         for t in tasks:
             if bool(getattr(t, "is_old", False)):
                 continue   # OLD/pre-portal content -> is month count nahi
-            # TP09: corrected mode me CANCELLED (soft-deleted) task content target me na gine.
-            if corrected and bool(getattr(t, "cancelled", False)):
-                continue
-            if (t.kind or "normal") in ("one_shot", "rapid_revision", "project"):
+            if (t.kind or "normal") in _PROJECT_KINDS:
                 continue   # projects Content me nahi -> alag "Project" component me
             # CONTENT DUE? corrected mode me sirf woh task gine jo ab tak DUE ho chuki hai:
             # submitted ho gayi, YA not_completed mark hui, YA deadline nikal chuki. Future-due
@@ -1000,12 +1026,13 @@ def compute(db, month=""):
     """Month performance, ranked + rank_change. PAST months FROZEN (snapshot) rehte hain —
     weights badalne par purani ranking nahi badalti (spec Part 28). Current month live."""
     cfg = _pc.get_perf_config(db)
-    _, _, mkey = month_bounds(month)
+    dt0, dt1, mkey = month_bounds(month)
     prev_key = _prev_month_key(month)
     cur = _cur_month_key()
     # current month: 90s cache — repeated views/polls recompute na karein
     if mkey == cur:
-        _cached = _board_cache_get(mkey)
+        assignments = _assignment_key(db, dt0, dt1)
+        _cached = _board_cache_get(mkey, assignments)
         if _cached is not None:
             return _cached
 
@@ -1060,7 +1087,7 @@ def compute(db, month=""):
                "weights": cfg.get("component_weights", {}),
                "team_avg_workload_units": avg, "results": rows}
     if mkey == cur:
-        _board_cache_set(mkey, _result)
+        _board_cache_set(mkey, _result, assignments)
     return _result
 
 
@@ -1212,7 +1239,7 @@ def _subject_targets(db, tp, dt0, dt1):
     # ---- Video tasks (videos/shorts/live + projects per-video) ----
     try:
         tasks = db.query(VideoTask).options(defer(VideoTask.thumbnail_b64)).filter(
-            VideoTask.teacher_id == tp.id,
+            _assignment_scope(VideoTask), VideoTask.teacher_id == tp.id,
             VideoTask.created_at >= dt0, VideoTask.created_at < dt1,
             VideoTask.proposal_ok != "pending", VideoTask.status != "rejected").all()
         chapters = _chapter_progress(db, [t.id for t in tasks
@@ -1443,7 +1470,7 @@ def video_contribution(db, tp, month="", *, summary=False):
     if not summary:
         cols += [v.subject, v.video_type, v.status_history, v.updated_at, v.submitted_at,
                  v.reference, v.review_remarks]
-    q = db.query(*cols).filter(v.teacher_id == tp.id)
+    q = db.query(*cols).filter(_assignment_scope(v), v.teacher_id == tp.id)
     tasks = [t for t in q.all()
              if str(getattr(t, "proposed_by", "") or "").lower() not in ("admin", "system", "")
              and not bool(getattr(t, "is_old", False))]
