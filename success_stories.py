@@ -1,5 +1,6 @@
 """Student success gallery. Portraits persist in the DB, never the container disk."""
 import base64
+import hashlib
 import io
 import json
 import re
@@ -12,7 +13,7 @@ from PIL import Image, ImageOps
 from sqlalchemy import Boolean, Column, Integer, LargeBinary, String, Text, case
 from sqlalchemy.dialects.mysql import MEDIUMBLOB
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, deferred
+from sqlalchemy.orm import Session, deferred, undefer
 
 from database import Base, SessionLocal, get_db
 from models import AppSetting
@@ -22,6 +23,7 @@ router = APIRouter(tags=["Success stories"])
 _student_or_admin = require_role("student", "admin")
 _MAX_PHOTO = 3 * 1024 * 1024
 _SEED_KEY = "success_stories_mvs_v1"
+_PORTRAIT_KEY = "success_stories_mvs_portraits_v2"
 
 
 class SuccessStory(Base):
@@ -140,24 +142,97 @@ def _fields(data, *, creating, seed=False):
     return fields
 
 
+def _built_portraits(directory, count):
+    """Use only a complete set of build-time JPEGs, never a partial refresh."""
+    if not directory.is_dir():
+        return None
+    portraits = []
+    try:
+        for index in range(1, count + 1):
+            raw = (directory / f"{index}.jpg").read_bytes()
+            uri = "data:image/jpeg;base64," + base64.b64encode(raw).decode("ascii")
+            if not raw.startswith(b"\xff\xd8") or _jpeg(uri, seed=True) != raw:
+                raise ValueError("Expected a pre-sized JPEG")
+            portraits.append(raw)
+    except (OSError, ValueError, HTTPException):
+        print("Success stories: incomplete portrait build, retaining original gallery.")
+        return None
+    return portraits
+
+
+def _refresh_portraits(db, seeds):
+    # Never insert on upgrade, even if the admin removed every story.
+    # Lock existing rows before comparing, so an upload cannot race us.
+    candidates = (db.query(SuccessStory).options(undefer(SuccessStory.photo))
+                  .filter(SuccessStory.name.in_([seed.name for _, seed in seeds.values()]))
+                  .order_by(SuccessStory.id).with_for_update().all())
+    matches = {}
+    for row in candidates:
+        key = (row.name, row.score, hashlib.sha256(row.photo).hexdigest())
+        if key in seeds:
+            # Skip ambiguous copies, even when the photo bytes are identical.
+            matches[key] = row if key not in matches else None
+
+    # IDs can be shifted or have gaps. The original rows were inserted in
+    # manifest order, so ignore later out-of-order copies of deleted stories.
+    updated = last = 0
+    for key, row in matches.items():
+        index, seed = seeds[key]
+        if row is None or index <= last:
+            continue
+        last = index
+        if row.photo != seed.photo:
+            row.photo = seed.photo
+            row.photo_key = seed.photo_key
+            updated += 1
+    return updated
+
+
 def seed_once():
-    """A unique marker and all rows commit together, even when workers start together."""
+    """Install the gallery once, then refresh only untouched v1 portraits."""
+    directory = Path(__file__).with_name(".success-v2")
     with SessionLocal() as db:
-        if db.get(AppSetting, _SEED_KEY) is not None:
+        if db.get(AppSetting, _PORTRAIT_KEY) is not None:
             return
+        if not directory.is_dir() and db.get(AppSetting, _SEED_KEY) is not None:
+            return
+
+    # The original manifest determines both insert order and photo identity.
+    # Validate all assets before opening the transaction or taking row locks.
     data = json.loads(Path(__file__).with_name("success_seed.json").read_text(encoding="utf-8"))
     if not isinstance(data, list) or not data:
         raise ValueError("Missing stories")
-    rows = [SuccessStory(**_fields(item, creating=True, seed=True)) for item in data]
+    portraits = _built_portraits(directory, len(data))
+    seeds = {}
+    for index, item in enumerate(data, start=1):
+        seed = SuccessStory(**_fields(item, creating=True, seed=True))
+        previous = hashlib.sha256(seed.photo).hexdigest()
+        if portraits:
+            seed.photo = portraits[index - 1]
+        seeds[seed.name, seed.score, previous] = (index, seed)
+    if len(seeds) != len(data):
+        raise ValueError("Duplicate portrait identity")
+
+    # A missing build falls back to the original seed and leaves v2 retryable.
+    marker = _PORTRAIT_KEY if portraits else _SEED_KEY
+    updated = 0
     with SessionLocal.begin() as db:
-        db.add(AppSetting(key=_SEED_KEY, value="1"))
+        db.add(AppSetting(key=marker, value="1"))
         try:
             db.flush()
         except IntegrityError:
             db.rollback()  # another worker already inserted this unique marker
             return
-        if not db.query(SuccessStory.id).first():
-            db.add_all(rows)
+        if portraits and db.get(AppSetting, _SEED_KEY) is not None:
+            updated = _refresh_portraits(db, seeds)
+        else:
+            if portraits:
+                db.add(AppSetting(key=_SEED_KEY, value="1"))
+            if not db.query(SuccessStory.id).first():
+                db.add_all(row for _, row in seeds.values())
+                updated = len(seeds)
+    if portraits:
+        print(f"Success stories v2: {updated} portraits updated.", flush=True)
 
 
 def _item(row, preview=None):

@@ -34962,12 +34962,13 @@ const etStoriesAdmin=(()=>{
       await im.decode();
       const w=im.naturalWidth,h=im.naturalHeight;
       if(Math.min(w,h)<32)throw Error('Choose a larger photo.');
-      const ratio=Math.min(1,1024/Math.max(w,h)),canvas=document.createElement('canvas');
+      const ratio=Math.min(1,768/w,960/h),canvas=document.createElement('canvas');
       canvas.width=Math.round(w*ratio);canvas.height=Math.round(h*ratio);
       if(Math.min(canvas.width,canvas.height)<32)throw Error('Choose a portrait or square photo.');
       const ctx=canvas.getContext('2d');ctx.fillStyle='#f0f1fa';ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';
       ctx.drawImage(im,0,0,canvas.width,canvas.height);
-      return canvas.toDataURL('image/jpeg',.91);
+      return {data:canvas.toDataURL('image/jpeg',.96),w,h};
     }finally{URL.revokeObjectURL(url);}
   }
   function editor(row){
@@ -34982,7 +34983,7 @@ const etStoriesAdmin=(()=>{
         </div>
         <input type="file" hidden accept="image/png,image/webp,image/jpeg" aria-label="Student photo">
         <button type="button" class="sa45-tint" data-upload>${ic('upload')} ${row?'Change':'Upload'} photo</button>
-        <small>JPG, PNG or WebP up to 12 MB. Keep the student centred.</small>
+        <small data-quality aria-live="polite">JPG, PNG or WebP up to 12 MB. A centred 768 × 960 portrait works best.</small>
       </div>
       <div class="sa45-fields">
         <label class="sa45-full">Student name<input required name="student" maxlength="100" placeholder="Full name" value="${esc(current.name)}"></label>
@@ -35015,7 +35016,11 @@ const etStoriesAdmin=(()=>{
       const chosen=file.files?.[0];if(!chosen)return;
       loading=true;upload.disabled=true;file.value='';error(d,'');
       try{
-        photoData=await prepare(chosen);picture.src=photoData;picture.hidden=false;
+        const {data,w,h}=await prepare(chosen);
+        photoData=data;picture.src=photoData;picture.hidden=false;
+        const info=d.querySelector('[data-quality]');
+        info.textContent=w+' × '+h+' px'+(Math.min(w,h)<400?' · This may look soft. Try a larger original, ideally 768 × 960.':'');
+        info.style.fontWeight=Math.min(w,h)<400?'650':'';
         upload.innerHTML=ic('upload')+' Change photo';
       }catch(e){error(d,e.name==='EncodingError'?'Unable to open this image. Choose another photo.':e.message);}
       finally{loading=false;upload.disabled=false;}
@@ -44082,7 +44087,10 @@ const _etStories=(()=>{
       const host=img.parentElement;if(!host)return;
       const ratio=img.naturalWidth/img.naturalHeight;
       if(ratio<.876||ratio>1.08||host.closest('.ss-face')){
-        host.classList.add('ss-contain');host.style.setProperty('--ss-blur','url("'+img.src+'")');
+        host.classList.add('ss-contain');
+        if(host.closest('.ss-id')){
+          if(ratio<.876)host.style.setProperty('--ss-ratio',Math.max(.55,ratio));
+        }else host.style.setProperty('--ss-blur','url("'+img.src+'")');
       }
       if(!motion.matches)img.animate?.([{opacity:0},{opacity:1}],{duration:210,easing:'ease-out'});
     };
@@ -44175,21 +44183,46 @@ const _etStories=(()=>{
     const [batch,year]=d.querySelectorAll('select'),find=d.querySelector('input'),tabs=d.querySelectorAll('.ss-tabs button');
     const empty=d.querySelector('.ss-none'),status=d.querySelector('.ss-total');
     let videos=false;
+    // Limit photo requests even when an entire row scrolls into view at once.
+    const waiting=new Set();
+    let active=0;
+    function pump(){
+      for(const img of waiting){
+        if(active>=4)break;
+        waiting.delete(img);
+        if(!img.isConnected||!img.dataset.url)continue;
+        obs?.unobserve(img);
+        active++;
+        const done=()=>{
+          img.removeEventListener('load',done);
+          img.removeEventListener('error',done);
+          active--;pump();
+        };
+        img.addEventListener('load',done);
+        img.addEventListener('error',done);
+        load(img);
+      }
+    }
     const obs=window.IntersectionObserver?new IntersectionObserver(entries=>{
-      for(const e of entries)if(e.isIntersecting){obs.unobserve(e.target);load(e.target);}
+      for(const e of entries){
+        if(e.isIntersecting)waiting.add(e.target);
+        else waiting.delete(e.target);
+      }
+      pump();
     },{root:scroll,rootMargin:'90px 0px'}):null;
-    d.cleanup=()=>obs?.disconnect();
+    d.cleanup=()=>{obs?.disconnect();waiting.clear();};
     function render(){
       const q=find.value.trim().toLowerCase();
       const rows=items.filter(t=>(!videos||t.video_url)&&(!batch.value||t.batch===batch.value)&&(!year.value||+year.value===t.year)&&t.name.toLowerCase().includes(q));
       tabs.forEach((el,i)=>el.setAttribute('aria-pressed',String(!!i===videos)));
       status.textContent=rows.length+' '+(videos?'interview':'result')+(rows.length===1?'':'s');
       empty.hidden=rows.length>0;
-      obs?.disconnect();scroll.scrollTop=0;
+      obs?.disconnect();waiting.clear();scroll.scrollTop=0;
       grid.innerHTML=rows.map((t,i)=>`<button type="button" class="ss-tile" data-i="${i}">
         ${photo(t)}<strong>${esc(t.name)}</strong><small>${esc(meta(t))}</small>
       </button>`).join('');
-      grid.querySelectorAll('img').forEach(img=>obs?obs.observe(img):load(img));
+      grid.querySelectorAll('img').forEach(img=>obs?obs.observe(img):waiting.add(img));
+      if(!obs)pump();
       grid.onclick=e=>{
         const tile=e.target.closest('.ss-tile');if(tile)view(rows,+tile.dataset.i,tile);
       };
@@ -44205,7 +44238,7 @@ const _etStories=(()=>{
     node.hidden=!items.length;
     if(!items.length){node.replaceChildren();return;}
     const count=items.length;
-    node.innerHTML=stars+`<div class="ss-intro"><span class="ss-kicker">Success stories</span>
+    node.innerHTML=`<div class="ss-intro"><span class="ss-kicker">Success stories</span>
       <h3>Students who <em>made it</em></h3>${count>1?round('play','Pause carousel',''):''}</div>
       <div class="ss-showcase" role="group" aria-roledescription="carousel" aria-label="Featured students"></div>
       <div class="ss-nav">${count>1?round('prev','Previous student',prev):''}<button type="button" class="ss-all">See all success stories ${next}</button>${count>1?round('next','Next student',next):''}</div>`;
@@ -44306,9 +44339,7 @@ body.dark #student-app .ss45{--ss-ink:#f3f7fe;--ss-note:#b6c8d9;--ss-sheet:#0d20
 #student-app .ss45 button,#student-app .ss45 a{color:inherit;cursor:pointer;font:inherit;text-decoration:none;border:0;padding:0;margin:0;text-align:inherit;background:none;box-shadow:none;appearance:none;touch-action:manipulation;-webkit-tap-highlight-color:transparent}
 #student-app .ss45 svg{flex:none;display:block;stroke:currentColor;color:inherit}
 #student-app .ss45 :focus-visible{outline:3px solid #00bca8;outline-offset:2px}
-#student-app .ss45.ss-home{container:success / inline-size;position:relative;isolation:isolate;overflow:hidden;border-radius:24px;margin:22px 0;min-width:0;text-align:center;box-shadow:0 8px 22px -14px #0d2b4680;color:#fff;
- background:radial-gradient(ellipse at 50% 58%,#ffca6240,transparent 52%),radial-gradient(ellipse at 15% 0%,#135468 0%,transparent 67%),linear-gradient(135deg,#0a283f,#0c1932 65%,#173a55)}
-#student-app .s-home .ss45.ss-home{margin:20px 16px 12px;border-radius:20px}
+#student-app .ss45.ss-home{container:success / inline-size;position:relative;isolation:isolate;overflow:hidden;min-width:0;text-align:center}
 #student-app .ss45 .ss-ornament{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none;color:#ffd88c}
 #student-app .ss45 .ss-spark{position:absolute;z-index:-1;width:11px;height:11px;clip-path:polygon(50% 0,63% 38%,100% 50%,63% 62%,50% 100%,37% 62%,0 50%,37% 38%);background:#ffe7a8;animation:ss-glint 3.8s ease-in-out infinite alternate;pointer-events:none}
 @keyframes ss-glint{from{opacity:.28;transform:scale(.74)}to{opacity:1;transform:scale(1.22) rotate(10deg)}}
@@ -44386,11 +44417,11 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
 #student-app dialog.ss45.ss-view{width:min(384px,92vw);height:fit-content;max-height:90vh;max-height:90dvh;border-radius:22px}
 #student-app .ss45 .ss-detail{min-height:0;overflow-y:auto;overscroll-behavior:contain;scrollbar-width:thin;touch-action:pan-y pinch-zoom}
 #student-app .ss45 .ss-face{position:relative;touch-action:pan-y pinch-zoom;user-select:none;-webkit-user-select:none}
-#student-app .ss45 .ss-face .ss-portrait{width:100%;height:min(92vw,46vh,384px);height:min(92vw,46dvh,384px);aspect-ratio:auto;font-size:34px}
+#student-app .ss45 .ss-face .ss-portrait{width:100%;height:min(81vw,43vh,280px);height:min(81vw,43dvh,280px);aspect-ratio:auto;font-size:34px}
 #student-app .ss45 .ss-face .ss-portrait:after{content:'';position:absolute;inset:0;background:linear-gradient(transparent 72%,#04132680)}
 #student-app .ss45 .ss-face .ss-score{bottom:14px;left:16px;font-size:17px;z-index:1;max-width:calc(100% - 116px);padding:5px 10px}
 #student-app .ss45 .ss-face .ss-pos{position:absolute;bottom:14px;right:14px;font-weight:700;font-size:13px;color:#fff;background:#031121bf;border-radius:8px;padding:5px 9px;font-variant-numeric:tabular-nums}
-#student-app .ss45.ss-view .ss-round{position:absolute;top:calc(min(92vw,46vh,384px) / 2 - 20px);color:#fff;background:#06172f99;border-color:#ffffff47;min-width:40px;height:40px}
+#student-app .ss45.ss-view .ss-round{position:absolute;top:calc(min(81vw,43vh,280px) / 2 - 20px);color:#fff;background:#06172f99;border-color:#ffffff47;min-width:40px;height:40px}
 #student-app .ss45.ss-view .ss-round:hover{background:#12233c}
 #student-app .ss45.ss-view .ss-close{right:12px;top:12px;z-index:2}
 #student-app .ss45.ss-view .ss-prev{left:10px}
@@ -44460,6 +44491,105 @@ html:has(dialog.ss45[open]),body:has(dialog.ss45[open]){overflow:hidden!importan
 }
 @media(max-height:500px){#student-app .ss45 .ss-filters{position:relative}}
 #student-app .ss45.ss-view .ss-pic{position:relative}
+
+/* Keep the Home carousel on the native page surface. The full gallery and
+   story viewer retain their own sheets. */
+#student-app .ss45.ss-home{
+  --ss-h-ink:var(--et-ink,var(--ss-ink));--ss-h-muted:var(--et-muted,var(--ss-note));
+  --ss-h-accent:var(--et-accent,var(--ss-accent));--ss-h-paper:var(--et-card,var(--ss-sheet));
+  --ss-h-line:var(--et-line,var(--ss-line));--ss-h-hover:var(--et-soft,var(--ss-soft));
+  color:var(--ss-h-ink);background:transparent;border:0;border-radius:0;box-shadow:none;
+  margin:26px 0 20px
+}
+#student-app .s-home .ss45.ss-home{margin:24px 8px 18px;border-radius:0}
+
+#student-app .ss45.ss-home .ss-intro{padding:0 47px;line-height:1}
+#student-app .ss45.ss-home .ss-kicker{
+  color:var(--ss-h-accent);font-size:10.5px;letter-spacing:.16em
+}
+#student-app .ss45.ss-home .ss-kicker:before,#student-app .ss45.ss-home .ss-kicker:after{
+  width:22px;background:var(--ss-h-accent);opacity:.38
+}
+#student-app .ss45.ss-home .ss-intro h3{
+  color:var(--ss-h-ink);font-size:clamp(19px,5.7cqw,27px);margin:6px auto 0;line-height:1.18
+}
+#student-app .ss45.ss-home .ss-intro h3 em{color:var(--ss-h-accent)}
+#student-app .ss45.ss-home .ss-showcase{
+  --w:clamp(108px,36.4cqw,150px);
+  height:calc(var(--w) * 1.09 + 109px);max-width:1020px;
+  mask-image:linear-gradient(to right,transparent,#000 5%,#000 95%,transparent)
+}
+#student-app .ss45.ss-home .ss-id{
+  bottom:8px;opacity:clamp(.65,calc(.45 + var(--op) * .55),1);
+  outline:0;border-radius:18px;color:var(--ss-h-ink)
+}
+#student-app .ss45.ss-home .ss-id .ss-portrait{
+  width:96%;aspect-ratio:.9;border:0;border-radius:17px;
+  background:var(--ss-h-hover);color:var(--ss-h-accent);box-shadow:0 4px 11px -6px #09273839
+}
+#student-app .ss45.ss-home .ss-id[aria-current=true] .ss-portrait{
+  box-shadow:0 7px 15px -7px #0927384d,0 2px 4px #09273812
+}
+#student-app .ss45.ss-home .ss-id:focus-visible .ss-portrait{outline:2px solid var(--et-focus,var(--ss-h-accent));outline-offset:3px}
+#student-app .ss45.ss-home .ss-id .ss-plaque{
+  border:0;border-radius:0;background:none;box-shadow:none;
+  height:78px;min-height:0;justify-content:flex-start;gap:4px;margin-top:0;padding:20px 0 0
+}
+#student-app .ss45.ss-home .ss-plaque strong{
+  order:-1;margin:0;font-size:clamp(13.5px,3.95cqw,16px);font-weight:800;line-height:1.2;
+  letter-spacing:-.025em
+}
+#student-app .ss45.ss-home .ss-plaque small{
+  color:var(--ss-h-muted);font-size:clamp(10px,3.1cqw,11.75px);font-weight:600;letter-spacing:-.02em
+}
+#student-app .ss45.ss-home .ss-id>.ss-score{
+  top:calc(100% - 78px);font-size:13.5px;padding:4px 9px;line-height:1.15;
+  gap:5px;border:1px solid #fff1bc;border-radius:999px;
+  background:linear-gradient(130deg,#ffedab,#ffd46c);color:#492e06;
+  box-shadow:0 3px 7px -3px #703d063b
+}
+#student-app .ss45.ss-home .ss-nav{padding:0 10px 6px;gap:12px}
+#student-app .ss45.ss-home .ss-round,#student-app .ss45.ss-home .ss-all{
+  height:42px;min-height:42px;min-width:42px;border:1px solid var(--ss-h-line);
+  background:var(--ss-h-paper);box-shadow:0 2px 5px #08294106;
+  color:var(--ss-h-accent);backdrop-filter:none;-webkit-backdrop-filter:none;
+  transition:background .18s,border-color .18s
+}
+#student-app .ss45.ss-home .ss-play{
+  right:8px;top:4px;min-width:36px;min-height:36px;height:36px;
+  background:transparent;color:var(--ss-h-muted);box-shadow:none
+}
+#student-app .ss45.ss-home .ss-all{
+  width:min(224px,100%);max-width:224px;font-size:14px;font-weight:750;gap:9px;
+  border-radius:14px;letter-spacing:-.015em;height:auto
+}
+#student-app .ss45.ss-home .ss-all svg{display:none}
+#student-app .ss45.ss-home :is(.ss-round,.ss-all):is(:hover,:focus-visible){
+  color:var(--ss-h-accent);background:var(--ss-h-hover);border-color:var(--ss-h-accent)
+}
+@container success (max-width:460px){
+  #student-app .ss45.ss-home .ss-showcase{mask-image:none}
+  #student-app .ss45.ss-home .ss-nav{padding-inline:8px;gap:9px}
+  #student-app .ss45.ss-home .ss-all{max-width:none;flex:1;font-size:13.5px}
+}
+@container success (max-width:340px){
+  #student-app .ss45.ss-home .ss-intro{padding-inline:42px}
+  #student-app .ss45.ss-home .ss-kicker{font-size:10px}
+  #student-app .ss45.ss-home .ss-all{font-size:13px}
+}
+
+/* Frame narrow portraits without a magnified duplicate behind them. */
+#student-app .ss45.ss-home .ss-id .ss-contain{
+  width:calc(106.66667% * var(--ss-ratio,.9));aspect-ratio:var(--ss-ratio,.9);
+}
+#student-app .ss45.ss-home .ss-portrait:before{content:none}
+#student-app .ss45 .ss-id .ss-portrait img{object-position:50% 32%}
+#student-app .ss45.ss-home .ss-id>.ss-score{max-width:96%}
+#student-app .ss45.ss-home .ss-id>.ss-score svg{flex-shrink:0}
+#student-app .ss45.ss-home .ss-id .ss-plaque{height:82px}
+#student-app .ss45.ss-home .ss-id>.ss-score{top:calc(100% - 82px)}
+#student-app .ss45 .ss-face .ss-portrait:before{filter:blur(18px) brightness(.65)}
+#student-app .ss45 .ss-face .ss-portrait img{object-position:center}
 `;document.head.appendChild(tag);
       }
     }
