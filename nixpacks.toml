@@ -5,11 +5,13 @@
 [phases.setup]
 nixPkgs = ["python312", "imagemagick", "curl"]
 
+# The Railway service defines its own build command. Run portrait preparation
+# after package installation, once the full project has been copied to /app.
 [phases.install]
-cmds = ["python -m venv /opt/venv && . /opt/venv/bin/activate && pip install --no-cache-dir -r requirements.txt"]
-
-[phases.build]
-cmds = ["bash build_portraits.sh || echo 'Portrait source unavailable, retaining installed portraits'"]
+cmds = [
+    "python -m venv /opt/venv && . /opt/venv/bin/activate && pip install --no-cache-dir -r requirements.txt",
+    "bash build_portraits.sh || echo 'Portrait source unavailable, retaining installed portraits'"
+]
 
 # Start: agar Railway dashboard me Custom Start Command set hai to WOH chalega
 # (dashboard hamesha is file ke upar hota hai). Ye sirf backup hai.
