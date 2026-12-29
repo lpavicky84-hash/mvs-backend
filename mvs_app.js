@@ -3435,6 +3435,341 @@ function _adminRealtimeRead(path){
 
 // R12.39 • Suggestions sit outside both composers. Only the existing Post / Resolve
 // handlers publish a reply. A disconnected or stale preview cannot target another card.
+// Small native fallback when KaTeX cannot load. Unknown syntax leaves the source intact.
+function dq52Native(tex,display){
+  if(typeof tex!=='string'||!tex.trim()||tex.length>700||/[\x00-\x08\x0b-\x1f]|<\/?[a-z][^>]*>/i.test(tex))return '';
+  const tokens=tex.match(/\\text\{[^{}\\$%&#^_]{1,96}\}|\\[a-zA-Z]+|\\[^\r\n]|\S/gu);
+  if(!tokens||tokens.length>360)return '';
+  const symbols=new Map(('alpha α beta β gamma γ delta δ epsilon ϵ varepsilon ε zeta ζ eta η theta θ vartheta ϑ iota ι kappa κ lambda λ mu μ nu ν xi ξ pi π rho ρ sigma σ tau τ upsilon υ phi ϕ varphi φ chi χ psi ψ omega ω '+
+    'Gamma Γ Delta Δ Theta Θ Lambda Λ Xi Ξ Pi Π Sigma Σ Phi Φ Psi Ψ Omega Ω partial ∂ nabla ∇ infty ∞ '+
+    'times × cdot ⋅ div ÷ pm ± mp ∓ int ∫ iint ∬ oint ∮ sum ∑ prod ∏ le ≤ leq ≤ ge ≥ geq ≥ ne ≠ neq ≠ approx ≈ equiv ≡ sim ∼ propto ∝ '+
+    'to → rightarrow → Rightarrow ⇒ implies ⇒ leftarrow ← in ∈ notin ∉ therefore ∴ angle ∠ circ ∘ degree ° ldots … cdots ⋯').match(/\w+ \S/g).map(x=>x.split(' ')));
+  const tag=(name,body)=>'<'+name+'>'+body+'</'+name+'>';
+  const fail=()=>{throw Error('Unsupported notation')};
+  let i=0;
+  function atom(depth,roman){
+    if(depth>14||i>=tokens.length)fail();
+    let t=tokens[i++];
+    if(t==='{')return row('}',depth+1,roman);
+    if(t.startsWith('\\text{'))return tag('mtext',esc(t.slice(6,-1)));
+    if(t[0]==='\\'){
+      const cmd=t.slice(1);
+      if(cmd==='mathrm'&&tokens[i]==='{')return atom(depth+1,true);
+      if(cmd==='frac'||cmd==='dfrac'||cmd==='tfrac'){
+        const frac=tag('mfrac',atom(depth+1,roman)+atom(depth+1,roman));
+        return cmd==='frac'?frac:'<mstyle displaystyle="'+(cmd==='dfrac')+'">'+frac+'</mstyle>';
+      }
+      if(cmd==='sqrt'){
+        let degree='';
+        if(tokens[i]==='['){i++;degree=row(']',depth+1,roman)}
+        return tag(degree?'mroot':'msqrt',atom(depth+1,roman)+degree);
+      }
+      if(cmd==='left'){
+        const start=tokens[i++],end=new Map([['(',')'],['[',']'],['\\{','\\}'],['|','|']]).get(start);
+        if(!end)fail();
+        const group=row('\\right',depth+1,roman);
+        if(tokens[i++]!==end)fail();
+        return tag('mrow',tag('mo',start.slice(-1))+group+tag('mo',end.slice(-1)));
+      }
+      if(/^(?:vec|hat|bar|dot)$/.test(cmd))
+        return tag('mover',atom(depth+1,roman)+tag('mo',({vec:'→',hat:'^',bar:'¯',dot:'˙'})[cmd]));
+      if(/^(?:sin|cos|tan|sec|csc|cot|log|ln|lim|exp|max|min)$/.test(cmd))return tag('mi',cmd);
+      if(/^(?:,|;|:|!| |quad|qquad)$/.test(cmd))
+        return '<mspace width="'+({',':.167,';':.278,':':.222,'!':0,' ':.33,quad:1,qquad:2})[cmd]+'em"></mspace>';
+      if(/^[{}%]$/.test(cmd))return tag('mo',cmd);
+      if(!symbols.has(cmd))fail();
+      t=symbols.get(cmd);
+    }
+    if(/^[a-zA-Zα-ωΑ-Ωϕϵϑ∂∇∞]$/.test(t))
+      return roman||/^[Α-Ω∂∇∞]$/.test(t)?'<mi mathvariant="normal">'+t+'</mi>':tag('mi',t);
+    if(/^\d$/.test(t))return tag('mn',t);
+    if(/^[+\-−*×·⋅÷=<>!/:;,.'|()[\]∫∬∮∑∏°±∓≠≤≥≈≡∼∝→⇒←∈∉∴∠∘…⋯]$/.test(t))
+      return tag('mo',esc(t==='-'?'−':t==="'"?'′':t));
+    fail();
+  }
+  function row(stop,depth,roman){
+    let out='';
+    while(i<tokens.length&&tokens[i]!==stop){
+      const base=atom(depth,roman);
+      let sup='',sub='';
+      while(tokens[i]==='^'||tokens[i]==='_'){
+        if(tokens[i++]==='^'){if(sup)fail();sup=atom(depth+1,roman)}
+        else{if(sub)fail();sub=atom(depth+1,roman)}
+      }
+      const kind=sup&&sub?'msubsup':sup?'msup':sub?'msub':'';
+      out+=kind?tag(kind,base+sub+sup):base;
+    }
+    if(!out||(stop&&tokens[i++]!==stop))fail();
+    return tag('mrow',out);
+  }
+  try{
+    return '<math xmlns="http://www.w3.org/1998/Math/MathML" display="'+(display?'block':'inline')+'">'+row('',0,false)+'</math>';
+  }catch{return ''}
+}
+
+// Doubt replies keep their original editable text. Only the reading view is typeset.
+const dq52=(()=>{
+  const explicit=/\\[([]|\$\$|\$[^$\n]+\$/;
+  const keyboard=/\b(?:integral\s+of\b|d[a-z]?\s*\/\s*d[a-z]\b)|∫|[a-z0-9)][_^]|(?:^|\s)[a-z]\s*=\s*\S|√|\\(?:frac|sqrt|int|sum|lim)\b/i;
+  const marked=s=>explicit.test(s)||keyboard.test(s);
+  const blocked=/\\(?:href|url|includegraphics|html\w*|class|style|cssId|def|let|gdef|xdef|edef|futurelet|newcommand|renewcommand|providecommand|expandafter|csname|catcode|unicode|verb|require|input|include|rule|raisebox|kern|mkern|hskip|vskip|hspace|vspace|phantom|vphantom|hphantom|smash|llap|rlap|clap|color|textcolor|colorbox|bbox|tag)\b/i;
+  function formula(tex,block){
+    const t=tex.trim();
+    if(!t)return '';
+    let html='';
+    const ok=t.length<=660&&!blocked.test(t)&&!/[\0-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/.test(t);
+    if(ok){
+      const css=document.querySelector('link[rel="stylesheet"][href*="katex"]');
+      if(window.katex?.renderToString&&(!css||css.sheet)){
+        try{
+          html=window.katex.renderToString(t,{displayMode:block,throwOnError:true,trust:false,strict:'ignore',
+            maxSize:10,maxExpand:160,output:'htmlAndMathml',globalGroup:false,macros:{}});
+        }catch(_){}
+      }
+      if(!html)try{html=dq52Native(t,block);}catch(_){}
+    }
+    const cls=block?'dq52-formula':'dq52-inline';
+    return '<span dir="ltr" class="'+cls+(html?'':' dq52-source')+'">'+(html||esc(t))+'</span>';
+  }
+
+  // Old drafts used keyboard notation. Translate only a bounded expression, never
+  // run a global symbol replacement through prose, links, or the saved message.
+  function ascii(raw){
+    if(!raw||raw.length>240||/[^A-Za-z0-9.,() +\-−*/=×·÷≈^_√∫≠<>≤≥πθ]/.test(raw))return '';
+    const src=raw.replace(/\bintegral\s+of\b/gi,'∫').replace(/−/g,'-').replace(/\bd([a-z]?)\s*\/\s*d([a-z])\b/gi,'@($1)($2)');
+    let i=0;
+    function space(){while(src[i]===' ')i++;}
+    function atom(depth){
+      space();
+      if(depth>10||i>=src.length)throw 0;
+      if(src[i]==='('){
+        i++;
+        const t=parse(depth+1);
+        if(src[i++]!==')'||!t)throw 0;
+        return '('+t+')';
+      }
+      if(src[i]==='@'){
+        const pair=/^@\(([a-z]?)\)\(([a-z])\)/i.exec(src.slice(i));
+        if(!pair)throw 0;
+        i+=pair[0].length;
+        return '\\frac{\\mathrm{d}'+pair[1]+'}{\\mathrm{d}'+pair[2]+'}';
+      }
+      if(src[i]==='√'){i++;return '\\sqrt{'+ungroup(atom(depth+1))+'}';}
+      if(src[i]==='∫'){i++;return '\\int ';}
+      const m=/^(?:\d+(?:\.\d+)?|[a-z]+|[πθ])/i.exec(src.slice(i));
+      if(!m)throw 0;
+      i+=m[0].length;
+      if(/^(sin|cos|tan|sec|cot|csc|log|ln|exp|lim)$/.test(m[0]))return '\\'+m[0]+' ';
+      if(/^d[a-z]$/i.test(m[0])&&src.includes('∫'))return '\\,\\mathrm{d}'+m[0][1];
+      if(/^[a-z]{4}/i.test(m[0]))throw 0;
+      return m[0];
+    }
+    function ungroup(s){return s.startsWith('(')&&s.endsWith(')')?s.slice(1,-1):s;}
+    function power(depth){
+      let a=atom(depth);
+      space();
+      while(src[i]==='^'||src[i]==='_'){
+        const op=src[i++];space();
+        const sign=src[i]==='-'||src[i]==='+'?src[i++]:'';
+        const val=atom(depth+1);
+        a+=op+'{'+sign+ungroup(val)+'}'; space();
+      }
+      return a;
+    }
+    function parse(depth){
+      let out='';
+      while(i<src.length){
+        space();
+        if(i>=src.length||src[i]===')')break;
+        if('+-=≠<>≤≥*×·÷≈,'.includes(src[i])){
+          const op=src[i++];out+=({'*':'\\cdot ','·':'\\cdot ','×':'\\times ','÷':'\\div ','≈':'\\approx '})[op]||op;
+          continue;
+        }
+        let a=power(depth);
+        if(src[i]==='/'){
+          i++;
+          const b=power(depth);
+          if(src[i]==='/'||/[a-z0-9)]$/i.test(out)&&!out.endsWith('\\cdot '))throw 0;
+          a='\\frac{'+ungroup(a)+'}{'+ungroup(b)+'}';
+        }
+        out+=a;
+      }
+      return out;
+    }
+    try{const tex=parse(0);return i===src.length?tex:'';}catch(_){return '';}
+  }
+
+  // Tokenise explicitly delimited math before applying any cosmetic prose rules.
+  function tokenize(source,legacy){
+    const parts=[], math=[];
+    function token(tex,display,raw){
+      if(math.length>=32)return raw;
+      math.push({tex,display,raw});
+      return '\x01'+(math.length-1)+'\x02';
+    }
+    function plain(s){
+      if(!legacy||!keyboard.test(s)||/https?:\/\/|www\.|[@$]/.test(s))return s;
+      if(s.includes('\\'))return s.split('\n').map(line=>{
+        if(!/\\(?:[dt]?frac|sqrt|int|sum|lim|prod|partial|times|cdot)\b/.test(line)||
+            line.length>400||/[a-z]{4}/i.test(line.replace(/\\[a-z]+/gi,'')))return line;
+        return token(line.trim(),true,line);
+      }).join('\n');
+      const start=/(?:\bintegral\s+of\s+|\bd[a-z]?\s*\/\s*d[a-z]\b|∫|√|\b(?:\d+(?:\.\d+)?[a-z]?|[a-z])(?=[_^√]|\s*=\s*[-+a-z0-9(√]))/gi;
+      let from=0,out='',m;
+      while(math.length<32&&(m=start.exec(s))){
+        if(m.index&&/[\w\\/@]/.test(s[m.index-1])||s[m.index-1]==='.'&&/\d/.test(s[m.index-2]||''))continue;
+        let j=start.lastIndex,level=0;
+        const next=/\s*(?:\d+(?:\.\d+)?|[A-Za-z]+|[πθ()=+*/×·÷≈^_√−≠<>≤≥-])/y;
+        while(j<s.length&&j-m.index<220){
+          next.lastIndex=j;
+          const a=next.exec(s);if(!a||a[0].includes('\n'))break;
+          const w=a[0].trim();
+          if(/^[a-z]{2,}$/i.test(w)&&!/^(?:d[a-z]|sin|cos|tan|sec|cot|csc|log|ln|exp|lim|ma|mg|mv|kx|IR)$/i.test(w))break;
+          if(w==='(')level++;
+          if(w===')'&&--level<0)break;
+          j=next.lastIndex;
+        }
+        const raw=s.slice(m.index,j).trimEnd();
+        if(!raw||!/[=^_√∫/]|integral/i.test(raw)||/[+\-−=*/_^×·÷≈]$/.test(raw)||/[a-z0-9]{2}$/i.test(raw)&&/[a-z]/i.test(s[j]||''))continue;
+        const tex=ascii(raw);
+        if(!tex)continue;
+        out+=s.slice(from,m.index)+token(tex,false,raw);
+        start.lastIndex=from=j;
+      }
+      return out+s.slice(from);
+    }
+    const pattern=/\\\[([\s\S]{1,660}?)\\\]|\\\(([^\n]{1,460}?)\\\)|\$\$([^$]{1,660})\$\$|\$([^$\n]{1,460})\$/g;
+    let last=0,m;
+    while((m=pattern.exec(source))&&math.length<32){
+      const tex=m[1]??m[2]??m[3]??m[4];
+      if(m.index&&source[m.index-1]==='\\'||m[4]!=null&&(!tex.trim()||/^\d[0-9.,]*\s+[a-z]{2,}/i.test(tex)||/\d/.test(source[pattern.lastIndex]||'')))continue;
+      parts.push(plain(source.slice(last,m.index)),token(tex,m[1]!=null||m[3]!=null,m[0]));
+      last=pattern.lastIndex;
+    }
+    parts.push(plain(source.slice(last)));
+    return {text:parts.join(''),math};
+  }
+
+
+  const slot=/\x01(\d+)\x02/g;
+  function view(raw,reply=true,draft=false){
+    const source=String(raw??'').replace(/\r\n?/g,'\n').replace(/[\0\x01\x02]/g,'');
+    const prose=s=>draft?esc(s):_doubtPretty(s);
+    if(!source||source.length>6000||!(reply?marked(source):explicit.test(source))&&!(reply&&source.includes('\n')))return prose(source);
+    try{
+      const {text,math}=tokenize(source,reply);
+      if(!math.length&&(!reply||!text.includes('\n')))return prose(source);
+      const chunks=[];
+      const line=(value,kind='line')=>{if(value)chunks.push('<span class="dq52-'+kind+'">'+value+'</span>');};
+      function body(s){
+        let from=0,html='';
+        for(const match of s.matchAll(slot)){
+          const m=math[+match[1]];
+          html+=prose(s.slice(from,match.index))+formula(m.tex,false);
+          from=match.index+match[0].length;
+        }
+        return html+prose(s.slice(from));
+      }
+      function block(m,punctuation=''){
+        if(!m)return;
+        const end=punctuation&&/[.,;:!?।]$/.test(m.tex.trim())?'':punctuation;
+        chunks.push(formula(m.tex+end,true));
+      }
+      // A rule and its worked example in older single-paragraph drafts.
+      const flowed=text.replace(/(^|(?<=[.?!।])\s+)([a-z][a-z -]{1,38}) (?:mein|me|में) (\x01\d+\x02) (?:hota hai|hoti hai),? (?:jaise|for example) (\x01\d+\x02)(?:[.।]|$)/gim,
+        (all,gap,title,a,b)=>[a,b].every(x=>math[Number(x.slice(1,-1))]?.tex.includes('='))
+          ?gap.trimEnd()+'\n\n'+title+'\n'+a+'\nExample\n'+b+'\n\n':all);
+      const lines=flowed.split('\n');
+      for(let i=0;i<lines.length;i++){
+        let s=lines[i].trim();
+        if(!s)continue;
+        const full=/^\x01(\d+)\x02([.,;:!?।]?)$/.exec(s);
+        if(full){block(math[+full[1]],full[2]);continue;}
+        const next=(lines[i+1]||'').trim();
+        const label=s.length<64&&!s.includes('\x01')&&!/[.?!।]$/.test(s)&&
+          (/^\x01\d+\x02[.,;:!?।]?$/.test(next)||/^(?:\d+[.)]\s+|(?:step|चरण)\s*\d+(?!\d)|(?:example|formula|solution|result|answer|उदाहरण|उत्तर|सूत्र|हल)\s*[:.−–-])/i.test(s));
+        if(label){
+          const clean=s.replace(/^\*\*(.+)\*\*$/,'$1');
+          line(prose(clean),/^(?:example|for example|jaise|उदाहरण)\s*[:.−–-]?$/i.test(clean)?'example':'label');
+          continue;
+        }
+        // A display expression may also be surrounded by prose on the same line.
+        let from=0;
+        for(const match of s.matchAll(slot)){
+          const m=math[+match[1]],prefix=s.slice(from,match.index).trim();
+          if(!m.display && !(prefix&&prefix.length<55&&/[:：]$/.test(prefix)&&m.tex.includes('=')))continue;
+          line(body(prefix),/^(?:example|for example|jaise|उदाहरण)[:：]$/i.test(prefix)?'example':prefix.length<55&&/[:：]$/.test(prefix)?'label':'line');
+          from=match.index+match[0].length;
+          block(m,/[.,;:!?।]/.test(s[from]||'')?s[from++]:'');
+        }
+        line(body(s.slice(from).trim()));
+      }
+      // Place two related rules side by side only if each has a worked example
+      // and there is room. Preserve reading order in narrow message bubbles.
+      const is=(i,kind)=>chunks[i]?.startsWith('<span class="dq52-'+kind+'">');
+      const eq=i=>chunks[i]?.startsWith('<span dir="ltr" class="dq52-formula">');
+      function endOfRule(i){
+        if(!is(i,'label'))return 0;
+        const j=i+(is(i+1,'line')?2:1);
+        return eq(j)&&is(j+1,'example')&&eq(j+2)?j+3:0;
+      }
+      for(let i=0;i<chunks.length;i++){
+        const a=endOfRule(i),b=a&&endOfRule(a);
+        if(b)chunks.splice(i,b-i,'<span class="dq52-pair"><span>'+chunks.slice(i,a).join('')+
+          '</span><span>'+chunks.slice(a,b).join('')+'</span></span>');
+      }
+      return '<span class="dq52">'+chunks.join('')+'</span>';
+    }catch(_){return prose(source);}
+  }
+
+  // The existing textarea stays the only send/edit source. The preview never
+  // round-trips through rendered HTML or touches attachments or sending.
+  function editor(ta,preview){
+    if(!ta?.isConnected||!/^cmpt-(?:ta\d+|dbtr-admin-\d+)$/.test(ta.id))return;
+    const key=ta.id.slice(5), state=_cmpState[key];
+    if(!state)return;
+    const root=ta.closest('.cmp');
+    if(!root)return;
+    let box=root.querySelector('.dq52-tools');
+    const available=ta.value.length<=6000&&marked(ta.value);
+    if(!available){
+      box?.remove();ta.hidden=false;state.previewMath=false;return;
+    }
+    if(!box){
+      box=document.createElement('div');
+      box.className='dq52-tools';
+      box.innerHTML='<div class="dq52-switch"><span>Reply preview</span><button class="dq52-edit" type="button">Edit reply</button><button class="dq52-show" type="button">Preview equations</button></div><div class="dq52-preview" dir="auto"></div>';
+      ta.before(box);
+      box.querySelector('.dq52-edit').onclick=()=>{
+        if(ta.disabled||state.sending)return;
+        editor(ta,false);
+        ta.style.height='auto';ta.style.height=Math.min(ta.scrollHeight,240)+'px';
+        ta.focus({preventScroll:true});ta.scrollTop=0;
+      };
+      box.querySelector('.dq52-show').onclick=()=>{
+        editor(ta,true);box.querySelector('.dq52-edit').focus({preventScroll:true});
+      };
+    }
+    const display=box.querySelector('.dq52-preview');
+    if(preview)display.innerHTML=view(ta.value);
+    if(preview&&!display.querySelector('.dq52-formula,.dq52-inline')){
+      box.remove();ta.hidden=false;state.previewMath=false;return;
+    }
+    state.previewMath=!!preview;
+    ta.hidden=!!preview;
+    display.hidden=!preview;
+    if(!preview)display.textContent='';
+    box.querySelector('.dq52-switch span').hidden=!preview;
+    box.querySelector('.dq52-show').hidden=!!preview;
+    box.querySelector('.dq52-edit').hidden=!preview;
+  }
+  document.addEventListener('input',e=>{
+    if(e.target.matches?.('textarea.cmp-ta[id^="cmpt-ta"],textarea.cmp-ta[id^="cmpt-dbtr-admin-"]'))editor(e.target,false);
+  });
+  return {view,editor,marked};
+})();
+
+
 const mvsDraft37 = (()=>{
   const clean=x=>String(x||'').toLowerCase().trim().replace(/\s+/g,' ').slice(0,2400);
   function needsPhoto(d){
@@ -3449,6 +3784,51 @@ const mvsDraft37 = (()=>{
     'body mvs-reply-draft .rd44-photo+div.rd37-body{padding-top:3px}body mvs-reply-draft .rd37-head{flex-wrap:wrap}body mvs-reply-draft button.rd37-close{margin-left:0}'+
     'body mvs-reply-draft .rd37-head strong{flex:1 1 auto}body mvs-reply-draft .rd37-wait{min-width:0}';
   css.textContent+=`
+/* Only the doubt preview and answer surface own these equation styles. */
+body .dq52{display:block;min-width:0;max-width:100%;white-space:normal;overflow-wrap:anywhere;line-height:1.58;
+  --dq-ink:var(--rd-accent,#096a63);--dq-rgb:var(--rd-rgb,8,123,111);--dq-paper:rgba(255,255,255,.88)}
+body.et-admin9 .dq52{--dq-ink:var(--rd-accent,#5448bd);--dq-rgb:var(--rd-rgb,81,69,205)}
+body.dark .dq52{--dq-ink:var(--rd-accent,#80e3d1);--dq-rgb:var(--rd-rgb,117,234,208);--dq-paper:rgba(255,255,255,.035)}
+body.dark.et-admin9 .dq52{--dq-ink:var(--rd-accent,#c5beff);--dq-rgb:var(--rd-rgb,187,182,255)}
+body .dq52 .dq52-line,body .dq52 .dq52-label,body .dq52 .dq52-example{display:block;max-width:78ch;text-align:start;white-space:pre-wrap;overflow-wrap:anywhere}
+body .dq52 .dq52-line+.dq52-line{margin-top:.6em}
+body .dq52 .dq52-label{color:var(--dq-ink);font-size:1em;font-weight:720;line-height:1.42;margin:1em 0 .32em;letter-spacing:-.01em}
+body .dq52 .dq52-example{color:var(--dq-ink);font-size:.86em;font-weight:650;line-height:1.45;margin:.6em 0 .2em}
+body .dq52>:first-child,body .dq52 .dq52-pair>span>.dq52-label:first-child{margin-top:0}
+body .dq52>:last-child,body .dq52 .dq52-pair>span>.dq52-formula:last-child{margin-bottom:0}
+body .dq52 .dq52-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,23em),1fr));gap:1.1em 1.6em;margin:.9em 0;max-width:92em}
+body .dq52 .dq52-pair>span{min-width:0;display:grid;grid-template-columns:minmax(0,1fr);align-content:start}
+body .dq52 .dq52-pair .dq52-label{font-size:1.04em;font-weight:750}
+body .dq52 .dq52-pair .dq52-example{margin:.15em 0 .08em}
+body .dq52 .dq52-inline,body .dq52 .dq52-formula{line-height:normal;white-space:nowrap;word-break:normal;overflow-wrap:normal;letter-spacing:normal;font-variant-numeric:normal;font-weight:400;
+  -webkit-overflow-scrolling:touch;max-width:100%;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;scrollbar-color:rgba(var(--dq-rgb),.45) transparent;box-sizing:border-box}
+body .dq52 .dq52-inline{display:inline-block;vertical-align:middle;font-size:1.02em;margin:0 .05em;padding:.08em 0}
+body .dq52 .dq52-formula{display:block;max-width:min(100%,70ch);font-size:1.09em;background:rgba(var(--dq-rgb),.045);padding:.72em 1em;margin:.45em 0 .7em;border-radius:10px;text-align:left;border:1px solid rgba(var(--dq-rgb),.15)}
+body .dq52 .dq52-formula+.dq52-formula{margin-top:-.26em}
+body .dq52 .dq52-formula>.katex-display,body .dq52 .dq52-formula .katex-display>.katex,body .dq52 .dq52-formula>math{display:block;width:max-content;max-width:none;text-align:left;margin:0;white-space:nowrap;overflow:visible}
+body .dq52 .dq52-formula>math{display:block math;math-style:normal;font-size:1.16em}
+body .dq52 .katex{font-size:1.12em;line-height:1.2;letter-spacing:normal;white-space:nowrap;color:inherit}
+body .dq52 .katex .katex-html svg{max-width:none;display:block;stroke:currentColor;fill:currentColor;stroke-width:1;width:100%;height:inherit}
+body .dq52 .dq52-source{font-family:ui-monospace,monospace;font-size:.92em;white-space:pre-wrap;overflow-wrap:anywhere}
+body .dchat-bubble .dq52,body .dbt-resp .dq52{--dq-ink:currentColor}
+body .dchat-bubble .dq52 .dq52-formula{background:rgba(132,157,174,.1);border-color:rgba(132,157,174,.32)}
+body mvs-reply-draft .rd37-body:has(.dq52){max-width:100%;line-height:1.62;padding-block:4px}
+body mvs-reply-draft .dq52 .dq52-formula{background:var(--dq-paper);box-shadow:inset 3px 0 0 rgba(var(--dq-rgb),.5)}
+body mvs-reply-draft:has(.dq52) .rd37-actions{border-top:1px solid var(--rd-line);padding-top:10px;gap:8px}
+body .cmp .dq52-tools{display:block;scroll-margin-top:92px;min-width:0;max-width:100%;padding:1px 0 6px;color:inherit}
+body .cmp .dq52-tools [hidden],body .cmp .cmp-ta[hidden]{display:none!important}
+body .cmp .dq52-switch{display:flex;align-items:center;gap:7px;margin:0 0 5px;flex-wrap:wrap;color:var(--text-muted);font-size:13px;font-weight:650}
+body .cmp .dq52-switch button{background:transparent;border:1px solid var(--border);border-radius:9px;font:inherit;font-size:13px;cursor:pointer;min-height:34px;color:var(--primary);margin-inline-start:auto;padding:5px 12px}
+body .cmp .dq52-switch button:hover{background:rgba(127,127,148,.08)}
+body .cmp .dq52-preview{font-size:15px;overflow-wrap:anywhere;color:var(--text);max-width:100%;min-width:0}
+@media(max-width:530px){
+  body .dq52 .dq52-formula{padding:12px 11px;font-size:1.03em}
+  body .dq52 .dq52-formula .katex{font-size:1.08em}
+  body .cmp .dq52-switch button{min-height:38px}
+  body .cmp .dq52-preview{font-size:14px}
+}
+
+
     body mvs-reply-draft .rd37-wait,body mvs-reply-draft .rd37-note{overflow-wrap:anywhere}
     body mvs-reply-draft .rd37-wait{gap:8px;font-size:13px;line-height:1.5}
     body mvs-reply-draft .rd37-note{font-size:12.5px}
@@ -3716,7 +4096,7 @@ const mvsDraft37 = (()=>{
           '<span class="rd37-note">'+(read?'Check the photo and answer before sending.':'Review before sending.')+'</span>'+
           ref+toggle+button('insert',arrow+' Add to reply','add')+'</div>';
         if(read)this.querySelector('.rd44-photo span').textContent=d.reading;
-        this.querySelector('.rd37-body').textContent=d.text;
+        this.querySelector('.rd37-body').innerHTML=dq52.view(d.text,true,true);
         const select=this.querySelector('select');
         select.onchange=()=>this.request('natural',select.value);
       }
@@ -3771,6 +4151,14 @@ const mvsDraft37 = (()=>{
       st.draft=ta.value;
       ta.dispatchEvent(new Event('input',{bubbles:true}));
       this.refresh();
+      dq52.editor(ta,!undo);
+      if(ta.hidden){
+        const preview=ta.closest('.cmp').querySelector('.dq52-tools');
+        preview.querySelector('.dq52-edit').focus({preventScroll:true});
+        const rect=preview.getBoundingClientRect();
+        if(rect.top<80||rect.bottom>innerHeight-110)preview.scrollIntoView({block:'start',behavior:'instant'});
+        return;
+      }
       ta.focus({preventScroll:true});
       ta.setSelectionRange(ta.value.length,ta.value.length);
       ta.scrollTop=ta.scrollHeight;
@@ -21548,6 +21936,7 @@ const a10Track=(()=>{
     el.insertAdjacentHTML('beforeend',(alert||'<p>Posting an official reply resolves a pending doubt.</p>')+markup);
     const ta=el.querySelector('textarea');
     ta.value=st.draft||'';ta.setAttribute('aria-label','Official reply');
+    if(st.draft)dq52.editor(ta,st.previewMath);
     if(st.error){
       const post=el.querySelector('[id^="cmps-"]');
       post.disabled=!!st.conflict;
@@ -26794,7 +27183,7 @@ function dbtRespHTML(r){
       ? `<div class="dbt-resp-ava dbt-resp-photo" id="dbtrava-${r.id}" data-tid="${r.author_tid}">${ini}</div>`
       : `<div class="dbt-resp-ava">${ini}</div>`);
   const att=r.has_attach?`<div class="dbt-resp-media" style="margin-top:6px">${doubtRespAttachHtml(window._dbtRole||'teacher',r.id,r.attach_mime||'image/jpeg','attachment')}</div>`:'';
-  return `<div class="dbt-resp ${cls}">${ava}<div class="dbt-resp-b"><div class="dbt-resp-h"><span class="dbt-resp-n">${esc(r.author_name||tag)}</span><span class="dbt-resp-tag">${tag}</span>${r.mine?'<span style="font-size:.62rem;color:var(--text-muted);font-weight:700">(You)</span>':''}</div><div class="dbt-resp-t">${_doubtFmt(r.body||'')}</div>${linkPreviews(r.body||'')}${att}${when?`<div class="dbt-resp-w">${when}</div>`:''}</div></div>`;
+  return `<div class="dbt-resp ${cls}">${ava}<div class="dbt-resp-b"><div class="dbt-resp-h"><span class="dbt-resp-n">${esc(r.author_name||tag)}</span><span class="dbt-resp-tag">${tag}</span>${r.mine?'<span style="font-size:.62rem;color:var(--text-muted);font-weight:700">(You)</span>':''}</div><div class="dbt-resp-t">${_doubtFmt(r.body||'',r.role!=='student')}</div>${linkPreviews(r.body||'')}${att}${when?`<div class="dbt-resp-w">${when}</div>`:''}</div></div>`;
 }
 // thread reply ka attachment (image thumbnail ya file button) — auth ke saath load hota hai
 function doubtRespAttachHtml(role,rid,mime,name){
@@ -26889,27 +27278,9 @@ function _doubtPretty(t){
   s=s.replace(/\u0000L(\d+)\u0000/g,function(_,i){ return _lnkAnchor(_lu[+i]||''); });
   return s;
 }
-// BULLETPROOF doubt formatter: student ka untrusted text render karta hai bina kisi catastrophic
-// heuristic ke. Sirf explicit $...$ / $$...$$ ko KaTeX se render karta hai (bounded regex + KaTeX,
-// dono O(n) — kabhi hang/freeze nahi ho sakta). Baaki sab plain escaped text. _fmtRich (jisme heavy
-// heuristics hain) doubt content pe kabhi call nahi hoga -> koi bhi subject/teacher freeze nahi.
-function _doubtFmt(raw){
-  var t=String(raw==null?'':raw);
-  if(!t) return '';
-  if(t.length>6000 || t.indexOf('$')<0 || !window.katex) return _doubtPretty(t);
-  try{
-    var parts=t.split(/(\$\$[^$]{0,600}\$\$|\$[^$\n]{1,400}\$)/g);
-    var out='';
-    for(var i=0;i<parts.length;i++){
-      var p=parts[i]; if(!p) continue;
-      if(/^\$\$[^$]{0,600}\$\$$/.test(p)){
-        try{ out+='<div class="math-block">'+window.katex.renderToString(p.slice(2,-2),{throwOnError:false,displayMode:true})+'</div>'; }catch(e){ out+=_doubtPretty(p); }
-      } else if(/^\$[^$\n]{1,400}\$$/.test(p)){
-        try{ out+=window.katex.renderToString(p.slice(1,-1),{throwOnError:false}); }catch(e){ out+=_doubtPretty(p); }
-      } else out+=_doubtPretty(p);
-    }
-    return out;
-  }catch(e){ return _doubtPretty(t); }
+// Only parse explicitly delimited math in a student's original question.
+function _doubtFmt(raw,reply=true){
+  return dq52.view(raw,reply);
 }
 function dbtThreadHTML(d){
   const rs=d.responses||[]; if(!rs.length) return '';
@@ -27020,7 +27391,7 @@ function _dchatMedia(role,d,kind){
 function _dchatBubble(side,author,tag,mvs,text,time,media){
   return `<div class="dchat-row ${side}"><div class="dchat-bubble ${side}${mvs?' mvs':''}">`+
     (author?`<div class="dchat-auth">${esc(author)}${tag?`<span class="dchat-tag">${esc(tag)}</span>`:''}</div>`:'')+
-    (text?`<div class="dchat-txt">${_doubtFmt(text)}</div>${linkPreviews(text)}`:'')+
+    (text?`<div class="dchat-txt">${_doubtFmt(text,side==='out')}</div>${linkPreviews(text)}`:'')+
     (media?`<div class="dchat-media">${media}</div>`:'')+
     (time?`<div class="dchat-time">${esc(time)}</div>`:'')+
   `</div></div>`;
@@ -27600,7 +27971,7 @@ function _tdRestoreDrafts(root){
     const k=ta.id.slice(5), st=_cmpState[k];
     if(!st)return;
     ta.setAttribute('aria-label','Your reply');
-    if(st.draft){ta.value=st.draft;ta.style.height=Math.min(ta.scrollHeight,170)+'px'}
+    if(st.draft){ta.value=st.draft;ta.style.height=Math.min(ta.scrollHeight,170)+'px';dq52.editor(ta,st.previewMath)}
     if(st.voice||st.file||st.imgs?.length)cmpChips(k);
     if(st.conflict)document.getElementById('cmps-'+k).disabled=true;
   });
@@ -27720,7 +28091,7 @@ function tRenderDoubts(changedId){
       const old=keep(d);if(old)return old;
       const media=mediaOf(d);
       const amedia=`${d.has_answer_voice?`<button class="btn btn-ghost btn-sm" onclick="playDoubtVoice(this,'/api/teacher/doubt/${d.id}/answer-voice')">${ic('play')} Your Voice Answer</button>`:''}${d.has_answer_file?doubtAttachHtml('teacher',d.id,d.answer_attach_mime,d.answer_attach_name,true):''}`;
-      return `<div class="dbt-card pend">${headOf(d,(d.needs_attention&&d.status==='resolved')?'<span class="dbt-pill open">New Follow-up</span>':'<span class="dbt-pill open">Pending</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d))}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${dbtThreadHTML(d)}${mvsDraft37.html(d,'teacher')}<div class="td-answer-editor" id="td-compose-${d.id}">${_tdComposer(d)}</div></div>`;
+      return `<div class="dbt-card pend">${headOf(d,(d.needs_attention&&d.status==='resolved')?'<span class="dbt-pill open">New Follow-up</span>':'<span class="dbt-pill open">Pending</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d),false)}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${dbtThreadHTML(d)}${mvsDraft37.html(d,'teacher')}<div class="td-answer-editor" id="td-compose-${d.id}">${_tdComposer(d)}</div></div>`;
     }).join('');
   }
   if(onTimeDone.length && (_tab==='all'||_tab==='resolved')){
@@ -27729,7 +28100,7 @@ function tRenderDoubts(changedId){
       const old=keep(d);if(old)return old;
       const media=mediaOf(d);
       const amedia=`${d.has_answer_voice?`<button class="btn btn-ghost btn-sm" onclick="playDoubtVoice(this,'/api/teacher/doubt/${d.id}/answer-voice')">${ic('play')} Your Voice Answer</button>`:''}${d.has_answer_file?doubtAttachHtml('teacher',d.id,d.answer_attach_mime,d.answer_attach_name,true):''}`;
-      return `<div class="dbt-card res">${headOf(d,'<span class="dbt-pill res">\u2713 Resolved</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d))}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${_doubtResMetric(d)}${dbtThreadHTML(d)}<div style="margin-top:10px"><button class="btn btn-danger btn-sm" title="Delete your response — the doubt moves back to Pending" onclick="tDelDoubtAnswer(${d.id})">${ic('trash')} Delete Response</button></div></div>`;
+      return `<div class="dbt-card res">${headOf(d,'<span class="dbt-pill res">\u2713 Resolved</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d),false)}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${_doubtResMetric(d)}${dbtThreadHTML(d)}<div style="margin-top:10px"><button class="btn btn-danger btn-sm" title="Delete your response — the doubt moves back to Pending" onclick="tDelDoubtAnswer(${d.id})">${ic('trash')} Delete Response</button></div></div>`;
     }).join('');
     if(onTimeDone.length>_dn) rows+=`<div style="text-align:center;margin:10px 0"><button class="btn btn-ghost btn-sm" onclick="tMoreDone()">Show more resolved (${onTimeDone.length-_dn} more)</button></div>`;
   }
@@ -27739,7 +28110,7 @@ function tRenderDoubts(changedId){
       const old=keep(d);if(old)return old;
       const media=mediaOf(d);
       const amedia=`${d.has_answer_voice?`<button class="btn btn-ghost btn-sm" onclick="playDoubtVoice(this,'/api/teacher/doubt/${d.id}/answer-voice')">${ic('play')} Your Voice Answer</button>`:''}${d.has_answer_file?doubtAttachHtml('teacher',d.id,d.answer_attach_mime,d.answer_attach_name,true):''}`;
-      return `<div class="dbt-card res">${headOf(d,'<span class="dbt-pill res">✓ Resolved</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d))}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${_doubtResMetric(d)}${dbtThreadHTML(d)}<div style="margin-top:10px"><button class="btn btn-danger btn-sm" title="Delete your response — the doubt moves back to Pending" onclick="tDelDoubtAnswer(${d.id})">${ic('trash')} Delete Response</button></div></div>`;
+      return `<div class="dbt-card res">${headOf(d,'<span class="dbt-pill res">✓ Resolved</span>')}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d),false)}</div>${linkPreviews(_qOf(d))}${media?`<div class="dbt-media">${media}</div>`:''}${d.answer?`<div class="dbt-a"><div class="td-receipt">Your reply <span>✓ Sent</span></div> <span id="tda-${d.id}">${_doubtFmt(d.answer)}</span></div>${linkPreviews(d.answer)}`:''}${amedia?`<div class="dbt-media">${amedia}</div>`:''}${_doubtResMetric(d)}${dbtThreadHTML(d)}<div style="margin-top:10px"><button class="btn btn-danger btn-sm" title="Delete your response — the doubt moves back to Pending" onclick="tDelDoubtAnswer(${d.id})">${ic('trash')} Delete Response</button></div></div>`;
     }).join('');
     if(lateDone.length>_ln) rows+=`<div style="text-align:center;margin:10px 0"><button class="btn btn-ghost btn-sm" onclick="tMoreLate()">Show more late (${lateDone.length-_ln} more)</button></div>`;
   }
@@ -27749,7 +28120,7 @@ function tRenderDoubts(changedId){
       const old=keep(d);if(old)return old;
       const owner=d.assigned_to_name||'the new owner';
       const st=(d.status==='resolved')?'<span class="dbt-pill res">\u2713 Resolved</span>':'<span class="dbt-pill open">Pending</span>';
-      return `<div class="dbt-away">${headOf(d,`<span class="dbt-pill away">Reassigned \u2192 ${esc(owner)}</span>`)}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d))}</div>${dbtThreadHTML(d)}<div style="font-size:.72rem;color:var(--text-muted);margin-top:8px">Handed over by you ${st} — resolving this doubt is now <b>${esc(owner)}</b>'s responsibility.</div></div>`;
+      return `<div class="dbt-away">${headOf(d,`<span class="dbt-pill away">Reassigned \u2192 ${esc(owner)}</span>`)}<div class="dbt-q" id="tdq-${d.id}">${_doubtFmt(_qOf(d),false)}</div>${dbtThreadHTML(d)}<div style="font-size:.72rem;color:var(--text-muted);margin-top:8px">Handed over by you ${st} — resolving this doubt is now <b>${esc(owner)}</b>'s responsibility.</div></div>`;
     }).join('');
     if(away.length>_an) rows+=`<div style="text-align:center;margin:10px 0"><button class="btn btn-ghost btn-sm" onclick="tMoreAway()">Show more (${away.length-_an} more)</button></div>`;
   }
@@ -41442,7 +41813,7 @@ function aRenderDoubts(){
     const mirrored=d.status==='resolved'&&!d.answer_image_link&&!d.has_answer_voice&&!d.has_answer_file&&
       (d.responses||[]).some(r=>r.role==='admin'&&(!d.answer||r.body===d.answer));
     const ans=mirrored?'':d.answer||d.answer_image_link||d.has_answer_voice||d.has_answer_file
-      ? `<div class="bubble bubble-a"><div class="who">${esc(d.assigned_to_admin?'MVS Foundation (Official)':(d.teacher_name+' (Teacher)'))}</div>${esc(d.answer||'')}${avoice}${d.answer_image_link?`<a href="${esc(d.answer_image_link)}" target="_blank" style="color:var(--primary);display:block;margin-top:6px">View attached solution \u2197</a>`:''}</div>`
+      ? `<div class="bubble bubble-a"><div class="who">${esc(d.assigned_to_admin?'MVS Foundation (Official)':(d.teacher_name+' (Teacher)'))}</div>${_doubtFmt(d.answer||'')}${avoice}${d.answer_image_link?`<a href="${esc(d.answer_image_link)}" target="_blank" style="color:var(--primary);display:block;margin-top:6px">View attached solution \u2197</a>`:''}</div>`
       : `<div class="bubble-pending">${d.assigned_to_admin?'Awaiting an official reply from MVS Foundation...':'Awaiting teacher\'s reply...'}</div>`;
     const reassignNote=d.assigned_by_name?`<div style="margin-top:3px;font-size:.72rem;color:#4f46e5;font-weight:700">Reassigned by ${esc(d.assigned_by_name)} \u2192 now with ${esc(owner)}</div>`:'';
     const adminReply=mvsDraft37.html(d,'admin')+a10Track.editor(d.id);
@@ -50154,7 +50525,7 @@ async function loadSDoubts(){
       return `<article class="dbt-card ${done?'res':'pend'}">
         <header class="sdo-head"><div><div class="dbt-name">${esc(d.subject)}${d.topic?' · '+esc(d.topic):''}</div><div class="dbt-meta">${esc(fmtDT(d.created_at))}${!done&&d.teacher_name?' · '+esc(d.teacher_name):''}</div></div>
           <span class="sdo-badge">${ic(done?'check':'history')}${done?'Answered':'Pending'}</span></header>
-        <div class="dbt-q" id="dbtq-${d.id}">${_doubtFmt(d.question||'')}</div>${linkPreviews(d.question||'')}${media?`<div class="dbt-media">${media}</div>`:''}${ansBlock}${dbtThreadHTML(d)}
+        <div class="dbt-q" id="dbtq-${d.id}">${_doubtFmt(d.question||'',false)}</div>${linkPreviews(d.question||'')}${media?`<div class="dbt-media">${media}</div>`:''}${ansBlock}${dbtThreadHTML(d)}
       </article>`;
     }).join('');
     const pos=history.scrollTop;
