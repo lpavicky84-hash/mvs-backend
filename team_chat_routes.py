@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 from io import BytesIO
 import json
+import logging
 import re
 from typing import Optional
 import unicodedata
@@ -27,6 +28,7 @@ import zlib
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
+from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import FormParser, MultiPartException, MultiPartParser
 from sqlalchemy import (Boolean, Column, DateTime, ForeignKey, Index, Integer,
@@ -44,6 +46,8 @@ from student_routes import get_student_profile, _student_cls
 _LIMIT = 15 * 1024 * 1024
 _CHUNK = 512 * 1024
 _MAX_ID = 2147483647
+_REMOVED = "This message was deleted"
+_audit = logging.getLogger("mvs.team_chat")
 _CHARSET = {"mysql_charset": "utf8mb4"}
 _PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization",
             "X-Content-Type-Options": "nosniff"}
@@ -163,9 +167,18 @@ def _iso(when):
     return when.isoformat(timespec="milliseconds") + "Z"
 
 
+def _has_content():
+    # A valid send always has nonempty text or at least one nonempty file.
+    # Keeping an empty envelope after removal preserves message and retry IDs.
+    return or_(TeamMessage.file_bytes > 0, func.length(TeamMessage.text) > 0)
+
+
 def _incoming(db, role, sid=None):
     query = db.query(TeamMessage).filter_by(sender="admin" if role == "student" else "student",
                                             seen=False)
+    # Only team messages can be removed. Keep the full admin count index-only.
+    if role == "student":
+        query = query.filter(_has_content())
     return query if sid is None else query.filter_by(student_id=sid)
 
 
@@ -475,13 +488,21 @@ class TeamActivity(Base):
     )
 
 
-_REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👏", "🔥", "✅", "👎", "😊")
+_REACTIONS = ("👍", "❤️", "😂", "😮", "😢", "🙏", "🎉", "👏", "🔥", "✅", "👎", "😊",
+              "🙌", "💯", "🤝", "💡", "🤔", "⭐", "😍", "💪", "👌", "😅", "🙁", "🤗")
 
 
-class _Edit(BaseModel):
+class _Version(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    text: str = Field(max_length=4000)
     edit_version: int = Field(ge=0, le=_MAX_ID)
+
+
+class _Edit(_Version):
+    text: str = Field(max_length=4000)
+
+
+class _Delete(_Version):
+    pass
 
 
 class _Reaction(BaseModel):
@@ -506,8 +527,14 @@ def _reaction_counts(activity, pair):
             for value in _REACTIONS if value in counts]
 
 
-def _own(row, pair):
-    return row.sender == pair.role and row.actor_id == pair.actor_id
+def _may_edit(row, pair):
+    # The team is the shared sender in this inbox. Student edits stay personal.
+    return (pair.owner_id is not None and row.sender == pair.role and
+            (pair.role == "admin" or row.actor_id == pair.actor_id))
+
+
+def _may_delete(row, pair):
+    return pair.role == "admin" and _may_edit(row, pair)
 
 
 def _quotes(db, sid, ids):
@@ -515,9 +542,12 @@ def _quotes(db, sid, ids):
     # no attached bytes, no recursive chain and no references across threads.
     if not ids:
         return {}
-    sources = db.query(TeamMessage.id, TeamMessage.sender, TeamMessage.preview).filter(
+    sources = db.query(TeamMessage.id, TeamMessage.sender, TeamMessage.preview,
+                       _has_content().label("present")).filter(
         TeamMessage.student_id == sid, TeamMessage.id.in_(ids))
-    return {s.id: dict(id=s.id, sender=s.sender, text=(s.preview or "Attachment")[:160]) for s in sources}
+    return {s.id: dict(id=s.id, sender=s.sender, deleted=not s.present,
+                       text=(s.preview or "Attachment")[:160] if s.present else _REMOVED)
+            for s in sources}
 
 
 def _messages(db, rows, pair, activity=None, quotes=None):
@@ -535,12 +565,15 @@ def _messages(db, rows, pair, activity=None, quotes=None):
     result = []
     for row in rows:
         state = activity.get(row.id)
+        deleted = not row.text and not row.file_bytes
         result.append(dict(id=row.id, client_id=row.client_id, sender=row.sender, text=row.text,
                            created_at=_iso(row.created_at), seen=bool(row.seen), files=files[row.id],
                            revision=state.revision if state else 0,
                            edit_version=state.edit_version if state else 0,
                            edited_at=_iso(state.edited_at) if state and state.edited_at else None,
-                           can_edit=pair.owner_id is not None and _own(row, pair),
+                           deleted=deleted,
+                           can_edit=not deleted and _may_edit(row, pair),
+                           can_delete=not deleted and _may_delete(row, pair),
                            reply_to=quotes.get(state.reply_to_id) if state else None,
                            reactions=_reaction_counts(state, pair)))
     return result
@@ -551,6 +584,22 @@ def _next_revision(db, sid):
     return last + 1
 
 
+def _remove_contents(db, row, state):
+    # Explicitly remove chunks even on legacy SQLite installations that don't
+    # enforce foreign-key cascades. All writes share the message transaction.
+    file_ids = [f.id for f in db.query(TeamFile.id).filter_by(message_id=row.id)]
+    if file_ids:
+        db.query(TeamChunk).filter(TeamChunk.file_id.in_(file_ids)).delete(synchronize_session=False)
+        db.query(TeamFile).filter(TeamFile.id.in_(file_ids)).delete(synchronize_session=False)
+    row.text = ""
+    row.file_bytes = 0
+    row.preview = _REMOVED
+    state.reply_to_id = None
+    state.reactions = "{}"
+    state.edited_at = None
+    state.edit_version += 1
+
+
 def _update_message(db, pair, mid, action):
     if not 0 < mid <= _MAX_ID:
         raise HTTPException(404, "Message not found.")
@@ -559,7 +608,7 @@ def _update_message(db, pair, mid, action):
         value = action.text.strip()
         if not value or "\x00" in value:
             raise HTTPException(422, "Enter a message of up to 4,000 characters.")
-    else:
+    elif isinstance(action, _Reaction):
         value = action.emoji
         if value and value not in _REACTIONS:
             raise HTTPException(422, "Choose an available reaction.")
@@ -571,9 +620,20 @@ def _update_message(db, pair, mid, action):
     if not state:
         state = TeamActivity(student_id=sid, message_id=mid, reactions="{}", edit_version=0, revision=0)
     changed = False
-    if isinstance(action, _Edit):
-        if not _own(row, pair):
-            raise HTTPException(403, "You can only edit messages you sent.")
+    if isinstance(action, _Delete):
+        if not _may_delete(row, pair):
+            raise HTTPException(403, "Only outgoing team messages can be deleted.")
+        # An identical retry after the first commit must not advance the cursor again.
+        if row.text or row.file_bytes:
+            if action.edit_version != state.edit_version:
+                raise HTTPException(409, "This message has changed. Check it again before deleting.")
+            _remove_contents(db, row, state)
+            changed = True
+    elif not row.text and not row.file_bytes:
+        raise HTTPException(409, _REMOVED)
+    elif isinstance(action, _Edit):
+        if not _may_edit(row, pair):
+            raise HTTPException(403, "You can only edit outgoing messages.")
         # A retry after a lost response is safe. Never clobber a newer draft from another device.
         if action.edit_version != state.edit_version and row.text != value:
             raise HTTPException(409, "This message has changed. Reopen it before editing.")
@@ -600,7 +660,12 @@ def _update_message(db, pair, mid, action):
         db.add(state)
         db.flush()
     result = _messages(db, [row], pair, {mid: state})[0]
+    author_id = row.actor_id
     db.commit()
+    if changed and pair.role == "admin" and isinstance(action, (_Edit, _Delete)):
+        _audit.info("team_chat action=%s message=%d actor=%d author=%d version=%d",
+                    "delete" if isinstance(action, _Delete) else "edit",
+                    mid, pair.actor_id, author_id, result["edit_version"])
     return result
 
 
@@ -676,7 +741,7 @@ def _send(db, pair, form):
     if prior is not None:
         return existing(prior)
     quotes = _quotes(db, sid, [reply_id] if reply_id else [])
-    if reply_id and reply_id not in quotes:
+    if reply_id and (reply_id not in quotes or quotes[reply_id]["deleted"]):
         raise HTTPException(422, "This message is unavailable. Remove the quote or choose another message.")
     when = datetime.now(timezone.utc).replace(tzinfo=None)
     usage = db.query(TeamMessage).filter_by(student_id=sid, sender=sender)
@@ -701,8 +766,12 @@ def _send(db, pair, form):
             db.add(state)
             db.flush()
             activity[row.id] = state
-        for name, mime, raw in files:
+        for index, (name, mime, raw) in enumerate(files):
             file = TeamFile(message_id=row.id, name=name, size=len(raw), mime=mime)
+            if db.get_bind().dialect.name == "sqlite":
+                # SQLite reuses its highest deleted rowid by default. Four slots
+                # per message keep stale URLs from serving the next upload.
+                file.id = 4 * (row.id - 1) + 1 + index
             db.add(file)
             db.flush()
             for part, start in enumerate(range(0, len(raw), _CHUNK)):
@@ -840,13 +909,93 @@ async def _link_cards(sid, urls):
     return {"previews": cards}
 
 
+def _assist_snapshot(db, pair, mid, version):
+    # Recheck access and the selected revision before and after a possible
+    # provider call. This operation does not write, lock or mark anything read.
+    if pair.role != "admin":
+        raise HTTPException(403, "Student inbox access required.")
+    account = (db.query(User.role, User.is_active, User.allowed_sections)
+               .filter(User.id == pair.actor_id).first())
+    if not account or not _can_reply(account):
+        raise HTTPException(403, "Student inbox access required.")
+    thread = _admin(pair.student_id, pair.actor_id, db)
+    if not thread.owner_id or thread.owner_id != pair.owner_id:
+        raise HTTPException(409, "This conversation is unavailable.")
+    if not 0 < mid <= _MAX_ID:
+        raise HTTPException(404, "Message not found.")
+    row = (db.query(TeamMessage.sender, TeamMessage.text, TeamMessage.file_bytes, TeamActivity.edit_version)
+           .select_from(TeamMessage).outerjoin(TeamActivity, and_(
+               TeamActivity.message_id == TeamMessage.id, TeamActivity.student_id == pair.student_id))
+           .filter(TeamMessage.id == mid, TeamMessage.student_id == pair.student_id).first())
+    if not row:
+        raise HTTPException(404, "Message not found.")
+    if (not row.text and not row.file_bytes) or version != (row.edit_version or 0):
+        raise HTTPException(409, "The message changed. Check the latest version first.")
+    return row.sender, row.text, bool(row.file_bytes)
+
+
+def _centre_help(text, drafts):
+    # A request about a closed study centre must take precedence over the
+    # generic PCP reply, which would direct the learner back to that centre.
+    q = drafts._keytext(text)
+    if not (re.search(r"\bpcp\b|पीसीपी|study cent(?:er|re)|स्टडी सेंटर|अध्ययन कें?द्र|अध्ययन केन्द्र", q)
+            and re.search(r"\b(?:closed|shut|band|bandh)\b|बंद|बन्द", q)):
+        return None
+    lang = "hi" if drafts._HINDI.search(q) else "mix" if drafts._ROMAN.search(q) else "en"
+    suggestions = {
+        "mix": ("Aap pehle SDMIS mein Locate Study Centre par apna centre code aur address mila lijiye. "
+                "Agar centre band hai, toh dobara jaane se pehle NIOS Regional Centre se poochhiye ki "
+                "aapke batch ki PCP classes ab kahaan aur kab hongi. Yahan ID card ki photo bhejne ki zaroorat nahi hai."),
+        "hi": ("पहले SDMIS में Locate Study Centre पर अपने केंद्र का कोड और पता मिला लीजिए। अगर केंद्र बंद है, "
+               "तो दोबारा जाने से पहले NIOS के क्षेत्रीय केंद्र से पूछिए कि आपके बैच की PCP कक्षाएँ अब कहाँ और "
+               "कब होंगी। यहाँ पहचान पत्र की फ़ोटो भेजने की ज़रूरत नहीं है।"),
+        "en": ("Check the centre code and address under Locate Study Centre in SDMIS. If the centre is closed, "
+               "ask your NIOS Regional Centre to confirm the current PCP venue and dates for your batch before "
+               "travelling again. You don’t need to share your ID card here."),
+    }
+    return dict(text=suggestions[lang], source="local", kind="guide", language=lang,
+                topic_id="study_centre_closed")
+
+
+def _assist(db, pair, mid, version):
+    import doubt_drafts as drafts
+
+    before = _assist_snapshot(db, pair, mid, version)
+    db.rollback()
+    sender, original, media = before
+    # No profile, history, reply, filename or attachment data goes into a prompt.
+    text = drafts._scrub(_CHAT_LINK.sub("[link]", original), 4000)
+    fingerprint = sha256(json.dumps(["team-chat", pair.student_id, mid, version, sender, text, media],
+                                    ensure_ascii=True).encode()).digest()
+    if sender == "admin":
+        mode = "rewrite"
+        if not original:
+            raise HTTPException(422, "Add a caption first to improve the wording.")
+        lang = "hi" if drafts._HINDI.search(original) else "mix" if drafts._ROMAN.search(original.lower()) else "en"
+        cleaned = re.sub(r"[ \t]+$", "", original, flags=re.M).strip()
+        if text == original and len(cleaned) < 4000 and cleaned[-1:].isalpha():
+            cleaned += "।" if lang == "hi" else "."
+        result = dict(text=cleaned, source="local", language=lang, kind="rewrite")
+        # Never replace a private value with a redaction marker in an outgoing draft.
+        if text == original and len(text) <= 1600:
+            result = drafts._model_draft({"text": text}, fingerprint, "admin", pair.actor_id,
+                                         "rewrite", lang, result)
+    else:
+        mode = "reply"
+        context = dict(subject="", topic="", question=text, media=media, recent=[])
+        result = _centre_help(text, drafts) or drafts._draft(context, fingerprint, "admin", pair.actor_id, "natural")
+    if _assist_snapshot(db, pair, mid, version) != before:
+        raise HTTPException(409, "The message changed. Check the latest version first.")
+    return dict(result, mode=mode, edit_version=version)
+
+
 def _conversation(path, principal):
     def preview_source(message_id: int, pair=Depends(principal), db=Depends(get_db)):
         sid = pair.student_id
         if not 0 < message_id <= _MAX_ID:
             raise HTTPException(404, "Message not found.")
         message = db.query(TeamMessage.text).filter(
-            TeamMessage.id == message_id, TeamMessage.student_id == sid).first()
+            TeamMessage.id == message_id, TeamMessage.student_id == sid, _has_content()).first()
         if not message:
             raise HTTPException(404, "Message not found.")
         text = message[0]
@@ -854,8 +1003,15 @@ def _conversation(path, principal):
         return sid, _message_links(text)
 
     @router.get(path + "/previews/{message_id}")
-    async def previews(source=Depends(preview_source)):
-        return await _link_cards(*source)
+    async def previews(message_id: int, source=Depends(preview_source),
+                       pair=Depends(principal), db=Depends(get_db)):
+        cards = await _link_cards(*source)
+        # A slow fetch must not restore a deleted or edited link.
+        if cards["previews"]:
+            current = await run_in_threadpool(preview_source, message_id, pair, db)
+            if current != source:
+                return {"previews": []}
+        return cards
 
     @router.get(path)
     def history(after: Optional[int] = Query(None, ge=0, le=_MAX_ID),
@@ -923,6 +1079,15 @@ def _conversation(path, principal):
     def edit(message_id: int, body: _Edit, pair=Depends(prepare), db=Depends(get_db)):
         return _update_message(db, pair, message_id, body)
 
+    if principal is _admin:
+        @router.post(path + "/messages/{message_id}/delete")
+        def delete_for_everyone(message_id: int, body: _Delete, pair=Depends(prepare), db=Depends(get_db)):
+            return _update_message(db, pair, message_id, body)
+
+        @router.post(path + "/messages/{message_id}/assist")
+        def assist(message_id: int, body: _Version, pair=Depends(prepare), db=Depends(get_db)):
+            return _assist(db, pair, message_id, body.edit_version)
+
     @router.post(path + "/messages/{message_id}/reaction")
     def react(message_id: int, body: _Reaction, pair=Depends(prepare), db=Depends(get_db)):
         return _update_message(db, pair, message_id, body)
@@ -942,7 +1107,8 @@ def _conversation(path, principal):
         if not 0 < file_id <= _MAX_ID:
             raise HTTPException(404, "Attachment not found.")
         file = (db.query(TeamFile).join(TeamMessage, TeamMessage.id == TeamFile.message_id)
-                .filter(TeamMessage.student_id == pair.student_id, TeamFile.id == file_id).first())
+                .filter(TeamMessage.student_id == pair.student_id, TeamMessage.file_bytes > 0,
+                        TeamFile.id == file_id).first())
         if file is None:
             raise HTTPException(404, "Attachment not found.")
         parts = (db.query(TeamChunk.data).filter_by(file_id=file.id)

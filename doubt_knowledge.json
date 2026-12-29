@@ -98,6 +98,34 @@
     "kind": "guide"
   },
   {
+    "id": "subject_switch",
+    "kind": "guide",
+    "title": "Only a different subject appears",
+    "pattern": "^(?=.*(?:computer ?science|कंप्यूटर साइंस|कम्प्यूटर साइंस))(?=.*(?:office app|ऑफिस एप्लि|ऑफ़िस एप्लि))(?=.*(?:sirf|bas |only|instead|missing|jagah|ki jgh|सिर्फ|केवल|जगह))",
+    "mix": "Aapko Computer and Office Applications ki jagah sirf Computer Science dikh raha hai, sahi samjha? Apni class aur batch ka naam bata dijiye, taaki hum sahi subject ki list check kar sakein.",
+    "hi": "क्या आपको Computer and Office Applications की जगह सिर्फ़ Computer Science दिख रहा है? अपनी कक्षा और बैच का नाम बता दीजिए, ताकि हम सही विषय की सूची जाँच सकें।",
+    "en": "Are you seeing only Computer Science instead of Computer and Office Applications? Please share your class and batch name so we can check the subject list.",
+    "short": {
+      "mix": "Sirf Computer Science dikh raha hai? Apni class aur batch ka naam bata dijiye.",
+      "hi": "सिर्फ़ Computer Science दिख रहा है? अपनी कक्षा और बैच का नाम बता दीजिए।",
+      "en": "Is Computer Science the only option you see? Which class and batch are you in?"
+    }
+  },
+  {
+    "id": "lecture_availability",
+    "kind": "guide",
+    "title": "Finding lectures in a batch",
+    "pattern": "^(?!.*(?:\\bpcp\\b|\\btma\\b|\\bode\\b|पीसीपी|टीएमए|छूट|recording|missed|buffer|download|playback|video quality))(?=.*(?:\\blectures?\\b|\\bclasses\\b|लेक्चर|क्लास))(?=.*(?:(?:nhi|nahi|nahin|nai|ni) (?:hot|mil|dik|hai|he\\b|h\\b|aate|lete|padhate)|(?:mil|dikh)\\w* (?:nhi|nahi)|\\b(?:available|provide|offer|conduct|teach)\\b|missing|can.t find|cannot find|not (?:listed|showing|visible)|no lectures|where (?:are|can i find)|(?:kaha[n]?|kidhar) (?:se )?(?:mil|hai|dik)|नहीं (?:होत|दिख|मिल|है)|कहाँ मिल|उपलब्ध))",
+    "mix": "Aap kis batch mein hain? Ye bhi bata dijiye ki subject ka naam hi nahi dikh raha ya subject khul raha hai lekin uske lectures nahi dikh rahe.",
+    "hi": "आप किस बैच में हैं? ये भी बता दीजिए कि विषय का नाम ही नहीं दिख रहा या विषय खोलने पर उसके लेक्चर नहीं दिख रहे।",
+    "en": "Which batch are you in? Is the subject itself missing, or can you open it but see no lectures?",
+    "short": {
+      "mix": "Kaunsa batch hai? Subject nahi dikh raha ya uske lectures nahi mil rahe?",
+      "hi": "कौन सा बैच है? विषय नहीं दिख रहा या उसके लेक्चर नहीं मिल रहे?",
+      "en": "Which batch are you in? Is the subject missing or just the lectures?"
+    }
+  },
+  {
     "id": "playback",
     "title": "Class playback",
     "pattern": "^(?!.*(?:can't find|cannot find|missing|not available|not showing|nahi mil|nhi mil|nahi dikh|नहीं मिल|नहीं दिख))^(?!.*(?:\\bpcp\\b|\\btma\\b|\\bode\\b|पीसीपी|टीएमए))(?=.*(?:^(?=.*(?:video|record|lecture|live class|वीडियो|रिकॉर्ड|लेक्चर))(?=.*(?:buffer|not |stuck|nahi|nhi|open|loading|slow|play|error|अटक|नहीं|धीम))))",

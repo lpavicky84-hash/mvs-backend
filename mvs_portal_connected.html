@@ -7584,121 +7584,122 @@ body.et-teacher-session :is(#modal.open:has(.vr37-panel),#prod-modal.vr37-wrap){
 
 </style>
 <style id="reply-suggestion-37">
-/* Pending doubts • a private suggestion before the reply composer */
-mvs-reply-draft{
-  --rd-accent:#08695f;--rd-line:#bce3db;--rd-bg:#effaf7;--rd-text:#13374a;
-  --rd-info:#486673;--rd-btn:#fff;--rd-hover:#dcf5ef;
-  display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;
-  width:100%;min-width:0;box-sizing:border-box;
-  border:1px solid var(--rd-line);border-radius:16px;background:var(--rd-bg);
-  font:inherit;color:var(--rd-text);padding:11px 15px 13px;margin:12px 0;
-  text-align:left;line-height:1.5;letter-spacing:normal
-}
-body.et-admin9 mvs-reply-draft{
-  --rd-accent:#5044bd;--rd-line:#d9d5fc;--rd-bg:#f5f4ff;--rd-text:#252246;--rd-info:#59597a;--rd-hover:#e9e7ff
-}
-body.dark mvs-reply-draft{
-  --rd-accent:#80e7d4;--rd-line:#295759;--rd-bg:#103339;--rd-text:#e5f7fa;--rd-info:#aec9cf;
-  --rd-btn:#173f46;--rd-hover:#20525b
-}
-body.dark.et-admin9 mvs-reply-draft{
-  --rd-accent:#c5bdff;--rd-line:#47436e;--rd-bg:#282748;--rd-text:#f3f1ff;--rd-info:#c5c6dd;
-  --rd-btn:#37345c;--rd-hover:#4b4576
-}
-mvs-reply-draft:empty,.dbt-card:has(.td-send-state) mvs-reply-draft,
-.dcard:has(.dq-send-state) mvs-reply-draft{display:none}
-mvs-reply-draft .rd37-head,mvs-reply-draft .rd37-actions,mvs-reply-draft .rd37-wait{
-  display:flex;align-items:center;gap:8px;font-size:.81rem;font-weight:750;color:var(--rd-accent);line-height:1.3
-}
-mvs-reply-draft .rd37-head,mvs-reply-draft .rd37-actions{width:100%;flex-wrap:wrap}
-mvs-reply-draft .rd37-head{margin:-4px 0 -2px}
-mvs-reply-draft .rd37-body{font-size:.92rem;line-height:1.67;font-weight:500;white-space:pre-wrap;
-   overflow-wrap:anywhere;max-width:78ch;width:100%;min-width:0;color:var(--rd-text)}
-mvs-reply-draft svg{display:inline-block;flex:none;width:17px;height:17px;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;fill:none}
-mvs-reply-draft .rd37-actions{margin-top:4px}
-mvs-reply-draft .rd37-note,mvs-reply-draft .rd37-wait{
-  flex:1 1 110px;color:var(--rd-info);font-size:.8rem;font-weight:600;line-height:1.5
-}
-body mvs-reply-draft button[data-rd]{display:inline-flex;align-items:center;justify-content:center;gap:6px;
-  height:auto;width:auto;min-height:36px;padding:5px 9px;box-shadow:none;
-  font:inherit;font-size:.8rem;font-weight:750;letter-spacing:normal;line-height:1.3;
-  color:var(--rd-accent);background:transparent;cursor:pointer;text-transform:none;
-  border:1px solid transparent;border-radius:10px;touch-action:manipulation}
-body mvs-reply-draft button.rd37-close{margin-left:auto;margin-right:-6px;min-width:36px;padding:6px;color:var(--rd-info)}
-body mvs-reply-draft button.rd37-add{background:var(--rd-btn);margin-left:auto;padding:7px 13px;border-color:var(--rd-line);box-shadow:0 2px 3px #071b3510}
-body mvs-reply-draft button[data-rd]:hover{color:var(--rd-accent);background:var(--rd-hover)}
-body mvs-reply-draft button[data-rd]:focus-visible{outline:2px solid var(--rd-accent);outline-offset:1px}
-mvs-reply-draft.rd37-mini{border:0;background:transparent;padding:0;margin:4px 0}
-mvs-reply-draft .rd37-wait svg{color:var(--rd-accent)}
-@media(max-width:650px){
-  mvs-reply-draft{padding:9px 12px 11px;gap:4px 6px;border-radius:13px}
-  mvs-reply-draft .rd37-body{font-size:.9rem;line-height:1.55}
-  body mvs-reply-draft button[data-rd]{min-height:40px}
-  body mvs-reply-draft button.rd37-close{min-width:40px}
-  body mvs-reply-draft button.rd37-add{padding:6px 10px}
-  mvs-reply-draft .rd37-actions{gap:4px}
-}
-@media (prefers-reduced-motion:no-preference){
-  mvs-reply-draft .rd37-wait svg{animation:rd37-fade 1.5s ease-in-out infinite alternate}
-  @keyframes rd37-fade{from{opacity:.5}to{opacity:1}}
-}
-/* Teacher and Admin share the same reading order, with portal colours. */
-body mvs-reply-draft{
+/* The tint belongs to the surface. Keep text and controls fully opaque. */
+body mvs-reply-draft {
+  --rd-rgb:0,115,103;
+  --rd-accent:#05685f;--rd-text:#173448;--rd-info:#506878;--rd-menu:#fff;
+  --rd-line:rgba(var(--rd-rgb),.16);--rd-hover:rgba(var(--rd-rgb),.075);
+  box-sizing:border-box;display:flex;flex-wrap:wrap;align-items:center;
   container-type:inline-size;container-name:drafts;
-  background:linear-gradient(115deg,var(--rd-bg),var(--rd-btn) 105%);
-  box-shadow:0 4px 13px -11px #032d3954;
-  padding:12px 16px;gap:8px 10px
+  background:rgba(var(--rd-rgb),.022);border:1px solid var(--rd-line);
+  border-inline-start:2px solid rgba(var(--rd-rgb),.52);border-radius:13px;
+  width:100%;min-width:0;padding:12px 16px;margin:12px 0;gap:7px 10px;
+  font:inherit;color:var(--rd-text);text-align:left;letter-spacing:normal;line-height:1.5;
 }
-body mvs-reply-draft.rd37-mini{box-shadow:none;background:none;padding:0}
-mvs-reply-draft .rd37-head{gap:8px;flex-wrap:nowrap;min-width:0}
-mvs-reply-draft .rd37-head strong{font-size:14px;font-weight:750;letter-spacing:-.16px;min-width:0}
-mvs-reply-draft .rd38-badge{display:grid;place-items:center;background:var(--rd-hover);border-radius:10px;width:31px;height:31px;flex:none}
+body.et-admin9 mvs-reply-draft{--rd-rgb:81,69,205;--rd-accent:#5044b9;--rd-text:#252545;--rd-info:#595974}
+body.dark mvs-reply-draft{--rd-rgb:117,234,208;--rd-accent:#86e2cf;--rd-text:#e4f1f5;--rd-info:#acc4cc;--rd-menu:#16313f}
+body.dark.et-admin9 mvs-reply-draft{--rd-rgb:187,182,255;--rd-accent:#c5beff;--rd-text:#f2f1fc;--rd-info:#c6c6e0;--rd-menu:#23233b}
+mvs-reply-draft:empty,.dbt-card:has(.td-send-state) mvs-reply-draft,.dcard:has(.dq-send-state) mvs-reply-draft{display:none}
+body mvs-reply-draft.rd37-mini{border:0;background:none;padding:0;margin:4px 0}
+mvs-reply-draft :is(.rd37-head,.rd37-actions,.rd37-wait,.rd38-ref,button[data-rd]){
+  display:flex;align-items:center;gap:7px;color:var(--rd-accent);line-height:1.35
+}
+mvs-reply-draft :is(.rd37-head,.rd37-actions){width:100%;min-width:0}
+mvs-reply-draft .rd37-head{margin:-5px 0 -2px}
+mvs-reply-draft .rd37-head strong{min-width:0;font-size:14px;font-weight:720;letter-spacing:-.13px}
+mvs-reply-draft .rd38-badge{display:inline-flex;flex:none}
+mvs-reply-draft svg{display:inline-block;flex:none;width:17px;height:17px;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.8;fill:none}
+mvs-reply-draft .rd37-body{width:100%;max-width:84ch;min-width:0;font-size:15px;line-height:1.62;font-weight:500;
+  white-space:pre-wrap;overflow-wrap:anywhere;color:var(--rd-text)}
+mvs-reply-draft .rd37-actions{flex-wrap:wrap;gap:5px;margin-top:2px}
+body mvs-reply-draft :is(.rd37-note,.rd37-wait){
+  flex:1 1 115px;color:var(--rd-info);font-size:.8rem;font-weight:550;line-height:1.5
+}
 body mvs-reply-draft select.rd38-lang{
   display:block;box-sizing:border-box;min-width:0;width:auto;max-width:105px;height:36px;flex:none;
-  color:var(--rd-accent);border-radius:9px;background:var(--rd-btn);border:1px solid var(--rd-line);
-  padding:3px 7px;font:inherit;font-size:13px;line-height:1.4;cursor:pointer;appearance:auto;
+  color:var(--rd-info);border-radius:8px;background:transparent;border:1px solid transparent;
+  padding:3px 4px;font:inherit;font-size:13px;font-weight:550;line-height:1.4;cursor:pointer;appearance:auto;
   margin:0 0 0 auto;box-shadow:none
 }
+body mvs-reply-draft option{color:var(--rd-text);background:var(--rd-menu)}
+body mvs-reply-draft button[data-rd]{display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:auto;width:auto;min-height:36px;padding:5px 9px;box-shadow:none;
+  font:inherit;font-size:13px;font-weight:680;letter-spacing:normal;line-height:1.3;
+  color:var(--rd-accent);background:transparent;cursor:pointer;text-transform:none;
+  border:1px solid transparent;border-radius:9px;touch-action:manipulation}
+body mvs-reply-draft button.rd37-close{margin-left:auto;margin-right:-6px;min-width:36px;padding:6px;color:var(--rd-info)}
 body mvs-reply-draft select.rd38-lang+button{margin-left:0}
-body mvs-reply-draft .rd38-info{
-  display:flex;align-items:center;width:100%;flex-wrap:wrap;gap:2px 12px;color:var(--rd-info);font-weight:650;
-  letter-spacing:.02em;font-size:12px;line-height:1.4
-}
-body mvs-reply-draft .rd38-ref{display:inline-flex;gap:4px;align-items:center;color:var(--rd-accent);text-decoration:underline;text-underline-offset:3px;font-size:12px;font-weight:750}
+body mvs-reply-draft button.rd37-add{margin-left:auto;padding:7px 12px;border-color:rgba(var(--rd-rgb),.29);background:rgba(var(--rd-rgb),.032)}
+body mvs-reply-draft .rd38-ref{display:inline-flex;min-height:34px;gap:4px;color:var(--rd-accent);font-size:12px;font-weight:650;text-decoration:underline;text-underline-offset:3px}
 body mvs-reply-draft .rd38-ref svg{width:14px;height:14px}
-body mvs-reply-draft .rd37-body{font-size:15px;line-height:1.63;max-width:80ch}
-body mvs-reply-draft .rd37-actions{gap:6px;border-top:1px solid var(--rd-line);padding-top:10px}
-body mvs-reply-draft button[data-rd="browse"]{padding-left:0}
-body mvs-reply-draft button.rd37-add{border-color:var(--rd-accent);background:var(--rd-accent);color:var(--rd-btn);font-weight:700;min-height:39px}
-body mvs-reply-draft button.rd37-add:hover{background:var(--rd-accent);color:var(--rd-btn);filter:brightness(1.08)}
-body mvs-reply-draft :is(select,input,a):focus-visible{outline:2px solid var(--rd-accent);outline-offset:1px}
-body mvs-reply-draft input.rd38-search{box-sizing:border-box;width:100%;min-width:0;font:inherit;font-size:16px;line-height:1.35;padding:9px 12px;margin:0;background:var(--rd-btn);color:var(--rd-text);border:1px solid var(--rd-line);border-radius:10px}
-body mvs-reply-draft input.rd38-search::placeholder{color:var(--rd-info)}
-mvs-reply-draft .rd38-list{width:100%;min-width:0;min-height:90px;max-height:min(230px,38vh);overflow:auto;overscroll-behavior:contain;font-size:13px;scrollbar-width:thin}
-body mvs-reply-draft .rd38-list button[data-rd]{display:flex;text-align:left;justify-content:flex-start;gap:10px;width:100%;border-radius:8px;min-height:44px;color:var(--rd-text);font-size:14px;padding:6px}
-body mvs-reply-draft .rd38-list button span{flex:none;font-size:11px;font-weight:700;color:var(--rd-accent);width:52px;text-align:center;line-height:22px;border:1px solid var(--rd-line);border-radius:7px;background:var(--rd-btn)}
-mvs-reply-draft .rd38-list button svg{margin-left:auto;color:var(--rd-info)}
+body mvs-reply-draft :is(button[data-rd],select.rd38-lang):hover{background:var(--rd-hover);color:var(--rd-accent)}
+body mvs-reply-draft :is(button[data-rd],select.rd38-lang,a):focus-visible{outline:2px solid var(--rd-accent);outline-offset:2px}
 @media(max-width:650px){
-  body mvs-reply-draft{padding:10px 12px;gap:7px}
-  body mvs-reply-draft .rd37-actions{gap:4px}
+  body mvs-reply-draft{padding:10px 12px;gap:6px}
   body mvs-reply-draft .rd37-body{font-size:14px}
-  body mvs-reply-draft button[data-rd]{min-height:41px;padding:6px 8px}
+  body mvs-reply-draft button[data-rd],body mvs-reply-draft select.rd38-lang{min-height:42px}
+  body mvs-reply-draft button.rd37-close{min-width:40px}
 }
 @container drafts (max-width:320px){
-  mvs-reply-draft .rd37-head{gap:5px}
-  mvs-reply-draft .rd38-badge{display:none}
-  body mvs-reply-draft button.rd37-add svg{display:none}
+  mvs-reply-draft .rd37-head{gap:4px}
   body mvs-reply-draft button[data-rd]{padding:5px 6px;font-size:12px}
   body mvs-reply-draft .rd37-head strong{font-size:13px}
-  body mvs-reply-draft select.rd38-lang{font-size:12px;padding:3px}
+  body mvs-reply-draft select.rd38-lang{font-size:12px;padding:2px}
+  body mvs-reply-draft .rd37-actions:has(.rd38-ref) .rd37-add{width:100%}
 }
-@container drafts (max-width:242px){
-  body mvs-reply-draft .rd37-actions{justify-content:space-between}
-  body mvs-reply-draft .rd37-actions button.rd37-add{width:100%;margin:0}
+@container drafts (max-width:263px){
+  mvs-reply-draft .rd38-badge{display:none}
+  body mvs-reply-draft button.rd37-add svg{display:none}
+}
+@container drafts (max-width:220px){
   body mvs-reply-draft .rd37-head{flex-wrap:wrap}
   body mvs-reply-draft .rd37-head select{order:3;margin:0}
   body mvs-reply-draft select.rd38-lang+button{margin-left:auto}
+  body mvs-reply-draft .rd37-actions .rd37-add{width:100%}
 }
+
+
+/* Staff replies in the doubt list and full conversation. Keep student messages unchanged. */
+body.et-teacher-session :is(#t-doubts-content,#dchat-scroll){--sent-rgb:0,117,105;--sent-accent:var(--et-accent)}
+body.et-admin9 :is(#tk-out-dq,#dchat-scroll){--sent-rgb:81,69,205;--sent-accent:var(--a9-accent)}
+body.et-teacher-session.dark :is(#t-doubts-content,#dchat-scroll){--sent-rgb:117,234,208}
+body.et-admin9.dark :is(#tk-out-dq,#dchat-scroll){--sent-rgb:187,182,255}
+
+body:is(.et-teacher-session,.et-admin9) :is(#teacher-app #t-doubts-content,#admin-app #tk-out-dq,#modal #dchat-scroll)
+:is(.dbt-card.res>.dbt-a,.chat-thread>.bubble-a,.dbt-resp:is(.adm,.tch)>.dbt-resp-b,.dchat-bubble.out){
+  background:rgba(var(--sent-rgb),.03)!important;
+  border:1px solid rgba(var(--sent-rgb),.16)!important;
+  border-inline-start:2px solid rgba(var(--sent-rgb),.55)!important;
+  color:var(--text)!important;box-shadow:none;
+  min-width:0;overflow-wrap:anywhere;line-height:1.55
+}
+body.et-teacher-session #teacher-app #t-doubts-content .dbt-card.res>.dbt-a,
+body.et-admin9 #admin-app #tk-out-dq .dcard .bubble-a{
+  border-radius:12px;padding:12px 15px;font-size:.9375rem;line-height:1.58
+}
+body.et-teacher-session #teacher-app #t-doubts-content .dbt-card.res .td-receipt,
+body.et-admin9 #admin-app #tk-out-dq .bubble-a .who{
+  color:var(--sent-accent);font-size:.8rem;line-height:1.4;font-weight:700;
+  text-transform:none;letter-spacing:normal;margin-bottom:5px
+}
+:is(#teacher-app #t-doubts-content,#admin-app #tk-out-dq) .dbt-resp:is(.adm,.tch) .dbt-resp-t{
+  color:var(--text);font-size:.9rem;line-height:1.55
+}
+:is(#teacher-app #t-doubts-content,#admin-app #tk-out-dq) .dbt-resp:is(.adm,.tch) .dbt-resp-w,
+body:is(.et-teacher-session,.et-admin9) #modal #dchat-scroll .dchat-bubble.out .dchat-time{
+  color:var(--text-muted);font-size:.72rem;opacity:1;font-variant-numeric:tabular-nums
+}
+body:is(.et-teacher-session,.et-admin9) #modal #dchat-scroll .dchat-bubble.out .dchat-auth{
+  color:var(--sent-accent);font-size:.78rem;opacity:1;flex-wrap:wrap
+}
+:is(#teacher-app #t-doubts-content .dbt-card,#admin-app #tk-out-dq .dcard)>.dbt-sla:is(.ok,.late){
+  background:transparent;border:0;border-radius:0;padding:0 2px;margin-top:8px;
+  gap:6px;flex-wrap:nowrap;align-items:flex-start;line-height:1.5;
+  font-size:.79rem;font-weight:500;font-variant-numeric:tabular-nums
+}
+:is(#teacher-app #t-doubts-content .dbt-card,#admin-app #tk-out-dq .dcard)>.dbt-sla svg{margin-top:2px}
+#admin-app #tk-out-dq .dcard>.dbt-sla.late{flex-wrap:wrap}
+#admin-app #tk-out-dq .dcard>.dbt-sla.late>span:first-of-type{flex:1}
 
 </style>
 </head>
