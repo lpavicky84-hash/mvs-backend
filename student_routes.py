@@ -889,12 +889,15 @@ def notify(db, user_id, title, message, notif_type, ref=None):
         pass
 
 # ===== MVS brand logo (premium viewers ka header) — public branding, auth nahi =====
+from fastapi import Request as _BrandRequest
+
+
 @router.get("/logo")
-def mvs_brand_logo():
+def mvs_brand_logo(request: _BrandRequest):
     """Server pe rakhi logo.png/jpg ko serve karta hai (wahi file jo PDF header
     me bhi lagti hai). File na ho to 404 — frontend apna gold 'MVS' box dikhata hai."""
     import os
-    from fastapi.responses import FileResponse
+    from portal_assets import brand_response, web_logo
     try:
         import exam_pdf
         p = exam_pdf._logo_path()
@@ -902,7 +905,12 @@ def mvs_brand_logo():
         p = None
     if not p or not os.path.exists(p):
         raise HTTPException(status_code=404, detail="No logo file on server")
-    return FileResponse(p)
+    try:
+        stat = os.stat(p)
+        data, mime = web_logo(p, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size)
+    except OSError:
+        raise HTTPException(status_code=404, detail="No logo file on server")
+    return brand_response(request, data, mime)
 
 # ===== DASHBOARD =====
 @router.get("/dashboard", response_model=StudentDashboard)
@@ -5280,49 +5288,42 @@ def student_dpp_raise_doubt(pack_id: int, data: dict = Body(...), db: Session = 
         q = qs[qno - 1]
         qtext = (q.get("q") or q.get("q_hi") or "").strip()
         qimg = q.get("image")
-    # crop-and-raise: student ne PDF se crop kiya question image (priority)
-    _crop = (data.get("image_b64") or "").strip()
-    if _crop:
-        if "," in _crop[:60]:
-            _crop = _crop.split(",", 1)[1]   # dataURL prefix hatao
-        try:
-            _raw = base64.b64decode(_crop)
-            if len(_raw) > 4 * 1024 * 1024:
-                raise HTTPException(status_code=400, detail="Crop image bahut badi hai — chhota hissa select karo.")
-            if len(_raw) > 200:
-                qimg = _crop
-        except HTTPException:
-            raise
-        except Exception:
-            pass
-    if qimg:
-        try:
-            raw = base64.b64decode(qimg)
-            if raw[:4] == b"\x89PNG":
-                mime = "image/png"
-            elif raw[:2] == b"\xff\xd8":
-                mime = "image/jpeg"
-            elif raw[:4] == b"RIFF":
-                mime = "image/webp"
-            else:
-                mime = "image/png"
-        except Exception:
-            qimg = None
+    # A selected crop takes priority over the question's original figure.
+    crop = data.get("image_b64")
+    qimg = crop or qimg
+    filename = None
     head = "DPP '%s' — Question %d" % (pk.title or "DPP", qno)
     if qtext:
         head += ":\n" + qtext
     if note:
         head += "\n\nStudent's doubt: " + note
-    tp = db.query(TeacherProfile).filter(TeacherProfile.id == pk.teacher_id).first()
     topic = ("DPP: " + (pk.title or "")) + ((" (" + pk.chapter + ")") if pk.chapter else "")
-    doubt = Doubt(student_id=sp.id, teacher_id=(tp.id if tp else None),
-                  subject=(pk.subject or "")[:60], topic=topic[:200], question=head,
-                  image_b64=qimg, attach_mime=mime,
-                  attach_name=("question.%s" % ("jpg" if mime == "image/jpeg" else "png")) if qimg else None)
+    sid, tid, subject, title = sp.id, pk.teacher_id, (pk.subject or "")[:60], pk.title
+    student_name = current_user.name
+    if qimg:
+        import r2_storage as storage
+        # Release MySQL before processing or uploading the image. Only the
+        # assigned question can supply an existing school-hosted figure.
+        db.rollback()
+        base = storage._cfg()["public_url"]
+        existing = (not crop and base and isinstance(qimg, str) and
+                    re.fullmatch(re.escape(base) + r"/(?:exam-q|doubt-img)/[0-9A-Fa-f]{16,32}\.(jpg|jpeg|png|webp|gif)", qimg))
+        if existing:
+            ext = existing.group(1)
+            mime = "image/" + ("jpeg" if ext == "jpg" else ext)
+            filename = "question." + ext
+        else:
+            raw, mime, ext = storage.decode_image_upload(qimg, (4 if crop else 20) * 1024 * 1024)
+            filename = "question." + ext
+            qimg = storage.store_file_value(storage.new_key("doubt-img", filename), raw, mime)
+    tp = db.query(TeacherProfile).filter(TeacherProfile.id == tid).first()
+    doubt = Doubt(student_id=sid, teacher_id=(tp.id if tp else None),
+                  subject=subject, topic=topic[:200], question=head,
+                  image_b64=qimg, attach_mime=mime, attach_name=filename)
     db.add(doubt)
     if tp and tp.user:
-        notify(db, tp.user_id, "DPP Doubt — %s" % current_user.name,
-               "%s | Q%d | %s" % (pk.title, qno, (note or qtext)[:100]), "new_doubt")
+        notify(db, tp.user_id, "DPP Doubt — %s" % student_name,
+               "%s | Q%d | %s" % (title, qno, (note or qtext)[:100]), "new_doubt")
     db.commit()
     db.refresh(doubt)
     return {"id": doubt.id,
@@ -5331,7 +5332,7 @@ def student_dpp_raise_doubt(pack_id: int, data: dict = Body(...), db: Session = 
 
 @router.get("/dpp-packs/{pack_id}/file")
 def student_dpp_file(pack_id: int, kind: str = "q", med: str = "", db: Session = Depends(get_db),
-                     current_user=Depends(get_student)):
+                     current_user=Depends(get_student), direct: bool = False):
     """kind=q -> questions PDF (hamesha); kind=s -> solutions PDF (SIRF submit ke baad)."""
     from models import DppPack, DppAnswer
     sp = get_student_profile(current_user, db)
@@ -5364,10 +5365,19 @@ def student_dpp_file(pack_id: int, kind: str = "q", med: str = "", db: Session =
                   .replace("\u201c", '"').replace("\u201d", '"')
                   .replace("\u2013", "-").replace("\u2014", "-"))
     fname = fname.encode("latin-1", "ignore").decode("latin-1") or "DPP.pdf"
-    # R2 URL ho to server-side stream (viewer ka fetch same-origin rahe, CORS na aaye);
-    # base64 ho to decode. Dono safe.
     fname = re.sub(r'[\x00-\x1f\x7f"\\/]', "-", _hsafe(fname))
-    return __import__("r2_storage").proxy_response(blob, "application/pdf", fname, True, sniff=True, force_proxy=True)
+    # Scope and solution gating always run first. Created PDFs can depend on
+    # the student and medium, so only sign the original, stored uploads.
+    uploaded = pk.source != "created"
+    db.rollback()
+    import r2_storage as storage
+    if direct and uploaded:
+        url = storage.signed_dpp_download(blob)
+        if url:
+            from fastapi.responses import JSONResponse
+            return JSONResponse({"url": url}, headers={"Cache-Control": "private, no-store",
+                "X-MVS-Download": "r2", "Referrer-Policy": "no-referrer"})
+    return storage.proxy_response(blob, "application/pdf", fname, True, sniff=True, force_proxy=True)
 
 
 @router.get("/batch-board")

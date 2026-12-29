@@ -13,6 +13,7 @@ import auth_routes
 import teacher_routes
 import admin_routes
 import student_routes
+import portal_assets
 import success_stories  # register the additive table before create_all
 # Register the additive faculty tables before create_all. A partial file upload
 # must leave login and the existing teacher directory available.
@@ -735,7 +736,7 @@ def _auto_migrate_loop():
     import gc
     time.sleep(25)  # app ko boot hone do
     while True:
-        migrated_any = False
+        moved = checked = skipped = errors = 0
         try:
             for kind in kinds:
                 after_id = 0
@@ -756,18 +757,20 @@ def _auto_migrate_loop():
                         try: gc.collect()   # base64/decoded bytes turant free -> RAM neeche
                         except Exception: pass
                     if not res or res.get("error"):
+                        errors += 1
                         break
-                    if res.get("has_more"):
-                        migrated_any = True
-                        after_id = res.get("last_id", after_id)
-                        time.sleep(0.35)  # gentle par tez — DB/R2 par load na aaye
-                    else:
+                    checked += res["checked"]
+                    moved += res["migrated"]
+                    skipped += res["skipped"]
+                    if not res.get("has_more") or res["last_id"] <= after_id:
                         break
+                    after_id = res["last_id"]
+                    time.sleep(0.35)
         except Exception:
-            pass
-        # Jab tak base64 bacha hai (migrated_any) tez chalte raho (30s). Sab R2 par aa gaya
-        # to 12 min so jao — naya file aate hi agle cycle me migrate ho jaayega.
-        time.sleep(30 if migrated_any else 720)
+            errors += 1
+        print(f"[media-audit] checked={checked} moved={moved} skipped={skipped} errors={errors}", flush=True)
+        # No fast loop on unrecognized data or a storage outage.
+        time.sleep(30 if moved and not (errors or skipped) else 720)
 
 def _start_auto_migrate():
     import threading
@@ -1079,6 +1082,7 @@ if frontend_url == "*":
         allow_credentials=False,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-MVS-Download"],
     )
 else:
     app.add_middleware(
@@ -1087,11 +1091,28 @@ else:
         allow_credentials=True,
         allow_methods=["*"],
         allow_headers=["*"],
+        expose_headers=["X-MVS-Download"],
     )
 
 # ===== GZIP: responses compress karo (HTML/JSON ~70-80% chhoti -> egress bill + speed) =====
 from fastapi.middleware.gzip import GZipMiddleware
-app.add_middleware(GZipMiddleware, minimum_size=500)
+from starlette.datastructures import Headers as _Headers
+
+
+class _PortalGZip(GZipMiddleware):
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http":
+            path = scope["path"]
+            # No second layer of compression on PNGs. Keep q=0 denials intact
+            # even with Starlette versions that substring-match "gzip".
+            if (path in {"/api/student/logo", "/push-icon.png", "/push-badge.png"}
+                    or path.startswith("/app-icon/")
+                    or not portal_assets.accepts(_Headers(scope=scope).get("accept-encoding", ""), "gzip")):
+                return await self.app(scope, receive, send)
+        return await super().__call__(scope, receive, send)
+
+
+app.add_middleware(_PortalGZip, minimum_size=500)
 
 # ===== SECURITY HEADERS (defense-in-depth; safe for an inline-heavy app) =====
 # No Content-Security-Policy here on purpose — a strict CSP would break the portal's inline
@@ -1232,15 +1253,20 @@ def _cached_file(request, path, media_type, immutable=False):
     #  par poora JS Railway se jaata tha = bada egress bill.)
     cc = ("public, max-age=31536000, immutable" if immutable
           else "public, max-age=0, must-revalidate")
-    if et and (request.headers.get("if-none-match") == et):
+    if et and portal_assets.unchanged(request, et):
         return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"})
     headers = {"Cache-Control": cc}
     if et:
         headers["ETag"] = et
     if path == _APP_JS_FILE:
         headers["Vary"] = "Accept-Encoding"
-        encodings = {item.strip().lower() for item in request.headers.get("accept-encoding", "").split(",")}
-        if "gzip" in encodings and "range" not in request.headers:
+        encodings = request.headers.get("accept-encoding", "")
+        if "range" not in request.headers and portal_assets.accepts(encodings, "br"):
+            packed = portal_assets.packed_js(path, _js_version())
+            if packed:
+                headers["Content-Encoding"] = "br"
+                return _Response(content=packed, media_type=media_type, headers=headers)
+        if "range" not in request.headers and portal_assets.accepts(encodings, "gzip"):
             headers["Content-Encoding"] = "gzip"
             return _Response(content=_compressed_app_script(et), media_type=media_type, headers=headers)
     return FileResponse(path, media_type=media_type, headers=headers)
@@ -1404,14 +1430,17 @@ def _build_push_icon():
 
 @app.get("/push-badge.png")
 @app.get("/push-icon.png")
-def _serve_push_icon():
-    from fastapi.responses import Response as _R
+def _serve_push_icon(request: _Request):
     if _PUSH_ICON_CACHE["data"] is None:
         _PUSH_ICON_CACHE["data"] = _build_push_icon()
     d = _PUSH_ICON_CACHE["data"]
     if not d:
         return JSONResponse(status_code=404, content={"detail": "icon not found"})
-    return _R(content=d, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    try:
+        d = portal_assets.smaller_icon(d, 96 if request.url.path.endswith("/push-badge.png") else 192)
+    except (ImportError, OSError, ValueError):
+        pass
+    return portal_assets.brand_response(request, d)
 
 
 # ===== Per-portal premium app icons (name likha hua) — icons/<portal>.png + <portal>_mask.png
@@ -1420,14 +1449,13 @@ _APP_ICON_CACHE = {}
 
 
 @app.get("/app-icon/{fname}")
-def _serve_app_icon(fname: str):
+def _serve_app_icon(fname: str, request: _Request):
     """Har portal ka alag premium icon.
        '<portal>.png'        -> 512 any
        '<portal>_mask.png'   -> 512 maskable
        '<portal>-192.png'    -> 192 any (backend downscale)
        '<portal>_mask-192.png' -> 192 maskable (downscale)
     File icons/ folder se aati hai; na mile to generic MVS push-icon fallback."""
-    from fastapi.responses import Response as _R
     import re as _re
     name = (fname or "").strip()
     m = _re.match(r"^([a-z]+)(_mask)?(-192)?\.png$", name)
@@ -1469,7 +1497,7 @@ def _serve_app_icon(fname: str):
         _APP_ICON_CACHE[name] = data
     if not data:
         return JSONResponse(status_code=404, content={"detail": "icon not found"})
-    return _R(content=data, media_type="image/png", headers={"Cache-Control": "public, max-age=86400"})
+    return portal_assets.brand_response(request, data)
 
 
 @app.get("/manifest.webmanifest")
@@ -1832,144 +1860,65 @@ def _cached_portal(request):
         path = request.url.path or "/"
     except Exception:
         path = "/"
-    html, ver = _portal_html_versioned(path)
+    html, _ = _portal_html_versioned(path)
     if html is None:
         return None
-    pslug = path.replace("/", "_") or "root"
-    try:
-        pst = os.stat(_PORTAL_FILE)
-        et = 'W/"p%x-%x-%s-%s"' % (int(pst.st_mtime), pst.st_size, ver, pslug)
-    except Exception:
-        et = 'W/"p-%s-%s"' % (ver, pslug)
+    # Rendered markup includes both the JS digest and the portal-specific
+    # manifest. Backend-only deploys no longer bust caches via new file mtimes.
+    et = portal_assets.public_tag(html)
     cc = "public, max-age=0, must-revalidate"
-    if request.headers.get("if-none-match") == et:
+    if portal_assets.unchanged(request, et):
         return _Response(status_code=304, headers={"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"})
     from fastapi.responses import HTMLResponse as _HTMLResp
     headers = {"ETag": et, "Cache-Control": cc, "Vary": "Accept-Encoding"}
-    encodings = {item.strip().lower() for item in request.headers.get("accept-encoding", "").split(",")}
-    if "gzip" in encodings:
+    if portal_assets.accepts(request.headers.get("accept-encoding", ""), "gzip"):
         headers["Content-Encoding"] = "gzip"
         return _HTMLResp(content=_compressed_portal_html(html), headers=headers)
     return _HTMLResp(content=html, headers=headers)
 
 
-# ===== Notification image serve (admin-attached image) — koi bhi logged-in user (jise
-# notif mila) load kar sake, isliye admin router ke bahar app-level route. =====
+# R2 maintenance is served only by the authenticated /api/admin/r2 routes.
+from security import get_current_user as _notif_user, get_admin as _diag_admin
+from database import get_db as _notif_db
+
 @app.get("/api/notif-image")
-def _serve_notif_image(k: str = ""):
-    from fastapi import HTTPException as _HX
-    if not k:
-        raise _HX(404, "Not found")
-    import urllib.parse as _up
-    ref = _up.unquote(k)
-    return __import__("r2_storage").file_response(ref, "image/jpeg", "notif.jpg", False)
+def _serve_notif_image(k: str = "", current_user=Depends(_notif_user), db=Depends(_notif_db)):
+    """Read only a delivered notification's own attachment from this bucket."""
+    import re
+    from urllib.parse import quote, urlsplit
+    from models import Notification
+    import r2_storage as storage
 
-
-# ===== R2 TEST (temporary — verify karne ke baad hata denge) =====
-@app.get("/r2-test")
-def _r2_test():
+    if not k or len(k) > 450:
+        raise HTTPException(404, "Not found")
+    # Older messages contain the whole CDN URL, newer ones just the object key.
+    # Never make a request to the URL supplied in a query parameter.
     try:
-        import r2_storage as R2
-        if not R2.is_configured():
-            return {"ok": False, "detail": "R2 env vars set nahi hain (R2_ACCOUNT_ID/ACCESS_KEY/SECRET/BUCKET)."}
-        url = R2.upload_bytes("test/hello.txt", b"MVS Exam Tutor -> R2 working!", "text/plain")
-        return {"ok": True, "url": url,
-                "message": "R2 upload OK. Upar wali 'url' browser me kholo -> text dikhna chahiye."}
-    except Exception as e:
-        return {"ok": False, "detail": str(e)[:400]}
-
-
-# ===== R2 BULK MIGRATION (one-time — purane base64 -> R2) =====
-def _r2_mig_secret():
-    return (os.getenv("R2_ACCOUNT_ID") or "").strip()
-
-
-@app.get("/r2-optimize")
-def _r2_optimize(key: str = ""):
-    """Migration ke baad MySQL me jo freed space (purana base64) bacha hai use reclaim karta hai
-    (OPTIMIZE TABLE). Kam traffic me chalao. Browser: /r2-optimize?key=<R2_ACCOUNT_ID>"""
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key — R2 Account ID daalo"})
-    from database import SessionLocal
-    from sqlalchemy import text as _t
-    tables = ["student_profiles", "teacher_profiles", "materials", "video_tasks",
-              "dpp_packs", "exam_questions", "doubts", "dpp_answers", "exam_attempts",
-              "class_reports", "lectures"]
-    done = {}
-    db = SessionLocal()
-    try:
-        for tb in tables:
-            try:
-                db.execute(_t("OPTIMIZE TABLE %s" % tb))
-                done[tb] = "ok"
-            except Exception as e:
-                done[tb] = "skip (%s)" % str(e)[:60]
-        try: db.commit()
-        except Exception: pass
-    finally:
-        db.close()
-    return {"optimized": done, "note": "DB space reclaimed. Queries + RAM ab lighter."}
-
-
-@app.get("/r2-diag")
-def _r2_diag(key: str = "", url: str = "", attempt: int = 0):
-    """Ek R2 file ki asli bytes check karo — valid image/pdf hai, corrupt hai, HTML error
-    page hai, ya 404. Browser me kholo: /r2-diag?key=<R2_ACCOUNT_ID>&url=<r2 url>"""
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key — R2 Account ID daalo"})
-    import urllib.request, urllib.error
-    val = url or ""
-    if attempt and not val:
-        from database import SessionLocal
-        from models import ExamAttempt
-        db = SessionLocal()
-        try:
-            a = db.query(ExamAttempt).filter(ExamAttempt.id == int(attempt)).first()
-            val = (getattr(a, "answer_image_b64", "") if a else "") or ""
-        finally:
-            db.close()
-    out = {"stored_is_url": isinstance(val, str) and val.startswith("http"),
-           "value_len": len(val or ""), "value_head": (val or "")[:80]}
-    if isinstance(val, str) and val.startswith("http"):
-        out["url"] = val
-        try:
-            req = urllib.request.Request(val, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122 Safari/537.36"})
-            with urllib.request.urlopen(req, timeout=20) as r:
-                head = r.read(512)
-                out["http_status"] = getattr(r, "status", None)
-                out["content_type"] = r.headers.get("Content-Type")
-                out["content_length_header"] = r.headers.get("Content-Length")
-            out["first_bytes_hex"] = head[:16].hex()
-            if head[:3] == b"\xff\xd8\xff":
-                out["verdict"] = "VALID JPEG — file theek hai (dikkat serve/CORS me thi)"
-            elif head[:8].startswith(b"\x89PNG"):
-                out["verdict"] = "VALID PNG — file theek hai"
-            elif head[:4] == b"%PDF":
-                out["verdict"] = "VALID PDF — file theek hai"
-            elif head.lstrip()[:1] == b"<":
-                out["verdict"] = "HTML PAGE mila (Cloudflare challenge/error) — file block ho rahi ya nahi mili"
-            else:
-                out["verdict"] = "CORRUPT/UNKNOWN — valid image/pdf ke magic bytes nahi (migration me kharab hui)"
-        except urllib.error.HTTPError as e:
-            out["http_status"] = e.code
-            out["verdict"] = "HTTP %s — file R2 par nahi mili / block (404 = object hi nahi hai)" % e.code
-        except Exception as e:
-            out["verdict"] = "FETCH FAILED"
-            out["error"] = str(e)[:200]
-    else:
-        out["verdict"] = "abhi bhi base64 (R2 par nahi gaya)" if val else "khaali/None"
-    return out
+        key = urlsplit(k).path.lstrip("/") if k.startswith(("https://","http://")) else k
+    except ValueError:
+        raise HTTPException(404, "Not found")
+    if not re.fullmatch(r"notif-img/[a-fA-F0-9]{16,32}[.](?:jpe?g|png|webp|gif)", key):
+        raise HTTPException(404, "Not found")
+    refs = ["/api/notif-image?k=" + value for value in (quote(k, safe=""), k)]
+    found = db.query(Notification.image_url).filter(
+        Notification.user_id == current_user.id, Notification.image_url.in_(refs)).first()
+    db.rollback()
+    if not found or found[0] not in refs:
+        raise HTTPException(404, "Not found")
+    response = storage.proxy_response(key, "image/jpeg", "notif.jpg", False, sniff=True, force_proxy=True)
+    if not response.body.startswith((b"\xff\xd8\xff", b"\x89PNG", b"GIF87a", b"GIF89a")) and not (
+            response.body.startswith(b"RIFF") and response.body[8:12] == b"WEBP"):
+        raise HTTPException(502, "Attachment unavailable")
+    response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
 
 
 @app.get("/answer-check")
-def _answer_check(attempt: str = "", student: str = "", exam: int = 0):
-    """DEFINITIVE answer-sheet health check — NO key chahiye, koi content/PII leak nahi.
-    Browser me kholo (teeno me se kuch bhi chalega):
-      /answer-check?attempt=<attempt_id-number>
-      /answer-check?attempt=<student-code like MVSS5744>
-      /answer-check?student=<student-ka-naam>
-    Batata hai: file R2 par hai ya DB base64, server bytes fetch kar paa raha ya nahi,
-    file ka ASAL type (PDF/JPEG/PNG/CORRUPT), aur CDN kaun sa content-type bhej raha."""
+def _answer_check(attempt: str = "", student: str = "", exam: int = 0, _admin=Depends(_diag_admin)):
+    """Admin-only legacy answer-sheet diagnostic."""
+    if admin_routes.admin_allowed_sections(_admin) is not None:
+        raise HTTPException(403, "Full administrator required")
     out = {}
     key = (attempt or student or "").strip()
     if not key:
@@ -2071,427 +2020,11 @@ def _answer_check(attempt: str = "", student: str = "", exam: int = 0):
             out["FINAL"] = ("File VALID %s hai. Agar abhi bhi na khule to naya serve-code "
                             "deploy nahi hua — 4 backend files deploy karo." % bt)
     elif out.get("server_can_fetch") is False:
-        out["FINAL"] = "R2 se bytes nahi aa rahe — R2 token ka READ permission check karo (/r2-test bhi chalao)."
+        out["FINAL"] = "R2 se bytes nahi aa rahe — R2 token ka READ permission check karo."
     else:
         out["FINAL"] = "Bytes sach me CORRUPT hain — upload ke waqt kharab hui. Ye attempt re-upload karana padega; naye uploads ab theek honge."
     return out
 
-
-@app.get("/r2-migrate-batch")
-def _r2_migrate_batch(key: str = "", kind: str = "", after_id: int = 0, limit: int = 10):
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key"})
-    from database import SessionLocal
-    import r2_migrate
-    db = SessionLocal()
-    try:
-        # materials bade hote hain -> chhota batch (RAM safe)
-        lim = min(int(limit or 10), 5 if kind == "materials" else 25)
-        return r2_migrate.migrate_batch(db, kind, int(after_id or 0), lim)
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)[:300]})
-    finally:
-        db.close()
-
-
-@app.get("/r2-rewrite")
-def _r2_rewrite(key: str = "", old: str = "", new: str = ""):
-    """Stored R2 URLs ka host badlo (r2.dev -> cdn.mvsfoundation.in). Sirf string
-    swap, koi file dobara upload nahi. Fast bulk UPDATE."""
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key"})
-    old = (old or "").strip().rstrip("/")
-    new = (new or "").strip().rstrip("/")
-    if not old or not new or not old.startswith("http") or not new.startswith("http"):
-        return JSONResponse(status_code=400, content={"error": "old aur new dono full https URL do"})
-    from database import SessionLocal
-    from sqlalchemy import func, update
-    db = SessionLocal()
-    try:
-        from models import (StudentProfile, TeacherProfile, Material, StudioReport,
-                            Lecture, VideoTask, Doubt, DppAnswer)
-        targets = [
-            (StudentProfile, "photo_b64"), (TeacherProfile, "photo_b64"),
-            (Material, "content_b64"), (StudioReport, "notes_file_b64"),
-            (Lecture, "pdf_b64"), (Lecture, "dpp_b64"), (VideoTask, "thumbnail_b64"),
-            (Doubt, "image_b64"), (Doubt, "audio_b64"),
-            (Doubt, "answer_audio_b64"), (Doubt, "answer_attach_b64"),
-            (DppAnswer, "answer_b64"),
-        ]
-        try:
-            from models import ExamQuestion, DppPack, ExamAttempt, LectureQuestion
-            targets += [(ExamQuestion, "image_b64"), (ExamQuestion, "model_answer_image"),
-                        (ExamQuestion, "alt_image_b64"), (DppPack, "q_pdf"), (DppPack, "s_pdf"),
-                        (ExamAttempt, "answer_image_b64"), (LectureQuestion, "image_b64")]
-        except Exception:
-            pass
-        out = {}
-        total = 0
-        for Model, field in targets:
-            col = getattr(Model, field)
-            try:
-                r = db.execute(update(Model).where(col.like(old + "%"))
-                               .values({field: func.replace(col, old, new)}))
-                out["%s.%s" % (Model.__name__, field)] = r.rowcount
-                total += r.rowcount or 0
-            except Exception as e:
-                out["%s.%s" % (Model.__name__, field)] = "err: " + str(e)[:80]
-        db.commit()
-        return {"ok": True, "total_rewritten": total, "detail": out, "old": old, "new": new}
-    except Exception as e:
-        db.rollback()
-        return JSONResponse(status_code=500, content={"error": str(e)[:300]})
-    finally:
-        db.close()
-
-
-@app.get("/r2-normalize")
-def _r2_normalize(key: str = ""):
-    """Har stored R2 URL ka host -> mvsdatabase.com (R2_PUBLIC_URL) bana do, path same
-    rakhte hue. r2.dev / purane cdn / kisi bhi host waale URLs sab ek hi custom domain
-    par aa jaayenge. Self-driving: ek hi call me saare fields. Jo pehle se
-    mvsdatabase.com par hain unhe chhodta hai (idempotent). URL chhoti string hai isliye
-    base64 blobs load nahi hote."""
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key"})
-    import r2_storage as R2
-    pub = ""
-    try:
-        pub = (R2._cfg().get("public_url") or "").rstrip("/")
-    except Exception:
-        pub = ""
-    if not pub or not pub.startswith("http"):
-        return JSONResponse(status_code=400, content={"error": "R2_PUBLIC_URL set nahi hai"})
-    from database import SessionLocal
-    db = SessionLocal()
-    try:
-        from models import (StudentProfile, TeacherProfile, Material, StudioReport,
-                            Lecture, VideoTask, Doubt, DppAnswer)
-        targets = [
-            (StudentProfile, "photo_b64"), (TeacherProfile, "photo_b64"),
-            (Material, "content_b64"), (StudioReport, "notes_file_b64"),
-            (Lecture, "pdf_b64"), (Lecture, "dpp_b64"), (VideoTask, "thumbnail_b64"),
-            (Doubt, "image_b64"), (Doubt, "audio_b64"),
-            (Doubt, "answer_audio_b64"), (Doubt, "answer_attach_b64"),
-            (DppAnswer, "answer_b64"),
-        ]
-        try:
-            from models import ExamQuestion, DppPack, ExamAttempt, LectureQuestion
-            targets += [(ExamQuestion, "image_b64"), (ExamQuestion, "model_answer_image"),
-                        (ExamQuestion, "alt_image_b64"), (DppPack, "q_pdf"), (DppPack, "s_pdf"),
-                        (ExamAttempt, "answer_image_b64"), (LectureQuestion, "image_b64")]
-        except Exception:
-            pass
-        out = {}
-        total = 0
-        for Model, field in targets:
-            col = getattr(Model, field)
-            changed = 0
-            try:
-                # sirf http URLs jo pehle se pub par NAHI hain — id + url load karo (chhoti)
-                rows = db.query(Model.id, col).filter(
-                    col.like("http%"), ~col.like(pub + "/%")).all()
-                for rid, val in rows:
-                    try:
-                        parts = str(val).split("/", 3)
-                        if len(parts) < 4 or not parts[3]:
-                            continue
-                        new_url = pub + "/" + parts[3]
-                        db.query(Model).filter(Model.id == rid).update(
-                            {field: new_url}, synchronize_session=False)
-                        changed += 1
-                    except Exception:
-                        pass
-                out["%s.%s" % (Model.__name__, field)] = changed
-                total += changed
-            except Exception as e:
-                out["%s.%s" % (Model.__name__, field)] = "err: " + str(e)[:60]
-        db.commit()
-        return {"ok": True, "total_normalized": total, "target_host": pub, "detail": out}
-    except Exception as e:
-        db.rollback()
-        return JSONResponse(status_code=500, content={"error": str(e)[:300]})
-    finally:
-        db.close()
-
-
-@app.get("/r2-cleanup-chunks")
-def _r2_cleanup_chunks(key: str = "", hours: int = 12):
-    """Adhoore/abandoned uploads ke orphan DPP chunks delete karo. Real upload minutes
-    me assemble ho jaata hai (aur tabhi chunks delete ho jaate hain) — jo 'hours' se
-    purane pade hain woh abandoned hain, dead weight. Ye base64 chunk data DB se hata
-    ke size + RAM kam karega. Safe: sirf purane chunks, in-flight uploads ko haath nahi."""
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key"})
-    from database import SessionLocal
-    from datetime import datetime, timedelta
-    from sqlalchemy import func as _f
-    db = SessionLocal()
-    try:
-        from models import DppChunk
-        try:
-            hrs = max(1, int(hours or 12))
-        except Exception:
-            hrs = 12
-        cutoff = datetime.utcnow() - timedelta(hours=hrs)
-        before = db.query(_f.count(DppChunk.id)).scalar() or 0
-        deleted = db.query(DppChunk).filter(DppChunk.created_at < cutoff).delete(synchronize_session=False)
-        db.commit()
-        after = db.query(_f.count(DppChunk.id)).scalar() or 0
-        return {"ok": True, "deleted_chunks": int(deleted or 0),
-                "older_than_hours": hrs, "chunks_before": int(before),
-                "chunks_left": int(after)}
-    except Exception as e:
-        db.rollback()
-        return JSONResponse(status_code=500, content={"error": str(e)[:300]})
-    finally:
-        db.close()
-
-
-@app.get("/r2-count")
-def _r2_count(key: str = ""):
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key — R2 Account ID daalo"})
-    from database import SessionLocal
-    from sqlalchemy import func, case
-    db = SessionLocal()
-    try:
-        from models import StudentProfile, TeacherProfile, Material
-
-        def ph(Model, col):
-            b = db.query(func.count()).select_from(Model).filter(col.isnot(None), ~col.like("http%")).scalar() or 0
-            r = db.query(func.count()).select_from(Model).filter(col.like("http%")).scalar() or 0
-            return {"in_db_base64": int(b), "on_r2": int(r), "total": int(b) + int(r)}
-
-        rows = db.query(
-            Material.material_type,
-            func.count().label("total"),
-            func.sum(case((Material.content_b64.like("http%"), 1), else_=0)).label("on_r2"),
-            func.sum(case((Material.content_b64.isnot(None) & ~Material.content_b64.like("http%"), 1), else_=0)).label("b64"),
-        ).group_by(Material.material_type).all()
-        LABEL = {"notes": "Class Notes", "dpp": "DPP", "test": "Tests",
-                 "answer": "Student Answers", "other": "Question Bank / Study Material"}
-        materials = []
-        for mt, total, on_r2, b64 in rows:
-            materials.append({"type": mt or "unknown", "label": LABEL.get(mt, mt or "unknown"),
-                              "total": int(total or 0), "in_db_base64": int(b64 or 0), "on_r2": int(on_r2 or 0)})
-        return {
-            "student_photos": ph(StudentProfile, StudentProfile.photo_b64),
-            "teacher_photos": ph(TeacherProfile, TeacherProfile.photo_b64),
-            "materials_by_type": materials,
-            "other_tables": _r2_count_all(db),
-            "note": "in_db_base64 = abhi DB me (migrate hona baaki). on_r2 = R2 par ho gaye. Migration ke baad in_db_base64=0 aur on_r2 me sab. SAB in_db_base64=0 hone par hi OPTIMIZE TABLE chalao.",
-        }
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)[:300]})
-    finally:
-        db.close()
-
-
-def _r2_count_all(db):
-    """Har base64 column ka in_db_base64 vs on_r2 count — poori picture (OPTIMIZE se pehle
-    confirm karne ke liye ki har table clear ho gaya)."""
-    from sqlalchemy import func
-    out = {}
-    try:
-        import models as M
-        # (table_label, Model attr name, column attr name)
-        targets = [
-            ("lecture_pdf", "Lecture", "pdf_b64"),
-            ("lecture_dpp", "Lecture", "dpp_b64"),
-            ("dpp_answers", "DppAnswer", "answer_b64"),
-            ("exam_attempt_answers", "ExamAttempt", "answer_image_b64"),
-            ("exam_question_img", "ExamQuestion", "image_b64"),
-            ("exam_question_alt_img", "ExamQuestion", "alt_image_b64"),
-            ("lecture_question_img", "LectureQuestion", "image_b64"),
-            ("doubt_img", "Doubt", "image_b64"),
-            ("doubt_audio", "Doubt", "audio_b64"),
-            ("doubt_answer_audio", "Doubt", "answer_audio_b64"),
-            ("doubt_answer_attach", "Doubt", "answer_attach_b64"),
-            ("video_task_thumbnail", "VideoTask", "thumbnail_b64"),
-            ("studio_report_notes", "StudioReport", "notes_file_b64"),
-            ("production_staff_photos", "ProductionStaffProfile", "photo_b64"),
-            ("youtuber_photos", "YouTuberProfile", "photo_b64"),
-        ]
-        for label, model_name, col_name in targets:
-            try:
-                Model = getattr(M, model_name, None)
-                if Model is None:
-                    continue
-                col = getattr(Model, col_name, None)
-                if col is None:
-                    continue
-                b = db.query(func.count()).select_from(Model).filter(col.isnot(None), col != "", ~col.like("http%")).scalar() or 0
-                r = db.query(func.count()).select_from(Model).filter(col.like("http%")).scalar() or 0
-                out[label] = {"in_db_base64": int(b), "on_r2": int(r), "total": int(b) + int(r)}
-            except Exception:
-                pass
-    except Exception:
-        pass
-    return out
-
-
-@app.get("/r2-status")
-def _r2_status(key: str = ""):
-    """Verification: har blob field ke liye ginti — kitne abhi bhi base64 (DB me), kitne
-    mvsdatabase.com par, kitne kisi aur host par (r2.dev/purana cdn). base64=0 aur
-    other_host=0 -> sab migrate ho gaya aur sab custom domain par hai."""
-    if not _r2_mig_secret() or key != _r2_mig_secret():
-        return JSONResponse(status_code=403, content={"error": "bad key — R2 Account ID daalo"})
-    import r2_storage as R2
-    try:
-        pub = (R2._cfg().get("public_url") or "").rstrip("/")
-    except Exception:
-        pub = ""
-    from database import SessionLocal
-    from sqlalchemy import func
-    db = SessionLocal()
-    try:
-        from models import (StudentProfile, TeacherProfile, Material, StudioReport,
-                            Lecture, VideoTask, Doubt, DppAnswer)
-        fields = [
-            (StudentProfile, "photo_b64", "Student photos"),
-            (TeacherProfile, "photo_b64", "Teacher photos"),
-            (Material, "content_b64", "Study material / notes / QB"),
-            (StudioReport, "notes_file_b64", "Class notes"),
-            (Lecture, "pdf_b64", "Lecture PDF"), (Lecture, "dpp_b64", "Lecture DPP"),
-            (VideoTask, "thumbnail_b64", "Video thumbnails"),
-            (Doubt, "image_b64", "Doubt images"), (Doubt, "audio_b64", "Doubt audio"),
-            (Doubt, "answer_audio_b64", "Doubt answer audio"),
-            (Doubt, "answer_attach_b64", "Doubt answer files"),
-            (DppAnswer, "answer_b64", "DPP answers"),
-        ]
-        try:
-            from models import ExamQuestion, DppPack, ExamAttempt, LectureQuestion
-            fields += [
-                (ExamQuestion, "image_b64", "Exam question figures"),
-                (ExamQuestion, "model_answer_image", "Exam answer figures"),
-                (ExamQuestion, "alt_image_b64", "Exam OR-alt figures"),
-                (DppPack, "q_pdf", "DPP question PDFs"), (DppPack, "s_pdf", "DPP solution PDFs"),
-                (ExamAttempt, "answer_image_b64", "Exam answer sheets"),
-                (LectureQuestion, "image_b64", "Lecture quiz images"),
-            ]
-        except Exception:
-            pass
-        detail = []
-        t_b64 = t_ok = t_other = 0
-        for Model, field, label in fields:
-            col = getattr(Model, field)
-            try:
-                b64 = db.query(func.count()).select_from(Model).filter(
-                    col.isnot(None), ~col.like("http%")).scalar() or 0
-                http = db.query(func.count()).select_from(Model).filter(
-                    col.like("http%")).scalar() or 0
-                ok = 0
-                if pub:
-                    ok = db.query(func.count()).select_from(Model).filter(
-                        col.like(pub + "/%")).scalar() or 0
-                other = int(http) - int(ok)
-                if (b64 or http):
-                    detail.append({"item": label, "base64_left": int(b64),
-                                   "on_mvsdatabase": int(ok), "other_host": int(other)})
-                t_b64 += int(b64); t_ok += int(ok); t_other += int(other)
-            except Exception as e:
-                detail.append({"item": label, "error": str(e)[:60]})
-        return {"ok": True, "target_host": pub,
-                "totals": {"base64_left": t_b64, "on_mvsdatabase": t_ok, "other_host": t_other},
-                "all_good": (t_b64 == 0 and t_other == 0),
-                "detail": detail,
-                "note": "base64_left=0 aur other_host=0 -> sab migrate + sab mvsdatabase.com par."}
-    except Exception as e:
-        return JSONResponse(status_code=500, content={"error": str(e)[:300]})
-    finally:
-        db.close()
-
-
-@app.get("/r2-migrate")
-def _r2_migrate_page():
-    html = """<!doctype html><html><head><meta charset=utf-8><title>R2 Migration</title>
-<style>body{font-family:system-ui;background:#0b0b0b;color:#ddd;padding:20px;max-width:820px;margin:auto}
-h2{color:#e8b84b}.bar{height:14px;background:#222;border-radius:8px;overflow:hidden;margin:8px 0}
-.fill{height:100%;background:linear-gradient(90deg,#b8941f,#e8b84b);width:0}
-pre{background:#111;padding:12px;border-radius:8px;max-height:60vh;overflow:auto;font-size:12px;white-space:pre-wrap}
-input{padding:8px;border-radius:6px;border:1px solid #333;background:#161616;color:#ddd;width:340px}
-button{padding:9px 16px;border-radius:8px;border:none;background:#b8941f;color:#111;font-weight:800;cursor:pointer}</style></head>
-<body><h2>R2 Bulk Migration (purane files -> R2)</h2>
-<p>Apna <b>R2 Account ID</b> daal ke Start dabao. Page khula rehne do — apne aap
-sab shift karega. Beech me ruk jaye to dobara Start (jaha se chhoda wahi se aage).</p>
-<input id=k placeholder="R2 Account ID (secret)"> <button onclick="startMig()">Start</button> <button onclick="fixUrls()" style="background:#2b6cb0;color:#fff">Fix URLs &rarr; mvsdatabase.com</button> <button onclick="cleanChunks()" style="background:#8a5a1f;color:#fff">Clean orphan chunks</button> <button onclick="checkStatus()" style="background:#2f855a;color:#fff">Check status</button>
-<div class=bar><div class=fill id=f></div></div>
-<pre id=log></pre>
-<script>
-const kinds=[['photos_student',20],['photos_teacher',20],['materials',5],
-             ['notes',5],['lecture_pdf',5],['lecture_dpp',5],['thumbnails',15],
-             ['doubt_img',15],['doubt_audio',10],['doubt_ans_audio',10],
-             ['doubt_ans_file',10],['dpp_answers',5],
-             ['exam_q_img',10],['exam_q_ans_img',10],['exam_q_alt_img',10],
-             ['dpp_q_pdf',5],['dpp_s_pdf',5],
-             ['exam_ans_img',10],['lecture_q_img',10]];
-let ki=0,afterId=0,totalMig=0,running=false;
-const log=m=>{const l=document.getElementById('log');l.textContent+=m+"\\n";l.scrollTop=l.scrollHeight;};
-function startMig(){ if(running)return; running=true; ki=0; afterId=0; totalMig=0;
-  document.getElementById('log').textContent=''; log('Starting...'); run(); }
-async function fixUrls(){
-  const key=document.getElementById('k').value.trim();
-  if(!key){ log('Pehle R2 Account ID daalo, phir Fix URLs dabao.'); return; }
-  log('\\nFixing all URLs -> mvsdatabase.com ...');
-  try{
-    const r=await fetch(`/r2-normalize?key=${encodeURIComponent(key)}`);
-    const d=await r.json();
-    if(d.error){ log('ERROR: '+d.error+' (key sahi hai?)'); return; }
-    log('\\u2705 Done. Total URLs fixed: '+(d.total_normalized||0)+' -> '+(d.target_host||''));
-    for(const k in (d.detail||{})){ if(d.detail[k]) log('  '+k+': '+d.detail[k]); }
-  }catch(e){ log('ERROR: '+e); }
-}
-async function cleanChunks(){
-  const key=document.getElementById('k').value.trim();
-  if(!key){ log('Pehle R2 Account ID daalo, phir Clean dabao.'); return; }
-  log('\\nCleaning orphan DPP chunks (12h+ purane)...');
-  try{
-    const r=await fetch(`/r2-cleanup-chunks?key=${encodeURIComponent(key)}&hours=12`);
-    const d=await r.json();
-    if(d.error){ log('ERROR: '+d.error+' (key sahi hai?)'); return; }
-    log('\\u2705 Deleted '+(d.deleted_chunks||0)+' orphan chunks. Left: '+(d.chunks_left||0));
-  }catch(e){ log('ERROR: '+e); }
-}
-async function checkStatus(){
-  const key=document.getElementById('k').value.trim();
-  if(!key){ log('Pehle R2 Account ID daalo, phir Check dabao.'); return; }
-  log('\\nChecking status...');
-  try{
-    const r=await fetch(`/r2-status?key=${encodeURIComponent(key)}`);
-    const d=await r.json();
-    if(d.error){ log('ERROR: '+d.error+' (key sahi hai?)'); return; }
-    const t=d.totals||{};
-    log('Target host: '+(d.target_host||'?'));
-    (d.detail||[]).forEach(x=>{
-      if(x.error){ log('  '+x.item+': err '+x.error); return; }
-      const flag=(x.base64_left===0&&x.other_host===0)?'\\u2705':'\\u26a0\\ufe0f';
-      log('  '+flag+' '+x.item+': base64='+x.base64_left+', mvsdatabase='+x.on_mvsdatabase+', other='+x.other_host);
-    });
-    log('\\nTOTAL -> base64 baaki: '+(t.base64_left||0)+' | mvsdatabase.com: '+(t.on_mvsdatabase||0)+' | doosre host: '+(t.other_host||0));
-    log(d.all_good ? '\\u2705 SAB THIK: sab migrate ho gaya aur sab mvsdatabase.com par hai.'
-                   : '\\u26a0\\ufe0f Abhi kuch baaki: base64 waale ke liye Start, doosre-host waale ke liye Fix URLs dabao.');
-  }catch(e){ log('ERROR: '+e); }
-}
-async function run(){
-  if(ki>=kinds.length){ log('\\n\u2705 ALL DONE. Total migrated: '+totalMig); document.getElementById('f').style.width='100%'; running=false; return; }
-  const key=document.getElementById('k').value.trim();
-  const [kind,limit]=kinds[ki];
-  try{
-    const r=await fetch(`/r2-migrate-batch?key=${encodeURIComponent(key)}&kind=${kind}&after_id=${afterId}&limit=${limit}`);
-    const d=await r.json();
-    if(d.error){ log('ERROR: '+d.error+' (key sahi hai?)'); running=false; return; }
-    totalMig+=d.migrated||0;
-    log(`${kind}: +${d.migrated} moved, ${d.skipped} skip  (id>${afterId})${d.total!=null?'  total~'+d.total:''}`);
-    if(d.has_more){ afterId=d.last_id; }
-    else { log('--- '+kind+' DONE ---'); ki++; afterId=0; }
-    setTimeout(run, 250);
-  }catch(e){ log('network error, retry 3s...'); setTimeout(run,3000); }
-}
-</script></body></html>"""
-    from fastapi.responses import HTMLResponse
-    return HTMLResponse(content=html)
 
 @app.get("/")
 def root(request: _Request):

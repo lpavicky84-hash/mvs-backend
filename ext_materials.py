@@ -25,27 +25,35 @@ If these are not set, the endpoints respond with {"configured": false}
 and the frontend shows a friendly "connection pending" card — nothing
 breaks.
 """
+import hashlib
 import os
 import re
 import time
 import threading
+from collections import OrderedDict
+from concurrent.futures import Future
+from urllib.parse import quote
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import Response
 from sqlalchemy.orm import Session
 
 from database import get_db
-from security import get_current_user
+from portal_assets import unchanged
+from security import get_admin, get_current_user
 
 router = APIRouter(prefix="/api/ext", tags=["External Study Material"])
 
 CACHE_SECONDS = 300          # material list cache (5 min)
 FILE_CACHE_SECONDS = 3600    # small per-file cache (1 hr)
 FILE_CACHE_MAX = 20          # keep at most N files in memory
+FILE_CACHE_BYTES = 32 * 1024 * 1024  # retained file bodies per worker
 
 _list_cache = {"data": None, "ts": 0.0}
-_file_cache = {}             # id -> {"bytes":..., "ctype":..., "ts":...}
+_file_cache = OrderedDict()
+_file_flights = {}
+_file_lock = threading.Lock()
 
 
 def _cfg():
@@ -372,11 +380,10 @@ def _fetch_list(refresh=False):
     try:
         mats = _do_fetch()
         return mats, False, False
-    except Exception as e:
+    except Exception:
         if _list_cache["data"] is not None:
             return _list_cache["data"], True, True
-        raise HTTPException(status_code=502,
-                            detail=f"Could not connect to MVS Portal: {e}")
+        raise HTTPException(status_code=502, detail="Could not connect to MVS Portal") from None
 
 
 def portal_get(path, timeout=20):
@@ -401,8 +408,8 @@ def portal_probe_student(phone):
     try:
         r = httpx.get(url + f"/api/integration/student?phone={phone}",
                       headers={"X-MVS-KEY": key}, timeout=20)
-    except Exception as e:
-        return "unreachable", f"MVS Portal se connect nahi ho paya: {e}"
+    except Exception:
+        return "unreachable", "MVS Portal se connect nahi ho paya."
     if r.status_code == 404:
         return "endpoint_missing", "MVS Portal par /api/integration/student endpoint abhi bana hi nahi hai (404)."
     if r.status_code == 401:
@@ -489,18 +496,28 @@ def ext_materials(refresh: int = 0, db: Session = Depends(get_db),
                   current_user=Depends(get_current_user), teacher_async: bool = False):
     """Study materials from the Student Portal.
     Students get a personalised list (batch/session + class + medium + subjects);
-    teachers and admins get everything."""
+    teachers get their assigned subjects and admins get everything."""
     url, key = _cfg()
     if not url or not key:
         return {"configured": False, "materials": []}
 
     role = getattr(current_user.role, "value", str(current_user.role))
-    if role == "teacher" and teacher_async:
+    if role == "teacher":
         from models import TeacherProfile
         tp = db.query(TeacherProfile.subjects, TeacherProfile.subject_classes).filter(
             TeacherProfile.user_id == current_user.id).first()
         if not tp:
             raise HTTPException(status_code=404, detail="Teacher profile not found")
+    elif role == "student":
+        from models import StudentProfile
+        sp = db.query(StudentProfile.batch_name, StudentProfile.batch, StudentProfile.class_level,
+                      StudentProfile.medium, StudentProfile.subjects).filter(
+            StudentProfile.user_id == current_user.id).first()
+        if not sp:
+            raise HTTPException(status_code=404, detail="Student profile not found")
+
+    db.close()  # retain only the filter fields during external I/O
+    if role == "teacher" and teacher_async:
         mats, stale, pending, failed = _teacher_snapshot(force=bool(refresh))
         filtered, ctx = _filter_for_teacher(mats or [], tp)
         return {"configured": True, "cached": mats is not None, "stale": stale,
@@ -508,71 +525,110 @@ def ext_materials(refresh: int = 0, db: Session = Depends(get_db),
                 "pending": pending, "sync_failed": failed}
 
     mats, cached, stale = _fetch_list(refresh=bool(refresh))
+    result = {"configured": True, "cached": cached, "stale": stale, "role": role}
     if role == "student":
-        from models import StudentProfile
-        sp = db.query(StudentProfile).filter(
-            StudentProfile.user_id == current_user.id).first()
-        if sp:
-            mats, ctx = _filter_for_student(mats, sp)
-            return {"configured": True, "cached": cached, "stale": stale,
-                    "role": "student", "ctx": ctx, "materials": mats}
+        mats, result["ctx"] = _filter_for_student(mats, sp)
+    elif role == "teacher":
+        mats, result["ctx"] = _filter_for_teacher(mats, tp)
+    result["materials"] = mats
+    return result
 
-    if role == "teacher":
-        from models import TeacherProfile
-        tp = db.query(TeacherProfile).filter(
-            TeacherProfile.user_id == current_user.id).first()
-        if tp:
-            mats, ctx = _filter_for_teacher(mats, tp)
-            return {"configured": True, "cached": cached, "stale": stale,
-                    "role": "teacher", "ctx": ctx, "materials": mats}
 
-    # admin: full library
-    return {"configured": True, "cached": cached, "stale": stale,
-            "role": role, "materials": mats}
+def _fetch_file(mid, url, key, filename):
+    """Fetch with the shared integration key. A redirected CDN receives no key."""
+    origin = httpx.URL(url)
+
+    def restrict_key(request):
+        dest = request.url
+        if (dest.scheme, dest.host, dest.port) != (origin.scheme, origin.host, origin.port):
+            request.headers.pop("X-MVS-KEY", None)
+
+    with httpx.Client(timeout=120, follow_redirects=True,
+                      event_hooks={"request": [restrict_key]}) as client:
+        response = client.get(f"{url}/api/integration/material/{quote(mid, safe='')}/file",
+                              headers={"X-MVS-KEY": key})
+        response.raise_for_status()
+    data = response.content
+    disp = response.headers.get("content-disposition")
+    if not disp or not disp.isascii() or "://" in disp or key in disp:
+        disp = f'inline; filename="{filename}"'
+    ctype = response.headers.get("content-type") or "application/pdf"
+    if not ctype.isascii() or "://" in ctype or key in ctype:
+        ctype = "application/pdf"
+    return {"bytes": data, "disp": disp, "ctype": ctype, "ts": time.monotonic(),
+            "etag": 'W/"' + hashlib.sha256(data).hexdigest() + '"'}
+
+
+def _cached_file(mid, url, key, filename):
+    # Only the fixed integration's shared library belongs here. Never store
+    # browser credentials, personalized files or an upstream response object.
+    with _file_lock:
+        now = time.monotonic()
+        for old_id in list(_file_cache):
+            if now - _file_cache[old_id]["ts"] >= FILE_CACHE_SECONDS:
+                del _file_cache[old_id]
+        if mid in _file_cache:
+            _file_cache.move_to_end(mid)
+            return _file_cache[mid]
+        flight = _file_flights.get(mid)
+        owner = flight is None
+        if owner:
+            flight = _file_flights[mid] = Future()
+
+    # Concurrent opens of the same material share one fetch, even if too
+    # large to retain. Other IDs proceed without waiting for this download.
+    if not owner:
+        try:
+            return flight.result(timeout=120)
+        except TimeoutError:
+            return None
+
+    entry = None
+    try:
+        entry = _fetch_file(mid, url, key, filename)
+        size = len(entry["bytes"])
+        if size <= FILE_CACHE_BYTES and FILE_CACHE_MAX > 0:
+            with _file_lock:
+                total = sum(len(c["bytes"]) for c in _file_cache.values())
+                while len(_file_cache) >= FILE_CACHE_MAX or total + size > FILE_CACHE_BYTES:
+                    _, evicted = _file_cache.popitem(last=False)
+                    total -= len(evicted["bytes"])
+                _file_cache[mid] = entry
+    except Exception:
+        # Never expose the portal URL, signed CDN URL or integration key.
+        entry = None
+    finally:
+        with _file_lock:
+            _file_flights.pop(mid, None)
+            flight.set_result(entry)
+    return entry
 
 
 @router.get("/material/{mid}/file")
-def ext_material_file(mid: str, dl: int = 0, current_user=Depends(get_current_user)):
-    """Stream one material file from the Student Portal to the browser. dl=1 -> force download."""
+def ext_material_file(mid: str, request: Request, dl: int = 0,
+                      current_user=Depends(get_current_user), db: Session = Depends(get_db)):
+    """Authorize even conditional requests. dl=1 forces download."""
+    db.close()  # no connection held across cache waits or upstream I/O
     url, key = _cfg()
     if not url or not key:
         raise HTTPException(status_code=503, detail="MVS Portal connection is not configured")
+    filename = "material_" + re.sub(r"[^a-zA-Z0-9_.-]", "_", mid) + ".pdf"
+    entry = _cached_file(mid, url, key, filename)
+    if entry is None:
+        raise HTTPException(status_code=502, detail="File fetch failed")
+    headers = {"Cache-Control": "private, no-cache, must-revalidate",
+               "Vary": "Authorization, Cookie, Accept-Encoding", "ETag": entry["etag"]}
+    if unchanged(request, entry["etag"]):
+        return Response(status_code=304, headers=headers)
+    headers["Content-Disposition"] = f'attachment; filename="{filename}"' if dl else entry["disp"]
+    return Response(content=entry["bytes"], media_type=entry["ctype"], headers=headers)
 
-    now = time.time()
-    c = _file_cache.get(mid)
-    if c and (now - c["ts"]) < FILE_CACHE_SECONDS:
-        _disp = ('attachment; filename="material_%s.pdf"' % mid) if dl else c["disp"]
-        return Response(content=c["bytes"], media_type=c["ctype"],
-                        headers={"Content-Disposition": _disp,
-                                 "Content-Length": str(len(c["bytes"]))})
-
-    try:
-        r = httpx.get(f"{url}/api/integration/material/{mid}/file",
-                      headers={"X-MVS-KEY": key}, timeout=120,
-                      follow_redirects=True)
-        r.raise_for_status()
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"File fetch failed: {e}")
-
-    ctype = r.headers.get("content-type", "application/pdf")
-    disp = r.headers.get("content-disposition") or f'inline; filename="material_{mid}.pdf"'
-
-    # tiny in-memory cache so repeated opens are instant
-    if len(_file_cache) >= FILE_CACHE_MAX:
-        oldest = min(_file_cache, key=lambda k: _file_cache[k]["ts"])
-        _file_cache.pop(oldest, None)
-    _file_cache[mid] = {"bytes": r.content, "ctype": ctype, "disp": disp, "ts": now}
-
-    if dl:
-        disp = 'attachment; filename="material_%s.pdf"' % mid
-    return Response(content=r.content, media_type=ctype,
-                    headers={"Content-Disposition": disp,
-                             "Content-Length": str(len(r.content))})
 
 
 @router.get("/student-check")
-def ext_student_check(phone: str, current_user=Depends(get_current_user)):
+def ext_student_check(phone: str, current_user=Depends(get_admin), db: Session = Depends(get_db)):
     """Admin debug: is phone ke liye MVS Portal se kya response aa raha hai."""
+    db.close()
     ph = "".join(ch for ch in str(phone) if ch.isdigit())[-10:]
     status, detail = portal_probe_student(ph)
     return {"phone": ph, "status": status,
@@ -581,8 +637,9 @@ def ext_student_check(phone: str, current_user=Depends(get_current_user)):
 
 
 @router.get("/status")
-def ext_status(current_user=Depends(get_current_user)):
+def ext_status(current_user=Depends(get_current_user), db: Session = Depends(get_db)):
     """Quick connection health check (used for debugging)."""
+    db.close()
     url, key = _cfg()
     if not url or not key:
         return {"configured": False}
@@ -594,7 +651,7 @@ def ext_status(current_user=Depends(get_current_user)):
         cats, sess_seen = {}, {}
         if ok:
             d = r.json()
-            raw = d.get("materials", d if isinstance(d, list) else [])
+            raw = d.get("materials", []) if isinstance(d, dict) else d
             n = len(raw)
             for m in _normalize(raw):
                 c = m.get("category") or "Other"
@@ -603,5 +660,5 @@ def ext_status(current_user=Depends(get_current_user)):
                 sess_seen[sv] = sess_seen.get(sv, 0) + 1
         return {"configured": True, "reachable": ok, "status_code": r.status_code,
                 "count": n, "categories": cats, "sessions": sess_seen}
-    except Exception as e:
-        return {"configured": True, "reachable": False, "error": str(e)}
+    except Exception:
+        return {"configured": True, "reachable": False, "error": "MVS Portal unavailable"}

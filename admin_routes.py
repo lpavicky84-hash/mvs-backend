@@ -4120,12 +4120,12 @@ def admin_notify_targets(db: Session = Depends(get_db), _=Depends(get_admin)):
 
 
 def _admin_broadcast_worker(targets, raw_title, raw_message, link, notif_type,
-                            img_b64, label, batch, sender_id, sender_role):
+                            image_url, label, batch, sender_id, sender_role):
     """Background delivery for admin broadcast (10k+ recipients).
 
     Request thread se alag chalta hai taaki 'Send Notification' modal CLICK karte hi band ho.
     Apni ALAG DB session use karti hai (request wali tab tak band ho chuki hoti hai).
-      1) optional image -> R2 (ab yaha, response ko block nahi karta)
+      1) optional image already uploaded once before queueing
       2) in-app notifications: chunked ORM insert (single notify() jaisa hi behaviour)
       3) phone push: PORTAL-wise group (pehle per-user enqueue tha -> ab per-portal)
     """
@@ -4143,21 +4143,6 @@ def _admin_broadcast_worker(targets, raw_title, raw_message, link, notif_type,
         db_msg = _notif_clean(raw_message or "")
     except Exception:
         db_msg = raw_message
-
-    # (1) optional image attachment -> R2 -> serve URL
-    image_url = None
-    if img_b64:
-        try:
-            import base64 as _b64
-            raw = _b64.b64decode(img_b64.split(",", 1)[-1])
-            if raw and len(raw) <= 8 * 1024 * 1024:
-                _ref = __import__("r2_storage").store_file_value(
-                    __import__("r2_storage").new_key("notif-img", "notif.jpg"), raw, "image/jpeg")
-                if _ref:
-                    import urllib.parse as _up
-                    image_url = "/api/notif-image?k=" + _up.quote(str(_ref), safe="")
-        except Exception:
-            image_url = None
 
     # (2) in-app notifications — chunked insert + commit (bulk, par chhote chunks me)
     db = SessionLocal()
@@ -4222,8 +4207,6 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
     # otherwise roll back every chunk and leave the sent log with no record.
     if len(title) > 200 or len(link or "") > 500 or len(message.encode("utf-8")) > 65535:
         raise HTTPException(400, "Use a title of up to 200 characters, a link of up to 500 characters and a message of up to 65,535 bytes.")
-    # optional image attachment: R2 upload ab BACKGROUND worker me hota hai (neeche) taaki
-    # response block na ho. Yaha sirf raw base64 capture karte hain.
     img_b64 = payload.get("image_b64") or ""
     batch_id = payload.get("batch_id")
     try:
@@ -4294,7 +4277,7 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
     # SPEED FIX: pehle har recipient pe ek alag portal_for_user() DB query (10k+ queries) +
     # 10k ORM insert + image upload SAB request thread me chalta tha -> modal 1-2 min hang.
     # Ab: recipient ka portal role se IN-MEMORY nikaalo (role pehle se loaded -> zero extra query),
-    # aur poora delivery (rows + phone push + image) ek background thread me -> response TURANT.
+    # aur rows + phone push ek background thread me.
     try:
         from push_service import portal_for_role as _pfr
     except Exception:
@@ -4304,17 +4287,32 @@ def admin_notify(payload: dict, db: Session = Depends(get_db), me=Depends(get_ad
     targets = list(dict.fromkeys((u.id, _pfr(u.role)) for u in users))
     _scope = target if target != "students" else (
         "students" + (" · " + cls if cls else "") + (" · " + subject if subject else ""))
+    # Finish the read transaction before network I/O. A broadcast must never copy
+    # a base64 fallback to every recipient's 500-character image_url, or silently
+    # send text only. The same short, generated object reference is used for all.
+    image_url = None
+    if img_b64 and targets:
+        import r2_storage as storage
+        db.rollback()
+        raw, mime, ext = storage.decode_image_upload(img_b64, 8 * 1024 * 1024)
+        key = storage.new_key("notif-img", "photo." + ext)
+        try:
+            storage.upload_bytes(key, raw, mime)
+        except Exception:
+            raise HTTPException(424, "Image upload failed. No notifications sent. Please retry.") from None
+        from urllib.parse import quote
+        image_url = "/api/notif-image?k=" + quote(key, safe="")
     try:
         import threading as _th
         _th.Thread(target=_admin_broadcast_worker,
                    args=(targets, title, message, link, "admin_broadcast",
-                         img_b64, label, batch, _sid, "admin"),
+                         image_url, label, batch, _sid, "admin"),
                    daemon=True).start()
     except Exception:
         # thread na ban paaye to purana inline tarika (kam se kam deliver to ho jaaye)
         for uid, _p in targets:
             notify(db, uid, "\U0001f4e2 " + title, message, "admin_broadcast",
-                   link=link, batch_key=batch, batch_label=label,
+                   link=link, image_url=image_url, batch_key=batch, batch_label=label,
                    sender_id=_sid, sender_role="admin")
         db.commit()
     return {"message": ("Notification queued for %s recipients." % format(len(targets), ",")

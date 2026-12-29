@@ -5729,7 +5729,10 @@ def teacher_publish_report(entry_id: int, payload: dict, background_tasks: Backg
         if not recovering:
             background_tasks.add_task(_notify_class_done, subject, chapter, part, name, dpp_given,
                                       lecture["destinations"])
-        background_tasks.add_task(_notify_lecture_students, subject, title, name, lecture["destinations"])
+        else:
+            # A normal completion already sends notes, DPP and verification
+            # instructions to the same recipients. Recovery only posts notes.
+            background_tasks.add_task(_notify_lecture_students, subject, title, name, lecture["destinations"])
     return {"id": lecture["id"], "also_marked_batches": len(mirrors), "recovered": recovering,
             "updated": len(chosen) if chosen is not None else len(mirrors) + 1}
 

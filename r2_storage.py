@@ -9,8 +9,70 @@ Usage:
       url = R2.upload_bytes("photos/teacher/5.jpg", data, "image/jpeg")
 """
 import os
+import logging
+import threading
+import time
 
 _STATE = {"client": None}
+_fallback_lock = threading.Lock()
+_fallbacks = {}
+_logger = logging.getLogger("mvs.storage")
+
+
+def _record_fallback(source, reason, size):
+    """Only record fixed categories and lengths, never object names, URLs or payloads."""
+    now = time.monotonic()
+    with _fallback_lock:
+        stat = _fallbacks.setdefault((source, reason), {"calls": 0, "encoded_bytes": 0, "last": None})
+        stat["calls"] += 1
+        stat["encoded_bytes"] += size
+        if stat["last"] is not None and now - stat["last"] < 300:
+            return
+        stat["last"] = now
+        count = stat["calls"]
+    _logger.warning("R2 fallback source=%s reason=%s encoded_bytes=%d calls_since_start=%d",
+                    source, reason, size, count)
+
+
+def fallback_stats():
+    """Process counters, not confirmed writes. Callers can discard or retry a fallback."""
+    with _fallback_lock:
+        return [{"source": source, "reason": reason, "calls": stat["calls"],
+                 "encoded_bytes": stat["encoded_bytes"]}
+                for (source, reason), stat in sorted(_fallbacks.items())]
+
+
+def decode_image_upload(value, limit):
+    """Validate a bounded browser data URI or base64 image. Never follow a URL."""
+    import base64
+    import io
+    from fastapi import HTTPException
+    from PIL import Image
+    invalid = "Use a valid JPEG, PNG, WebP or GIF image."
+    if not isinstance(value, str):
+        raise HTTPException(400, invalid)
+    if len(value) > 4*((limit+2)//3)+128:
+        raise HTTPException(413, "Image exceeds the upload limit.")
+    try:
+        text = value.strip()
+        if text.startswith("data:"):
+            hdr, _, text = text.partition(",")
+            if not hdr.lower().endswith(";base64"):
+                raise ValueError()
+        data = base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+        if len(data) > limit:
+            raise HTTPException(413, "Image exceeds the upload limit.")
+        with Image.open(io.BytesIO(data), formats=("JPEG", "PNG", "WEBP", "GIF")) as img:
+            if img.width * img.height > 25_000_000:
+                raise HTTPException(413, "Please use a smaller image.")
+            ext = "jpg" if img.format == "JPEG" else img.format.lower()
+            mime = Image.MIME[img.format]
+            img.verify()
+        return data, mime, ext
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(400, invalid) from None
 
 
 def _cfg():
@@ -111,6 +173,29 @@ def _direct_media_on():
     return (os.getenv("R2_DIRECT_MEDIA") or "").strip().lower() in ("1", "true", "yes", "on")
 
 
+def signed_dpp_download(value):
+    """Short-lived GET for an already authorized, stored DPP PDF only."""
+    import re
+    from urllib.parse import urlsplit
+    if (not _direct_media_on() or not is_configured() or not isinstance(value, str)
+            or len(value) > 600 or (os.getenv("R2_PROXY_FORCE") or "").strip().lower() in ("1", "true", "yes", "on")):
+        return None
+    cfg = _cfg()
+    base = cfg["public_url"]
+    key = value[len(base)+1:] if base and value.startswith(base + "/") else value
+    if not re.fullmatch(r"dpp-pdf/[0-9a-fA-F]{16,32}[.]pdf", key, re.I):
+        return None
+    try:
+        url = _client().generate_presigned_url("get_object",
+            Params={"Bucket": cfg["bucket"], "Key": key}, ExpiresIn=90)
+        target = urlsplit(url)
+        if target.scheme == "https" and target.hostname == cfg["account_id"].lower() + ".r2.cloudflarestorage.com":
+            return url
+    except Exception:
+        pass
+    return None
+
+
 def _redirect_to(url):
     from fastapi.responses import RedirectResponse
     return RedirectResponse(url=url, status_code=302,
@@ -145,13 +230,7 @@ def delete_key(key):
 def store_photo_value(key, raw, content_type="image/jpeg"):
     """Photo ko R2 par upload karke URL return karo (photo_b64 field me yehi URL
     save hoga). R2 na ho ya fail ho -> base64 string (purana tarika, fallback)."""
-    import base64 as _b64
-    if is_configured():
-        try:
-            return upload_bytes(key, raw, content_type or "image/jpeg")
-        except Exception:
-            pass
-    return _b64.b64encode(raw).decode("ascii")
+    return _store_or_fallback(key, raw, content_type or "image/jpeg", "photo")
 
 
 def photo_response(value):
@@ -185,13 +264,20 @@ def new_key(prefix, filename=""):
 def store_file_value(key, raw, content_type="application/octet-stream"):
     """File R2 par upload -> URL return (DB field me yehi save hoga). R2 na ho/fail
     ho -> base64 string (purana tarika, fallback)."""
+    return _store_or_fallback(key, raw, content_type or "application/octet-stream", "file")
+
+
+def _store_or_fallback(key, raw, content_type, source):
     import base64 as _b64
+    reason = "unconfigured"
     if is_configured():
         try:
-            return upload_bytes(key, raw, content_type or "application/octet-stream")
+            return upload_bytes(key, raw, content_type)
         except Exception:
-            pass
-    return _b64.b64encode(raw).decode("ascii")
+            reason = "upload_failed"
+    encoded = _b64.b64encode(raw).decode("ascii")
+    _record_fallback(source, reason, len(encoded))
+    return encoded
 
 
 def file_response(value, media_type="application/octet-stream", filename=None, download=True):
@@ -439,6 +525,7 @@ def normalize(value, prefix, content_type="application/octet-stream"):
     if value.startswith("http"):
         return value
     if not is_configured():
+        _record_fallback("normalize", "unconfigured", len(value))
         return value
     try:
         import base64 as _b64
@@ -480,6 +567,7 @@ def normalize(value, prefix, content_type="application/octet-stream"):
     try:
         return upload_bytes(new_key(prefix, "f" + ext), raw, eff_ct)
     except Exception:
+        _record_fallback("normalize", "upload_failed", len(value))
         return value
 
 

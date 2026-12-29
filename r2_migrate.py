@@ -4,6 +4,7 @@ Sirf un rows ko chhuta hai jinme base64 hai (jo 'http' se shuru NAHI hote).
 Upload fail ho to base64 waise ka waisa rehta hai (data loss nahi). Batch + cursor.
 """
 import base64
+import hashlib
 
 
 def _spec(kind):
@@ -87,9 +88,63 @@ def _spec(kind):
     return None
 
 
+def _migrate_one(db, model, col, rid, prefix, ctype, ext):
+    """Operate on just the candidate column. A concurrent edit or removal wins."""
+    import r2_storage as R2
+    from sqlalchemy import func
+    value = db.query(col).filter(model.id == rid).scalar()
+    # The migration owns its session. Don't hold a connection while decoding
+    # or waiting on object storage, or keep hydrated ORM rows in memory.
+    db.rollback()
+    if not isinstance(value, str) or not value or value.startswith("http"):
+        return False
+    text = value.strip()
+    if text.startswith("data:"):
+        header, _, text = text.partition(",")
+        if not header.lower().endswith(";base64"):
+            return False
+    text = "".join(text.split())
+    try:
+        raw = base64.b64decode(text + "=" * (-len(text) % 4), validate=True)
+    except ValueError:
+        return False
+    if not raw:
+        return False
+    del text
+    actual = R2._sniff_ct(raw)
+    if not actual and b"%PDF" in raw[:1024]:
+        actual = "application/pdf"
+    if not actual and ("image" in ctype or "pdf" in ctype):
+        # Don't replace an unrecognized document with a mislabelled URL.
+        return False
+    mime = actual or ctype
+    ext = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png",
+           "image/webp": ".webp", "image/gif": ".gif", "image/bmp": ".bmp",
+           "image/tiff": ".tiff", "video/mp4": ".mp4", "video/webm": ".webm",
+           "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a"}.get(mime, ext)
+    key = R2.new_key(prefix, "f" + ext)
+    try:
+        url = R2.upload_bytes(key, raw, mime)
+        if not url or url != R2.public_url(key):
+            return False
+    except Exception:
+        R2._record_fallback("migration", "upload_failed", len(value))
+        return False
+    del raw
+    # Avoid resending a potentially multi-megabyte payload to MySQL and avoid
+    # case-insensitive comparisons of case-sensitive base64 under its collation.
+    if db.get_bind().dialect.name in ("mysql", "mariadb"):
+        same = func.sha2(col, 256) == hashlib.sha256(value.encode("ascii")).hexdigest()
+    else:
+        same = col == value
+    changed = db.query(model).filter(model.id == rid, same).update({col: url}, synchronize_session=False)
+    db.commit()
+    return changed == 1
+
+
 def migrate_batch(db, kind, after_id=0, limit=10):
     import r2_storage as R2
-    if not R2.is_configured():
+    if not R2.is_configured() or not R2._cfg()["public_url"].startswith(("https://", "http://")):
         return {"error": "R2 not configured"}
     spec = _spec(kind)
     if not spec:
@@ -97,61 +152,26 @@ def migrate_batch(db, kind, after_id=0, limit=10):
     Model, field, prefix, ctype, ext = spec
     col = getattr(Model, field)
 
-    base_q = db.query(Model).filter(col.isnot(None), ~col.like("http%"))
-    total = base_q.count() if after_id == 0 else None
-    rows = base_q.filter(Model.id > after_id).order_by(Model.id).limit(limit).all()
+    limit = min(25, max(1, int(limit)))
+    base_q = db.query(Model.id).filter(col.isnot(None), col != "", ~col.like("http%"))
+    rows = base_q.filter(Model.id > after_id).order_by(Model.id).limit(limit + 1).all()
+    more = len(rows) > limit
+    total = (base_q.count() if more else len(rows)) if after_id == 0 else None
 
     migrated = skipped = 0
     last_id = after_id
-    for r in rows:
-        last_id = r.id
-        val = getattr(r, field)
-        if not val or (isinstance(val, str) and val.startswith("http")):
-            skipped += 1
-            continue
+    for (last_id,) in rows[:limit]:
         try:
-            import base64 as _b64
-            s = val.split(",")[-1]
-            s = "".join(s.split())
-            s += "=" * (-len(s) % 4)
-            raw = _b64.b64decode(s)
-            # image/pdf ho to magic check — galat decode par base64 hi rehne do (corrupt na ho)
-            _ct = (ctype or "").lower()
-            if raw and ("image" in _ct or "pdf" in _ct or "jpeg" in _ct or "png" in _ct):
-                _head = raw[:1024]
-                _ok = (raw[:3] == b"\xff\xd8\xff" or raw[:8].startswith(b"\x89PNG") or b"%PDF" in _head
-                       or raw[:4] == b"RIFF" or raw[:6] in (b"GIF87a", b"GIF89a") or raw[:2] == b"BM"
-                       or raw[:4] in (b"II*\x00", b"MM\x00*") or b"ftyp" in raw[:40])
-                # magic na mile par bhi agar file substantial hai to migrate kar do
-                # (serve sniff se sahi content-type mil jaata hai) — sirf tiny/garbage skip
-                if not _ok and len(raw) < 300:
-                    skipped += 1
-                    continue
-            # BULLETPROOF: file ke ASAL magic-bytes se content-type decide karo, caller ke
-            # hard-coded ctype se nahi. (Pehle answer-sheet PDF ko bhi "image/jpeg" bol ke
-            # migrate kar deta tha -> R2 par galat ContentType + .jpg key -> browser me PDF
-            # "corrupt/encrypted" lagti thi. Ab har migrated file ka type sahi hoga.)
-            try:
-                _sniff = R2._sniff_ct(raw)
-            except Exception:
-                _sniff = None
-            eff_ct = _sniff or ctype or "application/octet-stream"
-            _extmap = {"application/pdf": ".pdf", "image/jpeg": ".jpg", "image/png": ".png",
-                       "image/webp": ".webp", "image/gif": ".gif", "image/bmp": ".bmp",
-                       "image/tiff": ".tiff", "video/mp4": ".mp4", "video/webm": ".webm",
-                       "audio/ogg": ".ogg", "audio/mpeg": ".mp3", "audio/mp4": ".m4a"}
-            eff_ext = _extmap.get(eff_ct, ext)
-            # key ka extension asal type se — new_key sirf extension padhta hai, isliye
-            # "f"+ext dena safe hai (chahe original filename galat ext ka ho).
-            url = R2.upload_bytes(R2.new_key(prefix, "f" + eff_ext), raw, eff_ct)
-            setattr(r, field, url)
-            migrated += 1
+            if _migrate_one(db, Model, col, last_id, prefix, ctype, ext):
+                migrated += 1
+            else:
+                skipped += 1
         except Exception:
-            skipped += 1  # base64 waise ka waisa reh gaya
-    db.commit()
-    return {"kind": kind, "checked": len(rows), "migrated": migrated,
+            db.rollback()
+            skipped += 1
+    return {"kind": kind, "checked": migrated + skipped, "migrated": migrated,
             "skipped": skipped, "last_id": last_id,
-            "has_more": len(rows) == limit, "total": total}
+            "has_more": more, "total": total}
 
 
 # ===== Admin-panel helpers (ek button se status / migrate / reclaim) =====
@@ -199,33 +219,56 @@ def _status_fields():
 def status_summary(db):
     """Per-field ginti: kitna base64 (DB me) vs kitna Cloudflare (R2) par. Admin panel ke liye."""
     import r2_storage as R2
-    from sqlalchemy import func
+    from sqlalchemy import case, func
     configured = R2.is_configured()
     try:
         pub = (R2._cfg().get("public_url") or "").rstrip("/")
     except Exception:
         pub = ""
     detail = []
+    complete = True
     t_b64 = t_ok = t_other = 0
     for Model, field, label in _status_fields():
         try:
             col = getattr(Model, field)
-            b64 = db.query(func.count()).select_from(Model).filter(
-                col.isnot(None), ~col.like("http%")).scalar() or 0
-            http = db.query(func.count()).select_from(Model).filter(col.like("http%")).scalar() or 0
-            ok = 0
-            if pub:
-                ok = db.query(func.count()).select_from(Model).filter(col.like(pub + "/%")).scalar() or 0
+            # One aggregate pass per field. Length is computed on the server;
+            # never ship a file over the wire just to report storage totals.
+            in_db = ~col.like("http%")
+            count, b64, ok, size = db.query(
+                func.count(), func.count(case((in_db, 1))),
+                func.count(case((col.startswith(pub + "/", autoescape=True), 1))) if pub else func.count(None),
+                func.sum(case((in_db, func.length(col)), else_=0)),
+            ).select_from(Model).filter(col.isnot(None), col != "").one()
+            if not pub:
+                ok = 0
+            http = count - b64
             other = int(http) - int(ok)
             if (b64 or http):
                 detail.append({"item": label, "base64_left": int(b64),
-                               "on_cloud": int(ok), "other_host": int(other)})
+                               "on_cloud": int(ok), "other_host": int(other), "encoded_bytes": int(size or 0)})
             t_b64 += int(b64); t_ok += int(ok); t_other += int(other)
-        except Exception as e:
-            detail.append({"item": label, "error": str(e)[:60]})
+        except Exception:
+            complete = False
+            detail.append({"item": label, "error": "Count unavailable"})
+    # Estimates include indexes. No student data, file reads or row scans.
+    largest = []
+    try:
+        if db.get_bind().dialect.name in ("mysql", "mariadb"):
+            from sqlalchemy import text
+            sizes = db.execute(text("""
+                SELECT table_name, COALESCE(data_length,0) + COALESCE(index_length,0) AS allocation
+                FROM information_schema.tables WHERE table_schema = DATABASE()
+                AND table_type = 'BASE TABLE' ORDER BY allocation DESC LIMIT 5
+            """))
+            largest = [{"name": name, "bytes": int(size)} for name, size in sizes]
+    except Exception:
+        pass  # Size estimates can be unavailable to a restricted database user.
     return {"configured": bool(configured), "target_host": pub,
-            "totals": {"base64_left": t_b64, "on_cloud": t_ok, "other_host": t_other},
-            "all_good": (bool(configured) and t_b64 == 0 and t_other == 0),
+            "totals": {"base64_left": t_b64, "on_cloud": t_ok, "other_host": t_other,
+                       "encoded_bytes": sum(item.get("encoded_bytes", 0) for item in detail)},
+            "largest_tables": largest,
+            "fallbacks_since_start": R2.fallback_stats(),
+            "all_good": (bool(configured and pub) and complete and t_b64 == 0 and t_other == 0),
             "detail": detail}
 
 

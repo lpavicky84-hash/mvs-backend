@@ -8,7 +8,7 @@ from functools import lru_cache
 _LIMIT = 20 * 1024 * 1024
 _MAX_PIXELS = 25_000_000
 _decode_slots = threading.BoundedSemaphore(2)
-_VALID_KEY = re.compile(r"doubt-(?:img|resp)/[a-fA-F0-9]{16,32}(?:\.[a-zA-Z0-9]{1,8})?")
+_VALID_KEY = re.compile(r"(?:doubt-img|doubt-resp|exam-q)/[a-fA-F0-9]{16,32}(?:\.[a-zA-Z0-9]{1,8})?")
 _PRIVATE = re.compile(
     r"\b(?:aadha+a?r|aadhar|receipt|invoice|payment|upi|password|otp|passcode|admit card|hall ticket|"
     r"roll (?:no|number)|identity|id card|marksheet|registration|bank account|enrol(?:l)?ment|personal details)\b"
@@ -56,7 +56,7 @@ def _bytes(value, follow):
             key = value[len(base)+1:]
         else:
             key = value
-        if not (_VALID_KEY.fullmatch(key) and key.startswith("doubt-resp/" if follow else "doubt-img/")
+        if not (_VALID_KEY.fullmatch(key) and key.startswith("doubt-resp/" if follow else ("doubt-img/", "exam-q/"))
                 and r2_storage.is_configured()):
             return
         stream = _reader().get_object(Bucket=c["bucket"], Key=key, Range="bytes=0-%d" % _LIMIT)["Body"]
@@ -83,7 +83,11 @@ def prepare(value, follow=False):
         with Image.open(io.BytesIO(raw), formats=("JPEG", "WEBP", "PNG")) as src:
             if src.width*src.height > _MAX_PIXELS or min(src.size) < 32 or getattr(src, "is_animated", False):
                 return None
-            src.thumbnail((2304, 2304), Image.Resampling.LANCZOS)
+            # The portal stacks up to eight photos into a single vertical
+            # sheet. Keep the handwriting legible instead of shrinking the
+            # whole strip to the height of one page.
+            stacked = src.height > 2.15 * src.width
+            src.thumbnail((1280, 8200) if stacked else (2304, 2304), Image.Resampling.LANCZOS)
             frame = ImageOps.exif_transpose(src)
             if "A" in frame.getbands() or "transparency" in frame.info:
                 layer = frame.convert("RGBA")
@@ -92,8 +96,20 @@ def prepare(value, follow=False):
             else:
                 frame = frame.convert("RGB")
             frame.info.clear()
-            out = io.BytesIO()
-            frame.save(out, format="JPEG", quality=90, subsampling=0)
-            return base64.b64encode(out.getvalue()).decode("ascii")
+            parts = []
+            top = total = 0
+            while top < frame.height:
+                end = min(frame.height, top + 2304)
+                tile = frame if not top and end == frame.height else frame.crop((0, top, frame.width, end))
+                out = io.BytesIO()
+                tile.save(out, format="JPEG", quality=88)
+                total += out.tell()
+                if total > 7 * 1024 * 1024:
+                    return None
+                parts.append(base64.b64encode(out.getbuffer()).decode("ascii"))
+                if end == frame.height:
+                    break
+                top = end - 120
+            return parts[0] if len(parts) == 1 else parts
     finally:
         _decode_slots.release()

@@ -3,14 +3,15 @@
 # ("pip: command not found"). Ab install nixpacks ke apne tareeke se hota hai:
 # pehle venv banta hai, phir usi venv ka pip use hota hai.
 [phases.setup]
-nixPkgs = ["python312", "imagemagick", "curl"]
+nixPkgs = ["python312", "imagemagick", "curl", "brotli"]
 
 # The Railway service defines its own build command. Run portrait preparation
 # after package installation, once the full project has been copied to /app.
 [phases.install]
 cmds = [
     "python -m venv /opt/venv && . /opt/venv/bin/activate && pip install --no-cache-dir -r requirements.txt",
-    "bash build_portraits.sh || echo 'Portrait source unavailable, retaining installed portraits'"
+    "bash build_portraits.sh || echo 'Portrait source unavailable, retaining installed portraits'",
+    "/opt/venv/bin/python portal_assets.py || echo 'Using gzip for portal JS'"
 ]
 
 # Start: agar Railway dashboard me Custom Start Command set hai to WOH chalega
