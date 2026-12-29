@@ -13,6 +13,7 @@ import auth_routes
 import teacher_routes
 import admin_routes
 import student_routes
+import success_stories  # register the additive table before create_all
 # Register the additive faculty tables before create_all. A partial file upload
 # must leave login and the existing teacher directory available.
 try:
@@ -982,6 +983,12 @@ def seed_subjects():
         db.close()
 seed_subjects()
 
+# The gallery is optional. An unavailable DB or seed file must not block login.
+try:
+    success_stories.seed_once()
+except Exception as _story_err:
+    print("Success stories seed skipped:", type(_story_err).__name__)
+
 # ===== CATEGORY WORKSPACE BACKFILL (additive, idempotent) =====
 # Creates NIOS + DU SOL categories, default feature flags, assigns every existing
 # teacher to NIOS and mirrors their subjects. Safe to run on every boot.
@@ -1155,6 +1162,7 @@ import exam_marks
 app.include_router(exam_marks.router)
 app.include_router(admin_routes.router)
 app.include_router(student_routes.router)
+app.include_router(success_stories.router)
 if _faculty_ready:
     admin_routes.faculty_api = student_routes.faculty_api = faculty_routes
     app.include_router(faculty_routes.router)
