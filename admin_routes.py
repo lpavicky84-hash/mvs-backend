@@ -1585,7 +1585,8 @@ def batch_addon_students(batch_id: int, db: Session = Depends(get_db), _=Depends
 
 
 @router.get("/batches")
-def admin_list_batches(db: Session = Depends(get_db), _=Depends(get_admin), compact: bool = False):
+def admin_list_batches(db: Session = Depends(get_db), _=Depends(get_admin), compact: bool = False,
+                       enrolment: bool = False):
     """List all batches (active + inactive). Usage count now reads the linked batch_id
     (Phase 3 read-migration); falls back to the legacy batch/batch_name match for any
     student not yet linked, so the count stays correct during the transition."""
@@ -1599,10 +1600,16 @@ def admin_list_batches(db: Session = Depends(get_db), _=Depends(get_admin), comp
                      Batch.report_mode, Batch.sort, Batch.is_new, Batch.start_date, Batch.end_date, Batch.archived_at)
         rows = q.order_by(Batch.sort.asc(), Batch.id.asc()).all()
         meta = _bc.metadata(rows)
-        return {"batches": [
+        extra = {}
+        if enrolment:
+            for b in rows:
+                meta[b.id].update(course_name=_course_name(b.name), available=_bc.available(b),
+                                  course_class=_course_level(b))
+            extra["sessions"] = _enrolment_sessions(db, rows)
+        return {**extra, "batches": [
             {"id": b.id, "code": b.code, "name": b.name, "session": b.session or "",
              **meta[b.id], "type": b.type or "", "class_level": b.class_level or "", "mode": meta[b.id]["effective_mode"],
-             "active": bool(b.active), "status": b.status or "live", "standalone": b.standalone,
+             "active": bool(b.active and not b.archived_at), "status": b.status or "live", "standalone": b.standalone,
              "report_mode": (b.report_mode or "").strip().lower() or "regular",
              "sort": b.sort or 0, "is_new": bool(b.is_new),
              "start_date": b.start_date.isoformat() if b.start_date else "",
@@ -2629,8 +2636,150 @@ def get_all_students(q: str = "", page: int = 0, limit: int = 0,
                 "has_more": (max(0, page) * limit + len(result)) < (total or 0)}
     return result
 
+class _AdminStudentAdd(RegisterRequest):
+    batch_id: Optional[int] = None
+    class_level: Optional[str] = None
+    medium: Optional[str] = None
+    exam_session: Optional[str] = None
+
+
+def _course_name(value):
+    import re
+    if _bc.mixed(value):
+        return _bc.MIXED
+    name = _bc.strip_session(str(value or ""))
+    return re.sub(r"\b20\d{2}\b", "", name).strip(" -·–—/()[]") or name
+
+
+def _course_level(row):
+    return _level28(row.class_level) or _level28(_bc.identity(row)["product_key"].split("|")[2])
+
+
+def _enrolment_sessions(db, rows=()):
+    """Include live dates beyond the rolling list, without loading individual profiles."""
+    from syllabus_routes import _sessions
+    options = {}
+    for item in _sessions(db):
+        key = str(item.get("id") or "").strip()
+        if not key or len(key) > 30:
+            continue
+        label = _session_friendly(key)
+        if label == key:
+            label = item.get("label") or key
+        date = _session_id_to_batch_label(db, key)
+        options[key] = dict(id=key, label=label, date=date or (_bc.session(label) if _bc.valid_session(label) else ""))
+    for row in rows:
+        info = _bc.identity(row)
+        date = info["session_label"]
+        if _bc.available(row) and _bc.valid_session(date):
+            key = date[:3].lower() + date[-4:]
+            options.setdefault(key, dict(id=key, label=date, date=date))
+    def order(option):
+        date = option["date"]
+        if not _bc.valid_session(date) or option["id"] in ("stream1", "stream2"):
+            return (1, "")
+        return (0, date[-4:], list(_MONTH_FULL).index(date[:3].lower()))
+    return sorted(options.values(), key=order)
+
+
+def _enrolment_session(db, raw):
+    """An exact ID or complete label only. The importer's substring match isn't safe here."""
+    value = str(raw or "").strip()
+    if _bc.valid_session(value):
+        date = _bc.session(value)
+        return date[:3].lower() + date[-4:], date
+    for option in _enrolment_sessions(db):
+        if value and value.casefold() in (option["id"].casefold(), option["label"].casefold()):
+            return option["id"], option["date"]
+    raise HTTPException(422, "Select a valid exam session.")
+
+
+def _set_student_course(db, sp, payload):
+    """Resolve before writing. Profile-only edits never move the student's enrolment."""
+    from models import Batch, BatchName, StudentBatch
+    old_name = sp.batch_name or getattr(sp.batch, "value", sp.batch) or ""
+    requested = str(payload.get("batch_name") or "").strip()
+    explicit = "batch_id" in payload
+    raw = str(payload.get("exam_session") or "").strip()
+    change_date = bool(raw and raw != sp.exam_session)
+    if not (explicit or change_date or (requested and requested != old_name)):
+        return
+    for key in ("batch_id", "exam_session"):
+        if "expected_" + key in payload and (payload["expected_" + key] or None) != (getattr(sp, key) or None):
+            raise HTTPException(409, "Enrolment changed. Reopen the student and check the session and batch.")
+    session, date = _enrolment_session(db, raw or sp.exam_session) if raw or sp.exam_session else ("", "")
+    if change_date:
+        sp.exam_session = session
+        stream = _stream_for_session(db, session)
+        if stream or date:
+            sp.exam_stream = stream or "1"
+    if not explicit and not (sp.batch_id or old_name or requested):
+        return
+    level = _level28(sp.class_level) or _level28(sp.class_name)
+    if not level and sp.subjects:
+        level = _catalog28(db).class_for(sp.subjects, sp.class_level, sp.class_name)
+
+    def valid(row):
+        info = _bc.identity(row)
+        grade = _course_level(row)
+        return (_bc.available(row) and bool((row.name or "").strip()) and not info["legacy_shared"]
+                and not (level and grade and level != grade)
+                and (not info["session_label"] or info["session_label"] == date))
+
+    query = db.query(Batch).options(defer(Batch.banner_b64))
+    if explicit:
+        bid = payload["batch_id"]
+        if type(bid) is not int or bid <= 0:
+            raise HTTPException(422, "Select a batch from the list.")
+    else:
+        # Older clients only supply a name. Never pick the first year in the catalogue.
+        rows = query.all()
+        previous = next((x for x in rows if x.id == sp.batch_id), None)
+        if previous and (not requested or requested == old_name):
+            product = _bc.identity(previous)["product_key"]
+            matches = [b for b in rows if _bc.identity(b)["product_key"] == product and valid(b)]
+        else:
+            name = _bc.words(_course_name(requested or old_name))
+            matches = [b for b in rows if _bc.words(_course_name(b.name)) == name and valid(b)]
+        if previous in matches:
+            bid = previous.id
+        elif len(matches) == 1:
+            bid = matches[0].id
+        else:
+            raise HTTPException(422, "Choose a matching batch for this session and class.")
+    row = query.filter(Batch.id == bid).populate_existing().with_for_update().first()
+    if not row or not valid(row):
+        raise HTTPException(422, "This batch is unavailable for the selected class or exam session.")
+    if explicit and requested and _bc.words(_course_name(requested)) != _bc.words(_course_name(row.name)):
+        raise HTTPException(422, "The batch selection has changed. Please select it again.")
+
+    old = sp.batch_id
+    links = db.query(StudentBatch).filter(StudentBatch.student_id == sp.id).with_for_update().all()
+    # A legacy profile may only have its primary in student_batches.
+    primaries = [link.batch_id for link in links if link.is_primary]
+    if not old and len(primaries) == 1:
+        old = primaries[0]
+    selected = next((link for link in links if link.batch_id == bid), None)
+    prior = next((link for link in links if link.batch_id == old and link.is_primary), None)
+    if not selected:
+        selected = prior or StudentBatch(student_id=sp.id)
+        selected.batch_id = bid
+        db.add(selected)
+    elif prior and prior != selected:
+        db.delete(prior)
+    for link in links:
+        if link != selected and link != prior and link.is_primary:
+            link.is_primary = False
+    selected.is_primary = True
+    if not sp.active_batch_id or sp.active_batch_id == old or not any(
+            link.batch_id == sp.active_batch_id for link in links):
+        sp.active_batch_id = bid
+    sp.batch_id, sp.batch_name = bid, row.name
+    sp.batch = next((x for x in BatchName if x.value == _course_name(row.name)), None)
+
+
 @router.post("/students/add")
-def add_student(req: RegisterRequest, db: Session = Depends(get_db), _=Depends(get_admin)):
+def add_student(req: _AdminStudentAdd, db: Session = Depends(get_db), _=Depends(get_admin)):
     existing = db.query(User).filter(User.user_id == req.user_id).first()
     if existing:
         raise HTTPException(status_code=400, detail="This User ID already exists")
@@ -2647,18 +2796,27 @@ def add_student(req: RegisterRequest, db: Session = Depends(get_db), _=Depends(g
     db.add(user)
     db.flush()
 
+    level = _level28(req.class_level) or _level28(req.class_name)
+    subjects = _validate28(db, level, req.subjects or []) if req.batch_id is not None else (req.subjects or [])
     sp = StudentProfile(
-        user_id=user.id, phone=req.phone,
-        batch=req.batch, subjects=req.subjects or [],
-        class_name=req.class_name or "", is_verified=True,
+        user_id=user.id, phone=req.phone, subjects=subjects, class_level=level or None,
+        medium=req.medium if req.medium in ("Hindi", "English", "Both") else None,
+        class_name=req.class_name or level or "", is_verified=True,
         plain_password=req.password
     )
     db.add(sp)
-    try:
-        _bn = getattr(sp.batch, "value", sp.batch) if sp.batch else (sp.batch_name or "")
-        sp.batch_id = _resolve_batch_id(db, _bn)
-    except Exception:
-        pass
+    db.flush()
+    course = {"exam_session": req.exam_session, "batch_name": req.batch}
+    if req.batch_id is not None:
+        course["batch_id"] = req.batch_id
+    elif req.batch and not req.exam_session:
+        # A legacy create can omit the date. Accept only an unambiguous offering.
+        from models import Batch
+        matches = [b for b in db.query(Batch).options(defer(Batch.banner_b64)).all()
+                   if b.name == req.batch and _bc.available(b) and (not level or _course_level(b) in ("", level))]
+        if len(matches) == 1:
+            course["exam_session"] = _bc.identity(matches[0])["session_label"]
+    _set_student_course(db, sp, course)
     _commit_student_changes(db)
     return {"message": f"Student {req.name} added successfully!"}
 
@@ -5808,11 +5966,13 @@ def _directory_students28(db,rows,cat):
         # (Pehle batch ka stale session dikhta tha: e.g. exam_session Oct 2027 par batch abhi
         # Oct 2026 -> "Oct 2027 filter me Oct 2026 student" wala confusion. Ab mismatch nahi.)
         if sp.exam_session not in _labels:
-            _labels[sp.exam_session] = _norm_session_label(db, sp.exam_session or "", _session_lookup)
+            _labels[sp.exam_session] = (_session_friendly(sp.exam_session)
+                if (sp.exam_session or "").lower() in {"stream1", "stream2", "ondemand"}
+                else _norm_session_label(db, sp.exam_session or "", _session_lookup))
         _tses = _labels[sp.exam_session]
         if _tses:
             _bses = _tses
-            _blbl = (_bnm + " — " + _tses) if _bnm else _blbl
+            _blbl = (_course_name(_bnm) + " — " + _tses) if _bnm else _blbl
         students.append({"id": sp.id, "profile_id": sp.id,
                          "name": sp.student_name or "", "phone": sp.phone,
                          "class": effective, "class_level": effective, "batch_id": sp.batch_id,
@@ -6937,7 +7097,8 @@ def delete_teacher(tid: int, db: Session = Depends(get_db), _=Depends(get_admin)
 @router.patch("/student/{sid}")
 def edit_student(sid: int, payload: dict, db: Session = Depends(get_db), _=Depends(get_admin)):
     from models import StudentProfile
-    sp = db.query(StudentProfile).filter(StudentProfile.id == sid).first()
+    sp = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(
+        StudentProfile.id == sid).with_for_update().first()
     if not sp:
         raise HTTPException(status_code=404, detail="Student not found")
     if "name" in payload and sp.user:
@@ -6949,8 +7110,6 @@ def edit_student(sid: int, payload: dict, db: Session = Depends(get_db), _=Depen
             sp.plain_password = sp.plain_password or sp.phone
     if "email" in payload:
         sp.email = (payload.get("email") or "").strip() or None
-    if "batch_name" in payload:
-        sp.batch_name = (payload.get("batch_name") or "").strip() or None
     if "medium" in payload:
         m = (payload.get("medium") or "").strip()
         # Sirf valid value aane par set karo. Blank/unknown aaye to medium ko
@@ -6965,21 +7124,19 @@ def edit_student(sid: int, payload: dict, db: Session = Depends(get_db), _=Depen
             requested = str(payload["class_level"] or "").strip()
             sp.class_level = _level28(requested) or requested or None
             target = _level28(sp.class_level)
+            if not target:
+                raise HTTPException(422, "Select Class 10 or Class 12.")
+            if original != target and _bc.words(sp.class_name) in ("10", "12", "class 10", "class 12"):
+                sp.class_name = target
         else:
             target = original
         if "subjects" in payload or (target and original != target and sp.subjects):
             previous = sp.subjects if original == target else ()
             values = payload.get("subjects",sp.subjects)
             sp.subjects = _validate28(db,target,values,previous)
-    if payload.get("exam_session"):
-        sid = (payload.get("exam_session") or "").strip()[:30]
-        mapped = _map_session_text(db, sid)
-        if not mapped:
-            raise HTTPException(status_code=400, detail="Unknown exam session")
-        sp.exam_session = mapped
-        stv = _stream_for_session(db, mapped)
-        if stv:
-            sp.exam_stream = stv
+    if "class_level" in payload and original != target and sp.batch_id and "batch_id" not in payload:
+        raise HTTPException(422, "Choose a batch for the new class.")
+    _set_student_course(db, sp, payload)
     # NOTE: empty exam_session / nios_ref form value se PURANA value kabhi
     # erase nahi hota — sirf non-empty value hi update karti hai.
     # Admin chahe to explicit nios_ref_clear=true bhej ke reference hata sakta
@@ -6990,11 +7147,6 @@ def edit_student(sid: int, payload: dict, db: Session = Depends(get_db), _=Depen
     elif payload.get("nios_ref"):
         ref = (payload.get("nios_ref") or "").strip().upper()[:40]
         sp.nios_ref = ref
-    # BULLETPROOF: session ya batch badla -> primary batch hamesha exam_session se match kare
-    try:
-        _realign_one(db, sp)
-    except Exception:
-        pass
     _commit_student_changes(db)
     return {"message": "Student updated"}
 
@@ -8039,9 +8191,13 @@ def admin_user_sessions(user_id: int, db: Session = Depends(get_db), _=Depends(g
         UserSession.started_at.desc()).limit(60).all()
     # full profile detail for the click-view (batch / phone / class / medium / subjects)
     detail = {}
-    sp = db.query(StudentProfile).filter(StudentProfile.user_id == user_id).first()
+    sp = db.query(StudentProfile).options(defer(StudentProfile.photo_b64)).filter(
+        StudentProfile.user_id == user_id).first()
     if sp:
-        detail = {"batch": sp.batch_name or (sp.batch.value if hasattr(sp.batch, "value") else sp.batch) or "",
+        from models import Batch
+        name = (db.query(Batch.name).filter(Batch.id == sp.batch_id).scalar() if sp.batch_id else None)
+        detail = {"batch": _course_name(name or sp.batch_name or getattr(sp.batch, "value", sp.batch)),
+                  "exam_session_label": _session_friendly(sp.exam_session),
                   "phone": sp.phone or "", "class_level": sp.class_level or "",
                   "class_name": sp.class_name or "", "medium": sp.medium or "",
                   "subjects": sp.subjects or [], "email": sp.email or ""}
