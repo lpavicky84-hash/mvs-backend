@@ -7915,7 +7915,8 @@ LIVE_WINDOW_MIN = 3
 
 @router.get("/live-users")
 def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get_admin),
-                     tab: str = "", page: int = 1, page_size: int = 100, badge: bool = False):
+                     tab: str = "", page: int = 1, page_size: int = 100, badge: bool = False,
+                     q: str = "", role: str = ""):
     """All roles share one count universe. Fetch only online people during polling.
     The app requests one page of Recent or Never. Keep full=1 without a tab
     compatible with older clients that expect both lists in one response.
@@ -7940,10 +7941,32 @@ def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get
     never_query = db.query(User.id).filter(~has_sessions)
     n_never = never_query.count()
     total_users = db.query(func.count(User.id)).scalar() or 0
+    phone = func.coalesce(StudentProfile.phone, TeacherProfile.phone, "")
+
+    # Scope filtering to the requested history tab. Badge and online counts
+    # always refer to all users. Keep matching IDs in SQL, even for broad terms.
+    matched = None
+    term = q.strip()
+    if full and tab in ("offline", "never") and (term or role):
+        matched = db.query(User.id)
+        if role == "production":
+            matched = matched.filter(User.role.in_((UserRole.production_manager, UserRole.editor,
+                                                    UserRole.graphics, UserRole.youtuber)))
+        elif role in ("student", "teacher", "admin"):
+            matched = matched.filter(User.role == UserRole(role))
+        elif role:
+            raise HTTPException(422, "Unknown user role.")
+        if term:
+            from sqlalchemy import or_
+            if len(term) > 120:
+                raise HTTPException(422, "Search must be 120 characters or less.")
+            matched = (matched.outerjoin(StudentProfile, StudentProfile.user_id == User.id)
+                       .outerjoin(TeacherProfile, TeacherProfile.user_id == User.id)
+                       .filter(or_(*(col.icontains(term, autoescape=True)
+                                     for col in (User.name, User.user_id, phone)))))
 
     def roster(kind):
-        cols = [User.id, User.name, User.user_id, User.role,
-                func.coalesce(StudentProfile.phone, TeacherProfile.phone, "").label("phone")]
+        cols = [User.id, User.name, User.user_id, User.role, phone.label("phone")]
         if kind != "never":
             hist = db.query(S.user_id.label("uid"), func.count(S.id).label("logins"),
                             func.max(S.last_seen).label("last_seen"))
@@ -7951,6 +7974,8 @@ def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get
                 if not current:
                     return []
                 hist = hist.filter(S.user_id.in_(current.keys()))
+            elif matched is not None:
+                hist = hist.filter(S.user_id.in_(matched))
             hist = hist.group_by(S.user_id).subquery()
             q = db.query(*cols, hist.c.logins, hist.c.last_seen).join(hist, hist.c.uid == User.id)
             if kind == "offline":
@@ -7959,6 +7984,8 @@ def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get
                 q = q.order_by(hist.c.last_seen.desc(), User.id)
         else:
             q = db.query(*cols).filter(~has_sessions).order_by(User.name, User.id)
+            if matched is not None:
+                q = q.filter(User.id.in_(matched))
         q = (q.outerjoin(StudentProfile, StudentProfile.user_id == User.id)
               .outerjoin(TeacherProfile, TeacherProfile.user_id == User.id))
         if kind != "live" and tab:
@@ -7982,13 +8009,23 @@ def admin_live_users(full: int = 0, db: Session = Depends(get_db), _=Depends(get
     live = roster("live")
     live.sort(key=lambda x: -x["duration_min"])
     counts = {"live": len(live), "never": n_never, "offline": max(0, total_users-n_never-len(live))}
-    for key, role in (("students", "student"), ("teachers", "teacher"), ("admins", "admin"),
-                      ("editors", "editor"), ("graphics", "graphics"), ("youtubers", "youtuber"),
-                      ("pms", "production_manager")):
-        counts[key+"_live"] = sum(1 for item in live if item["role"] == role)
+    for key, role_name in (("students", "student"), ("teachers", "teacher"), ("admins", "admin"),
+                           ("editors", "editor"), ("graphics", "graphics"), ("youtubers", "youtuber"),
+                           ("pms", "production_manager")):
+        counts[key+"_live"] = sum(1 for item in live if item["role"] == role_name)
+    filtered_count = counts["live"]
     if tab in ("never", "offline"):
-        page = min(page, max(1, (counts[tab] + page_size - 1) // page_size))
+        filtered_count = counts[tab]
+        if matched is not None:
+            # Existence checks use the session user_id index without computing
+            # login counts and latest timestamps twice for the matching users.
+            subset = matched.filter(~has_sessions if tab == "never" else has_sessions)
+            if tab == "offline" and current:
+                subset = subset.filter(User.id.notin_(current.keys()))
+            filtered_count = subset.count()
+        page = min(page, max(1, (filtered_count + page_size - 1) // page_size))
     return {"live": live, "counts": counts, "page": page, "page_size": page_size,
+            "filtered_count": filtered_count,
             "offline": roster("offline") if full and tab in ("", "offline") else [],
             "never": roster("never") if full and tab in ("", "never") else []}
 

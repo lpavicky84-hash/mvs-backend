@@ -3143,7 +3143,7 @@ let countdownTimer = null;
  // file or unlocked financial data. Writes invalidate page and response caches.
 const _apiCache=Object.create(null);
 const _API_TTL=45000;
-const _API_NOCACHE=/\/api\/student\/exam\/\d+(?:\/result)?(?:\?|$)|\/exam\/\d+\/print\b|\/dpp-pack-questions-any\/\d+|\/dpp-packs\/\d+\/questions\b|\/api\/admin\/(?:credentials|quick-search)\b|\/api\/admin\/whatsapp\/(?:welcome-run|pending|status|config)\b|\/api\/admin\/doubts\?index_only=1\b|[?&]report=png\b|\/api\/student\/notifications\/head\b|\/api\/teacher\/notify-(?:status|targets)\b|\/api\/(?:teacher|admin)\/timetable-entry\/\d+\/targets\b|\/api\/teacher\/attempt\/\d+\/grading-sheet\b|\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
+const _API_NOCACHE=/\/api\/student\/exam\/\d+(?:\/result)?(?:\?|$)|\/exam\/\d+\/print\b|\/dpp-pack-questions-any\/\d+|\/dpp-packs\/\d+\/questions\b|\/api\/admin\/(?:credentials|quick-search)\b|\/api\/admin\/whatsapp\/(?:welcome-run|pending|status|config)\b|\/api\/admin\/doubts\?index_only=1\b|[?&]report=png\b|\/api\/student\/notifications\/head\b|\/api\/teacher\/notify-(?:status|targets)\b|\/api\/(?:teacher|admin)\/timetable-entry\/\d+\/targets\b|\/api\/teacher\/attempt\/\d+\/grading-sheet\b|\/api\/(?:teacher|admin)\/(?:exams\b|exam(?:-group|\/\d+)\/(?:students|attempts|audience)\b)|\/exam(?:-group|\/\d+)\/ranking\b|\/api\/(?:student|admin|teacher)\/academic-calendars?\b|\/(?:chat\/inbox|pair-comments|pair-ping|review-chat|party-tasks)\b|\/timetable-entry\/\d+\/targets\b|notify-log|\/api\/admin\/(?:incentive-|editor-statements)|\/api\/student\/(?:service-chat\/|community\/groups\/\d+\/posts|complaints\/\d+\b|doubt-rate-status\b)|notifications|heartbeat|\/live-users\b|\/api\/admin\/user\/\d+\/sessions\b|\/live-team\b|\/team-tracker\b|\/syllabus\/admin\/progress\b|\/payouts?\b|\/auth\/me\b|\/photo|\/image\b|\/voice|\/file\b|\/download|\/pdf|\/content|\/badge|\/refresh-views|\/chat-ping|\/comments|\/collab\b|auth\/ping|\/thumbnail\b|\/editor-comp|\/editor-earnings|\/earnings|\/statements/i;
 let _curLoader=null;        // current page ka loader — background refresh aane par isse re-render
 let _swrT=null;
 // Should the background/auto refresh SKIP re-rendering right now? Re-rendering the
@@ -3386,7 +3386,7 @@ function _a9ResetPanels() {
   });
   const live=document.getElementById('a-live-ind');
   if(live) live.style.display='none';
-  _luTab='live'; _luPage=1; ++_luSeq;
+  adminPresence.reset();
   clearTimeout(window._payoutTimer);window._payoutTimer=null;
   pay11.reset();
   window._amcCur=null; window._amcFilter={category_id:0,status:''};
@@ -28055,117 +28055,509 @@ async function aEraseMissed(id,btn){
     var row=btn&&btn.closest&&btn.closest('.rp-row'); if(row) row.remove();
   }catch(e){ toast((e&&e.message)||'Erase failed',true); }
 }
-let _luTab='live', _luSeq=0, _luPage=1;
-function luTab(t,page=1){
-  _luTab=t;
-  _luPage=page;
-  return loadALive(true);
-}
-async function loadALive(showProgress=false){
-  const el=document.getElementById('a-live-content');
-  const seq=++_luSeq, token=_sessionEpoch;
-  if(!el) return;
-  if(!el.dataset.painted) softSpin(el);
-  if(showProgress) el.setAttribute('aria-busy','true');
-  const path='/api/admin/live-users'+(_luTab==='live'?'':'?full=1&tab='+_luTab+'&page='+_luPage+'&page_size=100');
-  try{
-    const d=await api(path);
-    if(seq!==_luSeq || token!==_sessionEpoch) return;
-    _luPage=d.page||1;
-    _paintLive(d);
-  }catch(e){
-    if(seq===_luSeq && token===_sessionEpoch) el.innerHTML=errHtml(e)+'<button class="btn btn-ghost" onclick="loadALive(true)">Retry</button> <button class="btn btn-ghost" onclick="luTab(\'live\')">Online</button>';
-  }finally{ if(seq===_luSeq) el.removeAttribute('aria-busy'); }
-}
-const _LU_ROLE_BADGE={teacher:['Teacher','#0d9488'],admin:['Admin','#b45309'],student:['Student','#4f46e5'],editor:['Editor','#7c3aed'],graphics:['Graphics','#c2410c'],youtuber:['YouTuber','#be123c'],production_manager:['Prod. Manager','#0369a1']};
-function _luRow(u,tab){
-  const _rb=_LU_ROLE_BADGE[u.role]||[(u.role||'User'),'#4f46e5'];
-  // Role label SIRF Production Team ke liye (usme editor/graphics/youtuber/manager mix
-  // hote hain). Admins/Teachers/Students column ka header hi category bata deta hai ->
-  // wahan role dobara likhne ki zaroorat nahi. Role name ab NAAM ke niche (premium).
-  const _isProd=['editor','graphics','youtuber','production_manager'].indexOf(u.role)>=0;
-  const roleSub=_isProd?`<div class="lu-role-sub" style="margin-top:3px;font-size:.66rem;font-weight:800;letter-spacing:.05em;text-transform:uppercase;color:${_rb[1]}">${esc(_rb[0])}</div>`:'';
-  // 2-row layout: naam + time UPAR; code + page-badge NICHE. Isse lambe naam aur wide
-  // page-badge (jaise 'Study Material') kabhi collide/toot nahi hote (permanent fix).
-  let topRight='', pageChip='';
-  if(tab==='live'){ topRight=`<span class="lu-dur">${u.duration_min}m</span>`; if(u.page) pageChip=`<span class="lu-page">${esc(u.page)}</span>`; }
-  else if(tab==='offline'){ topRight=`<span class="lu-dim">${u.last_seen_min<60?u.last_seen_min+'m ago':Math.floor(u.last_seen_min/60)+'h ago'}</span>`; }
-  else { topRight=u.phone?`<a class="btn btn-ghost btn-sm" href="tel:${esc(u.phone)}" onclick="event.stopPropagation()">${ic('bell')} Call</a>`:''; }
-  const meta=`${esc(u.code||'')}${u.phone?' \u00b7 '+esc(u.phone):''} \u00b7 ${u.logins} login${u.logins===1?'':'s'}`;
-  return `<div class="lu-row" onclick="openUserSessions(${u.user_id})"><span class="lu-dot ${tab==='live'?'on':''}"></span><div class="lu-main"><div class="lu-toprow"><div class="lu-name">${esc(u.name)}</div>${topRight}</div>${roleSub}<div class="lu-botrow"><span class="lu-meta">${meta}</span>${pageChip}</div></div></div>`;
-}
-function _luSection(title,list,tab,emptyMsg){
-  const rows=list.length?list.map(u=>_luRow(u,tab)).join(''):`<div class="ws-empty"><p>${emptyMsg}</p></div>`;
-  return `<div class="card"><div class="card-header"><h3>${title}</h3><span class="tc-count">${list.length}</span></div><div class="card-body"><div class="lu-scroll">${rows}</div></div></div>`;
-}
-function _paintLive(d){
-  const el=document.getElementById('a-live-content'); if(!el) return;
-  const c=d.counts||{};
-  const list=d[_luTab]||[];
-  const pages=_luTab==='live'?1:Math.max(1,Math.ceil((c[_luTab]||0)/(d.page_size||100)));
-  const pager=pages<=1?'':`<div class="pager"><span class="pager-info">Page ${_luPage} / ${pages} · Counts below are for this page</span><div><button class="btn btn-ghost btn-sm" ${_luPage<=1?'disabled':''} onclick="luTab('${_luTab}',${_luPage-1})">Previous</button> <button class="btn btn-ghost btn-sm" ${_luPage>=pages?'disabled':''} onclick="luTab('${_luTab}',${_luPage+1})">Next</button></div></div>`;
-  const students=list.filter(u=>u.role==='student');
-  const teachers=list.filter(u=>u.role==='teacher');
-  const admins=list.filter(u=>u.role==='admin');
-  const production=list.filter(u=>['editor','graphics','youtuber','production_manager'].includes(u.role));
-  const prodLive=(c.editors_live||0)+(c.graphics_live||0)+(c.youtubers_live||0)+(c.pms_live||0);
-  const cards=`<div class="stats-grid">${statCard('Online Now',c.live||0,'user','green')}${statCard('Students Live',c.students_live||0,'users','indigo')}${statCard('Teachers Live',c.teachers_live||0,'user','teal')}${statCard('Admins Live',c.admins_live||0,'shield','amber')}${statCard('Production Live',prodLive,'play','teal')}${statCard('Never Logged In',c.never||0,'shield','amber',"luTab('never')")}</div>`;
-  const tabs=`<div class="tt-tabs"><button class="tt-tab ${_luTab==='live'?'active':''}" onclick="luTab('live')">Online (${c.live||0})</button><button class="tt-tab ${_luTab==='offline'?'active':''}" onclick="luTab('offline')">Recent (${c.offline||0})</button><button class="tt-tab ${_luTab==='never'?'active':''}" onclick="luTab('never')">Never Logged In (${c.never||0})</button></div>`;
-  const em=pages>1?Array(4).fill('No users in this group on this page.'):{live:['No admins online right now.','No teachers online right now.','No students online right now.','No production team online right now.'],
-            offline:['No recent admin sessions.','No recent teacher sessions.','No recent student sessions.','No recent production sessions.'],
-            never:['\u2705 All admins have logged in.','\u2705 All teachers have logged in.','\u2705 All students have logged in.','\u2705 All production team have logged in.']}[_luTab];
-  const body=`<div class="ws-grid-3 lu3">${_luSection('Admins',admins,_luTab,em[0])}${_luSection('Teachers',teachers,_luTab,em[1])}${_luSection('Students',students,_luTab,em[2])}${_luSection('Production Team',production,_luTab,em[3])}</div>`;
-  el.dataset.painted='1';
-  _setLiveBadge(c.live||0);   // page and header badge always show the same count
-  el.innerHTML=`<style>
-    #a-live-content .lu3{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:14px}
-    #a-live-content .lu-row{display:flex;align-items:flex-start;gap:9px}
-    #a-live-content .lu-dot{flex:0 0 auto;margin-top:5px}
-    #a-live-content .lu-main{flex:1;min-width:0}
-    #a-live-content .lu-toprow{display:flex;align-items:flex-start;gap:8px;justify-content:space-between}
-    #a-live-content .lu-name{flex:1;min-width:0;font-weight:700;line-height:1.25;word-break:break-word;overflow-wrap:anywhere}
-    #a-live-content .lu-botrow{display:flex;align-items:center;gap:8px;justify-content:space-between;min-width:0;margin-top:3px}
-    #a-live-content .lu-meta{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;word-break:normal}
-    #a-live-content .lu-role{white-space:nowrap !important;word-break:keep-all !important;flex:0 0 auto}
-    #a-live-content .lu-page,#a-live-content .lu-dur,#a-live-content .lu-dim{white-space:nowrap;flex:0 0 auto}
-    /* PC-only premium polish (phone <=640px bilkul untouched) */
-    @media(min-width:641px){
-      #a-live-content .lu-row{padding:9px 8px;border-radius:12px;transition:background .14s}
-      #a-live-content .lu-row:hover{background:rgba(230,173,78,.08)}
-      #a-live-content .lu-row+.lu-row{border-top:1px solid var(--border)}
-      #a-live-content .lu-name{font-size:.94rem;font-weight:800;line-height:1.25}
-      #a-live-content .lu-meta{font-size:.72rem;color:var(--text-muted);margin-top:2px}
-      #a-live-content .lu-page{font-size:.68rem;font-weight:700;color:var(--text-muted);background:var(--bg);border:1px solid var(--border);border-radius:999px;padding:2px 9px}
-      #a-live-content .lu-dur{font-size:.82rem;font-weight:800;color:#2e9e6b}
-    }
-    @media(max-width:640px){#a-live-content .lu3{grid-template-columns:1fr}}
-  </style><div class="sm-head" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px"><div><h2>Live Users</h2><p>Admins, teachers, students and the production team shown separately \u2014 who is online, what they are doing, and who never logs in.</p></div><span class="pager-info">Use Refresh to update this list</span></div>${cards}${tabs}${pager}${body}`;
-}
+// Admin presence. Keep roster reads separate from the lightweight header poll.
+let _luSeq=0;
+const adminPresence=(()=>{
+  const pageSize=25;
+  const roles={student:'Students',teacher:'Teachers',admin:'Admins',production:'Production'};
+  const labels={student:'Student',teacher:'Teacher',admin:'Admin',editor:'Editor',graphics:'Graphics',youtuber:'YouTuber',production_manager:'Production manager'};
+  const tabs={live:'Online',offline:'Recent',never:'Never logged in'};
+  const group=r=>Object.hasOwn(roles,r)?r:'production';
+  const label=r=>Object.hasOwn(labels,r)?labels[r]:r||'User';
+  const icons={
+    student:'M2 9l10-5 10 5-10 5z M6 11v6q6 5 12 0v-6M22 9v7',
+    teacher:'M4 4h16v11H4z M2 4h20M12 15v5m-5 1 5-3 5 3M8 11l3-3 2 2 3-3',
+    admin:'M12 2.5 20 6v6c0 4-3 7-8 9.5C7 19 4 16 4 12V6z M9 12l2 2 4-4',
+    production:'M3 10h18v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z M3 10 2 6l17.5-4 1 4z M8 5l3 3m3-4 3 3',
+    signal:'M2 12h5l3-8 4 16 3-8h5',
+    next:'m9 6 6 6-6 6',prev:'m15 6-6 6 6 6',down:'m6 9 6 6 6-6',up:'m6 15 6-6 6 6',
+    filter:'M3 7h4m4 0h10M7 5h4v4H7zM3 17h10m4 0h4m-8-2h4v4h-4z',
+    page:'M3 4h18v15H3z M3 9h18M7 6.5h.2m2.8 0h.2',
+    phone:'M7 3H4q-2 0-1 4c2 8 7 12 14 14q4 1 4-1v-4l-5-2-2 2q-5-2-6-6l2-2z',
+    never:'M15 8a4 4 0 1 1-8 0 4 4 0 0 1 8 0M3 21v-2c0-3 3-4 8-4m4 1 6 6m0-6-6 6',
+    clear:'m6 6 12 12M6 18 18 6'
+  };
+  const icon=k=>icons[k]?`<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="${icons[k]}"/></svg>`:ic(k);
+  const numbers=new Intl.NumberFormat('en-IN');
+  const num=n=>numbers.format(Number(n)||0);
+  const duration=(m,ago=false)=>{
+    m=Math.max(0,Math.floor(Number(m)||0));
+    if(!m)return ago?'Just now':'<1 min';
+    const h=Math.floor(m/60),d=Math.floor(h/24);
+    const span=d?d+'d'+(h%24?' '+h%24+'h':''):h?h+'h'+(m%60?' '+m%60+'m':''):m+'m';
+    return span+(ago?' ago':'');
+  };
+  function stamp(s){
+    const match=/^(\d{4})-(\d\d)-(\d\d)[ T](\d\d):(\d\d)/.exec(String(s));
+    if(!match)return s&&s!=='None'?s:'—';
+    const [,y,m,d,h,min]=match;
+    const month=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'][+m-1];
+    return `${+d} ${month} ${y} · ${+h%12||12}:${min} ${+h>=12?'PM':'AM'}`;
+  }
+  function portrait(u,online=false){
+    const text=String(u.name||u.code||'?').trim().split(/\s+/).slice(0,2).map(w=>Array.from(w)[0]).join('').toUpperCase();
+    return `<span aria-hidden="true" class="lv-avatar lv-${group(u.role)}">${esc(text)}${online?'<i></i>':''}</span>`;
+  }
+  function roleTag(role){
+    return `<span class="lv-role lv-${group(role)}">${esc(label(role))}</span>`;
+  }
+  function dial(phone,call=false){
+    const tel=String(phone||'').replace(/[\s().-]/g,'');
+    if(!/^\+?\d{5,18}$/.test(tel))return call?'':esc(phone);
+    return `<a href="tel:${tel}" class="lv-call" aria-label="Call ${esc(phone)}">${icon('phone')}${call?'Call':esc(phone)}</a>`;
+  }
 
-async function openUserSessions(uid){
-  showModal('User Details','<div id="us-body"><div class="spinner"></div></div>','<button class="btn btn-ghost" onclick="closeModal()">Close</button>');
-  const host=document.getElementById('us-body');
-  const token=_sessionEpoch;
-  if(!host) return;
-  try{
-    const d=await api('/api/admin/user/'+uid+'/sessions');
-    if(token!==_sessionEpoch || document.getElementById('us-body')!==host) return;
-    const det=d.detail||{};
-    const roleBadge=d.role==='teacher'?'<span class="lu-role t">Teacher</span>':(d.role==='admin'?'<span class="lu-role a">Admin</span>':'<span class="lu-role s">'+esc((_LU_ROLE_BADGE[d.role]||[d.role||'User'])[0])+'</span>');
-    // full detail grid — batch, phone, class, medium, subjects (jo bhi available ho)
-    const cells=[];
-    const add=(k,v,lnk)=>{ if(v!=null&&String(v).trim()!=='') cells.push(`<div class="prof-cell"><div class="prof-k">${k}</div><div class="prof-v">${lnk?lnk:esc(String(v))}</div></div>`); };
-    add('Batch',det.batch);
-    add('Phone',det.phone,det.phone?`<a href="tel:${esc(det.phone)}" style="color:var(--primary);font-weight:700">${esc(det.phone)}</a>`:null);
-    add('Class',det.class_name||(det.class_level?('Class '+det.class_level):''));
-    add('Medium',det.medium);
-    add('Subjects',(det.subjects||[]).join(', '));
-    add('Email',det.email);
-    const detHtml=cells.length?`<div class="prof-grid" style="margin-bottom:14px">${cells.join('')}</div>`:'';
-    const rows=(d.sessions||[]).length?d.sessions.map(s=>`<div class="us-row"><div class="us-main"><div class="us-when">${esc(s.started)}</div><div class="us-page">${esc(s.page)}</div></div><span class="us-dur">${s.minutes}m</span></div>`).join(''):'<div class="ws-empty"><p>No sessions recorded yet</p></div>';
-    document.getElementById('us-body').innerHTML=`<div class="alert alert-info" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><strong>${esc(d.name)}</strong> ${roleBadge} <span style="color:var(--text-muted)">${esc(d.code||'')} \u00b7 Logged in <strong>${d.logins}</strong> time${d.logins===1?'':'s'}</span></div>${detHtml}<div style="font-size:.72rem;font-weight:700;text-transform:uppercase;letter-spacing:.05em;color:var(--text-muted);margin:2px 0 6px">Login History${d.logins>60?' (latest 60)':''}</div><div class="us-scroll">${rows}</div>`;
-  }catch(e){ if(token===_sessionEpoch && document.getElementById('us-body')===host) host.innerHTML=`<div class="alert alert-danger">${esc(e.message)}</div>`; }
+  let root,data,updated,debounce;
+  let tab='live',role='',query='',page=1,sort='duration_min',ascending=false;
+  function leave(){
+    clearTimeout(debounce);++_luSeq;
+    root?.removeAttribute('aria-busy');
+  }
+  function reset(){
+    leave();root=null;data=null;updated=null;
+    tab='live';role=query='';page=1;sort='duration_min';ascending=false;
+  }
+  const get=selector=>root.querySelector(selector);
+  function init(el){
+    root=el;
+    if(!document.getElementById('presence-styles')){
+      const style=document.createElement('style');style.id='presence-styles';
+      style.textContent=`/* Presence and login history */
+:is(#a-live-content,#us-body){
+  --ring-student:#bdb1ff;--ring-teacher:#5be0c1;--ring-admin:#ffc572;--ring-production:#78c7ff;
+  color:var(--a9-ink);font-variant-numeric:tabular-nums;line-height:1.45;
 }
+:is(#a-live-content,#us-body) *{box-sizing:border-box;min-width:0}
+:is(#a-live-content,#us-body) button{font:inherit;color:inherit;box-shadow:none;background:none;border:none;border-radius:0;cursor:pointer;margin:0;padding:0;text-align:left;letter-spacing:inherit;touch-action:manipulation;transition:background-color .16s,color .16s}
+:is(#a-live-content,#us-body) button:disabled{opacity:.55;cursor:default}
+:is(#a-live-content,#us-body) :is(button,a):focus-visible{outline:3px solid var(--a9-accent);outline-offset:-3px}
+:is(#a-live-content,#us-body) svg{width:17px;height:17px;flex:none;display:block;margin:0;color:inherit}
+:is(#a-live-content,#us-body) .lv-student{--tint:#f0eeff;--tone:#5542be}
+:is(#a-live-content,#us-body) .lv-teacher{--tint:#ddf7f1;--tone:#087567}
+:is(#a-live-content,#us-body) .lv-admin{--tint:#fff1d8;--tone:#905318}
+:is(#a-live-content,#us-body) .lv-production{--tint:#e5f2ff;--tone:#245fa5}
+body.dark :is(#a-live-content,#us-body) .lv-student{--tint:#342f60;--tone:#c8bdff}
+body.dark :is(#a-live-content,#us-body) .lv-teacher{--tint:#133f40;--tone:#79dfc7}
+body.dark :is(#a-live-content,#us-body) .lv-admin{--tint:#473526;--tone:#ffcd85}
+body.dark :is(#a-live-content,#us-body) .lv-production{--tint:#1a3956;--tone:#98cdff}
+#admin-app #a-live-content{container:liveusers / inline-size;width:100%;max-width:100%;min-width:0;display:grid;gap:18px;grid-template-columns:minmax(0,1fr);align-content:start}
+#admin-app #a-live-content :is(.lv-summary,.lv-list){background:var(--a9-paper);border:1px solid var(--a9-line);box-shadow:var(--a9-sh);border-radius:18px;overflow:hidden}
+#admin-app #a-live-content .lv-summary{display:grid;grid-template-columns:clamp(240px,27%,350px) 1fr}
+#admin-app #a-live-content .lv-hero{
+  position:relative;isolation:isolate;display:grid;grid-template-columns:1fr auto;grid-template-rows:1fr auto;align-items:center;
+  background:radial-gradient(ellipse at 105% 100%,#695de4,transparent 67%),linear-gradient(125deg,#282862,#4138a8);
+  color:#fff;padding:20px clamp(18px,2cqw,29px);gap:8px 4px;margin:-1px 0 -1px -1px;overflow:hidden;
+}
+#admin-app #a-live-content .lv-hero:before{content:"";position:absolute;inset:0;pointer-events:none;z-index:-1;background:repeating-radial-gradient(circle at 90% 104%,transparent 0 17px,#ffffff0c 17.5px 18px);mask-image:linear-gradient(98deg,transparent 10%,black)}
+#admin-app #a-live-content .lv-hero [data-role]{color:#fff;display:grid;justify-items:start;align-content:center;gap:7px}
+#admin-app #a-live-content .lv-hero [data-role]:after{content:"";position:absolute;inset:0}
+#admin-app #a-live-content .lv-hero button:focus-visible{outline-color:white;outline-offset:3px;border-radius:4px}
+#admin-app #a-live-content .lv-now{display:flex;gap:10px;align-items:center;font-size:14px;line-height:1.35;font-weight:650}
+#admin-app #a-live-content :is(.lv-now,.lv-tabs) i{display:block;width:8px;height:8px;border-radius:50%;background:#129479;flex:none}
+#admin-app #a-live-content .lv-now i{background:#65efd0;box-shadow:0 0 0 4px #51e4bd27}
+#admin-app #a-live-content [data-total]{font-size:clamp(34px,4cqw,44px);font-weight:800;letter-spacing:-.045em;line-height:1.07}
+#admin-app #a-live-content [data-reload]{font-size:11.5px;font-weight:600;color:#eeeefe;position:relative;align-items:center;display:inline-flex;gap:6px;width:fit-content;min-height:30px;margin:-3px 0 -6px;white-space:nowrap;border-radius:6px}
+#admin-app #a-live-content [data-reload] svg{width:13px;height:13px}
+#admin-app #a-live-content [data-reload]:hover span{text-decoration:underline;text-underline-offset:4px}
+#admin-app #a-live-content .lv-ring{grid-row:1/3;grid-column:2;width:clamp(76px,8.6cqw,103px);aspect-ratio:1;display:grid;place-items:center;position:relative;pointer-events:none}
+#admin-app #a-live-content .lv-ring:before{content:"";position:absolute;inset:0;border-radius:50%;background:var(--chart,#ffffff38);mask:radial-gradient(closest-side,transparent 74%,#000 76%,#000 98%,transparent 100%)}
+#admin-app #a-live-content .lv-ring svg{width:36%;height:auto;stroke-width:1.65;color:#f6f6ff}
+#admin-app #a-live-content .lv-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr))}
+#admin-app #a-live-content .lv-groups button{position:relative;display:flex;flex-direction:column;gap:8px;align-items:flex-start;justify-content:center;padding:15px clamp(14px,2.25cqw,32px)}
+#admin-app #a-live-content .lv-groups button+button:before{content:"";position:absolute;top:16%;bottom:16%;left:0;border-left:1px solid var(--a9-line)}
+#admin-app #a-live-content .lv-groups button:is(:hover,[aria-pressed=true]){background:var(--a9-hover)}
+#admin-app #a-live-content .lv-groups button[aria-pressed=true]:after{content:"";position:absolute;bottom:0;left:10%;right:10%;height:3px;background:var(--tone);border-radius:4px 4px 0 0}
+#admin-app #a-live-content .lv-ico{display:grid;place-items:center;background:var(--tint);color:var(--tone);width:35px;height:35px;border-radius:11px}
+#admin-app #a-live-content .lv-ico svg{width:21px;height:21px}
+#admin-app #a-live-content .lv-group-name{font-size:13px;font-weight:650;color:var(--a9-muted)}
+#admin-app #a-live-content .lv-stat{display:flex;align-items:center;gap:10px}
+#admin-app #a-live-content .lv-stat b{font-size:26px;line-height:1.1;letter-spacing:-.035em;font-weight:800}
+#admin-app #a-live-content .lv-stat small{font-size:12px;font-weight:600;color:var(--a9-muted)}
+#admin-app #a-live-content .lv-list{scroll-margin-top:92px;--px:clamp(14px,2cqw,26px)}
+#admin-app #a-live-content .lv-tools{display:flex;flex-wrap:wrap;gap:12px;justify-content:space-between;padding:0 var(--px);align-items:center;border-bottom:1px solid var(--a9-line)}
+#admin-app #a-live-content .lv-tabs{display:flex;gap:clamp(14px,2cqw,30px);align-items:stretch}
+#admin-app #a-live-content [data-tab]{display:flex;align-items:center;gap:7px;justify-content:center;min-height:72px;color:var(--a9-muted);position:relative;font-size:13px;font-weight:700;white-space:nowrap}
+#admin-app #a-live-content [data-tab] b{font-size:11px;line-height:19px;font-weight:700;background:var(--a9-hover);border-radius:8px;padding:1px 7px}
+#admin-app #a-live-content [data-tab]:hover,#admin-app #a-live-content [data-tab][aria-pressed=true]{color:var(--a9-accent)}
+#admin-app #a-live-content [data-tab][aria-pressed=true] b{background:var(--a9-soft);color:var(--a9-accent)}
+#admin-app #a-live-content [data-tab][aria-pressed=true]:after{content:"";position:absolute;inset:auto 0 -1px;height:3px;border-radius:5px 5px 0 0;background:var(--a9-accent)}
+#admin-app #a-live-content .lv-filters{display:flex;align-items:center;gap:10px}
+#admin-app #a-live-content .lv-filters label{margin:0;display:flex;align-items:center;gap:8px;border:1px solid var(--a9-line);color:var(--a9-muted);border-radius:10px;height:39px;position:relative;background:var(--a9-paper);text-transform:none}
+#admin-app #a-live-content .lv-filters label:focus-within{border-color:var(--a9-accent);box-shadow:0 0 0 3px var(--a9-focus)}
+#admin-app #a-live-content .lv-filters :is(input,select){display:block;width:100%;height:100%;background:transparent;border:0;border-radius:10px;margin:0;box-shadow:none;outline:none;color:var(--a9-ink);font:inherit;font-size:13px;letter-spacing:0}
+#admin-app #a-live-content .lv-search{width:clamp(185px,21cqw,290px);background:var(--a9-hover);padding-left:12px}
+#admin-app #a-live-content .lv-search input{padding:0 9px 0 0;font-weight:500}
+#admin-app #a-live-content .lv-search input::placeholder{color:var(--a9-muted);opacity:.96}
+#admin-app #a-live-content .lv-select{width:142px}
+#admin-app #a-live-content .lv-select svg{position:absolute;left:11px;pointer-events:none}
+#admin-app #a-live-content .lv-select svg:last-child{width:14px;right:9px;left:auto}
+#admin-app #a-live-content .lv-select select{padding:0 25px 0 34px;font-weight:650;appearance:none;cursor:pointer}
+#admin-app #a-live-content .lv-select option{background:var(--a9-paper);color:var(--a9-ink)}
+#admin-app #a-live-content .lv-columns{display:grid;width:100%;align-items:center;gap:14px;grid-template-columns: minmax(0,2fr) minmax(100px,1fr) minmax(0,1.55fr) minmax(85px,1fr) 74px 20px;padding:12px var(--px);font-size:13px;letter-spacing:0}
+#admin-app #a-live-content [data-mode=never] .lv-columns{grid-template-columns:minmax(0,2fr) minmax(110px,1fr) minmax(0,1.5fr) 96px 20px}
+#admin-app #a-live-content .lv-headings{background:var(--a9-hover);color:var(--a9-muted);font-size:12px;font-weight:700;min-height:44px;padding-block:6px}
+#admin-app #a-live-content .lv-headings button{display:flex;align-items:center;gap:5px;min-height:30px}
+#admin-app #a-live-content .lv-headings button:is(:hover,[aria-pressed=true]){color:var(--a9-accent)}
+#admin-app #a-live-content .lv-headings button svg{height:13px;width:13px;opacity:.65}
+#admin-app #a-live-content .lv-headings button[aria-pressed=true] svg{opacity:1;stroke-width:2.5}
+#admin-app #a-live-content .lv-row{position:relative;display:block;margin:0;padding:0;border:0;border-top:1px solid var(--a9-line);border-radius:0;overflow-wrap:anywhere}
+#admin-app #a-live-content .lv-row button:hover{background:var(--a9-hover)}
+#admin-app #a-live-content .lv-person,:is(#a-live-content,#us-body) .lv-identity{display:flex;align-items:center;gap:12px}
+:is(#a-live-content,#us-body) .lv-avatar{background:var(--tint);color:var(--tone);display:grid;place-items:center;width:38px;height:38px;border-radius:50%;flex:none;font-size:13px;font-weight:750;position:relative;letter-spacing:-.02em}
+:is(#a-live-content,#us-body) .lv-avatar i{background:#13ab81;border:2px solid var(--a9-paper);position:absolute;bottom:-1px;right:-1px;border-radius:50%;width:12px;height:12px}
+#admin-app #a-live-content .lv-person strong,#admin-app #a-live-content .lv-person small{display:block}
+#admin-app #a-live-content .lv-person strong{font-size:14px;font-weight:720;letter-spacing:-.015em}
+#admin-app #a-live-content .lv-person small,#modal #us-body small{font-size:12px;color:var(--a9-muted);margin-top:3px;font-weight:500}
+:is(#a-live-content,#us-body) .lv-role{display:inline-flex;justify-self:start;width:fit-content;align-items:center;padding:4px 9px;border-radius:7px;font-weight:650;font-size:11.5px;line-height:1.35;background:var(--tint);color:var(--tone)}
+#admin-app #a-live-content :is(.lv-time,.lv-activity,.lv-open){display:flex;align-items:center;gap:8px;font-size:13px;font-weight:550}
+#admin-app #a-live-content .lv-activity svg{color:var(--a9-muted);width:16px;height:16px}
+#admin-app #a-live-content .lv-time{font-weight:650;color:var(--a9-muted);gap:6px}
+#admin-app #a-live-content [data-mode=live] .lv-time{color:var(--a9-good)}
+#admin-app #a-live-content .lv-time svg{width:15px;height:15px}
+#admin-app #a-live-content .lv-open{color:var(--a9-muted);justify-content:end}
+#admin-app #a-live-content .lv-logins{font-weight:600}
+:is(#a-live-content,#us-body) .lv-call{display:inline-flex;align-items:center;gap:6px;color:var(--a9-accent);font-size:13px;font-weight:700;text-decoration:none}
+#admin-app #a-live-content .lv-row .lv-call{position:absolute;right:calc(var(--px) + 54px);top:50%;transform:translateY(-50%);padding:7px 11px;background:var(--a9-soft);border-radius:9px}
+:is(#a-live-content,#us-body) .lv-call svg{width:15px;height:15px}
+#admin-app #a-live-content .lv-footer{padding:13px var(--px);border-top:1px solid var(--a9-line);display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;font-size:12px;font-weight:600;color:var(--a9-muted)}
+#admin-app #a-live-content .lv-footer nav{display:flex;align-items:center;gap:4px}
+#admin-app #a-live-content .lv-footer button{display:grid;place-items:center;min-width:36px;height:36px;padding:0 6px;border:1px solid var(--a9-line);border-radius:9px;color:var(--a9-ink)}
+#admin-app #a-live-content .lv-footer button:not(:disabled):hover{background:var(--a9-hover)}
+#admin-app #a-live-content .lv-footer button[aria-current]{background:var(--a9-soft);color:var(--a9-accent);border-color:var(--a9-accent)}
+#admin-app #a-live-content .lv-sr{position:absolute;clip-path:inset(50%);width:1px;height:1px;padding:0;overflow:hidden;white-space:nowrap}
+:is(#a-live-content,#us-body) .lv-empty{display:flex;align-items:center;justify-content:center;gap:12px;flex-direction:column;min-height:200px;font-size:14px;color:var(--a9-muted);padding:20px;text-align:center}
+:is(#a-live-content,#us-body) .lv-empty>svg{width:38px;height:38px;color:var(--a9-muted);stroke-width:1.35}
+:is(#a-live-content,#us-body) .lv-empty button{border-radius:10px;display:flex;gap:6px;padding:11px 18px;background:var(--a9-soft);color:var(--a9-accent);align-items:center;font-size:13px;font-weight:700}
+#admin-app #a-live-content[aria-busy=true] [data-results]{opacity:.48;pointer-events:none}
+@media(prefers-reduced-motion:no-preference){#admin-app #a-live-content[aria-busy=true] .lv-hero [data-reload] svg{animation:lv-refresh .85s linear infinite}}
+@keyframes lv-refresh{to{transform:rotate(360deg)}}
+
+
+#modal #us-body{overflow-wrap:anywhere}
+#modal #us-body .lv-identity{padding:15px;border:1px solid var(--a9-line);border-radius:15px;background:var(--a9-hover);flex-wrap:wrap}
+#modal #us-body .lv-identity>div{flex:1 1 125px}
+#modal #us-body .lv-avatar{width:46px;height:46px;font-size:16px}
+#modal #us-body .lv-identity strong{font-size:17px;font-weight:800}
+#modal #us-body small{display:block;line-height:1.4}
+#modal #us-body dl{margin:18px 2px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px 20px}
+#modal #us-body dt{color:var(--a9-muted);font-weight:600;font-size:12px}
+#modal #us-body dd{margin:3px 0 0;font-size:14px;font-weight:650}
+#modal #us-body .lv-history{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:22px 0 4px;font-size:15px}
+#modal #us-body .lv-history span{font-size:12px;font-weight:600;color:var(--a9-muted)}
+#modal #us-body .lv-session{display:flex;gap:12px;align-items:center;padding:13px 0;border-bottom:1px solid var(--a9-line);font-size:13px}
+#modal #us-body .lv-session>svg{color:var(--a9-muted)}
+#modal #us-body .lv-session>span{margin-left:auto;color:var(--a9-good);font-weight:750;flex:none}
+#modal #us-body .lv-empty{min-height:90px}
+@media(max-width:465px){#modal #us-body dl{display:block}#modal #us-body dl>div{display:grid;grid-template-columns:73px 1fr;gap:10px;margin:10px 0;align-items:baseline}#modal #us-body dd{margin:0}}
+@container liveusers (max-width:875px){
+  #admin-app #a-live-content .lv-groups button{padding:14px}
+  #admin-app #a-live-content .lv-tools{padding-bottom:14px;display:grid;grid-template-columns:minmax(0,1fr);gap:15px}
+  #admin-app #a-live-content .lv-tabs{gap:24px;border-bottom:1px solid var(--a9-line)}
+  #admin-app #a-live-content [data-tab]{min-height:53px}
+  #admin-app #a-live-content .lv-search{flex:1}
+  #admin-app #a-live-content .lv-filters input{font-size:14px}
+  #admin-app #a-live-content .lv-columns{gap:9px}
+}
+@container liveusers (max-width:700px){
+  #admin-app #a-live-content .lv-summary{grid-template-columns:1fr}
+  #admin-app #a-live-content .lv-hero{padding:17px 22px;grid-template-columns:1fr auto auto;grid-template-rows:auto;gap:18px;margin:-1px -1px 0}
+  #admin-app #a-live-content .lv-hero [data-role]{gap:5px}
+  #admin-app #a-live-content .lv-hero [data-reload]{grid-area:1/2;min-height:44px;margin:0}
+  #admin-app #a-live-content .lv-ring{grid-area:1/3;width:71px}
+  #admin-app #a-live-content .lv-groups button{align-items:center;gap:5px;padding:12px 4px 14px}
+  #admin-app #a-live-content .lv-ico{height:31px;width:31px}
+  #admin-app #a-live-content .lv-ico svg{width:18px;height:18px}
+  #admin-app #a-live-content .lv-stat b{font-size:20px}
+  #admin-app #a-live-content .lv-stat small{display:none}
+  #admin-app #a-live-content .lv-group-name{font-size:12px}
+  #admin-app #a-live-content .lv-headings{display:none}
+  #admin-app #a-live-content .lv-row .lv-columns,#admin-app #a-live-content [data-mode=never] .lv-row .lv-columns{
+    grid-template-columns:1fr minmax(62px,auto) 15px;grid-template-rows:auto auto;gap:6px 10px;padding-block:15px
+  }
+  #admin-app #a-live-content .lv-person{grid-column:1;grid-row:1;gap:10px}
+  #admin-app #a-live-content .lv-avatar{width:34px;height:34px;font-size:12px}
+  #admin-app #a-live-content .lv-role{grid-area:1/2;justify-self:end;font-size:11px;max-width:112px;text-align:center;padding:4px 7px}
+  #admin-app #a-live-content .lv-logins,#admin-app #a-live-content .lv-phone-slot{display:none}
+  #admin-app #a-live-content .lv-open{grid-area:1/3/3}
+  #admin-app #a-live-content .lv-activity{grid-area:2/1;font-size:12px;gap:5px;padding-left:44px;color:var(--a9-muted)}
+  #admin-app #a-live-content .lv-activity svg{display:none}
+  #admin-app #a-live-content .lv-time{grid-area:2/2;justify-self:end;font-size:12px}
+  #admin-app #a-live-content .lv-time svg{width:13px;height:13px}
+  #admin-app #a-live-content [data-mode=never] .lv-role{grid-area:1/2}
+  #admin-app #a-live-content [data-mode=never] .lv-row .lv-call{top:auto;bottom:7px;transform:none;right:calc(var(--px) + 24px);font-size:12px;background:none;padding:8px 0 8px 7px}
+}
+@container liveusers (max-width:495px){
+  #admin-app #a-live-content :is(.lv-summary,.lv-list){border-radius:15px}
+  #admin-app #a-live-content .lv-hero{padding:13px 20px;gap:4px 12px;grid-template-columns:1fr auto auto;grid-template-rows:auto auto}
+  #admin-app #a-live-content .lv-hero [data-role]{grid-row:1/3;grid-column:1}
+  #admin-app #a-live-content .lv-hero [data-reload]{grid-area:1/2/3;white-space:normal;max-width:102px;line-height:1.5}
+  #admin-app #a-live-content .lv-hero [data-reload] span{width:70px}
+  #admin-app #a-live-content .lv-ring{grid-area:1/3/3;width:68px}
+  #admin-app #a-live-content .lv-now{font-size:13px}
+  #admin-app #a-live-content .lv-tabs{gap:12px;justify-content:space-between}
+  #admin-app #a-live-content [data-tab]{font-size:12px;flex-direction:column;gap:4px;min-height:68px;padding:8px 0 9px}
+  #admin-app #a-live-content [data-tab] b{font-size:12px;font-weight:750;line-height:20px}
+  #admin-app #a-live-content .lv-tabs i{display:none}
+  #admin-app #a-live-content .lv-tools{gap:12px;padding-bottom:12px}
+  #admin-app #a-live-content .lv-filters{gap:8px}
+  #admin-app #a-live-content .lv-filters label{height:42px}
+  #admin-app #a-live-content .lv-filters :is(input,select){font-size:13px}
+  #admin-app #a-live-content .lv-search{padding-left:9px;gap:6px}
+  #admin-app #a-live-content .lv-select{width:107px}
+  #admin-app #a-live-content .lv-select svg:first-child{display:none}
+  #admin-app #a-live-content .lv-select select{padding:0 21px 0 9px}
+  #admin-app #a-live-content .lv-select svg:last-child{right:5px}
+  #admin-app #a-live-content .lv-group-name{font-size:11px;letter-spacing:-.025em}
+  #admin-app #a-live-content .lv-person strong{font-size:13.5px}
+  #admin-app #a-live-content .lv-person small{font-size:11.5px}
+  #admin-app #a-live-content .lv-row .lv-columns,#admin-app #a-live-content [data-mode=never] .lv-row .lv-columns{gap:6px 7px}
+  #admin-app #a-live-content .lv-footer nav{margin-left:auto}
+}
+@container liveusers (max-width:342px){
+  #admin-app #a-live-content .lv-hero{padding:15px 13px;column-gap:8px}
+  #admin-app #a-live-content .lv-ring{width:58px}
+  #admin-app #a-live-content .lv-now{font-size:12px}
+  #admin-app #a-live-content .lv-group-name{font-size:10px}
+  #admin-app #a-live-content .lv-list{--px:10px}
+  #admin-app #a-live-content .lv-tabs{gap:8px}
+  #admin-app #a-live-content [data-tab]{font-size:11.5px}
+  #admin-app #a-live-content .lv-select{width:101px}
+  #admin-app #a-live-content .lv-search svg{display:none}
+  #admin-app #a-live-content .lv-filters :is(input,select){font-size:12px}
+  #admin-app #a-live-content .lv-role{font-size:10.5px;max-width:80px}
+  #admin-app #a-live-content .lv-time{font-size:11px}
+  #admin-app #a-live-content .lv-time svg{display:none}
+}
+@supports (-webkit-touch-callout:none){#admin-app #a-live-content .lv-filters input:focus{font-size:16px}}
+`;
+      document.head.append(style);
+    }
+    root.innerHTML=`<section class="lv-summary" aria-label="Online now by role">
+      <div class="lv-hero">
+        <button type="button" data-role="" title="Show everyone online">
+          <span class="lv-now"><i></i>Online now</span><strong data-total>—</strong>
+        </button>
+        <div class="lv-ring" aria-hidden="true">${icon('signal')}</div>
+        <button type="button" data-reload aria-label="Refresh users" title="Refresh users">${icon('refresh')}<span>Refresh</span></button>
+      </div>
+      <div class="lv-groups">${Object.entries(roles).map(([key,title])=>`<button type="button" data-role="${key}" class="lv-${key}" aria-label="View online ${title.toLowerCase()}">
+        <span class="lv-ico">${icon(key)}</span><span class="lv-group-name">${title}</span>
+        <span class="lv-stat"><b>—</b><small></small></span>
+      </button>`).join('')}</div>
+    </section>
+    <section class="lv-list" aria-label="User activity">
+      <div class="lv-tools">
+        <div class="lv-tabs" role="group" aria-label="Activity status">${Object.entries(tabs).map(([key,name])=>`<button type="button" data-tab="${key}">${key==='live'?'<i></i>':''}<span>${name}</span><b>—</b></button>`).join('')}</div>
+        <div class="lv-filters">
+          <label class="lv-search">${icon('search')}<input type="search" name="lv-search" autocomplete="off" maxlength="120" aria-label="Search by name, ID or phone" placeholder="Name, ID, phone" spellcheck="false"></label>
+          <label class="lv-select">${icon('filter')}<select data-filter aria-label="Filter by role"><option value="">All roles</option>${Object.entries(roles).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select>${icon('down')}</label>
+        </div>
+      </div>
+      <div data-status role="status" class="lv-sr"></div>
+      <div data-results></div>
+    </section>`;
+    const input=get('input');
+    input.value=query;
+    input.oninput=e=>{
+      if(e.isComposing)return;
+      query=input.value.trim();page=1;
+      if(tab==='live'&&data){present();return;}
+      clearTimeout(debounce);++_luSeq;
+      busy(true);
+      debounce=setTimeout(load,390);
+    };
+    input.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing&&tab!=='live'){e.preventDefault();load();}};
+    get('select').onchange=e=>filter(e.target.value);
+    root.onclick=e=>{
+      const btn=e.target.closest('button');
+      if(!btn||btn.disabled)return;
+      const a=btn.dataset;
+      if('reload' in a||'retry' in a)return load();
+      if('tab' in a)return select(a.tab);
+      if('role' in a){
+        const picked=tab==='live'&&role===a.role?'':a.role;
+        tab='live';filter(picked,true);return;
+      }
+      if('clear' in a){filter('',true);input.focus({preventScroll:true});return;}
+      if('sort' in a){
+        ascending=sort===a.sort?!ascending:a.sort==='name';sort=a.sort;page=1;
+        present();get('[data-sort="'+sort+'"]')?.focus({preventScroll:true});return;
+      }
+      if('page' in a)return select(tab,+a.page,true);
+      if('user' in a)return sessions(+a.user);
+    };
+    controls();
+  }
+  function filter(key,clear=false){
+    page=1;role=key;
+    if(clear)query=get('input').value='';
+    if(tab==='live'&&data){leave();busy(false);present();}
+    else load();
+  }
+  function controls(){
+    get('select').value=role;
+    root.querySelectorAll('[data-tab]').forEach(b=>b.setAttribute('aria-pressed',String(tab===b.dataset.tab)));
+    root.querySelectorAll('[data-role]').forEach(b=>b.setAttribute('aria-pressed',String(tab==='live'&&b.dataset.role===role)));
+  }
+  function summary(){
+    const counts=data.counts||{},total=+counts.live||0;
+    get('[data-total]').textContent=num(total);
+    get('[data-reload] span').textContent='Updated '+updated;
+    const values={student:+counts.students_live||0,teacher:+counts.teachers_live||0,admin:+counts.admins_live||0,
+      production:['editors','graphics','youtubers','pms'].reduce((n,k)=>n+(+counts[k+'_live']||0),0)};
+    const stops=[];
+    let start=0;
+    for(const [r,n] of Object.entries(values)){
+      const btn=get('[data-role="'+r+'"]'),pct=total?100*n/total:0;
+      btn.querySelector('b').textContent=num(n);
+      btn.querySelector('small').textContent=pct>0&&pct<1?'<1%':Math.round(pct)+'%';
+      btn.setAttribute('aria-label',roles[r]+', '+num(n)+' online');
+      if(!pct)continue;
+      const gap=pct===100?0:Math.min(.6,pct/5);
+      stops.push(`var(--ring-${r}) ${start}% ${start+pct-gap}%,transparent ${start+pct-gap}% ${start+pct}%`);
+      start+=pct;
+    }
+    get('.lv-ring').style.setProperty('--chart',stops.length?'conic-gradient('+stops.join(',')+')':'#ffffff38');
+    root.querySelectorAll('[data-tab]').forEach(b=>b.querySelector('b').textContent=num(counts[b.dataset.tab]));
+  }
+  function busy(value){
+    root.setAttribute('aria-busy',String(value));
+    get('[data-reload]').disabled=value;
+    const box=get('[data-results]');box.inert=value;
+    if(value){
+      get('[data-status]').textContent='Loading users';
+      if(!box.children.length)box.innerHTML='<div class="lv-empty">Loading users…</div>';
+    }
+  }
+  function head(){
+    const col=(k,title)=>{
+      if(tab!=='live')return `<span>${title}</span>`;
+      const selected=sort===k;
+      return `<button type="button" data-sort="${k}" aria-label="Sort by ${title.toLowerCase()}${selected?(ascending?', currently ascending':', currently descending'):''}" aria-pressed="${selected}">${title}${icon(selected&&ascending?'up':'down')}</button>`;
+    };
+    const tail=tab==='live'?col('page','Current page')+col('duration_min','Session'):
+      tab==='offline'?'<span>Last seen</span><span>Inactive for</span>':'<span>Phone</span><span>Contact</span>';
+    return `<div class="lv-headings lv-columns">${col('name','User')}${col('role','Role')}${tail}${tab==='never'?'':col('logins','Logins')}<span></span></div>`;
+  }
+  function row(u){
+    const live=tab==='live',never=tab==='never';
+    const extra=live?`<span class="lv-activity">${icon('page')}<span>${esc(u.page||'—')}</span></span>
+        <span class="lv-time">${icon('clock')}${esc(duration(u.duration_min))}</span>`:
+      never?`<span class="lv-activity">${esc(u.phone||'No phone number')}</span><span class="lv-phone-slot"></span>`:
+        `<span class="lv-activity">${esc(stamp(u.last_seen))}</span><span class="lv-time">${icon('history')}${esc(duration(u.last_seen_min,true))}</span>`;
+    return `<div class="lv-row">
+      <button type="button" class="lv-columns" data-user="${Number(u.user_id)}" aria-haspopup="dialog">
+        <span class="lv-person">${portrait(u,live)}<span><strong>${esc(u.name||u.code||'User')}</strong><small>${esc(u.code||'')}</small></span></span>
+        ${roleTag(u.role)}${extra}
+        ${never?'':`<span class="lv-logins">${num(u.logins)}<span class="lv-sr"> logins</span></span>`}
+        <span class="lv-open">${icon('next')}</span>
+      </button>${never?dial(u.phone,true):''}</div>`;
+  }
+  function present(){
+    controls();
+    let list=data[tab]||[],total=data.filtered_count??data.counts[tab];
+    if(tab==='live'){
+      const key=query.toLowerCase();
+      list=list.filter(u=>(!role||group(u.role)===role)&&(!key||[u.name,u.code,u.phone].some(v=>String(v||'').toLowerCase().includes(key))));
+      const text=['name','role','page'].includes(sort),dir=ascending?1:-1;
+      list.sort((a,b)=>dir*(text?String(a[sort]||'').localeCompare(String(b[sort]||''),'en',{sensitivity:'base'}):a[sort]-b[sort]));
+      total=list.length;
+      page=Math.max(1,Math.min(page,Math.ceil(total/pageSize)));
+      list=list.slice((page-1)*pageSize,page*pageSize);
+    }
+    const pages=Math.max(1,Math.ceil(total/pageSize)),offset=(page-1)*pageSize;
+    const range=pages>1?num(offset+1)+'–'+num(offset+list.length)+' of '+num(total):num(total)+(total===1?' user':' users');
+    const pageBtn=(n,body,title)=>`<button type="button" data-page="${n}" aria-label="${title}" ${n<1||n>pages?'disabled':''} ${page===n?'aria-current="page"':''}>${body}</button>`;
+    const start=Math.max(1,Math.min(page-1,pages-2));
+    const nav=pages>1?`<nav aria-label="User list pages">
+      ${pageBtn(page-1,icon('prev'),'Previous page')}
+      ${Array.from({length:Math.min(3,pages)},(_,i)=>pageBtn(start+i,num(start+i),'Page '+(start+i))).join('')}
+      ${pageBtn(page+1,icon('next'),'Next page')}
+    </nav>`:'';
+    const filterOn=!!(query||role);
+    const empty=filterOn?'No matching users':({live:'Nobody is online right now',offline:'No recent sessions',never:'Everyone has signed in'})[tab];
+    const clear=filterOn?`<button type="button" data-clear>${icon('clear')}Clear filters</button>`:'';
+    const body=list.length?`${head()}<div>${list.map(row).join('')}</div>
+      <div class="lv-footer"><span>${range}</span>${nav}</div>`:
+      `<div class="lv-empty">${icon(filterOn?'search':'users')}<strong>${empty}</strong>${clear}</div>`;
+    get('[data-results]').dataset.mode=tab;
+    get('[data-results]').innerHTML=body;
+    get('[data-status]').textContent=list.length?tabs[tab]+', '+range:empty;
+  }
+  function select(next,n=1,jump=false){
+    if(!Object.hasOwn(tabs,next))return;
+    if(tab!==next){role=query='';if(root)get('input').value='';}
+    tab=next;page=Math.max(1,n);
+    if(jump){
+      const tools=get('.lv-tools');
+      if(tools.getBoundingClientRect().top<0)get('.lv-list').scrollIntoView({block:'start',behavior:'instant'});
+      get('[data-tab="'+tab+'"]').focus({preventScroll:true});
+    }
+    if(tab==='live'&&data&&jump){present();return;}
+    return load();
+  }
+  async function load(){
+    const el=document.getElementById('a-live-content');
+    if(!el||ROLE!=='admin'||!TOKEN||!adminAllowed('live'))return;
+    clearTimeout(debounce);
+    const seq=++_luSeq,epoch=_sessionEpoch;
+    if(root!==el||!el.querySelector('.lv-summary'))init(el);
+    controls();busy(true);
+    const args=new URLSearchParams({full:'1',tab,page:String(page),page_size:String(pageSize)});
+    if(role)args.set('role',role);
+    if(query)args.set('q',query);
+    const valid=()=>seq===_luSeq&&epoch===_sessionEpoch&&root===el;
+    try{
+      const response=await api('/api/admin/live-users'+(tab==='live'?'':'?'+args.toString()));
+      if(!valid())return;
+      if(!response?.counts||!Array.isArray(response[tab]))throw Error('Invalid response');
+      if(tab!=='live'&&(query||role)&&response.filtered_count==null)throw Error('Filters unavailable');
+      data=response;page=tab==='live'?page:response.page||1;
+      updated=new Date().toLocaleTimeString('en-IN',{hour:'numeric',minute:'2-digit',hour12:true});
+      _setLiveBadge(data.counts.live);
+      summary();present();
+    }catch(e){
+      if(!valid())return;
+      data=null;
+      get('[data-status]').textContent='Could not refresh users';
+      get('[data-results]').innerHTML=`<div class="lv-empty" role="alert">${icon('alert')}<strong>Couldn't load users</strong><button type="button" data-retry>${icon('refresh')}Retry</button></div>`;
+    }finally{if(valid())busy(false);}
+  }
+  async function sessions(uid){
+    if(!Number.isSafeInteger(uid)||uid<=0||!adminAllowed('live'))return;
+    showModal('User details','<div id="us-body"><div class="spinner"></div></div>','');
+    const host=document.getElementById('us-body'),epoch=_sessionEpoch;
+    if(!host)return;
+    const valid=()=>epoch===_sessionEpoch&&document.getElementById('us-body')===host;
+    try{
+      const d=await api('/api/admin/user/'+uid+'/sessions');
+      if(!valid())return;
+      const det=d.detail||{};
+      const fields=[
+        ['Batch',det.batch],['Class',det.class_name||(det.class_level?'Class '+det.class_level:'')],
+        ['Medium',det.medium],['Phone',det.phone],['Email',det.email],
+        ['Subjects',Array.isArray(det.subjects)?det.subjects.join(', '):det.subjects]
+      ].filter(([key,v])=>v!=null&&String(v).trim());
+      const details=fields.map(([k,v])=>`<div><dt>${k}</dt><dd>${k==='Phone'?dial(v):esc(v)}</dd></div>`).join('');
+      const list=d.sessions||[];
+      host.innerHTML=`<div class="lv-identity">${portrait(d)}
+        <div><strong>${esc(d.name)}</strong><small>${esc(d.code)}</small></div>${roleTag(d.role)}</div>
+        ${details?`<dl>${details}</dl>`:''}
+        <div class="lv-history"><strong>Login history</strong><span>${d.logins>list.length?'Latest '+num(list.length)+' of ':''}${num(d.logins)} ${d.logins===1?'login':'logins'}</span></div>
+        ${list.length?list.map(s=>`<div class="lv-session">${icon('clock')}<div><b>${esc(s.page||'—')}</b><small>${esc(stamp(s.started))}</small></div><span>${esc(duration(s.minutes))}</span></div>`).join(''):'<div class="lv-empty">No sessions recorded yet</div>'}`;
+    }catch(e){
+      if(valid()){
+        host.innerHTML='<div class="lv-empty" role="alert">Could not load user details.<button type="button">Retry</button></div>';
+        host.querySelector('button').onclick=()=>sessions(uid);
+      }
+    }
+  }
+  return {load,select,reset,leave,sessions};
+})();
+function loadALive(){return adminPresence.load();}
+function luTab(tab,page=1){return adminPresence.select(tab,page);}
+function openUserSessions(uid){return adminPresence.sessions(uid);}
+
 
 // Master list of admin section titles (page key -> title). SINGLE SOURCE OF TRUTH:
 // koi bhi naya section yahan add karo -> nav title bhi milega AUR admin-user access
@@ -28201,6 +28593,7 @@ function aPage(page,el){
   else if(!document.getElementById('a-page-teamchat')?.classList.contains('active')){document.querySelector('#admin-app .main').scrollTop=0;window.scrollTo(0,0);}
   if(page!=='complaints')_ac9StopVoice(document.getElementById('a-complaints-content'));
   if(page!=='stories')etStoriesAdmin.close();
+  if(page!=='live'&&document.getElementById('a-page-live')?.classList.contains('active'))adminPresence.leave();
   const seq=++_adminNavSeq;
   navPush('admin-app',page);
   // BULLETPROOF: dynamic section ka div missing ho to uska init turant (sync) chala do — taaki
